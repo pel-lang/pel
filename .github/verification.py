@@ -18,6 +18,7 @@ JOBS = {
     "preview",
     "linux-installer",
 }
+SPARE = {"machine", "preview-15"}
 MATCH = "Confirm the pull request and checkout have the same tree"
 
 
@@ -53,7 +54,7 @@ def checked(run, prefix, read):
         return None
     data = read(f"{prefix}/actions/runs/{number}/jobs?filter=latest&per_page=100")
     jobs = data["jobs"]
-    if len(jobs) != data["total_count"] or len(jobs) != len(JOBS) + 1:
+    if len(jobs) != data["total_count"] or len(jobs) != len(JOBS | SPARE) + 1:
         return None
     if any(
         job["run_id"] != number
@@ -63,10 +64,15 @@ def checked(run, prefix, read):
     ):
         return None
     checks = {job["name"]: job for job in jobs}
-    if checks.keys() != JOBS | {"tree"} or checks["tree"]["conclusion"] != "success":
+    if (
+        checks.keys() != JOBS | SPARE | {"tree"}
+        or checks["tree"]["conclusion"] != "success"
+    ):
         return None
     if run["conclusion"] != "success":
         return "unstarted" if unstarted(jobs) else None
+    if any(checks[name]["conclusion"] != "skipped" for name in SPARE):
+        return None
     results = {checks[name]["conclusion"] for name in JOBS}
     if results == {"skipped"}:
         return "skipped"

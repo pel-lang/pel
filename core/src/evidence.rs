@@ -235,11 +235,15 @@ impl Proof<'_> {
                 Call(off) => return self.invoke(i, off, s, depth),
                 Adr(..) | Div(..) | And(..) | Or(..) | Xor(..) | Lslv(..) | Lsrv(..)
                 | Field(..) | Fetch(..) | Place(..) | Stash(..) | Recall(..) | Cmpi(..)
-                | Mirror(..) | Reverse(..) | Zeros(..) | Lanes(_) | Vector(_) | Along(..)
-                | Lower(_) | Raise(_) | Near(..) | Spot(..) | StoreTwo(..) | Again(_) | Trap(_)
-                | Cmni(..) | Choose(..) | Fill(..) | Empty(..) | Filled(..) | Masked(..)
-                | Pick(..) | Select(..) | High(..) | Orelse(..) | OrelseSame(..) | Base(..)
-                | Hop(..) | Leap(_) | Hole => return Err("unsupported instruction".into()),
+                | Movn(..) | Mirror(..) | Reverse(..) | Zeros(..) | Lanes(_) | Vector(_)
+                | Along(..) | Lower(_) | Raise(_) | Near(..) | Spot(..) | StoreTwo(..)
+                | Take(..) | Give(..) | Blend(..) | LoadTwo(..) | Again(_) | Trap(_) | Stop
+                | Word(_) | Cmni(..) | Choose(..) | Fill(..) | Empty(..) | Filled(..)
+                | Masked(..) | Pick(..) | Select(..) | High(..) | Spin(..) | Not(..)
+                | Spread(..) | Slide(..) | Share(..) | Bge(_) | Blt(_) | Cmn(..) | Carry(..)
+                | Orelse(..) | OrelseSame(..) | Base(..) | Hop(..) | Leap(_) | Hole => {
+                    return Err("unsupported instruction".into())
+                }
                 Load(..) | Store(..) => {
                     self.access(i, &mut s)?;
                     i += 1;

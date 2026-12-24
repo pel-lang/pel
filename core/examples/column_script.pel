@@ -43,76 +43,12 @@ const PROBE_1: usize = A_STORE | KEY_LIST << 5;
 const CELL_1: usize = TO_NUMBER | A_REGISTER << 5;
 const FETCH_1: usize = TO_REGISTER | A_NUMBER << 5;
 
-const W_SCAN: usize = b"scan";
-const W_WALK: usize = b"walk";
-const W_SORTED: usize = b"sorted";
-const W_STORE: usize = b"store";
-const W_SORT: usize = b"sort";
-const W_RANGE: usize = b"range";
-const W_OUTSIDE: usize = b"outside";
-const W_IS: usize = b"is";
-const W_NOT_TEXT: usize = b"differs";
-const W_BEGINS: usize = b"begins";
-const W_BELOW: usize = b"below";
-const W_UPTO: usize = b"upto";
-const W_ABOVE: usize = b"above";
-const W_FROM: usize = b"from";
-const W_LOAD: usize = b"load";
-const W_PACK: usize = b"pack";
-const W_FIXED: usize = b"fixed";
-const W_ADD: usize = b"add";
-const W_SUB: usize = b"sub";
-const W_MUL: usize = b"mul";
-const W_EQ: usize = b"eq";
-const W_NE: usize = b"ne";
-const W_LT: usize = b"lt";
-const W_LE: usize = b"le";
-const W_GT: usize = b"gt";
-const W_GE: usize = b"ge";
-const W_AND: usize = b"and";
-const W_OR: usize = b"or";
-const W_NOT: usize = b"not";
-const W_MISSING: usize = b"missing";
-const W_WHERE: usize = b"where";
-const W_UNLESS: usize = b"unless";
-const W_TAKE: usize = b"take";
-const W_EMIT: usize = b"emit";
-const W_KEEP: usize = b"keep";
-const W_FETCH: usize = b"fetch";
-const W_TOTAL: usize = b"total";
-const W_LOW: usize = b"low";
-const W_HIGH: usize = b"high";
-const W_JOIN: usize = b"join";
-const W_SEMI: usize = b"semi";
-const W_ANTI: usize = b"anti";
-const W_GROUP: usize = b"group";
-const W_SUM: usize = b"sum";
-const W_COUNT: usize = b"count";
-const W_KNOWN: usize = b"known";
 const W_MIN: usize = b"min";
 const W_MAX: usize = b"max";
-const W_INTERN: usize = b"intern";
-const W_TABLE: usize = b"table";
-const W_COLUMN: usize = b"column";
-const W_PRINT: usize = b"print";
-const W_SKIP: usize = b"skip";
 const W_TEXT: usize = b"text";
 const W_DATE: usize = b"date";
 const W_DECIMAL: usize = b"decimal";
-const W_HEADER: usize = b"header";
 const W_WIDE: usize = b"wide";
-const W_LETTERS: usize = b"letters";
-const W_INT: usize = b"int";
-const W_FIRST: usize = b"first";
-const W_ASC: usize = b"asc";
-const W_DESC: usize = b"desc";
-const W_I8: usize = b"i8";
-const W_I16: usize = b"i16";
-const W_I32: usize = b"i32";
-const W_I64: usize = b"i64";
-const W_U8: usize = b"u8";
-const W_U16: usize = b"u16";
-const W_U32: usize = b"u32";
 
 const S_NUMBER: usize = 1;
 const S_DATE: usize = 2;
@@ -136,61 +72,61 @@ inline fn kind(op: usize, mode: usize, field: usize, shape: usize) -> u64 {
 }
 
 fn pass_word(w: u64) -> u64 {
-    if w == W_RANGE { return kind(RANGE, 0, B, ROWS_1); }
-    if w == W_OUTSIDE { return kind(RANGE, 1, B, ROWS_1); }
-    if w == W_IS { return kind(MATCH, EQUAL, B, TEXT_1); }
-    if w == W_NOT_TEXT { return kind(MATCH, DIFFERENT, B, TEXT_1); }
-    if w == W_BEGINS { return kind(MATCH, PREFIX, B, TEXT_1); }
-    if w == W_BELOW { return kind(MATCH, LESS, B, TEXT_1); }
-    if w == W_UPTO { return kind(MATCH, AT_MOST, B, TEXT_1); }
-    if w == W_ABOVE { return kind(MATCH, GREATER, B, TEXT_1); }
-    if w == W_FROM { return kind(MATCH, AT_LEAST, B, TEXT_1); }
-    if w == W_LOAD { return kind(LOAD, 0, B, LOAD_1); }
-    if w == W_PACK { return kind(PACK, 0, B, LOAD_1); }
-    if w == W_FIXED { return kind(FIXED, 0, B, TO_REGISTER | C_NUMBER << 5); }
-    if w == W_ADD { return kind(MATH, ADD, C, THREE); }
-    if w == W_SUB { return kind(MATH, SUBTRACT, C, THREE); }
-    if w == W_MUL { return kind(MATH, MULTIPLY, C, THREE); }
-    if w == W_EQ { return kind(COMPARE, EQUAL, C, THREE); }
-    if w == W_NE { return kind(COMPARE, DIFFERENT, C, THREE); }
-    if w == W_LT { return kind(COMPARE, LESS, C, THREE); }
-    if w == W_LE { return kind(COMPARE, AT_MOST, C, THREE); }
-    if w == W_GT { return kind(COMPARE, GREATER, C, THREE); }
-    if w == W_GE { return kind(COMPARE, AT_LEAST, C, THREE); }
-    if w == W_AND { return kind(AND, 0, C, THREE); }
-    if w == W_OR { return kind(OR, 0, C, THREE); }
-    if w == W_NOT { return kind(NOT, 0, C, TWO); }
-    if w == W_MISSING { return kind(MISSING, 0, C, TWO); }
-    if w == W_WHERE { return kind(WHERE, 0, B, WHERE_1); }
-    if w == W_UNLESS { return kind(WHERE, 1, B, WHERE_1); }
-    if w == W_TAKE { return kind(TAKE, 0, B, TWO); }
+    if w == b"range" { return kind(RANGE, 0, B, ROWS_1); }
+    if w == b"outside" { return kind(RANGE, 1, B, ROWS_1); }
+    if w == b"is" { return kind(MATCH, EQUAL, B, TEXT_1); }
+    if w == b"differs" { return kind(MATCH, DIFFERENT, B, TEXT_1); }
+    if w == b"begins" { return kind(MATCH, PREFIX, B, TEXT_1); }
+    if w == b"below" { return kind(MATCH, LESS, B, TEXT_1); }
+    if w == b"upto" { return kind(MATCH, AT_MOST, B, TEXT_1); }
+    if w == b"above" { return kind(MATCH, GREATER, B, TEXT_1); }
+    if w == b"from" { return kind(MATCH, AT_LEAST, B, TEXT_1); }
+    if w == b"load" { return kind(LOAD, 0, B, LOAD_1); }
+    if w == b"pack" { return kind(PACK, 0, B, LOAD_1); }
+    if w == b"fixed" { return kind(FIXED, 0, B, TO_REGISTER | C_NUMBER << 5); }
+    if w == b"add" { return kind(MATH, ADD, C, THREE); }
+    if w == b"sub" { return kind(MATH, SUBTRACT, C, THREE); }
+    if w == b"mul" { return kind(MATH, MULTIPLY, C, THREE); }
+    if w == b"eq" { return kind(COMPARE, EQUAL, C, THREE); }
+    if w == b"ne" { return kind(COMPARE, DIFFERENT, C, THREE); }
+    if w == b"lt" { return kind(COMPARE, LESS, C, THREE); }
+    if w == b"le" { return kind(COMPARE, AT_MOST, C, THREE); }
+    if w == b"gt" { return kind(COMPARE, GREATER, C, THREE); }
+    if w == b"ge" { return kind(COMPARE, AT_LEAST, C, THREE); }
+    if w == b"and" { return kind(AND, 0, C, THREE); }
+    if w == b"or" { return kind(OR, 0, C, THREE); }
+    if w == b"not" { return kind(NOT, 0, C, TWO); }
+    if w == b"missing" { return kind(MISSING, 0, C, TWO); }
+    if w == b"where" { return kind(WHERE, 0, B, WHERE_1); }
+    if w == b"unless" { return kind(WHERE, 1, B, WHERE_1); }
+    if w == b"take" { return kind(TAKE, 0, B, TWO); }
     return 0;
 }
 
 fn store_word(w: u64) -> u64 {
-    if w == W_SCAN { return kind(SCAN, 0, B, A_TABLE); }
-    if w == W_WALK { return kind(WALK, 0, B, A_STORE); }
-    if w == W_SORTED { return kind(WALK, 1, B, A_STORE); }
-    if w == W_STORE {
+    if w == b"scan" { return kind(SCAN, 0, B, A_TABLE); }
+    if w == b"walk" { return kind(WALK, 0, B, A_STORE); }
+    if w == b"sorted" { return kind(WALK, 1, B, A_STORE); }
+    if w == b"store" {
         return kind(STORE, 0, D, TO_STORE | A_NUMBER << 5 | B_NUMBER << 10 | C_NUMBER << 15 | D_MAYBE << 20);
     }
-    if w == W_SORT { return kind(SORT, 0, TO, A_STORE | CELL_LIST << 5 | ORDER_LIST << 10 | 20 << 15); }
-    if w == W_EMIT { return kind(EMIT, 0, D, VALUES_LIST | D_MAYBE << 5); }
-    if w == W_KEEP { return kind(KEEP, 0, D, TO_STORE | VALUES_LIST << 5 | D_MAYBE << 10); }
-    if w == W_FETCH { return kind(FETCH, 0, B, FETCH_1); }
-    if w == W_TOTAL { return kind(TOTAL, 0, B, FETCH_1); }
-    if w == W_LOW { return kind(TOTAL, 1, B, FETCH_1); }
-    if w == W_HIGH { return kind(TOTAL, 2, B, FETCH_1); }
-    if w == W_JOIN { return kind(PROBE, 0, D, PROBE_1); }
-    if w == W_SEMI { return kind(PROBE, 1, D, PROBE_1); }
-    if w == W_ANTI { return kind(PROBE, 2, D, PROBE_1); }
-    if w == W_GROUP { return kind(GROUP, 0, D, A_STORE | KEY_LIST << 5); }
-    if w == W_SUM { return kind(SUM, 0, D, CELL_1); }
-    if w == W_COUNT { return kind(COUNT, 0, B, TO_NUMBER); }
-    if w == W_KNOWN { return kind(COUNT, 1, B, CELL_1); }
+    if w == b"sort" { return kind(SORT, 0, TO, A_STORE | CELL_LIST << 5 | ORDER_LIST << 10 | 20 << 15); }
+    if w == b"emit" { return kind(EMIT, 0, D, VALUES_LIST | D_MAYBE << 5); }
+    if w == b"keep" { return kind(KEEP, 0, D, TO_STORE | VALUES_LIST << 5 | D_MAYBE << 10); }
+    if w == b"fetch" { return kind(FETCH, 0, B, FETCH_1); }
+    if w == b"total" { return kind(TOTAL, 0, B, FETCH_1); }
+    if w == b"low" { return kind(TOTAL, 1, B, FETCH_1); }
+    if w == b"high" { return kind(TOTAL, 2, B, FETCH_1); }
+    if w == b"join" { return kind(PROBE, 0, D, PROBE_1); }
+    if w == b"semi" { return kind(PROBE, 1, D, PROBE_1); }
+    if w == b"anti" { return kind(PROBE, 2, D, PROBE_1); }
+    if w == b"group" { return kind(GROUP, 0, D, A_STORE | KEY_LIST << 5); }
+    if w == b"sum" { return kind(SUM, 0, D, CELL_1); }
+    if w == b"count" { return kind(COUNT, 0, B, TO_NUMBER); }
+    if w == b"known" { return kind(COUNT, 1, B, CELL_1); }
     if w == W_MIN { return kind(LEAST, 0, B, CELL_1); }
     if w == W_MAX { return kind(MOST, 0, B, CELL_1); }
-    if w == W_INTERN { return kind(INTERN, 0, C, TWO | B_STORE << 10); }
+    if w == b"intern" { return kind(INTERN, 0, C, TWO | B_STORE << 10); }
     return 0;
 }
 
@@ -271,14 +207,14 @@ fn order_of(s: &[u8], from: usize, end: usize) -> usize {
     let mut flags = 0;
     let mut stop = end;
     if end - from > 6 {
-        if s[end - 6] == b'-' && word_at(s, end - 5, end) == W_FIRST {
+        if s[end - 6] == b'-' && word_at(s, end - 5, end) == b"first" {
             flags = 2;
             stop = end - 6;
         }
     }
     let w = word_at(s, from, stop);
-    if w == W_ASC { return flags; }
-    if w == W_DESC { return flags + 1; }
+    if w == b"asc" { return flags; }
+    if w == b"desc" { return flags + 1; }
     return ONES;
 }
 
@@ -421,15 +357,15 @@ fn step_line(cells: &mut [u64], s: &[u8], w: u64, at: usize, end: usize, line: u
 }
 
 fn type_of(w: u64) -> usize {
-    if w == W_I8 { return 0; }
-    if w == W_I16 { return 1; }
-    if w == W_I32 || w == W_DATE { return 2; }
-    if w == W_I64 || w == W_DECIMAL { return 3; }
-    if w == W_U8 { return 4; }
-    if w == W_U16 { return 5; }
-    if w == W_U32 { return 6; }
+    if w == b"i8" { return 0; }
+    if w == b"i16" { return 1; }
+    if w == b"i32" || w == W_DATE { return 2; }
+    if w == b"i64" || w == W_DECIMAL { return 3; }
+    if w == b"u8" { return 4; }
+    if w == b"u16" { return 5; }
+    if w == b"u32" { return 6; }
     if w == W_TEXT { return TEXT; }
-    if w == W_SKIP { return SKIPPED; }
+    if w == b"skip" { return SKIPPED; }
     return ONES;
 }
 
@@ -494,7 +430,7 @@ fn table_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
         }
         from = y;
         if y - x == 1 { cells[t + DIVIDER] = s[x]; } else {
-            if word_at(s, x, y) != W_HEADER { return false; }
+            if word_at(s, x, y) != b"header" { return false; }
             cells[t + HEADED] = 1;
         }
     }
@@ -511,11 +447,11 @@ fn print_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
         let w = word_at(s, a, b);
         from = b;
         let mut form = 0;
-        if w == W_INT || w == W_DECIMAL { form = S_NUMBER; }
+        if w == b"int" || w == W_DECIMAL { form = S_NUMBER; }
         if w == W_DATE { form = S_DATE; }
         if w == W_TEXT { form = S_TEXT; }
         if w == W_WIDE { form = S_WIDE; }
-        if w == W_LETTERS { form = S_LETTERS; }
+        if w == b"letters" { form = S_LETTERS; }
         if form == 0 || cells[SHAPES_MADE] >= MOST_SHAPES { return false; }
         if w == W_DECIMAL || w == W_WIDE {
             let (x, y) = next_word(s, from, end);
@@ -535,8 +471,8 @@ fn put_digits(out: &mut [u8], at: usize, low: u64, high: u64, places: usize) -> 
     let mut b = high;
     let mut o = at;
     if high >= TOP {
-        a = (low ^ ONES).wrapping_add(1);
-        b = high ^ ONES;
+        a = 0.wrapping_sub(low);
+        b = !high;
         if a == 0 { b = b.wrapping_add(1); }
         out[o] = b'-';
         o = o + 1;
@@ -580,7 +516,7 @@ fn put_digits(out: &mut [u8], at: usize, low: u64, high: u64, places: usize) -> 
 
 fn put_date(out: &mut [u8], at: usize, value: u64) -> usize {
     let z = value.wrapping_add(719468 + 146097 * 5);
-    if z >= 146097 * 40 { return put_digits(out, at, value, (value >> 63).wrapping_mul(ONES), 0); }
+    if z >= 146097 * 40 { return put_digits(out, at, value, (value as i64 >> 63) as u64, 0); }
     let era = z / 146097;
     let doe = z - era * 146097;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
@@ -594,7 +530,7 @@ fn put_date(out: &mut [u8], at: usize, value: u64) -> usize {
         year = year + 1;
     }
     if year < 2000 || year > 11999 {
-        return put_digits(out, at, value, (value >> 63).wrapping_mul(ONES), 0);
+        return put_digits(out, at, value, (value as i64 >> 63) as u64, 0);
     }
     year = year - 2000;
     out[at] = b'0' + year / 1000;

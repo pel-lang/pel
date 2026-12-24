@@ -139,6 +139,62 @@ class Pair:
             side.close()
 
 
+def crowd(server):
+    port, faults = unused(), 0
+    side = Server([server, "--port", str(port)], port)
+    try:
+        socks = [side.connect() for _ in range(3)]
+        lines = [(sock, Replies(sock)) for sock in socks]
+
+        def many(who, *requests):
+            sock, replies = lines[who]
+            got = []
+            for at in range(0, len(requests), 500):
+                sock.sendall(b"".join(encode(x) for x in requests[at : at + 500]))
+                got += [replies.read() for _ in requests[at : at + 500]]
+            return got
+
+        def others():
+            sock, _ = lines[1]
+            for part in parts:
+                sock.sendall(part)
+                left = 5 * part.count(b"SET")
+                while left:
+                    left -= len(sock.recv(left))
+
+        rows = [encode([b"SET", b"other:%d" % i, b"v"]) for i in range(400000)]
+        parts = [b"".join(rows[at : at + 2000]) for at in range(0, len(rows), 2000)]
+        other = b"others"
+        for size, exact in ((1, True), (8, True), (20, True), (103, True), (104, True), (105, False), (3000, False)):
+            key = b"k" * size
+            touch, close = [b"SET", key, b"w"], [b"UNWATCH"]
+            crowd = [[b"WATCH", *(b"seat:%d:%d" % (i, j) for j in range(500))] for i in range(40)]
+            scenes = {
+                "only other keys": ([other], False),
+                "other keys, then this one": ([other, [touch]], True),
+                "this one, then other keys": ([[touch], other], True),
+                "displaced, then written": ([crowd, close, [touch]], True),
+                "written, displaced, watched again": ([[touch], crowd, close, [[b"WATCH", key]], close, other], True),
+                "written, watched again": ([[touch], [[b"WATCH", key]], close], True),
+                "only read": ([[[b"GET", key], [b"SETNX", key, b"x"]]], False),
+            }
+            for name, (acts, stops) in scenes.items():
+                many(0, [b"SET", key, b"v"], [b"WATCH", key])
+                for act in acts:
+                    if act == other:
+                        others()
+                    else:
+                        many(1, *([act] if act == close else act))
+                got = many(0, [b"MULTI"], [b"PING"], [b"EXEC"])[-1]
+                stopped = got == b"*-1"
+                if stopped != stops and not (stopped and not exact):
+                    faults += 1
+                    print(f"a key of {size} bytes, {name}: {'stopped' if stopped else 'ran'}")
+    finally:
+        side.close()
+    return faults
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("server")
@@ -174,6 +230,7 @@ def main():
                     print(f"{runs}{more}: watching {word}: {'stopped' if mine else 'ran'}, Redis {'stopped' if want else 'ran'} ({said}, {told})"[:230])
     finally:
         pair.close()
+    faults += crowd(options.server)
     if faults:
         sys.exit(f"{faults} faults in {checks} checks")
     print(f"{checks} watched words agree, except {len(MORE)} that stop more often")

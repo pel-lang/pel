@@ -4,6 +4,8 @@ use replay;
 
 const FLOOR: usize = 26;
 const RECALL: usize = 17;
+const FIXED: usize = 4;
+const SEAL_ROOM: usize = 16777216;
 
 spec fn record(a: &[u32], i: usize) -> bool { field(a, i, 0) == THM && field(a, i, 5) == RECALL }
 
@@ -40,7 +42,7 @@ spec fn copied(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize) -> bool {
 }
 
 spec fn earned(b: &[u32], a: &[u32], i: usize, j: usize) -> bool {
-    if field(a, j, 0) == THM { field(b, i, 0) == THM && record(a, j) == true && field(b, field(b, i, 1), 0) == NIL } else { true }
+    if field(a, j, 0) == THM { field(b, i, 0) == THM && record(a, j) == true } else { true }
 }
 
 spec fn moved(m: &[u32], off: usize, c: usize, d: usize) -> bool {
@@ -48,7 +50,7 @@ spec fn moved(m: &[u32], off: usize, c: usize, d: usize) -> bool {
 }
 
 spec fn recorded(a: &[u32], i: usize) -> bool {
-    field(a, i, 3) == 0 && field(a, i, 1) < i && field(a, field(a, i, 1), 0) == NIL && field(a, i, 2) < i
+    field(a, i, 3) == 0 && link(a, i, field(a, i, 1)) == true && field(a, i, 2) < i
         && term(a, field(a, i, 2)) == true && field(a, field(a, i, 2), 5) == 0
         && isbool(a, field(a, field(a, i, 2), 3)) == true
 }
@@ -59,6 +61,12 @@ spec fn upheld(a: &[u32], i: usize) -> bool {
 
 spec fn single(c: usize) -> bool {
     c == NODES || c == AGE || c == FLOOR || c == DIGITS || c == ANY || c == TRUTH || c == DETACH || c == LASTN || c == WITNESS
+}
+
+spec fn base(s: &[u32], open: usize) -> usize { if open == 1 { s[FLOOR] } else { FIXED } }
+
+spec fn sealed_here(s: &[u32], c: usize, open: usize) -> bool {
+    open == 1 && c >= SEALS && c < CASTS && (c - SEALS) % 2 == 1 && s[c - 1] == s[FILE]
 }
 
 spec fn names_node(s: &[u32], c: usize) -> bool {
@@ -75,8 +83,8 @@ spec fn beyond(n: usize, c: usize) -> bool {
     if c < CASTS || c >= LOG + NODE_ROOM { true } else { if c < LOG { (c - CASTS) % (NODE_ROOM * 2) >= n * 2 } else { c - LOG >= n } }
 }
 
-spec fn stays_put(s: &[u32], c: usize) -> bool {
-    single(c) == false && (c < LEAF || c >= SCRATCH) && beyond(s[NODES], c) == true && names_node(s, c) == false
+spec fn stays_put(s: &[u32], c: usize, open: usize) -> bool {
+    single(c) == false && sealed_here(s, c, open) == false && (c < LEAF || c >= SCRATCH) && beyond(s[NODES], c) == true && names_node(s, c) == false
 }
 
 fn has_first(k: usize, y: usize, z: usize) -> bool
@@ -127,7 +135,6 @@ fn keep_children(a: &[u32], m: &mut [u32], i: usize) -> bool
     if one { let u = keeps(m, a[i * 8 + 1], i); if u == false { return false; } }
     if two { let v = keeps(m, y, i); if v == false { return false; } }
     if three { let w = keeps(m, z, i); if w == false { return false; } }
-    if k == THM { return a[a[i * 8 + 1] * 8] == NIL; }
     return true;
 }
 
@@ -287,29 +294,52 @@ fn cells(s: &mut [u32], n: usize, second_pass: bool) -> bool
     return good;
 }
 
+fn seals(s: &mut [u32], n: usize, second_pass: bool) -> bool
+    requires s.len() >= WORDS, n <= NODE_ROOM
+{
+    let mut good = true;
+    let mut i = 0;
+    while i < SEAL_ROOM {
+        if s[SEALS + i * 2] == s[FILE] {
+            let g = cell(s, SEALS + i * 2 + 1, 0, n, second_pass);
+            if g == false { good = false; }
+        }
+        i = i + 1;
+    }
+    return good;
+}
+
 fn wipe(s: &mut [u32], from: usize, n: usize) -> usize
     requires from + n <= s.len()
+    ensures forall c in 0..n: s[from + c] == 0,
+        forall c in 0..from: s[c] == old(s[c]), forall c in from + n..s.len(): s[c] == old(s[c])
 {
     let mut i = 0;
-    while i < n { s[from + i] = 0; i = i + 1; }
+    while i < n
+        invariant i <= n, from + n <= s.len(), forall c in 0..i: s[from + c] == 0,
+            forall c in 0..from: s[c] == old(s[c]), forall c in from + n..s.len(): s[c] == old(s[c])
+    {
+        if s[from + i] != 0 { s[from + i] = 0; }
+        i = i + 1;
+    }
     return 0;
 }
 
-fn trace_forget(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> bool
+fn trace_forget(h: &mut [u32], a: &mut [u32], s: &mut [u32], open: usize) -> bool
     requires h.len() > 0, h.len() < 4294967296, s.len() > TABLE, s[NODES] < NONE, s[NODES] * 8 <= a.len(),
         forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true,
         forall i in 0..s[NODES]: upheld(a, i) == true
     ensures result == true ==> s[NODES] <= old(s[NODES]) && s[FLOOR] == s[NODES],
         forall c in 0..s.len(): result == true && s[FILE] <= 1 && c != FLOOR ==> s[c] == old(s[c]),
         forall i in 0..old(s[NODES]) * 8: result == true && s[FILE] <= 1 ==> a[i] == old(a[i]),
-        forall i in 0..old(s[FLOOR]) * 8: result == true ==> a[i] == old(a[i]),
+        forall i in 0..base(old(s), open) * 8: result == true ==> a[i] == old(a[i]),
         forall i in 0..s[NODES]: result == true ==> placed(h, a, i) == true,
         forall i in 0..s[NODES]: result == true ==> new(a, i, i) == true,
         forall i in 0..s[NODES]: result == true ==> upheld(a, i) == true,
-        forall i in 0..old(s[FLOOR]): result == true && s[FILE] > 1 ==> s[LOG + i] == i + 1,
-        forall i in old(s[FLOOR])..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> s[LOG + i] > old(s[FLOOR]) && s[LOG + i] <= s[NODES],
-        forall i in old(s[FLOOR])..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> copied(old(a), a, s[LOG..BOOK], i, s[LOG + i] - 1) == true,
-        forall i in old(s[FLOOR])..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> earned(old(a), a, i, s[LOG + i] - 1) == true,
+        forall i in 0..base(old(s), open): result == true && s[FILE] > 1 ==> s[LOG + i] == i + 1,
+        forall i in base(old(s), open)..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> s[LOG + i] > base(old(s), open) && s[LOG + i] <= s[NODES],
+        forall i in base(old(s), open)..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> copied(old(a), a, s[LOG..BOOK], i, s[LOG + i] - 1) == true,
+        forall i in base(old(s), open)..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> earned(old(a), a, i, s[LOG + i] - 1) == true,
         result == true && s[FILE] > 1 ==> s[AGE] == old(s[AGE]) + 1 && s[WITNESS] == 0 && s[LASTN] == NONE,
         result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 0, old(s[DIGITS]), s[DIGITS]) == true,
         result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 0, old(s[ANY]), s[ANY]) == true,
@@ -323,25 +353,29 @@ fn trace_forget(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> bool
         forall x in 0..NAMED_ROOM: result == true && s[FILE] > 1 && s[SORTS + x * 4] != 0 && s[SORTS + x * 4 + 1] == 1 ==> moved(s[LOG..BOOK], 0, old(s[SORTS + x * 4 + 2]), s[SORTS + x * 4 + 2]) == true,
         forall x in 0..NAMED_ROOM: result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 1, old(s[NAMED + x]), s[NAMED + x]) == true,
         forall x in 0..1048576: result == true && s[FILE] > 1 && s[BOOK + x * 4] != 0 ==> moved(s[LOG..BOOK], 0, old(s[BOOK + x * 4 + 1]), s[BOOK + x * 4 + 1]) == true,
+        forall i in 0..SEAL_ROOM: result == true && s[FILE] > 1 && open == 1 && s[SEALS + i * 2] == s[FILE] ==> moved(s[LOG..BOOK], 0, old(s[SEALS + i * 2 + 1]), s[SEALS + i * 2 + 1]) == true,
         forall c in XS..SCRATCH: result == true && s[FILE] > 1 ==> s[c] == 0,
         forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[CASTS + i] == 0,
         forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[COVERS + i] == 0,
         forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[RESULTS + i] == 0,
         forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[PARTS + i] == 0,
         forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[CODES + i] == 0,
-        forall c in 0..s.len(): result == true && s[FILE] > 1 && stays_put(old(s), c) == true ==> s[c] == old(s[c])
+        forall c in 0..s.len(): result == true && s[FILE] > 1 && stays_put(old(s), c, open) == true ==> s[c] == old(s[c])
 {
     let n = s[NODES];
     if s[FILE] <= 1 { s[FLOOR] = n; return true; }
-    let low = s[FLOOR];
+    let mut low = FIXED;
+    if open == 1 { low = s[FLOOR]; }
     if low > n || n > NODE_ROOM || s[AGE] >= NONE - 1 { return false; }
     let w0 = wipe(s, LOG, n);
     let one = cells(s, n, false);
     if one == false { return false; }
+    if open == 1 { let g = seals(s, n, false); if g == false { return false; } }
     let to = store_forget(h, a, s[LOG..LOG + NODE_ROOM], s[PARTS..PARTS + NODE_ROOM], n, low);
     if to == NONE { return false; }
     let two = cells(s, n, true);
     if two == false { return false; }
+    if open == 1 { let g = seals(s, n, true); if g == false { return false; } }
     s[NODES] = to;
     s[FLOOR] = to;
     s[AGE] = s[AGE] + 1;

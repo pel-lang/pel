@@ -5,6 +5,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,20 +23,8 @@ SUITES = {
     "verification": (verification, verification.Verification),
     "submission": (submission, submission.Submission),
 }
-LONG = (
-    "pieces",
-    "parts",
-    "checker",
-    "history",
-    "terms",
-    "contracts",
-    "redis",
-    "store",
-    "linked",
-    "faults",
-    "mutants",
-    "examples",
-)
+HOSTED = Path(__file__).with_name("hosted.json")
+NEW = 60
 REPLY = "pel-test "
 
 
@@ -104,8 +93,25 @@ def drain(command, tests, report):
         worker.wait()
 
 
-def rank(test):
-    return next((i for i, word in enumerate(LONG) if word in test[1]), len(LONG))
+def divide(names, times, part, count):
+    def seconds(test):
+        return times.get(".".join(test), NEW)
+
+    loads, mine = [0] * count, []
+    for test in sorted(names, key=lambda test: (-seconds(test), test)):
+        lane = loads.index(min(loads))
+        loads[lane] += seconds(test)
+        if lane == part:
+            mine.append(test)
+    return mine
+
+
+def learn(logs):
+    times = {}
+    for log in logs:
+        found = re.findall(r"\bok +([\d.]+) s  (\w+\.test_\w+)", log.read_text())
+        times |= {name: round(float(seconds)) for seconds, name in found}
+    HOSTED.write_text(json.dumps(times, indent=1, sort_keys=True) + "\n")
 
 
 def last_times(record):
@@ -119,7 +125,9 @@ def keep_times(record, times):
     try:
         record.parent.mkdir(parents=True, exist_ok=True)
         made = record.with_suffix(f".{os.getpid()}")
-        made.write_text(json.dumps(last_times(record) | times, indent=1, sort_keys=True))
+        made.write_text(
+            json.dumps(last_times(record) | times, indent=1, sort_keys=True)
+        )
         made.replace(record)
     except OSError as e:
         print("the times are not kept:", e)
@@ -139,8 +147,18 @@ def main():
     parser.add_argument("--bin", type=Path, default=verification.BIN)
     parser.add_argument("--resume", action="store_true", help="run only paused tests")
     parser.add_argument("--part", type=half, default=(0, 1), help="such as 1/2")
+    parser.add_argument(
+        "--learn",
+        nargs="+",
+        type=Path,
+        metavar="LOG",
+        help="write hosted.json from the logs of the hosted jobs",
+    )
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.learn:
+        learn(args.learn)
+        return
     for module, case in SUITES.values():
         module.BIN = args.bin.resolve()
         case.resume = args.resume
@@ -159,10 +177,11 @@ def main():
     )
     held = {name.split("/")[0] if args.resume else name for name in waiting}
     names = [test for test in names if (".".join(test) in held) == args.resume]
-    names = sorted(names, key=rank)[args.part[0] :: args.part[1]]
+    hosted = json.loads(HOSTED.read_text())
+    names = divide(names, hosted, *args.part)
     cache = verify.shared_cache()
     record = cache / "times.json" if cache else None
-    known = last_times(record) if record else {}
+    known = hosted | (last_times(record) if record else {})
     names.sort(key=lambda test: -known.get(".".join(test), float("inf")))
     tests = queue.Queue()
     for test in names:

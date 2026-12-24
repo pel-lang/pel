@@ -4,7 +4,6 @@ use crate::model::{Part, Size};
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Lane {
     Spread(Size),
-    Sub,
     Min,
     Max,
     Equal,
@@ -41,7 +40,6 @@ impl Parser<'_> {
             return None;
         }
         Some(match at(1) {
-            "wrapping_sub" => Lane::Sub,
             "min" => Lane::Min,
             "max" => Lane::Max,
             "eq" => Lane::Equal,

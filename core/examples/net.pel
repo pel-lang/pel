@@ -33,6 +33,7 @@ pub fn net_open(t: &mut [u64], m: &mut [u8], k: &[u64]) -> Answer
     while j > 0 {
         j = j - 1;
         let c = t[TABLE] + j * SLOT;
+        slot_clear(t, c, j);
         t[c + NEXT] = t[FREE];
         t[FREE] = c;
     }
@@ -81,7 +82,7 @@ pub fn net_send(t: &mut [u64], m: &mut [u8], s: &[u8], id: usize) -> (usize, Ans
     if has(t, c, M_FIN) { return (0, Answer::Refused); }
     let tail = t[c + TAIL];
     let used = tail - most(t[c + UNA], BASE + 1);
-    let n = least(s.len(), t[SIDE] - used);
+    let n = least(least(s.len(), t[SIDE] - used), STREAM_END - tail);
     if n < s.len() { mark(t, c, M_WANT); }
     if n == 0 { return (0, Answer::Again); }
     ring_put(m, t[c + PLACE], t[SIDE], tail, s, 0, n);

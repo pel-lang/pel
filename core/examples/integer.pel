@@ -1,4 +1,5 @@
 use value;
+use halfway;
 
 lemma load(s: &[u8], i: usize)
     requires i + 8 <= s.len()

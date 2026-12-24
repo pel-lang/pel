@@ -1110,6 +1110,21 @@ fn core(facts: &[Thm]) -> Res<Option<Vec<Thm>>> {
     Ok(None)
 }
 
+fn lighter(facts: &[Thm]) -> Res<Option<Vec<Thm>>> {
+    let mut lin = Linear::default();
+    let mut sizes = Vec::with_capacity(facts.len());
+    for th in facts {
+        let (a, b) = dest_binary("<=", th.concl()).ok_or("bad fact")?;
+        let (row, _) = row_of(&mut lin, &a, &b)?;
+        sizes.push(row.values().map(|c| c.unsigned_abs()).max().unwrap_or(0));
+    }
+    let limit = sizes.iter().max().map_or(0, |m| m >> 16);
+    if limit == 0 {
+        return Ok(None);
+    }
+    Ok(Some(facts.iter().zip(&sizes).filter(|p| *p.1 <= limit).map(|p| p.0.clone()).collect()))
+}
+
 fn rational_do(facts: &[Thm], hs: &[u64], need_point: bool) -> Rational {
     let n = facts.len();
     let found = (1..n).rev().find_map(|m| prefix_get(hs[m], &facts[..m]).map(|s| (m, s)));
@@ -1153,6 +1168,11 @@ fn rational_do(facts: &[Thm], hs: &[u64], need_point: bool) -> Rational {
         Grown::Shut(parts) => st.conclude(parts).map(Ok),
         Grown::Unknown => {
             if let Some(few) = core(facts)?.filter(|few| few.len() < n) {
+                if let Ok(Ok(th)) = rational_do(&few, &prefix_hashes(&few), false) {
+                    return Ok(Ok(th));
+                }
+            }
+            if let Some(few) = lighter(facts)? {
                 if let Ok(Ok(th)) = rational_do(&few, &prefix_hashes(&few), false) {
                     return Ok(Ok(th));
                 }

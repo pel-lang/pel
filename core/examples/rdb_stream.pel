@@ -5,11 +5,13 @@ use table;
 use row;
 use entries;
 use peers;
+use ledger;
 use digits;
 use batch;
 use rdb;
 
 const STREAM_TYPE: usize = 21;
+const ONCE_TYPE: usize = 26;
 const NODE_ENTRIES: usize = 100;
 const NODE_BYTES: usize = 4096;
 
@@ -220,6 +222,34 @@ fn flow_group(w: &mut [u8], start: usize, p: &[u8], g: usize) -> usize
     return at;
 }
 
+fn flow_type(p: &[u8], r: usize) -> usize
+{
+    if ledger_of(p, p.read_u32_le(r + TABLE) * UNIT + 4) == 0 { return STREAM_TYPE; }
+    return ONCE_TYPE;
+}
+
+fn flow_ledger(w: &mut [u8], start: usize, p: &[u8], l: usize) -> usize
+{
+    if start > w.len() || w.len() - start < 128 { return 0; }
+    let n = p.read_u32_le(l + TOTAL);
+    let mut at = put_length(w, start, p.read_u64_le(l + L_AGE));
+    at = put_length(w, at, p.read_u64_le(l + L_MOST));
+    at = put_length(w, at, n);
+    for k in 0..n {
+        let y = peer_at(p, l, k);
+        let size = p.read_u32_le(y + TOTAL);
+        let (a, e) = peer_name(p, y, I_NAME);
+        if w.len() - at < e - a + 128 { return 0; }
+        at = put_length(w, put_text(w, at, p[a..e]), size);
+        for i in 0..size {
+            let (from, end, ms, seq) = sent_name(p, y, i);
+            if w.len() - at < end - from + 128 { return 0; }
+            at = flow_pair(w, put_text(w, at, p[from..end]), ms, seq);
+        }
+    }
+    return flow_pair(w, at, p.read_u64_le(l + L_ADDED), p.read_u64_le(l + L_AGAIN));
+}
+
 fn flow_put(w: &mut [u8], start: usize, p: &[u8], r: usize) -> usize
 {
     let meta = p.read_u32_le(r + TABLE) * UNIT + 4;
@@ -251,7 +281,9 @@ fn flow_put(w: &mut [u8], start: usize, p: &[u8], r: usize) -> usize
         at = flow_group(w, at, p, peer_at(p, meta, i));
         if at == 0 { return 0; }
     }
-    return at;
+    let l = ledger_of(p, meta);
+    if l == 0 { return at; }
+    return flow_ledger(w, at, p, l);
 }
 
 fn flow_sum(a: usize, v: Item) -> usize
@@ -325,39 +357,29 @@ fn node_requests(w: &mut [u8], key: &[u8], p: &[u8], ms0: usize, seq0: usize) ->
     return 0;
 }
 
-fn flow_nodes(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], from: usize, make: bool) -> usize
+fn flow_one(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], from: usize) -> usize
 {
-    let (first, count, odd) = rdb_length(s, from);
-    if first == 0 || odd != 0 { return 0; }
-    let mut at = first;
-    let mut left = count;
-    while left > 0 {
-        left = left - 1;
-        let name = rdb_text(s, at, x);
-        if name.next == 0 || name.end - name.from != 16 { return 0; }
-        let mut ms = 0;
-        let mut seq = 0;
-        if name.own == 1 {
-            ms = mark_turn(x, name.from, 8);
-            seq = mark_turn(x, name.from + 8, 8);
-        } else {
-            ms = mark_turn(s, name.from, 8);
-            seq = mark_turn(s, name.from + 8, 8);
-        }
-        let v = rdb_text(s, name.next, x);
-        if v.next == 0 { return 0; }
-        at = v.next;
-        if make == true {
-            let mut good = 0;
-            if v.own == 1 {
-                good = node_requests(w, key, x[v.from..v.end], ms, seq);
-            } else {
-                good = node_requests(w, key, s[v.from..v.end], ms, seq);
-            }
-            if good == 0 { return 0; }
-        }
+    let name = rdb_text(s, from, x);
+    if name.next == 0 || name.end - name.from != 16 { return 0; }
+    let mut ms = 0;
+    let mut seq = 0;
+    if name.own == 1 {
+        ms = mark_turn(x, name.from, 8);
+        seq = mark_turn(x, name.from + 8, 8);
+    } else {
+        ms = mark_turn(s, name.from, 8);
+        seq = mark_turn(s, name.from + 8, 8);
     }
-    return at;
+    let v = rdb_text(s, name.next, x);
+    if v.next == 0 { return 0; }
+    let mut good = 0;
+    if v.own == 1 {
+        good = node_requests(w, key, x[v.from..v.end], ms, seq);
+    } else {
+        good = node_requests(w, key, s[v.from..v.end], ms, seq);
+    }
+    if good == 0 { return 0; }
+    return v.next;
 }
 
 fn flow_two(s: &[u8], at: usize) -> (usize, usize, usize)
@@ -417,7 +439,7 @@ fn claim_request(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], group: usize,
     return batch_close(w, b, XCLAIMS, key);
 }
 
-fn flow_state(s: &[u8], w: &mut [u8], key: &[u8], from: usize, kind: usize, make: bool) -> usize
+fn flow_state(s: &[u8], w: &mut [u8], key: &[u8], from: usize, kind: usize) -> usize
 {
     let (one, total, odd) = rdb_length(s, from);
     if one == 0 || odd != 0 { return 0; }
@@ -439,9 +461,7 @@ fn flow_state(s: &[u8], w: &mut [u8], key: &[u8], from: usize, kind: usize, make
         added = n;
         at = five;
     }
-    if make == true {
-        if state_request(w, key, total, ms, seq, gone, gone_seq, added) == 0 { return 0; }
-    }
+    if state_request(w, key, total, ms, seq, gone, gone_seq, added) == 0 { return 0; }
     return at;
 }
 
@@ -501,10 +521,15 @@ fn group_requests(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], from: usize,
         let peer = at;
         let who = rdb_text(s, at, x);
         if who.next == 0 { return 0; }
-        let c = add_text(w, add_text(w, batch_open(w, key), s, x, rdb_text(s, from, x)), s, x, rdb_text(s, peer, x));
-        if batch_close(w, c, XPEERS, key) == 0 { return 0; }
-        at = who.next + 8;
-        if kind >= 21 { at = at + 8; }
+        at = who.next;
+        if s.len() - at < 9 || kind >= 21 && s.len() - at < 17 { return 0; }
+        let seen = s.read_u64_le(at);
+        let mut active = seen;
+        at = at + 8;
+        if kind >= 21 {
+            active = s.read_u64_le(at);
+            at = at + 8;
+        }
         let (ids, count, bad) = rdb_length(s, at);
         if ids == 0 || bad != 0 { return 0; }
         at = ids;
@@ -518,90 +543,105 @@ fn group_requests(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], from: usize,
             if claim_request(s, x, w, key, from, peer, near) == 0 { return 0; }
             at = at + 16;
         }
+        let c = add_text(w, add_text(w, batch_open(w, key), s, x, rdb_text(s, from, x)), s, x, rdb_text(s, peer, x));
+        if batch_close(w, batch_times(w, c, seen, active), XPEERS, key) == 0 { return 0; }
     }
     return at;
 }
 
+fn once_settings(w: &mut [u8], key: &[u8], age: usize, most: usize, added: usize, again: usize) -> usize
+{
+    let mut b = batch_open(w, key);
+    if b.at == 0 || w.len() - b.at < 512 { return 0; }
+    w.write(b.at + 24, b"IDMP-DURATION");
+    b = batch_ready(w, b, b.at + 24, b.at + 37);
+    b = batch_whole(w, b, 0, age);
+    w.write(b.at + 24, b"IDMP-MAXSIZE");
+    b = batch_ready(w, b, b.at + 24, b.at + 36);
+    b = batch_whole(w, b, 0, most);
+    w.write(b.at + 24, b"IDMP-ADDED");
+    b = batch_ready(w, b, b.at + 24, b.at + 34);
+    b = batch_whole(w, b, 0, added);
+    w.write(b.at + 24, b"IDMP-AGAIN");
+    b = batch_ready(w, b, b.at + 24, b.at + 34);
+    b = batch_whole(w, b, 0, again);
+    return batch_close(w, b, XCFGSETS, key);
+}
+
+fn once_walk(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], from: usize, make: bool) -> usize
+{
+    let (first, n, odd) = rdb_length(s, from);
+    if first == 0 || odd != 0 { return 0; }
+    let mut at = first;
+    let mut left = n;
+    while left > 0 {
+        left = left - 1;
+        let peer = at;
+        let who = rdb_text(s, at, x);
+        if who.next == 0 { return 0; }
+        let (next, count, strange) = rdb_length(s, who.next);
+        if next == 0 || strange != 0 { return 0; }
+        at = next;
+        let mut some = count;
+        while some > 0 {
+            some = some - 1;
+            let name = rdb_text(s, at, x);
+            if name.next == 0 { return 0; }
+            let (end, ms, seq) = flow_two(s, name.next);
+            if end == 0 { return 0; }
+            if make == true {
+                let mut b = batch_open(w, key);
+                if b.at == 0 || w.len() - b.at < 512 { return 0; }
+                w.write(b.at + 24, b"IDMP");
+                b = batch_ready(w, b, b.at + 24, b.at + 28);
+                b = add_text(w, b, s, x, rdb_text(s, peer, x));
+                b = add_text(w, b, s, x, rdb_text(s, at, x));
+                b = batch_id(w, b, ms, seq);
+                if batch_close(w, b, XADDS, key) == 0 { return 0; }
+            }
+            at = end;
+        }
+    }
+    return at;
+}
+
+fn once_requests(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], from: usize) -> usize
+{
+    let (names, age, most) = flow_two(s, from);
+    if names == 0 || age < 1 || age > 86400 || most < 1 || most > 10000 { return 0; }
+    let after = once_walk(s, x, w, key, names, false);
+    if after == 0 { return 0; }
+    let (end, added, again) = flow_two(s, after);
+    if end == 0 { return 0; }
+    let (_, producers, _) = rdb_length(s, names);
+    if age == LEDGER_AGE && most == LEDGER_MOST && producers == 0 && added == 0 && again == 0 { return end; }
+    if once_settings(w, key, age, most, added, again) == 0 { return 0; }
+    if once_walk(s, x, w, key, names, true) == 0 { return 0; }
+    return end;
+}
+
 fn flow_requests(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], from: usize, kind: usize) -> usize
 {
-    let state = flow_nodes(s, x, w, key, from, true);
-    if state == 0 { return 0; }
-    let rest = flow_state(s, w, key, state, kind, true);
+    let (nodes, count, wrong) = rdb_length(s, from);
+    if nodes == 0 || wrong != 0 { return 0; }
+    let mut at = nodes;
+    let mut left = count;
+    while left > 0 {
+        left = left - 1;
+        at = flow_one(s, x, w, key, at);
+        if at == 0 { return 0; }
+    }
+    let rest = flow_state(s, w, key, at, kind);
     if rest == 0 { return 0; }
     let (first, groups, odd) = rdb_length(s, rest);
     if first == 0 || odd != 0 { return 0; }
-    let mut at = first;
-    let mut left = groups;
+    at = first;
+    left = groups;
     while left > 0 {
         left = left - 1;
         at = group_requests(s, x, w, key, at, kind);
         if at == 0 { return 0; }
     }
+    if kind == ONCE_TYPE { return once_requests(s, x, w, key, at); }
     return at;
-}
-
-fn flow_group_at(p: &[u8], meta: usize, s: &[u8], x: &[u8], v: Text) -> usize
-{
-    if v.own == 1 {
-        let (c, _) = peer_find(p, meta, x[v.from..v.end], G_NAME);
-        return c;
-    }
-    let (c, _) = peer_find(p, meta, s[v.from..v.end], G_NAME);
-    return c;
-}
-
-fn flow_peer_at(p: &[u8], g: usize, s: &[u8], x: &[u8], v: Text) -> usize
-{
-    if v.own == 1 {
-        let (c, _) = peer_find(p, g + MEMBERS, x[v.from..v.end], C_NAME);
-        return c;
-    }
-    let (c, _) = peer_find(p, g + MEMBERS, s[v.from..v.end], C_NAME);
-    return c;
-}
-
-fn flow_seen(p: &mut [u8], s: &[u8], x: &mut [u8], w: &mut [u8], r: usize, from: usize, kind: usize) -> bool
-{
-    let meta = p.read_u32_le(r + TABLE) * UNIT + 4;
-    let state = flow_nodes(s, x, w, s[0..0], from, false);
-    if state == 0 { return false; }
-    let rest = flow_state(s, w, s[0..0], state, kind, false);
-    if rest == 0 { return false; }
-    let (first, groups, _) = rdb_length(s, rest);
-    let mut at = first;
-    for i in 0..groups {
-        let name = rdb_text(s, at, x);
-        let g = flow_group_at(p, meta, s, x, name);
-        let (two, _, _) = flow_two(s, name.next);
-        at = two;
-        if kind >= 19 {
-            let (next, _, _) = rdb_length(s, at);
-            at = next;
-        }
-        let (held, total, _) = rdb_length(s, at);
-        at = held;
-        for j in 0..total {
-            let (next, _, _) = rdb_length(s, at + 24);
-            at = next;
-        }
-        let (ones, peers, _) = rdb_length(s, at);
-        at = ones;
-        for k in 0..peers {
-            let who = rdb_text(s, at, x);
-            let c = flow_peer_at(p, g, s, x, who);
-            if g == 0 || c == 0 { return false; }
-            let seen = s.read_u64_le(who.next);
-            let mut active = seen;
-            at = who.next + 8;
-            if kind >= 21 {
-                active = s.read_u64_le(at);
-                at = at + 8;
-            }
-            p.write_u64_le(c + C_SEEN, seen);
-            p.write_u64_le(c + C_ACTIVE, active);
-            let (ids, count, _) = rdb_length(s, at);
-            at = ids + 16 * count;
-        }
-    }
-    return true;
 }

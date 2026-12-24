@@ -16,7 +16,8 @@ SYSTEMS = {
     "linux": {
         "name": "_start",
         "entry": "ldr x19, [sp]\n    add x20, sp, #8",
-        "map": "mov x3, #0x4022\n    mov x8, #222\n    svc #0\n    cmn x0, #4095\n    b.hs 9f",
+        "map": "mov x3, #0x4022\n    mov x8, #222\n    svc #0\n    cmn x0, #4095\n    b.hs",
+        "say": "mov x8, #64\n    svc #0",
         "leave": "mov x8, #94\n    svc #0",
     },
     "macos": {
@@ -25,11 +26,18 @@ SYSTEMS = {
         "    stp x21, x22, [sp, #32]\n    stp x23, x24, [sp, #48]\n"
         "    str x25, [sp, #64]\n"
         "    mov x19, x0\n    mov x20, x1",
-        "map": "mov x3, #0x1042\n    mov x16, #197\n    svc #0x80\n    b.hs 9f",
+        "map": "mov x3, #0x1042\n    mov x16, #197\n    svc #0x80\n    b.hs",
+        "say": "mov x16, #4\n    svc #0x80",
         "leave": "ldr x25, [sp, #64]\n    ldp x23, x24, [sp, #48]\n"
         "    ldp x21, x22, [sp, #32]\n    ldp x19, x20, [sp, #16]\n"
         "    ldp x29, x30, [sp], #80\n    ret",
     },
+}
+
+SYSTEMS["hosted"] = SYSTEMS["macos"] | {
+    "name": "main",
+    "map": SYSTEMS["linux"]["map"],
+    "say": SYSTEMS["linux"]["say"],
 }
 
 START = """.text
@@ -51,8 +59,12 @@ START = """.text
 {given}
     bl 8f
 7:  {leave}
-9:  mov x0, #125
+{refused}
+9:  mov x0, #2
+    {say}
+    mov x0, #125
     b 7b
+{texts}
     .p2align 4
 8:
 """
@@ -108,14 +120,24 @@ def section(data, wanted):
 
 def start(system, rooms):
     own = SYSTEMS[system]
-    lines, given = [], []
-    for k, (size, width) in enumerate(rooms):
+    lines, given, refused, texts = [], [], [], []
+    for k, (name, size, width) in enumerate(rooms):
         lines += [
             "    mov x0, #0",
             number(1, size),
             "    mov x2, #3\n    mov x4, #-1\n    mov x5, #0",
-            f"    {own['map']}\n    mov x{21 + k}, x0",
+            f"    {own['map']} {30 + k}f\n    mov x{21 + k}, x0",
         ]
+        text = (
+            f"cannot reserve {size} bytes for the room {name}: "
+            f"allow more address space or build with a smaller --room {name}=BYTES"
+        )
+        refused += [
+            f"{30 + k}: adr x1, {40 + k}f",
+            number(2, len(text) + 1),
+            "    b 9f",
+        ]
+        texts += [f'{40 + k}: .ascii "{text}\\n"']
         given += [f"    mov x{2 * k + 2}, x{21 + k}", number(2 * k + 3, size // width)]
     return START.format(
         name=own["name"],
@@ -123,6 +145,9 @@ def start(system, rooms):
         leave=own["leave"],
         rooms="\n".join(lines),
         given="\n".join(given),
+        refused="\n".join(refused),
+        say=own["say"],
+        texts="\n".join(texts),
     )
 
 
@@ -139,13 +164,26 @@ def linux(body, rooms, folder):
     return head.ljust(0x1000, b"\0") + code
 
 
-def macos(body, rooms, folder, out):
+def hosted(body, rooms, folder, out, system, *more):
     words = struct.iter_unpack("<I", body)
-    text = start("macos", rooms) + "".join(f".long {w:#x}\n" for (w,) in words)
-    subprocess.run(["cc", assemble(text, folder, "macos"), "-o", out], check=True)
+    text = start(system, rooms) + "".join(f".long {w:#x}\n" for (w,) in words)
+    made = assemble(text, folder, system)
+    subprocess.run(["cc", made, *more, "-o", out], check=True)
 
 
-def build(source, function, system, out, rooms):
+def told(text):
+    count, *rest = text.splitlines()
+    print(f"{count} tests at run time")
+    if rest:
+        print(f"{len(rest)} conditions have no test:")
+    for row in rest[:20]:
+        line, kind = row.split("\t")
+        print(f"  line {line}: {kind}")
+
+
+def build(source, function, system, out, rooms, checks=False):
+    if checks and system != SYSTEM:
+        raise ValueError("tests at run time need the system of this machine")
     text = Path(source).read_text()
     names = parameters(text, function)
     unknown = set(rooms) - {name for name, _ in names}
@@ -154,6 +192,7 @@ def build(source, function, system, out, rooms):
     if len(names) > 5:
         raise ValueError("a program has up to five rooms")
     used = used_files(Path(source), system)
+    found = None
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
         subprocess.run([TOOL, "select", source, function, folder, *used], check=True)
@@ -171,13 +210,20 @@ def build(source, function, system, out, rooms):
         met = subprocess.run(met, capture_output=True, text=True)
         if met.returncode:
             raise ValueError(met.stderr.strip())
-        subprocess.run([TOOL, "compile", folder / "chosen.pel", folder], check=True)
+        mode = "compile-checked" if checks else "compile"
+        subprocess.run([TOOL, mode, folder / "chosen.pel", folder], check=True)
         body = (folder / "body.bin").read_bytes()
-        if system == "macos":
-            macos(body, sizes, folder, out)
+        sizes = [(name, *size) for (name, _), size in zip(names, sizes, strict=True)]
+        if checks:
+            found = (folder / "checks.txt").read_text()
+            own = "macos" if system == "macos" else "hosted"
+            hosted(body, sizes, folder, out, own, ROOT / "core/checks.c")
+        elif system == "macos":
+            hosted(body, sizes, folder, out, "macos")
         else:
             Path(out).write_bytes(linux(body, sizes, folder))
             Path(out).chmod(0o755)
+    return found
 
 
 def main():
@@ -187,10 +233,17 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--system", choices=("linux", "macos"), default=SYSTEM)
     p.add_argument("--room", action="append", default=[], metavar="NAME=BYTES")
+    p.add_argument(
+        "--checks",
+        action="store_true",
+        help="test bounds, overflows and conditions at run time and name the line",
+    )
     a = p.parse_args()
     pairs = (r.partition("=") for r in a.room)
     rooms = {name: int(size) for name, _, size in pairs}
-    build(a.source, a.function, a.system, a.out, rooms)
+    found = build(a.source, a.function, a.system, a.out, rooms, a.checks)
+    if found:
+        told(found)
 
 
 if __name__ == "__main__":

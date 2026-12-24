@@ -723,6 +723,28 @@ proof
   rewrite [now]; apply h4 >> assumption
 qed
 
+theorem near_lowered: !w r d b s. near w r d b ==> d < 16 \/ d = 448 ==> b < 16 \/ b = 448 ==>
+  (!j. 16 <= j ==> ~scratch j ==> ~(j = 31) ==> r j = s j) ==> !j. 16 <= j ==> ~scratch j ==> ~(j = 31) ==> w j = s j
+proof
+  intro; unfold_at h1 [near_def]
+  have out "~(448 <= j /\ j < 576)" { intro; have in "scratch j" { unfold [scratch_def]; split { arith } { right; split >> arith } }; absurd }
+  have nd "~(j = d)" { intro; cases h2 { arith } { have low "448 <= j /\ j < 576" { split >> arith }; absurd } }
+  have nb "~(j = b)" { intro; cases h3 { arith } { have low "448 <= j /\ j < 576" { split >> arith }; absurd } }
+  have now "w j = r j" { apply h1 >> assumption }
+  rewrite [now]; apply h4 >> assumption
+qed
+
+theorem near_deep: !w r d b s. near w r d b ==> d < 16 \/ d = 448 ==> b < 16 \/ b = 448 ==>
+  (!j. 16 <= j ==> ~scratch j ==> ~(j = 30) ==> ~(j = 31) ==> r j = s j) ==> !j. 16 <= j ==> ~scratch j ==> ~(j = 30) ==> ~(j = 31) ==> w j = s j
+proof
+  intro; unfold_at h1 [near_def]
+  have out "~(448 <= j /\ j < 576)" { intro; have in "scratch j" { unfold [scratch_def]; split { arith } { right; split >> arith } }; absurd }
+  have nd "~(j = d)" { intro; cases h2 { arith } { have low "448 <= j /\ j < 576" { split >> arith }; absurd } }
+  have nb "~(j = b)" { intro; cases h3 { arith } { have low "448 <= j /\ j < 576" { split >> arith }; absurd } }
+  have now "w j = r j" { apply h1 >> assumption }
+  rewrite [now]; apply h4 >> assumption
+qed
+
 theorem near_lane: !t (w:num -> num) r. 24 <= t ==> t < 32 ==>
   (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> w y = r y) ==> near w r 448 448
 proof

@@ -320,8 +320,8 @@ fn tired(d: &mut [u32], at: usize, states: usize) -> bool
     requires d.len() >= TOP
 {
     let since = d[SINCE];
-    let mut gone = at - since;
-    if since > at { gone = since - at; }
+    let mut gone = 0;
+    if since > at { gone = since - at; } else { gone = at - since; }
     d[SINCE] = at;
     if gone < 8 * states { d[BAD] = d[BAD] + 1; }
     return d[BAD] >= 4;
@@ -660,14 +660,14 @@ fn seek_table(first: &[u32], second: &[u32], third: &[u32], fourth: &[u32], text
 }
 
 inline fn begins(prog: &[u32], x: usize) -> bool
-    requires prog.len() >= PROGRAM_LEAST
+    requires prog.len() >= SETS_AT
 {
     let early = prog[FIRST_AT + (x & 255)] & prog[SECOND_AT + (x >> 8 & 255)];
     return early & prog[THIRD_AT + (x >> 16 & 255)] & prog[FOURTH_AT + (x >> 24)] != 0;
 }
 
 fn seek(prog: &[u32], text: &[u8], from: usize) -> usize
-    requires prog.len() >= PROGRAM_LEAST, from <= text.len()
+    requires prog.len() >= SETS_AT, from <= text.len()
 {
     let how = prog[FILTER];
     if how == BY_LITERAL {
@@ -718,7 +718,7 @@ fn wasted(d: &mut [u32], skipped: usize) -> bool
 }
 
 fn rest(prog: &[u32], d: &mut [u32], text: &[u8], from: usize, row: usize) -> (usize, usize)
-    requires prog.len() >= PROGRAM_LEAST, d.len() >= TOP, from <= text.len()
+    requires prog.len() >= SETS_AT, d.len() >= TOP, from <= text.len()
 {
     let to = seek(prog, text, from);
     if to >= text.len() { return (to, DEAD); }
@@ -733,7 +733,7 @@ fn rest(prog: &[u32], d: &mut [u32], text: &[u8], from: usize, row: usize) -> (u
 }
 
 fn forward(prog: &[u32], d: &mut [u32], text: &[u8], from: usize) -> usize
-    requires prog.len() >= PROGRAM_LEAST, d.len() >= TOP, from <= text.len()
+    requires prog.len() >= SETS_AT, d.len() >= TOP, from <= text.len()
 {
     let n = d[UNTIL];
     let mut i = from;
@@ -767,7 +767,7 @@ fn forward(prog: &[u32], d: &mut [u32], text: &[u8], from: usize) -> usize
 }
 
 fn backward(prog: &[u32], d: &mut [u32], text: &[u8], from: usize, end: usize) -> usize
-    requires prog.len() >= PROGRAM_LEAST, d.len() >= TOP, from <= end, end <= text.len()
+    requires prog.len() >= SETS_AT, d.len() >= TOP, from <= end, end <= text.len()
 {
     let mut i = end;
     let mut start = ABSENT;
@@ -795,7 +795,7 @@ fn backward(prog: &[u32], d: &mut [u32], text: &[u8], from: usize, end: usize) -
 }
 
 fn seek_rare(prog: &[u32], text: &[u8], from: usize) -> usize
-    requires prog.len() >= PROGRAM_LEAST, from <= text.len()
+    requires prog.len() >= SETS_AT, from <= text.len()
 {
     let a = prog[OFFSET_A];
     if from + a >= text.len() { return text.len(); }
@@ -805,7 +805,7 @@ fn seek_rare(prog: &[u32], text: &[u8], from: usize) -> usize
 }
 
 fn literal_from(prog: &[u32], text: &[u8], from: usize) -> usize
-    requires prog.len() >= PROGRAM_LEAST, from <= text.len()
+    requires prog.len() >= SETS_AT, from <= text.len()
 {
     let size = prog[LITERAL_SIZE];
     let n = text.len();
@@ -831,7 +831,7 @@ fn cache_need(count: usize, stride: usize) -> usize {
 }
 
 fn prepare(prog: &[u32], d: &mut [u32], back: usize) -> usize
-    requires prog.len() >= PROGRAM_LEAST, d.len() >= TOP
+    requires prog.len() >= SETS_AT, d.len() >= TOP
 {
     let mut count = prog[COUNT];
     d[CODE] = prog[BASE];
@@ -942,7 +942,7 @@ fn after_newline(text: &[u8], from: usize, least: usize) -> usize
 }
 
 fn seek_inner(prog: &[u32], text: &[u8], from: usize) -> usize
-    requires prog.len() >= PROGRAM_LEAST, from <= text.len()
+    requires prog.len() >= SETS_AT, from <= text.len()
 {
     let a = prog[INNER_A];
     let b = prog[INNER_B];
@@ -950,7 +950,7 @@ fn seek_inner(prog: &[u32], text: &[u8], from: usize) -> usize
 }
 
 fn ahead(work: &mut [u32], text: &[u8]) -> usize
-    requires work.len() >= COPY + PROGRAM_LEAST
+    requires work.len() >= COPY + SETS_AT
 {
     if work[COPY + INNER_SIZE] == 0 {
         work[work[LEFT] + UNTIL] = text.len();
@@ -974,7 +974,7 @@ pub fn regex_find(work: &mut [u32], text: &[u8], from: usize) -> (usize, usize)
     ensures result.0 != ABSENT ==> from <= result.0 && result.0 <= result.1 && result.1 <= text.len()
 {
     if from > text.len() { return (ABSENT, 0); }
-    if work.len() < COPY + PROGRAM_LEAST { return (ABSENT, 1); }
+    if work.len() < COPY + SETS_AT { return (ABSENT, 1); }
     if work[0] != MAGIC { return (ABSENT, 1); }
     if work[COPY + EXACT] == 1 {
         let at = literal_from(work[COPY..work[LEFT]], text, from);
@@ -1000,7 +1000,7 @@ pub fn regex_first(work: &mut [u32], text: &[u8], from: usize) -> (usize, usize)
     requires text.len() < 4294967295
 {
     if from > text.len() { return (ABSENT, 0); }
-    if work.len() < COPY + PROGRAM_LEAST { return (ABSENT, 1); }
+    if work.len() < COPY + SETS_AT { return (ABSENT, 1); }
     if work[0] != MAGIC { return (ABSENT, 1); }
     if work[COPY + EXACT] == 1 { return (literal_from(work[COPY..work[LEFT]], text, from), 0); }
     work[AT_FROM] = from;

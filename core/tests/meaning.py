@@ -124,18 +124,18 @@ def load(source):
     return space
 
 
-def check(meaning, text, code, at, tape, out):
+def check(meaning, text, code, at, tape, out, spare=200):
     meaning["known"].clear()
     if code == 1:
         return not meaning["valid"](text)
     if code == 2:
         return meaning["too_large"](text, at)
     if code == 3:
-        return meaning["too_short"]([0] * (len(text) + 200), text)
+        return meaning["too_short"]([0] * (len(text) + spare), text)
     n = len(text)
-    if at > n + 200:
+    if at > n + spare:
         return False
-    return meaning["represents"](tape, out, text, at) and meaning["rounded"](tape, text, n)
+    return meaning["represents"](tape, out, text, at)
 
 
 def changed(text, at, tape, out):

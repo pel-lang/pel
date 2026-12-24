@@ -20,30 +20,19 @@ fn stripes(s: &[u8], a: usize, b: usize, c: usize, d: usize) -> (usize, usize, u
     while s.len() - k >= 16
         invariant k <= s.len()
     {
-        p = p.wrapping_add(s.read_u32_le(k).wrapping_mul(P2)) & LOW;
-        q = q.wrapping_add(s.read_u32_le(k + 4).wrapping_mul(P2)) & LOW;
-        r = r.wrapping_add(s.read_u32_le(k + 8).wrapping_mul(P2)) & LOW;
-        t = t.wrapping_add(s.read_u32_le(k + 12).wrapping_mul(P2)) & LOW;
-        p = (p << 13 | p >> 19).wrapping_mul(P1);
-        q = (q << 13 | q >> 19).wrapping_mul(P1);
-        r = (r << 13 | r >> 19).wrapping_mul(P1);
-        t = (t << 13 | t >> 19).wrapping_mul(P1);
+        p = p.wrapping_add(s.read_u32_le(k).wrapping_mul(P2)).rotate_left_u32(13).wrapping_mul(P1);
+        q = q.wrapping_add(s.read_u32_le(k + 4).wrapping_mul(P2)).rotate_left_u32(13).wrapping_mul(P1);
+        r = r.wrapping_add(s.read_u32_le(k + 8).wrapping_mul(P2)).rotate_left_u32(13).wrapping_mul(P1);
+        t = t.wrapping_add(s.read_u32_le(k + 12).wrapping_mul(P2)).rotate_left_u32(13).wrapping_mul(P1);
         k = k + 16;
     }
     return (p & LOW, q & LOW, r & LOW, t & LOW);
 }
 
-fn rotated(x: usize, n: usize) -> usize
-    requires x < 4294967296, n < 32
-    ensures result < 4294967296
-{
-    return (x << n | x >> 32 - n) & LOW;
-}
-
 fn mixed(a: usize, b: usize, c: usize, d: usize) -> usize
     requires a < 4294967296, b < 4294967296, c < 4294967296, d < 4294967296
 {
-    return rotated(a, 1) + rotated(b, 7) + rotated(c, 12) + rotated(d, 18);
+    return a.rotate_left_u32(1) + b.rotate_left_u32(7) + c.rotate_left_u32(12) + d.rotate_left_u32(18);
 }
 
 fn finish(start: usize, tail: &[u8]) -> usize
@@ -54,15 +43,13 @@ fn finish(start: usize, tail: &[u8]) -> usize
     while tail.len() - k >= 4
         invariant k <= tail.len(), h < 4294967296
     {
-        h = h.wrapping_add(tail.read_u32_le(k).wrapping_mul(P3)) & LOW;
-        h = (h << 17 | h >> 15).wrapping_mul(P4) & LOW;
+        h = h.wrapping_add(tail.read_u32_le(k).wrapping_mul(P3)).rotate_left_u32(17).wrapping_mul(P4) & LOW;
         k = k + 4;
     }
     while k < tail.len()
         invariant k <= tail.len(), h < 4294967296
     {
-        h = (h + tail[k] * P5) & LOW;
-        h = (h << 11 | h >> 21).wrapping_mul(P1) & LOW;
+        h = (h + tail[k] * P5).rotate_left_u32(11).wrapping_mul(P1) & LOW;
         k = k + 1;
     }
     h = (h ^ h >> 15).wrapping_mul(P2) & LOW;

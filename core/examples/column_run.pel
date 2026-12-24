@@ -69,6 +69,7 @@ const END: usize = 15;
 const READY: usize = 16;
 const PLACE: usize = 17;
 const ROWS: usize = 18;
+const FACTOR: usize = 19;
 const KINDS: usize = 20;
 
 const DEPTH: usize = 320;
@@ -216,13 +217,14 @@ fn check_store(c: &mut [u64], plan: &[u64], i: usize) -> Answer
     let m = META + s * META_SIZE;
     if c[m + ROOM] != 0 { return Answer::Plan; }
     if plan[STEP * i + A] == 0 || plan[STEP * i + A] > 1 << 31 { return Answer::Plan; }
-    if plan[STEP * i + C] > 30 || plan[STEP * i + D] > 1 { return Answer::Plan; }
+    if plan[STEP * i + C] & 255 > 30 || plan[STEP * i + D] > 1 { return Answer::Plan; }
     c[m + WIDTH] = cells;
     c[m + ROOM] = plan[STEP * i + A];
-    c[m + INDEX] = plan[STEP * i + C];
+    c[m + INDEX] = plan[STEP * i + C] & 255;
+    c[m + FACTOR] = MIX ^ (plan[STEP * i + C] >> 8).wrapping_mul(MIX) << 1;
     c[m + SORTED] = plan[STEP * i + D];
     c[m + STRIDE] = 8 * cells + 8;
-    c[m + FIRST] = 8 << plan[STEP * i + C];
+    c[m + FIRST] = 8 << (plan[STEP * i + C] & 255);
     return Answer::Ok;
 }
 
@@ -624,9 +626,9 @@ fn bounds(kind: usize, low: u64, high: u64, outside: u64) -> (usize, u64, u64) {
     if kind >= 4 { most = (1 << bits) - 1; }
     let mut a = low;
     let mut b = high;
-    if (a ^ TOP) < (least ^ TOP) { a = least; }
-    if (b ^ TOP) > (most ^ TOP) { b = most; }
-    let empty = (a ^ TOP) > (b ^ TOP);
+    if (a as i64) < least as i64 { a = least; }
+    if b as i64 > most as i64 { b = most; }
+    let empty = a as i64 > b as i64;
     let mut mask = ONES;
     if bits < 64 { mask = (1 << bits) - 1; }
     let mut from = a & mask;
@@ -637,12 +639,12 @@ fn bounds(kind: usize, low: u64, high: u64, outside: u64) -> (usize, u64, u64) {
         if full { return (0, 0, 0); }
         let was = from;
         from = to.wrapping_add(1) & mask;
-        to = was.wrapping_add(ONES) & mask;
+        to = was.wrapping_sub(1) & mask;
     } else {
         if empty { return (0, 0, 0); }
         if full { return (2, 0, 0); }
     }
-    let back = (from ^ ONES).wrapping_add(1);
+    let back = 0.wrapping_sub(from);
     return (1, back, to.wrapping_add(back) & mask);
 }
 
@@ -752,7 +754,7 @@ fn run_load(work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usize)
     } else {
         let mut flip = 0;
         if kind < 3 { flip = 1 << 8 * width - 1; }
-        let back = (flip ^ ONES).wrapping_add(1);
+        let back = 0.wrapping_sub(flip);
         if width == 8 { load64(work[to..to + REG], data[at..], work[list..list + 2048], n); }
         if width == 4 { load32(work[to..to + REG], data[at..], work[list..list + 2048], n, flip, back); }
         if width == 2 { load16(work[to..to + REG], data[at..], work[list..list + 2048], n, flip, back); }
@@ -947,7 +949,7 @@ fn emit_nulls(out: &mut [u64], mask: &[u8], at: usize, step: usize, n: usize, bi
     let mut i = 0;
     let mut p = at;
     while i < n {
-        out[p] = out[p] | (mask.read_u64_le(8 * i) ^ ONES) & bit;
+        out[p] = out[p] | !mask.read_u64_le(8 * i) & bit;
         p = p + step;
         i = i + 1;
     }
@@ -989,16 +991,18 @@ fn run_emit(out: &mut [u64], work: &mut [u8], plan: &[u64], c: &mut [u64], i: us
     return Answer::Ok;
 }
 
-fn hash_keys(work: &mut [u8], keys: u64, count: usize, n: usize, at: usize) -> usize {
+fn hash_keys(work: &mut [u8], keys: u64, count: usize, n: usize, at: usize, mix: u64) -> usize {
     let first = value_at(keys & 255);
-    hash_first(work[at..at + REG], work[first..first + REG], n, MIX);
-    let mut k = 1;
-    while k < count {
+    if count < 2 { return hash_first(work[at..at + REG], work[first..first + REG], n, mix); }
+    fill64(work[at..at + REG], n, 0);
+    let mut k = 0;
+    while k < count - 1 {
         let v = value_at(keys >> 8 * k & 255);
-        hash_next(work[at..at + REG], work[v..v + REG], n, MIX);
+        hash_more(work[at..at + REG], work[v..v + REG], n, mix);
         k = k + 1;
     }
-    return 0;
+    let last = value_at(keys >> 8 * k & 255);
+    return hash_next(work[at..at + REG], work[last..last + REG], n, mix);
 }
 
 fn run_keep(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
@@ -1039,7 +1043,7 @@ fn run_keep(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
         k = k + 1;
     }
     if keys > 0 {
-        hash_keys(work, plan[STEP * i + A], keys, n, HASHES);
+        hash_keys(work, plan[STEP * i + A], keys, n, HASHES, c[m + FACTOR]);
         let shift = 60 - c[m + INDEX];
         if nulls == 0 { link_rows(work[base..end], work[HASHES..HASHES + REG], first, stride, n, shift); } else {
             link_known(work[base..end], work[HASHES..HASHES + REG], work[SCRATCH..SCRATCH + REG], first, stride,
@@ -1206,11 +1210,11 @@ fn group_fast(work: &mut [u8], c: &mut [u64], m: usize, keys: u64, n: usize) -> 
     let x = value_at(keys & 255);
     let mut next = from;
     if c[m + KEYS] == 1 {
-        next = group_one(work[base..end], work[SLOTS..SLOTS + REG], work[x..x + REG], n, shift, from, stride);
+        next = group_one(work[base..end], work[SLOTS..SLOTS + REG], work[x..x + REG], n, shift, from, stride, c[m + FACTOR]);
     } else {
         let y = value_at(keys >> 8 & 255);
         next = group_two(work[base..end], work[SLOTS..SLOTS + REG], work[x..x + REG], work[y..y + REG], n, shift,
-            from, stride);
+            from, stride, c[m + FACTOR]);
     }
     if next > from { c[m + HAVE] = c[m + HAVE] + (next - from) / stride; }
     return 0;
@@ -1237,7 +1241,7 @@ fn run_group(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
         group_fast(work, c, m, keys, n);
         if c[m + HAVE] > c[m + ROOM] { return Answer::Full; }
     } else {
-        hash_keys(work, keys, count, n, HASHES);
+        hash_keys(work, keys, count, n, HASHES, c[m + FACTOR]);
         let mut at = 0;
         while at < n {
             at = find_any(work, c, m, keys, at, n);
@@ -1275,7 +1279,7 @@ fn run_sum(work: &mut [u8], c: &mut [u64], m: usize, r: usize, cell: usize, n: u
     if c[m + PLACE] == 1 {
         let first = c[m + FIRST];
         let bad = sum_lanes(work[LANES..LANES + 4 * LANE], work[SLOTS..SLOTS + REG], work[v..v + REG], n,
-            cell.wrapping_add((first ^ ONES).wrapping_add(1)), SMALL);
+            cell.wrapping_sub(first), SMALL);
         let mut live = ONES;
         if bad >= 2 * SMALL { live = 0; }
         join_lanes(work[base..end], work[LANES..LANES + 4 * LANE], first, c[m + STRIDE], c[m + HAVE], cell, live);
@@ -1305,7 +1309,7 @@ fn run_single(work: &mut [u8], c: &mut [u64], m: usize, r: usize, k: usize, op: 
         work.write_u64_le(p, work.read_u64_le(p) + some);
         return 0;
     }
-    if some > 0 { work.write_u64_le(at, work.read_u64_le(at) & (1 << 40 + k ^ ONES)); }
+    if some > 0 { work.write_u64_le(at, work.read_u64_le(at) & !(1 << 40 + k)); }
     if op == SUM { return run_sum(work, c, m, r, 8 + 8 * k, n); }
     let mut flip = TOP;
     if op == MOST { flip = TOP - 1; }
@@ -1333,7 +1337,7 @@ fn run_count(work: &mut [u8], c: &mut [u64], m: usize, r: usize, cell: usize, nu
     if c[m + PLACE] == 1 {
         let first = c[m + FIRST];
         count_lanes(work[LANES..LANES + 4 * LANE], work[SLOTS..SLOTS + REG], n,
-            cell.wrapping_add((first ^ ONES).wrapping_add(1)));
+            cell.wrapping_sub(first));
         return join_lanes(work[base..end], work[LANES..LANES + 4 * LANE], first, c[m + STRIDE], c[m + HAVE], cell,
             ONES);
     }
@@ -1395,7 +1399,7 @@ fn run_intern(work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usiz
     let t = value_at(to);
     let v = value_at(a);
     let have = intern(work[t..t + REG], work[c[m + BASE]..c[m + END]], data, work[v..v + REG], n, c[m + FIRST],
-        c[m + HAVE], c[m + ROOM]);
+        c[m + HAVE], c[m + ROOM], c[m + FACTOR]);
     if have > c[m + ROOM] { return Answer::Full; }
     c[m + HAVE] = have;
     join_masks(work, c, to, a, a, n);
@@ -1494,7 +1498,7 @@ fn run_probe(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
     let d = DEPTH + 8 * level;
     let area = LEVEL_SIZE * level;
     let n = c[N];
-    hash_keys(work, plan[STEP * i + B], plan[STEP * i + C], n, area + HEADS_AT);
+    hash_keys(work, plan[STEP * i + B], plan[STEP * i + C], n, area + HEADS_AT, c[m + FACTOR]);
     c[d + BACK] = i;
     c[d + BEFORE] = n;
     c[d + NEXT] = 0;

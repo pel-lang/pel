@@ -1,0 +1,473 @@
+use curve;
+use sha512;
+
+enum Ed { Ok, Shape, Space, Long }
+
+const FIELD: usize = 85;
+const LIMB: usize = (1 << 51) - 1;
+const HASH: usize = 64;
+const MOST: usize = 1 << 60;
+
+const FULL: usize = 18446744073709551615;
+const NUMBERS: usize = 76;
+const ALL: usize = 161;
+const KEY: usize = 0;
+const NONCE: usize = 4;
+const MARK: usize = 8;
+const WIDE: usize = 12;
+const ORDER: usize = 20;
+const RATIO: usize = 25;
+const PART: usize = 30;
+const BACK: usize = 40;
+const LESS: usize = 49;
+const INPUT: usize = 56;
+const PREFIX: usize = 64;
+const PUBLIC: usize = 68;
+const POINT: usize = 72;
+
+const X: usize = 0;
+const Y: usize = 5;
+const Z: usize = 10;
+const T: usize = 15;
+const SUM: usize = 20;
+const GAP: usize = 45;
+const PROD: usize = 50;
+
+const BASE: [u64; 240] = [
+    1, 0, 0, 0, 0,
+    1, 0, 0, 0, 0,
+    0, 0, 0, 0, 0,
+    1288382639258501, 245678601348599, 269427782077623, 1462984067271730, 137412439391563,
+    62697248952638, 204681361388450, 631292143396476, 338455783676468, 1213667448819585,
+    301289933810280, 1259582250014073, 1422107436869536, 796239922652654, 1953934009299142,
+    1380971894829527, 790832306631236, 2067202295274102, 1995808275510000, 1566530869037010,
+    463307831301544, 432984605774163, 1610641361907204, 750899048855000, 1894842303421586,
+    748439484463711, 1033211726465151, 1396005112841647, 1611506220286469, 1972177495910992,
+    1601611775252272, 1720807796594148, 1132070835939856, 1260455018889551, 2147779492816911,
+    316559037616741, 2177824224946892, 1459442586438991, 1461528397712656, 751590696113597,
+    1850748884277385, 1200145853858453, 1068094770532492, 672251375690438, 1586055907191707,
+    934282339813791, 1846903124198670, 1172395437954843, 1007037127761661, 1830588347719256,
+    1694390458783935, 1735906047636159, 705069562067493, 648033061693059, 696214010414170,
+    1121406372216585, 192876649532226, 190294192191717, 1994165897297032, 2245000007398739,
+    769950342298419, 132954430919746, 844085933195555, 974092374476333, 726076285546016,
+    425251763115706, 608463272472562, 442562545713235, 837766094556764, 374555092627893,
+    1086255230780037, 274979815921559, 1960002765731872, 929474102396301, 1190409889297339,
+    1388594989461809, 316767091099457, 394298842192982, 1230079486801005, 1440737038838979,
+    7380825640100, 146210432690483, 304903576448906, 1198869323871120, 997689833219095,
+    1181317918772081, 114573476638901, 262805072233344, 265712217171332, 294181933805782,
+    665000864555967, 2065379846933859, 370231110385876, 350988370788628, 1233371373142985,
+    2019367628972465, 676711900706637, 110710997811333, 1108646842542025, 517791959672113,
+    965130719900578, 247011430587952, 526356006571389, 91986625355052, 2157223321444601,
+    2068619540119183, 1966274918058806, 957728544705549, 729906502578991, 159834893065166,
+    2073601412052185, 31021124762708, 264500969797082, 248034690651703, 1030252227928288,
+    551790716293402, 1989538725166328, 801169423371717, 2052451893578887, 678432056995012,
+    1802695059465007, 1664899123557221, 593559490740857, 2160434469266659, 927570450755031,
+    1725674970513508, 1933645953859181, 1542344539275782, 1767788773573747, 1297447965928905,
+    1381809363726107, 1430341051343062, 2061843536018959, 1551778050872521, 2036394857967624,
+    1569908045411470, 706723917266915, 1500941167088851, 271058246676941, 1190527933001305,
+    938493881647581, 1913928661987006, 2094455298711648, 986546367603450, 58515486184715,
+    1454533688490200, 416156769327623, 1344514353803379, 1816391251363763, 259908591619060,
+    1970894096313054, 528066325833207, 1619374932191227, 2207306624415883, 1169170329061080,
+    2070390218572616, 1458919061857835, 624171843017421, 1055332792707765, 433987520732508,
+    893653801273833, 1168026499324677, 1242553501121234, 1306366254304474, 1086752658510815,
+    1548398643541305, 838955728976966, 116266075650295, 1878116023572280, 132675799667661,
+    2114866412082361, 591083254091949, 940561138633470, 412059816539947, 2134627974686210,
+    1571032457823571, 1253760059932116, 665829584253800, 109400965270906, 981221002823741,
+    213454002618221, 939771523987438, 1159882208056014, 317388369627517, 621213314200687,
+    1971678598905747, 338026507889165, 762398079972271, 655096486107477, 42299032696322,
+    177130678690680, 1754759263300204, 1864311296286618, 1180675631479880, 1292726903152791,
+    124159973735922, 12085856625887, 570609322991103, 870869641855508, 1947192330052817,
+    996453150823040, 557931626380283, 1039170142840520, 115485616863415, 808203906823112,
+    498660636760962, 1605652986893012, 893278769679967, 1769999239723039, 646478004325289,
+    1913163449625248, 460779200291993, 2193883288642314, 1008900146920800, 1721983679009502,
+    1070401523076875, 1272492007800961, 1910153608563310, 2075579521696771, 1191169788841221,
+    692896803108118, 500174642072499, 2068223309439677, 1162190621851337, 1426986007309901
+];
+
+fn settle(w: &mut [u64], o: usize) -> usize
+    requires w.len() == FIELD, o <= 65
+{
+    let a0 = w[o];
+    let a1 = w[o + 1] + (a0 >> 51);
+    let a2 = w[o + 2] + (a1 >> 51);
+    let a3 = w[o + 3] + (a2 >> 51);
+    let a4 = w[o + 4] + (a3 >> 51);
+    w[o] = (a0 & LIMB) + 19 * (a4 >> 51);
+    w[o + 1] = a1 & LIMB;
+    w[o + 2] = a2 & LIMB;
+    w[o + 3] = a3 & LIMB;
+    w[o + 4] = a4 & LIMB;
+    return 0;
+}
+
+fn join(w: &mut [u64]) -> usize
+    requires w.len() == FIELD
+{
+    multiply(w, X, 25, 30);
+    multiply(w, Y, 35, 40);
+    multiply(w, T, 25, 40);
+    multiply(w, Z, 30, 35);
+    return 0;
+}
+
+fn double(w: &mut [u64]) -> usize
+    requires w.len() == FIELD
+{
+    square(w, 55, X);
+    square(w, 60, Y);
+    square(w, 65, Z);
+    plus(w, 25, X, Y);
+    square(w, 25, 25);
+    plus(w, 40, 55, 60);
+    settle(w, 40);
+    minus(w, 25, 40, 25);
+    minus(w, 35, 55, 60);
+    settle(w, 35);
+    plus(w, 30, 65, 65);
+    settle(w, 30);
+    plus(w, 30, 30, 35);
+    join(w);
+    return 0;
+}
+
+fn add_entry(w: &mut [u64]) -> usize
+    requires w.len() == FIELD
+{
+    minus(w, 25, Y, X);
+    multiply(w, 55, 25, GAP);
+    plus(w, 25, Y, X);
+    multiply(w, 60, 25, SUM);
+    multiply(w, 65, T, PROD);
+    plus(w, 30, Z, Z);
+    settle(w, 30);
+    plus(w, 35, 30, 65);
+    minus(w, 30, 30, 65);
+    minus(w, 25, 60, 55);
+    plus(w, 40, 60, 55);
+    join(w);
+    return 0;
+}
+
+fn pick(w: &mut [u64], digit: usize) -> usize
+    requires w.len() == FIELD, digit < 16
+{
+    let mut k = 0;
+    while k < 5
+        invariant k <= 5
+    {
+        let mut a = 0;
+        let mut b = 0;
+        let mut c = 0;
+        let mut j = 0;
+        while j < 16
+            invariant j <= 16
+        {
+            let mask = choose(j == digit, FULL, 0);
+            a = a | BASE[15 * j + k] & mask;
+            b = b | BASE[15 * j + 5 + k] & mask;
+            c = c | BASE[15 * j + 10 + k] & mask;
+            j = j + 1;
+        }
+        w[SUM + k] = a;
+        w[GAP + k] = b;
+        w[PROD + k] = c;
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn times_base(w: &mut [u64], z: &[u64], at: usize) -> usize
+    requires w.len() == FIELD, z.len() == NUMBERS, at + 4 <= NUMBERS
+{
+    let mut i = 0;
+    while i < 20
+        invariant i <= 20
+    {
+        w[i] = 0;
+        i = i + 1;
+    }
+    w[Y] = 1;
+    w[Z] = 1;
+    let mut n = 64;
+    while n > 0
+        invariant n <= 64
+    {
+        n = n - 1;
+        double(w);
+        double(w);
+        double(w);
+        double(w);
+        pick(w, z[at + (n >> 4)] >> 4 * (n & 15) & 15);
+        add_entry(w);
+    }
+    return 0;
+}
+
+fn encode(z: &mut [u64], o: usize, w: &mut [u64]) -> usize
+    requires z.len() == NUMBERS, o + 4 <= NUMBERS, w.len() == FIELD
+{
+    let mut a: [u8; 32];
+    let mut b: [u8; 32];
+    invert(w, Z, Z);
+    multiply(w, X, X, Z);
+    multiply(w, Y, Y, Z);
+    finish(a, w, Y);
+    finish(b, w, X);
+    let sign = b[0] & 1;
+    let mut i = 0;
+    while i < 4
+        invariant i <= 4
+    {
+        z[o + i] = a.read_u64_le(8 * i);
+        a.write_u64_le(8 * i, 0);
+        b.write_u64_le(8 * i, 0);
+        i = i + 1;
+    }
+    z[o + 3] = z[o + 3] | sign << 63;
+    return 0;
+}
+
+fn product(z: &mut [u64], o: usize, x: usize, n: usize, y: usize, m: usize) -> usize
+    requires z.len() == NUMBERS, o + n + m <= NUMBERS, x + n <= NUMBERS, y + m <= NUMBERS
+{
+    let mut i = 0;
+    while i < n + m
+        invariant i <= n + m
+    {
+        z[o + i] = 0;
+        i = i + 1;
+    }
+    i = 0;
+    while i < n
+        invariant i <= n
+    {
+        let a = z[x + i];
+        let mut carry = 0;
+        let mut j = 0;
+        while j < m
+            invariant j <= m
+        {
+            let b = z[y + j];
+            let low = a.wrapping_mul(b);
+            let one = low.wrapping_add(z[o + i + j]);
+            let two = one.wrapping_add(carry);
+            let first = choose(one < low, 1, 0);
+            let second = choose(two < one, 1, 0);
+            z[o + i + j] = two;
+            carry = a.mul_high(b) + first + second;
+            j = j + 1;
+        }
+        z[o + i + m] = carry;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn less(z: &mut [u64], o: usize, x: usize, y: usize) -> u64
+    requires z.len() == NUMBERS, o + 5 <= NUMBERS, x + 5 <= NUMBERS, y + 5 <= NUMBERS
+{
+    let mut borrow = 0;
+    let mut i = 0;
+    while i < 5
+        invariant i <= 5, borrow <= 1
+    {
+        let a = z[x + i];
+        let b = z[y + i];
+        let c = a.wrapping_add(b ^ FULL).wrapping_add(1);
+        let first = choose(a < b, 1, 0);
+        let second = choose(c < borrow, 1, 0);
+        z[o + i] = c.wrapping_add(borrow ^ FULL).wrapping_add(1);
+        borrow = first | second;
+        i = i + 1;
+    }
+    return borrow;
+}
+
+fn trim(z: &mut [u64], x: usize) -> usize
+    requires z.len() == NUMBERS, x + 5 <= NUMBERS
+{
+    let borrow = less(z, LESS, x, ORDER);
+    let keep = choose(borrow == 1, FULL, 0);
+    let mut i = 0;
+    while i < 5
+        invariant i <= 5
+    {
+        let a = z[x + i];
+        let b = z[LESS + i];
+        z[x + i] = b ^ (a ^ b) & keep;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn reduce(z: &mut [u64], o: usize) -> usize
+    requires z.len() == NUMBERS, o + 4 <= WIDE
+{
+    product(z, PART, WIDE + 3, 5, RATIO, 5);
+    product(z, BACK, PART + 5, 5, ORDER, 4);
+    let borrow = less(z, WIDE, WIDE, BACK);
+    trim(z, WIDE);
+    trim(z, WIDE);
+    z[o] = z[WIDE];
+    z[o + 1] = z[WIDE + 1];
+    z[o + 2] = z[WIDE + 2];
+    z[o + 3] = z[WIDE + 3];
+    return 0;
+}
+
+fn move4(z: &mut [u64], o: usize, x: usize) -> usize
+    requires z.len() == NUMBERS, o + 4 <= NUMBERS, x + 4 <= NUMBERS
+{
+    let a = z[x];
+    let b = z[x + 1];
+    let c = z[x + 2];
+    let d = z[x + 3];
+    z[o] = a;
+    z[o + 1] = b;
+    z[o + 2] = c;
+    z[o + 3] = d;
+    return 0;
+}
+
+fn load(z: &mut [u64], o: usize, s: &[u8]) -> usize
+    requires z.len() == NUMBERS, o + 4 <= NUMBERS, s.len() == 32
+{
+    z[o] = s.read_u64_le(0);
+    z[o + 1] = s.read_u64_le(8);
+    z[o + 2] = s.read_u64_le(16);
+    z[o + 3] = s.read_u64_le(24);
+    return 0;
+}
+
+fn store(s: &mut [u8], z: &[u64], x: usize) -> usize
+    requires z.len() == NUMBERS, x + 4 <= NUMBERS, s.len() == 32
+{
+    s.write_u64_le(0, z[x]);
+    s.write_u64_le(8, z[x + 1]);
+    s.write_u64_le(16, z[x + 2]);
+    s.write_u64_le(24, z[x + 3]);
+    return 0;
+}
+
+fn hashed(z: &mut [u64], words: usize, text: &[u8]) -> usize
+    requires z.len() == NUMBERS, words <= 8, text.len() < MOST - 128
+{
+    let mut w: [u64; 88];
+    let mut s: [u8; 256];
+    sha512_begin(w);
+    let mut i = 0;
+    while i < words
+        invariant i <= words
+    {
+        s.write_u64_le(8 * i, z[INPUT + i]);
+        i = i + 1;
+    }
+    let n = sha512_add(w, s, 8 * words, text);
+    sha512_last(w, s, n);
+    i = 0;
+    while i < 8
+        invariant i <= 8
+    {
+        z[WIDE + i] = turned(w[i]);
+        i = i + 1;
+    }
+    sha512_wipe(w, s);
+    return 0;
+}
+
+fn begun(z: &mut [u64], seed: &[u8]) -> usize
+    requires z.len() == NUMBERS, seed.len() == 32
+{
+    z[ORDER + 0] = 6346243789798364141;
+    z[ORDER + 1] = 1503914060200516822;
+    z[ORDER + 2] = 0;
+    z[ORDER + 3] = 1152921504606846976;
+    z[ORDER + 4] = 0;
+    z[RATIO + 0] = 17121812371768873755;
+    z[RATIO + 1] = 2379626136568277415;
+    z[RATIO + 2] = 18446744073709551595;
+    z[RATIO + 3] = 18446744073709551615;
+    z[RATIO + 4] = 15;
+    load(z, INPUT, seed);
+    hashed(z, 4, seed[32..32]);
+    move4(z, KEY, WIDE);
+    move4(z, PREFIX, WIDE + 4);
+    z[KEY] = z[KEY] & 18446744073709551608;
+    z[KEY + 3] = z[KEY + 3] & 4611686018427387903 | 4611686018427387904;
+    return 0;
+}
+
+fn cleared(w: &mut [u64]) -> usize {
+    let mut i = 0;
+    while i < w.len()
+        invariant i <= w.len()
+    {
+        w[i] = 0;
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn ed25519_public(out: &mut [u8], seed: &[u8]) -> Ed
+    stack 4096
+{
+    let mut a: [u64; 161];
+    if seed.len() != 32 { return Ed::Shape; }
+    if out.len() < 32 { return Ed::Space; }
+    begun(a[FIELD..ALL], seed);
+    times_base(a[0..FIELD], a[FIELD..ALL], KEY);
+    encode(a[FIELD..ALL], PUBLIC, a[0..FIELD]);
+    store(out[0..32], a[FIELD..ALL], PUBLIC);
+    cleared(a);
+    return Ed::Ok;
+}
+
+fn answer(z: &mut [u64]) -> usize
+    requires z.len() == NUMBERS
+{
+    product(z, WIDE, MARK, 4, KEY, 4);
+    let mut carry = 0;
+    let mut i = 0;
+    while i < 8
+        invariant i <= 8, carry <= 1
+    {
+        let a = z[WIDE + i];
+        let mut b = 0;
+        if i < 4 { b = z[NONCE + i]; }
+        let c = a.wrapping_add(b);
+        let first = choose(c < a, 1, 0);
+        let d = c.wrapping_add(carry);
+        let second = choose(d < c, 1, 0);
+        z[WIDE + i] = d;
+        carry = first | second;
+        i = i + 1;
+    }
+    reduce(z, MARK);
+    return 0;
+}
+
+pub fn ed25519_sign(out: &mut [u8], seed: &[u8], text: &[u8]) -> Ed
+    stack 4096
+{
+    let mut a: [u64; 161];
+    if seed.len() != 32 { return Ed::Shape; }
+    if out.len() < 64 { return Ed::Space; }
+    if text.len() >= MOST - 128 { return Ed::Long; }
+    begun(a[FIELD..ALL], seed);
+    move4(a[FIELD..ALL], INPUT, PREFIX);
+    hashed(a[FIELD..ALL], 4, text);
+    reduce(a[FIELD..ALL], NONCE);
+    times_base(a[0..FIELD], a[FIELD..ALL], NONCE);
+    encode(a[FIELD..ALL], POINT, a[0..FIELD]);
+    times_base(a[0..FIELD], a[FIELD..ALL], KEY);
+    encode(a[FIELD..ALL], PUBLIC, a[0..FIELD]);
+    move4(a[FIELD..ALL], INPUT, POINT);
+    move4(a[FIELD..ALL], INPUT + 4, PUBLIC);
+    hashed(a[FIELD..ALL], 8, text);
+    reduce(a[FIELD..ALL], MARK);
+    answer(a[FIELD..ALL]);
+    store(out[0..32], a[FIELD..ALL], POINT);
+    store(out[32..64], a[FIELD..ALL], MARK);
+    cleared(a);
+    return Ed::Ok;
+}

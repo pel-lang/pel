@@ -189,6 +189,7 @@ impl Function {
             body: Vec::new(),
             helpers: self.outside(),
             tables: Vec::new(),
+            fields: self.fields.clone(),
             interface: self.interface.clone(),
             reduction: self.reduction.clone(),
         }
@@ -355,12 +356,24 @@ impl Parser<'_> {
             ("i".to_string(), tree(&values, 0, line))
         };
         self.expect(";")?;
-        if self.constants.iter().any(|(c, _)| *c == name)
+        if self.constants.iter().any(|c| c.0 == name)
             || self.known(&name).is_some()
             || self.known_table(&name).is_some()
         {
             return Err(format!("duplicate constant '{name}'"));
         }
+        self.enlist(name, size, count, (index, body), line);
+        Ok(())
+    }
+
+    fn enlist(
+        &mut self,
+        name: String,
+        size: Size,
+        count: u64,
+        (index, body): (String, Body),
+        line: usize,
+    ) {
         self.tables.push(Table {
             name: name.clone(),
             spec: self.specs.len(),
@@ -374,7 +387,59 @@ impl Parser<'_> {
             body,
             line,
         }));
-        Ok(())
+    }
+
+    pub(super) fn quoted(&mut self) -> Result<Expr, String> {
+        if self.texts.is_none() {
+            self.texts = Some(self.gather()?);
+        }
+        let (name, texts) = self.texts.as_ref().ok_or("missing table")?;
+        let bytes = literal::decode(self.token())?;
+        let found = texts.windows(bytes.len().max(1)).position(|w| *w == bytes);
+        let from = found.ok_or("a byte string in a call needs a byte")?;
+        let place = |n: usize| Box::new(Expr::Num(n as u64));
+        let part = Expr::Slice(name.clone(), place(from), place(from + bytes.len()));
+        self.pos += 1;
+        Ok(part)
+    }
+
+    fn passed_text(&self, at: usize) -> bool {
+        let mut open = 0;
+        for k in (0..at).rev() {
+            match self.tokens[k].1 {
+                ")" | "]" | "}" => open += 1,
+                "(" if open == 0 => return k > 1 && self.tokens[k - 2].1 != ".",
+                "(" | "[" | "{" if open > 0 => open -= 1,
+                "[" | "{" | ";" => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn gather(&mut self) -> Result<(String, Vec<u8>), String> {
+        let mut texts = Vec::new();
+        for at in self.pos..self.tokens.len() {
+            let token = self.tokens[at].1;
+            if token.starts_with("b\"") && self.passed_text(at) {
+                let bytes = literal::decode(token)?;
+                let known = |w: &[u8]| w == bytes;
+                if !bytes.is_empty() && !texts.windows(bytes.len()).any(known) {
+                    texts.extend(bytes);
+                }
+            }
+        }
+        if texts.len() > 65536 {
+            return Err("the byte strings in calls hold more than 65536 bytes".into());
+        }
+        let mut names = (1..).map(|n| format!("texts_{n}"));
+        let free = |name: &String| self.tokens.iter().all(|t| t.1 != name);
+        let name = names.find(free).ok_or("no name is free")?;
+        let line = self.line();
+        let values = texts.iter().map(|b| u64::from(*b)).collect::<Vec<_>>();
+        let body = ("i".to_string(), tree(&values, 0, line));
+        self.enlist(name.clone(), Size::Byte, values.len() as u64, body, line);
+        Ok((name, texts))
     }
 
     fn listed(&mut self, count: u64) -> Result<Vec<u64>, String> {

@@ -1,4 +1,5 @@
 mod array;
+mod blend;
 mod call;
 mod frame;
 mod glide;
@@ -6,6 +7,7 @@ mod local;
 mod rooms;
 mod split;
 mod system;
+mod turn;
 
 pub use split::File;
 use split::{mark, Place};
@@ -13,12 +15,13 @@ use split::{mark, Place};
 use super::cache::{self, Question};
 use super::data::Data;
 use super::emit::{Chain, Choice, Code, Joined, Segment, Table};
+use super::signed::up;
 use super::solve::{Known, Solver};
 use super::spec::{Proved, Reasoning, FORMAL};
 use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Part, Slot, Term, Unit};
 use crate::arm::{cell, input, mask, word, Gate, Insn, Reg, FRAME, FUEL, HIGH, SLOT, TOP};
 use crate::contract::address;
-use crate::model::{Declaration, Region, Size};
+use crate::model::{Declaration, Reason, Region, Size};
 use crate::module::rename;
 use crate::parse::Function;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -113,6 +116,20 @@ proof
   have inner "MOD (MOD (x * pow2 y) WORD) WORD = MOD (x * pow2 y) WORD" { apply within_word; unfold [WORD_def]; arith }
   rewrite [inner]; rewrite [WORD_def]
 qed
+theorem shift_right_spared: !x y. x < WORD ==> MOD (atwo 1 9 (MOD x WORD) (MOD y WORD)) WORD = DIV x (pow2 (MOD y 64))
+proof
+  intro
+  have low "MOD (MOD y WORD) 64 = MOD (MOD (MOD y 64) WORD) 64" { unfold [WORD_def]; arith }
+  have same "!z. atwo 1 9 z (MOD y WORD) = atwo 1 9 z (MOD (MOD y 64) WORD)" { intro; simp [atwo_def, abits_def, low] }
+  rewrite [same]; apply shift_right >> { assumption | arith }
+qed
+theorem shift_left_spared: !x y. x < WORD ==> MOD (atwo 1 8 (MOD x WORD) (MOD y WORD)) WORD = MOD (x * pow2 (MOD y 64)) 18446744073709551616
+proof
+  intro
+  have low "MOD (MOD y WORD) 64 = MOD (MOD (MOD y 64) WORD) 64" { unfold [WORD_def]; arith }
+  have same "!z. atwo 1 8 z (MOD y WORD) = atwo 1 8 z (MOD (MOD y 64) WORD)" { intro; simp [atwo_def, abits_def, low] }
+  rewrite [same]; apply shift_left >> { assumption | arith }
+qed
 theorem length_most: !n x. alen n x <= n
 proof
   apply num_induct
@@ -145,6 +162,62 @@ proof
   have whole "64 = alen 64 x + DIFF 64 (alen 64 x)" { apply diff_spec; assumption }
   arith
 qed
+theorem length_none: !n. alen n 0 = 0
+proof
+  apply num_induct
+  { rewrite [alen_def]; simp }
+  { intro; rewrite [alen_def]; simp }
+qed
+theorem power_step: !a. pow2 (a + 1) = pow2 a * 2
+proof intro; have e "a + 1 = SUC a" { arith }; rewrite [e, pow2_suc]; arith qed
+theorem power_next: !a. pow2 (1 + a) = 2 * pow2 a
+proof intro; have e "1 + a = SUC a" { arith }; rewrite [e, pow2_suc] qed
+theorem length_cover: !n x. x < pow2 n ==> 0 < x ==> x < pow2 (alen n x) /\ pow2 (alen n x) <= 2 * x
+proof
+  apply num_induct
+  { intro; have one "pow2 0 = 1" { simp }; unfold_at h1 [one]; arith }
+  { intro
+    have some "alen (SUC n) x = 1 + alen n (DIV x 2)" { apply length_some; assumption }
+    have two "0 < 2" { arith }
+    note parts div_mod "x" "2"
+    have twice "pow2 (SUC n) = 2 * pow2 n" { simp }
+    note next power_next "alen n (DIV x 2)"
+    rewrite [some, next]
+    cases "DIV x 2 = 0"
+    { have none "alen n (DIV x 2) = 0" { rewrite [h4]; apply length_none }
+      have one "pow2 (alen n (DIV x 2)) = 1" { rewrite [none]; simp }
+      rewrite [one]; split >> arith }
+    { have half "DIV x 2 < pow2 n" { arith }
+      have more "0 < DIV x 2" { arith }
+      have rest "DIV x 2 < pow2 (alen n (DIV x 2)) /\ pow2 (alen n (DIV x 2)) <= 2 * DIV x 2" { apply h1 >> assumption }
+      split >> arith } }
+qed
+theorem power_sum: !a b. pow2 (a + b) = pow2 a * pow2 b
+proof
+  apply num_induct
+  { intro; simp; arith }
+  { intro; have e "SUC n + b = SUC (n + b)" { arith }; rewrite [e, pow2_suc, h1]; simp [arith_mult_assoc] }
+qed
+theorem cover_scale: !x p q. x < p ==> p <= 2 * x ==> 0 < q ==> x * q < p * q /\ p * q <= 2 * (x * q)
+proof
+  intro; note step arith_le_mul "q" "p" "2 * x"
+  have over "q * p <= q * (2 * x)" { apply step; assumption }
+  split >> close
+qed
+theorem zeros_cover: !x. x < 18446744073709551616 ==> 0 < x ==> x * pow2 (aone 1 4 x) < 18446744073709551616 /\ 9223372036854775808 <= x * pow2 (aone 1 4 x)
+proof
+  intro; simp [aone_def, aclz_def, abits_def]
+  have size "pow2 64 = 18446744073709551616" { simp [pow2_num] }
+  have cover "x < pow2 (alen 64 x) /\ pow2 (alen 64 x) <= 2 * x" { apply length_cover { rewrite [size]; assumption } { assumption } }
+  note most length_most "64" "x"
+  have whole "64 = alen 64 x + DIFF 64 (alen 64 x)" { apply diff_spec; assumption }
+  have both "pow2 (alen 64 x + DIFF 64 (alen 64 x)) = pow2 (alen 64 x) * pow2 (DIFF 64 (alen 64 x))" { apply power_sum }
+  have full "pow2 (alen 64 x) * pow2 (DIFF 64 (alen 64 x)) = 18446744073709551616" { have same "pow2 (alen 64 x + DIFF 64 (alen 64 x)) = pow2 64" { apply pow2_same; arith }; arith }
+  note some pow2_pos "DIFF 64 (alen 64 x)"
+  note sides cover_scale "x" "pow2 (alen 64 x)" "pow2 (DIFF 64 (alen 64 x))"
+  have ready "x * pow2 (DIFF 64 (alen 64 x)) < pow2 (alen 64 x) * pow2 (DIFF 64 (alen 64 x)) /\ pow2 (alen 64 x) * pow2 (DIFF 64 (alen 64 x)) <= 2 * (x * pow2 (DIFF 64 (alen 64 x)))" { apply sides >> { assumption | arith } }
+  split >> arith
+qed
 theorem zeros_step: !x. x < WORD ==> MOD (aone 1 4 (MOD x WORD)) WORD = aone 1 4 x
 proof
   intro
@@ -171,6 +244,124 @@ proof
   rewrite [whole]; rewrite [one, single]
   apply arith_mod "pow2 y" "18446744073709551616" "0" "pow2 y" >> arith
 qed
+theorem shift_one_spared: !x y. x = 1 ==> x < WORD ==> MOD (atwo 1 8 (MOD x WORD) (MOD y WORD)) WORD = pow2 (MOD y 64)
+proof
+  intro
+  have low "MOD (MOD y WORD) 64 = MOD (MOD (MOD y 64) WORD) 64" { unfold [WORD_def]; arith }
+  have same "!z. atwo 1 8 z (MOD y WORD) = atwo 1 8 z (MOD (MOD y 64) WORD)" { intro; simp [atwo_def, abits_def, low] }
+  rewrite [same]; apply shift_one >> { assumption | arith }
+qed
+"#;
+
+const WORDS: &str = r#"
+theorem not_word: !d n. d < 31 ==> n < 31 ==> !R W (r:num -> num) z c p (h:num -> num) nf vf.
+  ago (LogR 1 1 1 0 d 31 n 0) R W r z c p h nf vf = Mach (UPDATE r d (DIFF 18446744073709551615 (MOD (r n) WORD))) z c (WADD p 4) h nf vf
+proof
+  intro
+  have dn "~(d = 31)" { arith }
+  have nn "~(n = 31)" { arith }
+  have single "!x. x * 1 = x" { intro; arith }
+  have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
+  have low "MOD (r n) 18446744073709551616 < 18446744073709551616" { arith }
+  have fits "DIFF 18446744073709551615 (MOD (r n) 18446744073709551616) < WORD" { rewrite [WORD_def]; diffs; arith }
+  have none "BOR 0 (DIFF 18446744073709551615 (MOD (r n) 18446744073709551616)) = DIFF 18446744073709551615 (MOD (r n) 18446744073709551616)" { apply or_nothing; assumption }
+  have whole "MOD (DIFF 18446744073709551615 (MOD (r n) 18446744073709551616)) 18446744073709551616 = DIFF 18446744073709551615 (MOD (r n) 18446744073709551616)" { unfold_at fits [WORD_def]; apply arith_mod "DIFF 18446744073709551615 (MOD (r n) 18446744073709551616)" "18446744073709551616" "0" "DIFF 18446744073709551615 (MOD (r n) 18446744073709551616)" >> arith }
+  simp [ago_def, alogic_def, alog_def, ashift_def, anot_def, aget_def, aput_def, alim_def, WORD_def, pow2_num, single, twice, dn, nn, none, whole]
+qed
+theorem swap_grow: !k x a. arev k 256 x a < pow2 (8 * k) * (a + 1)
+proof
+  apply num_induct
+  { intro; simp [arev_def, pow2_num]; arith }
+  { intro; rewrite [arev_def]
+    note rest h1 "DIV x 256" "a * 256 + MOD x 256"
+    have low "a * 256 + MOD x 256 + 1 <= 256 * (a + 1)" { arith }
+    have more "pow2 (8 * n) * (a * 256 + MOD x 256 + 1) <= pow2 (8 * n) * (256 * (a + 1))" { apply arith_le_mul; assumption }
+    have step "8 * SUC n = SUC (SUC (SUC (SUC (SUC (SUC (SUC (SUC (8 * n))))))))" { arith }
+    have power "pow2 (8 * SUC n) = pow2 (8 * n) * 256" { rewrite [step, pow2_suc]; arith }
+    have turn "(pow2 (8 * n) * 256) * (a + 1) = pow2 (8 * n) * (256 * (a + 1))" { note m arith_mult_assoc "pow2 (8 * n)" "256" "a + 1"; rewrite [m] }
+    rewrite [power, turn]; arith }
+qed
+theorem swap_bounds: !x. aone 1 3 x <= 18446744073709551615
+proof
+  intro; note m swap_grow "8" "x" "0"
+  have same "aone 1 3 x = arev 8 256 x 0" { simp [aone_def, abits_def] }
+  have power "pow2 64 = 18446744073709551616" { simp [pow2_num] }
+  unfold_at m [power]; rewrite [same]; arith
+qed
+theorem swap_peel: !k n x a. n = SUC k ==> arev n 256 x a = arev k 256 (DIV x 256) (a * 256 + MOD x 256)
+proof intro; rewrite [h1, arev_def] qed
+theorem swap_spread: !x. aone 1 3 x = (((((((0 * 256 + MOD x 256) * 256 + MOD (DIV x 256) 256) * 256 + MOD (DIV (DIV x 256) 256) 256) * 256 + MOD (DIV (DIV (DIV x 256) 256) 256) 256) * 256 + MOD (DIV (DIV (DIV (DIV x 256) 256) 256) 256) 256) * 256 + MOD (DIV (DIV (DIV (DIV (DIV x 256) 256) 256) 256) 256) 256) * 256 + MOD (DIV (DIV (DIV (DIV (DIV (DIV x 256) 256) 256) 256) 256) 256) 256) * 256 + MOD (DIV (DIV (DIV (DIV (DIV (DIV (DIV x 256) 256) 256) 256) 256) 256) 256) 256
+proof
+  intro
+  have same "aone 1 3 x = arev 8 256 x 0" { simp [aone_def, abits_def] }
+  have s8 "!x a. arev 8 256 x a = arev 7 256 (DIV x 256) (a * 256 + MOD x 256)" { intro; apply swap_peel; simp }
+  have s7 "!x a. arev 7 256 x a = arev 6 256 (DIV x 256) (a * 256 + MOD x 256)" { intro; apply swap_peel; simp }
+  have s6 "!x a. arev 6 256 x a = arev 5 256 (DIV x 256) (a * 256 + MOD x 256)" { intro; apply swap_peel; simp }
+  have s5 "!x a. arev 5 256 x a = arev 4 256 (DIV x 256) (a * 256 + MOD x 256)" { intro; apply swap_peel; simp }
+  have s4 "!x a. arev 4 256 x a = arev 3 256 (DIV x 256) (a * 256 + MOD x 256)" { intro; apply swap_peel; simp }
+  have s3 "!x a. arev 3 256 x a = arev 2 256 (DIV x 256) (a * 256 + MOD x 256)" { intro; apply swap_peel; simp }
+  have s2 "!x a. arev 2 256 x a = arev 1 256 (DIV x 256) (a * 256 + MOD x 256)" { intro; apply swap_peel; simp }
+  have s1 "!x a. arev 1 256 x a = arev 0 256 (DIV x 256) (a * 256 + MOD x 256)" { intro; apply swap_peel; simp }
+  have s0 "!x a. arev 0 256 x a = a" { intro; rewrite [arev_def] }
+  rewrite [same, s8, s7, s6, s5, s4, s3, s2, s1, s0]
+qed
+theorem swap_step: !x. x < WORD ==> MOD (aone 1 3 (MOD x WORD)) WORD = aone 1 3 x
+proof
+  intro
+  have small "MOD x WORD = x" { apply within_word; assumption }
+  rewrite [small]; apply within_word
+  note most swap_bounds "x"
+  unfold [WORD_def]; arith
+qed
+theorem minus_bounds: !a b. WSUB a b <= 18446744073709551615
+proof intro; note m difference_below "a" "b"; unfold_at m [WORD_def]; arith qed
+theorem minus_plain: !a b. b <= a ==> a <= 18446744073709551615 ==> WSUB a b = DIFF a b
+proof intro; apply checked_sub { assumption } { unfold [WORD_def]; arith } qed
+theorem minus_round: !a b. a < b ==> b <= 18446744073709551615 ==> WSUB a b + b = a + 18446744073709551615 + 1
+proof
+  intro; unfold [WSUB_def, WORD_def]
+  have whole "MOD (a + DIFF 18446744073709551616 b) 18446744073709551616 = a + DIFF 18446744073709551616 b"
+  { apply arith_mod "a + DIFF 18446744073709551616 b" "18446744073709551616" "0" "a + DIFF 18446744073709551616 b" >> { arith | { diffs; arith } } }
+  rewrite [whole]; diffs; arith
+qed
+theorem carry_over: !n m d k a b x v q s f R W r z c p h nf vf P.
+  f p = Ext (AddR 1 0 1 0 31 n m 0) ==> f q = Ext (Csel 1 0 1 d k k 3) ==> WADD p 4 = q ==> WADD q 4 = s ==>
+  n < 31 ==> m < 31 ==> d < 31 ==> r n = a ==> r m = b ==> (if k = 31 then 0 else r k) = x ==>
+  a < WORD ==> b < WORD ==> x + DIV (a + b) 18446744073709551616 = v ==> v < WORD ==>
+  (!y t g o. returns f R W (Mach (UPDATE r d v) y t s h g o) P) ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have dn "~(d = 31)" { arith }
+  have nn "~(n = 31)" { arith }
+  have mn "~(m = 31)" { arith }
+  unfold_at h11 [WORD_def]; unfold_at h12 [WORD_def]; unfold_at h14 [WORD_def]
+  have small "!w. w < 18446744073709551616 ==> MOD w 18446744073709551616 = w" { intro; apply arith_mod "w" "18446744073709551616" "0" "w" >> arith }
+  have own "MOD a 18446744073709551616 = a" { apply small; assumption }
+  have other "MOD b 18446744073709551616 = b" { apply small; assumption }
+  have one "r n = a" { assumption }
+  have two "r m = b" { assumption }
+  have base "(if k = 31 then 0 else r k) = x" { assumption }
+  have near "WADD p 4 = q" { assumption }
+  have far "WADD q 4 = s" { assumption }
+  have low "x <= v" { arith }
+  have start "MOD x 18446744073709551616 = x" { apply small; arith }
+  have done "MOD v 18446744073709551616 = v" { apply small; assumption }
+  have zero "b * 1 = b" { arith }
+  have plain "a + b + 0 = a + b" { arith }
+  apply enter "Ext (AddR 1 0 1 0 31 n m 0)" { assumption }
+  simp [go_def, ago_def, aadd_def, asum_def, ashift_def, aget_def, aput_def, alim_def, WORD_def, nn, mn, one, two, own, other, near, pow2_num, zero, plain]
+  apply enter "Ext (Csel 1 0 1 d k k 3)" { assumption }
+  cases "18446744073709551616 <= a + b"
+  { have over "18446744073709551616 <= a + b" { assumption }
+    have full "DIV (a + b) 18446744073709551616 = 1" { arith }
+    have next "x + 1 = v" { arith }
+    simp [go_def, ago_def, acs_def, aget_def, aput_def, alim_def, aholds_def, WORD_def, dn, base, far, start, over, next, done]; assumption }
+  { have under "~(18446744073709551616 <= a + b)" { assumption }
+    have none "DIV (a + b) 18446744073709551616 = 0" { arith }
+    have next "x = v" { arith }
+    simp [go_def, ago_def, acs_def, aget_def, aput_def, alim_def, aholds_def, WORD_def, dn, base, far, start, under, next, done]; assumption }
+qed
 "#;
 
 const GAP: &str = r#"
@@ -192,13 +383,23 @@ proof
 qed
 "#;
 
+fn lowest(a: &str, r: u8, last: u8) -> String {
+    match last + 1 == r {
+        true => a.to_string(),
+        false => format!("(MOD {a} {})", 1u64 << (last + 1)),
+    }
+}
+
 fn field_value(a: &str, r: u8, last: u8) -> String {
     if last == 63 {
         format!("(DIV {a} {})", 1u64 << r)
     } else if r == 0 {
         format!("(MOD {a} {})", 1u64 << (last + 1))
+    } else if r <= last {
+        format!("(MOD (DIV {a} {}) {})", 1u64 << r, 1u64 << (last + 1 - r))
     } else {
-        format!("(MOD ({a} * {}) 18446744073709551616)", 1u64 << (64 - r))
+        let low = lowest(a, r, last);
+        format!("(MOD ({low} * {}) 18446744073709551616)", 1u64 << (64 - r))
     }
 }
 
@@ -257,6 +458,7 @@ struct Writer<'a> {
     origins: String,
     count: usize,
     fields: BTreeSet<(u8, u8)>,
+    shifts: BTreeSet<(bool, u8)>,
     solve: bool,
     jobs: Vec<Job>,
     callees: &'a [Part],
@@ -411,6 +613,7 @@ pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
         failed: Vec::new(),
         unsolved: 0,
         partial: false,
+        checks: String::new(),
     }
 }
 
@@ -447,6 +650,13 @@ pub(super) fn unit(
     if parts.iter().any(|p| p.flow.bitwise()) {
         out.push_str(BITS);
     }
+    if parts.iter().any(|p| p.flow.worded()) {
+        out.push_str(WORDS);
+    }
+    if parts.iter().any(|p| p.flow.turned_twice()) {
+        out.push_str(turn::TURNS);
+    }
+    super::signed::rules(parts.iter().map(|p| &p.flow), &mut out);
     let ranked = |p: &Part| p.flow.blocks.iter().any(|b| b.rank.is_some());
     if parts.iter().any(ranked) {
         out.push_str(GAP);
@@ -486,6 +696,7 @@ pub(super) fn unit(
     }
     let mut origins = String::new();
     let mut fields = BTreeSet::new();
+    let mut shifts = BTreeSet::new();
     let mut drafts = Vec::new();
     let mut told = Told::new();
     let mut places = Vec::new();
@@ -525,6 +736,7 @@ pub(super) fn unit(
             origins: std::mem::take(&mut origins),
             count: turn * NUMBERS,
             fields: std::mem::take(&mut fields),
+            shifts: std::mem::take(&mut shifts),
             callees: before,
             private: (index < last || stack.is_some() || kernel.is_some()).then_some(index + 1),
             tall: stack.is_some(),
@@ -604,8 +816,7 @@ pub(super) fn unit(
             }
         }
         let used = w.code.touched.iter().chain(&w.code.kept).max();
-        let wide = w.law.signature.slots() > crate::model::DIRECT;
-        if system.is_none() && (wide || used.is_some_and(|&r| r >= SLOT)) {
+        if system.is_none() && w.spills() {
             let rules = match used {
                 Some(HIGH..) => format!("{SPILL}, {UPPER}"),
                 _ => SPILL.to_string(),
@@ -624,6 +835,7 @@ pub(super) fn unit(
         };
         origins = w.origins;
         fields = w.fields;
+        shifts = w.shifts;
         told = w.told;
         drafts.push((text, w.jobs, w.flow.clone(), w.goals));
         if turn == 0 {
@@ -704,7 +916,7 @@ pub(super) fn unit(
             kernel.answer()
         );
     }
-    Ok(Unit {
+    let mut unit = Unit {
         image: data.image(parts),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
         reference: format!(
@@ -739,7 +951,12 @@ proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid{sound}] q
         failed: Vec::new(),
         unsolved: 0,
         partial: false,
-    })
+        checks: String::new(),
+    };
+    if parts.iter().any(|p| p.flow.signs()) {
+        super::signed::named(&mut unit);
+    }
+    Ok(unit)
 }
 
 type Job = (Known, Vec<Fact>, Claim);
@@ -1695,6 +1912,15 @@ qed"#,
         Some(format!("\0{}\n", self.jobs.len() - 1))
     }
 
+    fn cause(&self, k: usize, why: Reason) -> String {
+        match self.flow.called(k) {
+            Some(line) if why == Reason::Precondition => {
+                format!("{why:?} of the call on line {line}")
+            }
+            _ => format!("{why:?}"),
+        }
+    }
+
     fn check(
         &mut self,
         line: usize,
@@ -1831,7 +2057,7 @@ qed"#,
             match item {
                 Item::Need(line, why, _) => {
                     let (n, proof) =
-                        self.check(line, format!("{why:?}"), facts, &text, Some(&claim));
+                        self.check(line, self.cause(k, why), facts, &text, Some(&claim));
                     if claim.bound.is_some() && !claim.guards.is_empty() {
                         self.guarded.push(n);
                     }
@@ -1852,7 +2078,7 @@ qed"#,
                         .into_iter()
                         .find(|a| a.fact == fact);
                     let proof = match found {
-                        Some(axiom) => axiom.proof,
+                        Some(axiom) => self.flow.topped(x, axiom.proof),
                         None => {
                             let Node::Mod(a, b) = self.flow.node(x) else {
                                 return Err("missing arithmetic fact".into());
@@ -1890,7 +2116,7 @@ qed"#,
                     }
                     start.push(format!("have typed \"{text}\" {{ arith }}"));
                 }
-                Item::Write(_) | Item::Lane(_) => {}
+                Item::Write(_) | Item::Lane(_) | Item::Test(_) => {}
             }
             facts.claims.push(claim);
         }
@@ -2046,7 +2272,12 @@ qed"#,
                     m.flags = Some((m.read(n), "0".into()));
                     return self.fork(k, m, i, op, facts);
                 }
-                Insn::Bhs(_) | Insn::Blo(_) | Insn::Bne(_) | Insn::Beq(_) => {
+                Insn::Bhs(_)
+                | Insn::Blo(_)
+                | Insn::Bge(_)
+                | Insn::Blt(_)
+                | Insn::Bne(_)
+                | Insn::Beq(_) => {
                     return self.fork(k, m, i, op, facts);
                 }
                 Insn::Jump(d) => {
@@ -2083,6 +2314,18 @@ qed"#,
                 }
                 Insn::Near(d, n) => self.near(m, i, at, (d, n)),
                 Insn::Lower(n) | Insn::Raise(n) => self.shift(m, i, at, op, n),
+                Insn::Cmpi(..) | Insn::Cmp(..)
+                    if matches!(
+                        code.get(i + 1),
+                        Some(Insn::Bge(_) | Insn::Blt(_) | Insn::Select(_, _, _, 10 | 11, _))
+                    ) =>
+                {
+                    m.flags = Some(match op {
+                        Insn::Cmp(n, r) => (m.read(n), m.read(r)),
+                        Insn::Cmpi(n, k) => (m.read(n), k.to_string()),
+                        _ => unreachable!(),
+                    });
+                }
                 Insn::Cmpi(n, k) => {
                     let x = m.read(n);
                     let rules = m.rules();
@@ -2142,7 +2385,7 @@ qed"#,
         op: Insn,
         choice: Choice,
     ) -> Result<(), String> {
-        let Insn::Select(d, n, r, test) = op else {
+        let Insn::Select(d, n, r, test, next) = op else {
             return Err("missing select".into());
         };
         let End::Branch(fact, ..) = self.flow.blocks[k].end else {
@@ -2156,24 +2399,126 @@ qed"#,
             0 => cond.clone(),
             _ => format!("(~{cond})"),
         };
+        if test > 3 {
+            return self.elect(k, m, i, op, (choice, fact));
+        }
         let direct = test == 0 || test == 2;
+        let turned = self.flow.arms(k, choice.values).turned;
         self.line(format!("cases \"{cond}\""));
         for positive in [true, false] {
             let first = positive == direct;
-            let fact = if first { fact } else { fact.invert() };
+            let holds = first != turned;
+            let fact = if holds { fact } else { fact.invert() };
             let text = self.flow.state(fact, &plain);
-            let (arm, source, rule, sign) = match first {
-                true => (choice.arms[0], n, "chosen_first", ""),
-                false => (choice.arms[1], r, "chosen_second", "~"),
+            let arm = choice.arms[usize::from(!holds)];
+            let (source, sign) = if first { (n, "") } else { (r, "~") };
+            let zero_source = source == 31;
+            let rule = match (first, next, zero_source) {
+                (true, _, false) => "chosen_first",
+                (true, _, true) => "chosen_first_zero",
+                (false, false, false) => "chosen_second",
+                (false, false, true) => "chosen_second_zero",
+                (false, true, false) => "chosen_next",
+                (false, true, true) => "chosen_next_zero",
+            };
+            let more = next && !first;
+            let made = |x: &str| match (more, zero_source) {
+                (true, true) => "1".to_string(),
+                (false, true) => "0".to_string(),
+                (true, false) => format!("(MOD (MOD {x} WORD + 1) WORD)"),
+                (false, false) => format!("(MOD {x} WORD)"),
             };
             let guard = if positive {
                 cond.clone()
             } else {
                 format!("~{cond}")
             };
-            let value = m.read(source);
-            self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have side{i} \"{text}\" {{ assumption | arith }}\n  have means{i} \"!nf vf. aholds {test} {zero} {carry} nf vf = {told}\" {{ intro; simp [aholds_def] }}\n  have holds{i} \"!nf vf. {sign}(aholds {test} {zero} {carry} nf vf)\" {{ intro1; intro1; rewrite [means{i}]; {{ assumption | {{ simp; assumption }} }} }}\n  have pick{i} \"!rs ws (us:num -> num) at hs nf vf. ago (Csel 1 0 0 {d} {n} {r} {test}) rs ws us {zero} {carry} at hs nf vf = Mach (UPDATE us {d} (MOD (us {source}) WORD)) {zero} {carry} (WADD at 4) hs nf vf\" {{ intro; apply {rule} >> {{ apply holds{i} | arith }} }}\n  have value{i} \"MOD {value} WORD = {value}\" {{ apply within_word; {{ assumption | arith | {{ unfold [WORD_def]; arith }} }} }}\n  apply enter \"{}\" {{ assumption }}", op.term()));
+            let value = match (more, zero_source) {
+                (true, true) => "1".to_string(),
+                (false, true) => "0".to_string(),
+                (true, false) => format!("({} + 1)", m.read(source)),
+                (false, false) => m.read(source),
+            };
+            let raw = match zero_source {
+                true => value.clone(),
+                false => made(&m.read(source)),
+            };
+            let shift = u8::from(next);
+            let close = match (more, zero_source) {
+                (_, true) => "rewrite [reflexive]".to_string(),
+                (true, false) => format!("have part{i} \"MOD {0} WORD = {0}\" {{ apply within_word; {TRY} }}; rewrite [part{i}]; apply within_word; {TRY}", m.read(source)),
+                (false, false) => "apply within_word; { assumption | arith | { unfold [WORD_def]; arith } }".to_string(),
+            };
+            let inner = made(&format!("(us {source})"));
+            let named = [n, r] == [31; 2] && next && (test == 1 || test == 2);
+            let pick = if named {
+                let [yes, no] = if test == 1 { [1, 0] } else { [0, 1] };
+                let rule = if positive { "take_yes" } else { "take_no" };
+                format!("have pick{i} \"(if {cond} then {yes} else {no}) = {value}\" {{ apply {rule} >> {{ assumption | rewrite [reflexive] }} }}")
+            } else {
+                format!("have pick{i} \"!rs ws (us:num -> num) at hs nf vf. ago (Csel 1 0 {shift} {d} {n} {r} {test}) rs ws us {zero} {carry} at hs nf vf = Mach (UPDATE us {d} {inner}) {zero} {carry} (WADD at 4) hs nf vf\" {{ intro; apply {rule} >> {{ apply holds{i} | arith }} }}")
+            };
+            self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have side{i} \"{text}\" {{ assumption | arith }}\n  have means{i} \"!nf vf. aholds {test} {zero} {carry} nf vf = {told}\" {{ intro; simp [aholds_def] }}\n  have holds{i} \"!nf vf. {sign}(aholds {test} {zero} {carry} nf vf)\" {{ intro1; intro1; rewrite [means{i}]; {{ assumption | {{ simp; assumption }} }} }}\n  {pick}\n  have value{i} \"{raw} = {value}\" {{ {close} }}\n  apply enter \"{}\" {{ assumption }}", op.term()));
             self.advance(at, at + 4, &format!(", pick{i}, value{i}"), m);
+            let mut side = m.clone();
+            side.write(d, value);
+            let mut i = i + 1;
+            while let Some(&op @ Insn::Stash(..)) = self.code.segments[&k].code.get(i) {
+                self.step(&mut side, i, at + 4, op)?;
+                i += 1;
+            }
+            self.leave_chain(k, &side, i, arm, choice.to)?;
+            self.line("}");
+        }
+        Ok(())
+    }
+
+    fn spills(&self) -> bool {
+        let mut used = self.code.touched.iter().chain(&self.code.kept);
+        self.law.signature.slots() > crate::model::DIRECT || used.any(|&r| r >= SLOT)
+    }
+
+    fn elect(
+        &mut self,
+        k: usize,
+        m: &Simulation,
+        i: usize,
+        op: Insn,
+        (choice, fact): (Choice, Fact),
+    ) -> Result<(), String> {
+        let Insn::Select(d, n, r, test, false) = op else {
+            return Err("missing select".into());
+        };
+        let at = self.code.segments[&k].offset + 4 * i;
+        let (a, b) = m.flags.clone().ok_or("missing compare")?;
+        let cond = format!("{} <= {}", up(&b), up(&a));
+        let (first, left) = match self.code.segments[&k].code[i.saturating_sub(1)] {
+            Insn::Cmp(x, y) => (format!("elect_{test} \"{x}\" \"{y}\""), true),
+            Insn::Cmpi(x, _) => (format!("elect_small_{test} \"{x}\""), false),
+            _ => return Err("missing compare".into()),
+        };
+        let rules = m.rules();
+        let read = format!("{{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }}");
+        let other = if left { read.as_str() } else { "" };
+        let (here, near) = (place(at - 4), place(at));
+        self.line(format!("cases \"{cond}\""));
+        for positive in [true, false] {
+            let first_arm = positive == (test == 10);
+            let fact = if first_arm { fact } else { fact.invert() };
+            let text = self.flow.state(fact, &plain);
+            let (arm, source) = match first_arm {
+                true => (choice.arms[0], n),
+                false => (choice.arms[1], r),
+            };
+            let value = m.read(source);
+            let sign = if positive { "" } else { "~" };
+            let high = |x: &str| match x.parse::<u64>() {
+                Ok(n) => (n ^ 1 << 63).to_string(),
+                Err(_) => up(x),
+            };
+            let choose = if positive { "chosen_yes" } else { "chosen_no" };
+            self.line(format!("{{ have guard{i} \"{sign}({cond})\" {{ assumption }}\n  have open{i} \"{sign}({} <= {})\" {{ arith }}\n  have side{i} \"{text}\" {{ assumption | arith }}\n  apply {first} \"{a}\" \"{b}\" \"{d}\" \"{n}\" \"{r}\" \"{value}\" \"{here}\" \"{near}\" \"{}\"", high(&b), high(&a), place(at + 4)));
+            self.line(format!("{{ assumption }} {{ assumption }} {{ apply wadd_small >> arith }} {{ apply wadd_small >> arith }} {read} {other} {TRY} {TRY} {{ apply {choose} {{ unfold [up_def]; assumption }} {read} }} {TRY} {{ arith }} {{ arith }} {{ arith }}\n  intro"));
             let mut side = m.clone();
             side.write(d, value);
             let mut i = i + 1;
@@ -2254,6 +2599,16 @@ qed"#,
                 extra = ", vgo_def".into();
                 (d, m.read(n))
             }
+            Insn::Movn(d, v) => {
+                let y = !u64::from(v);
+                let (form, rule) = match !self.acting && self.spills() {
+                    true => (format!("UPDATE r {d} {y}"), "put_word"),
+                    false => (format!("(\\y. if y = {d} then {y} else r y)"), "set_word"),
+                };
+                self.line(format!("have shift{i} \"{v} * pow2 0 = {v}\" {{ simp [pow2_num] }}\n  have literal{i} \"!(r:num -> num). aput 1 r {d} (anot 1 {v}) = {form}\" {{ intro; apply {rule} {{ arith }} {{ simp [anot_def, alim_def, WORD_def] }} }}"));
+                extra = format!(", ago_def, shift{i}, literal{i}");
+                (d, y.to_string())
+            }
             Insn::Movk(d, lane, v) => {
                 let x = m
                     .read(d)
@@ -2294,7 +2649,12 @@ qed"#,
                 extra = format!(", sum{i}");
                 (d, sum)
             }
-            Insn::Subi(d, n, c) if m.wraps.contains(&i) => {
+            Insn::Sub(d, n, _) | Insn::Subi(d, n, _) if m.wraps.contains(&i) => {
+                let c = match op {
+                    Insn::Sub(_, _, r) => m.read(r),
+                    Insn::Subi(_, _, c) => c.to_string(),
+                    _ => unreachable!(),
+                };
                 let value = format!("(WSUB {} {c})", m.read(n));
                 self.line(format!(
                     "have below{i} \"{value} < WORD\" {{ apply difference_below }}"
@@ -2340,6 +2700,15 @@ qed"#,
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, high{i}");
                 (d, value)
             }
+            Insn::Spin(d, n, by) => {
+                let a = m.read(n);
+                let (scale, step) = (1u64 << (32 - by), 1u64 << by);
+                let own = format!("(MOD {a} 4294967296)");
+                let value = format!("((MOD ({own} * {scale}) 4294967296) + (DIV {own} {step}))");
+                self.line(format!("have spin{i} \"MOD (aextr 0 {own} {own} {by}) 4294967296 = {value}\" {{ apply spin_word >> simp [pow2_num] }}"));
+                extra = format!(", ago_def, aget_def, aput_def, alim_def, spin{i}");
+                (d, value)
+            }
             Insn::Fill(d, v) => {
                 extra = self.shaped(i, "mask_load", "v", v, op);
                 (d, v.to_string())
@@ -2357,7 +2726,11 @@ qed"#,
             Insn::Or(d, n, r) => (d, format!("(BOR {} {})", m.read(n), m.read(r))),
             Insn::Xor(d, n, r) => (d, format!("(BXOR {} {})", m.read(n), m.read(r))),
             Insn::Lsrv(d, n, r) | Insn::Lslv(d, n, r) => {
-                let (a, b) = (m.read(n), m.read(r));
+                let (a, whole) = (m.read(n), m.read(r));
+                let (b, tail) = match m.spared.get(&i) {
+                    Some(&b) => (self.flow.show(b, &plain), "_spared"),
+                    None => (whole.clone(), ""),
+                };
                 let right = matches!(op, Insn::Lsrv(..));
                 let (value, rule, code) = if !right && a == "1" {
                     (format!("(pow2 {b})"), "shift_one", 8)
@@ -2367,9 +2740,53 @@ qed"#,
                     let value = format!("(MOD ({a} * (pow2 {b})) 18446744073709551616)");
                     (value, "shift_left", 8)
                 };
-                self.line(format!("have shift{i} \"MOD (atwo 1 {code} (MOD {a} WORD) (MOD {b} WORD)) WORD = {value}\" {{ apply {rule} >> {TRY} }}"));
+                self.line(format!("have shift{i} \"MOD (atwo 1 {code} (MOD {a} WORD) (MOD {whole} WORD)) WORD = {value}\" {{ apply {rule}{tail} >> {TRY} }}"));
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, shift{i}");
                 (d, value)
+            }
+            Insn::Not(d, n) => {
+                let a = m.read(n);
+                self.line(format!("have single{i} \"!R W (r:num -> num) z c p (h:num -> num) nf vf. ago (LogR 1 1 1 0 {d} 31 {n} 0) R W r z c p h nf vf = Mach (UPDATE r {d} (DIFF 18446744073709551615 (MOD (r {n}) WORD))) z c (WADD p 4) h nf vf\" {{ apply not_word >> arith }}\n  have value{i} \"MOD {a} WORD = {a}\" {{ apply within_word; {TRY} }}"));
+                extra = format!(", single{i}, value{i}");
+                (d, format!("(DIFF 18446744073709551615 {a})"))
+            }
+            Insn::Cmn(n, r) => {
+                m.summed = Some((n, r));
+                return Ok(());
+            }
+            Insn::Carry(d, n) => return self.carry(m, i, at - 4, (d, n)),
+            Insn::Spread(d, n, r, last) => {
+                let a = m.read(n);
+                let (rule, value) = match last {
+                    63 => (format!("slide_word_{r}"), format!("(aasr 1 {a} {r})")),
+                    _ => {
+                        let (bits, size) = (last + 1, 1u64 << (last + 1));
+                        let value = format!("(asx {bits} (MOD {a} {size}))");
+                        (format!("wide_word_{bits}"), value)
+                    }
+                };
+                self.line(format!("have spread{i} \"!y. MOD (abfm 1 0 {r} {last} y (MOD {a} WORD)) WORD = {value}\" {{ intro; apply {rule}; {TRY} }}"));
+                extra = format!(", ago_def, aget_def, aput_def, alim_def, spread{i}");
+                (d, value)
+            }
+            Insn::Slide(d, n, r) => {
+                let (a, b) = (m.read(n), m.read(r));
+                self.line(format!("have slid{i} \"MOD (atwo 1 10 (MOD {a} WORD) (MOD {b} WORD)) WORD = aasr 1 {a} {b}\" {{ apply slide_any >> {TRY} }}"));
+                extra = format!(", ago_def, aget_def, aput_def, alim_def, slid{i}");
+                (d, format!("(aasr 1 {a} {b})"))
+            }
+            Insn::Share(d, n, r) => {
+                let (a, b) = (m.read(n), m.read(r));
+                let value = format!("(MOD (asdiv 1 {a} {b}) 18446744073709551616)");
+                self.line(format!("have share{i} \"MOD (atwo 1 3 (MOD {a} WORD) (MOD {b} WORD)) WORD = {value}\" {{ apply share_any >> {TRY} }}"));
+                extra = format!(", ago_def, aget_def, aput_def, alim_def, share{i}");
+                (d, value)
+            }
+            Insn::Reverse(d, n) => {
+                let a = m.read(n);
+                self.line(format!("have swap{i} \"MOD (aone 1 3 (MOD {a} WORD)) WORD = aone 1 3 {a}\" {{ apply swap_step >> {TRY} }}"));
+                extra = format!(", ago_def, aget_def, aput_def, alim_def, swap{i}");
+                (d, format!("(aone 1 3 {a})"))
             }
             Insn::Zeros(d, n) | Insn::Mirror(d, n) => {
                 let a = m.read(n);
@@ -2384,6 +2801,11 @@ qed"#,
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, count{i}");
                 (d, value)
             }
+            Insn::Blend(..) => {
+                let (d, value, more) = self.blend(m, i, op)?;
+                extra = more;
+                (d, value)
+            }
             Insn::Field(d, n, 8, 63) => (d, format!("(DIV {} 256)", m.read(n))),
             Insn::Field(d, n, r, last) => {
                 let a = m.read(n);
@@ -2391,18 +2813,21 @@ qed"#,
                 let value = field_value(&a, r, last);
                 self.line(format!("have field{i} \"!y. MOD (abfm 1 2 {r} {last} y (MOD {a} WORD)) WORD = {value}\" {{ apply field_{r}_{last}; {TRY} }}"));
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, field{i}");
-                if last == 63 || r == 0 || m.wraps.contains(&i) {
+                if r <= last || m.wraps.contains(&i) {
                     (d, value)
                 } else {
-                    let product = format!("({a} * {})", 1u64 << (64 - r));
+                    let product = format!("({} * {})", lowest(&a, r, last), 1u64 << (64 - r));
                     self.line(format!("have product{i} \"{value} = {product}\" {{ apply arith_mod \"{product}\" \"18446744073709551616\" \"0\" \"{product}\" >> {TRY} }}"));
                     write!(extra, ", product{i}").unwrap();
                     (d, product)
                 }
             }
-            Insn::Load(..) | Insn::Store(..) | Insn::Fetch(..) | Insn::Place(..) => {
-                return self.access(m, i, at, op)
-            }
+            Insn::Load(..)
+            | Insn::Store(..)
+            | Insn::Fetch(..)
+            | Insn::Place(..)
+            | Insn::Take(..)
+            | Insn::Give(..) => return self.access(m, i, at, op),
             Insn::Spot(d, n, r) => {
                 let (from, k) = (m.read(n), m.read(r));
                 let region = self.region(&from)?;
@@ -2414,11 +2839,35 @@ qed"#,
                 extra = format!(", addr{i}");
                 (d, format!("({from} + {k})"))
             }
-            Insn::StoreTwo(t, u, b) => return self.double(m, i, at, [t, u, b]),
+            Insn::LoadTwo(t, u, b, k) => return self.fetch_two(m, i, at, [t, u, b], k),
+            Insn::StoreTwo(t, u, b, k) => return self.double(m, i, at, [t, u, b], k),
             _ => return Err("unsupported instruction in a control graph".into()),
         };
         self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
         self.advance(at, at + 4, &extra, m);
+        m.write(d, value);
+        Ok(())
+    }
+
+    fn carry(
+        &mut self,
+        m: &mut Simulation,
+        i: usize,
+        at: usize,
+        (d, k): (Reg, Reg),
+    ) -> Result<(), String> {
+        let (n, r) = m.summed.take().ok_or("missing sum before a carry")?;
+        let (a, b) = (m.read(n), m.read(r));
+        let carry = format!("(DIV ({a} + {b}) 18446744073709551616)");
+        let (x, value) = match k {
+            31 => ("0".to_string(), carry),
+            _ => (m.read(k), format!("({} + {carry})", m.read(k))),
+        };
+        let rules = m.rules();
+        let read = format!("{{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith | simp }} | simp }}");
+        let word = format!("{{ assumption | arith | {{ unfold [WORD_def]; arith }} | {TRY} }}");
+        let (start, next, end) = (place(at), place(at + 4), place(at + 8));
+        self.line(format!("have next{i} \"WADD {start} 4 = {next}\" {{ apply wadd_small >> arith }}\n  have after{i} \"WADD {next} 4 = {end}\" {{ apply wadd_small >> arith }}\n  apply carry_over \"{n}\" \"{r}\" \"{d}\" \"{k}\" \"{a}\" \"{b}\" \"{x}\" \"{value}\" \"{next}\" \"{end}\" {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ arith }} {{ arith }} {{ arith }} {read} {read} {read} {word} {word} {{ arith }} {word}\n  intro\n  rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}]"));
         m.write(d, value);
         Ok(())
     }
@@ -2444,8 +2893,10 @@ qed"#,
         let close = if last == 63 {
             let limit = 1u128 << (64 - r);
             format!("have cut \"MOD {value} {limit} = {value}\" {{ apply arith_mod \"{value}\" \"{limit}\" \"0\" \"{value}\" >> arith }}; have small \"{value} <= x\" {{ apply div_le; arith }}; rewrite [cut]; {{ arith | apply arith_mod \"{value} * 1\" \"18446744073709551616\" \"0\" \"{value}\" >> arith }}")
-        } else if r == 0 {
+        } else if r <= last {
             "arith".into()
+        } else if last + 1 < r {
+            "have whole \"DIV x 1 = x\" { arith }; rewrite [whole]; arith".into()
         } else {
             let power = 1u64 << (64 - r);
             let high = 1u64 << r;
@@ -2491,8 +2942,13 @@ qed"#,
         i: usize,
         at: usize,
         [t, u, b]: [Reg; 3],
+        far: u8,
     ) -> Result<(), String> {
-        let region = *m.spots.get(&b).ok_or("missing address of a pair")?;
+        let region = match m.spots.get(&b) {
+            Some(&region) => region,
+            None => self.region(&m.read(b))?,
+        };
+        let off = 8 * u16::from(far);
         let (base, len) = (region.0, self.law.signature.room(region));
         let rbase = word(base);
         let pair = *m.twins.get(&i).ok_or("missing pair")?;
@@ -2503,8 +2959,8 @@ qed"#,
         if k == "0" {
             self.line(format!("unfold_at allow{i} [add_zero]"));
         }
-        let place = format!("(WADD (r {b}) 0)");
-        self.line(format!("have zero{i} \"WADD {whole} 0 = {first}\" {{ rewrite [WADD_def, add_zero]; apply within_word; arith }}\n  have next{i} \"{first} + 8 = {second}\" {{ arith }}\n  have open{i} \"({first} + 16 <= WORD /\\ (!j. j < 16 ==> W ({first} + j))) = T\" {{ apply both_true {{ arith }} {{ have ok \"permits W {first} 16\" {{ assumption }}; unfold_at ok [permits_def]; assumption }} }}\n  have pair{i} \"!R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 0 {t} {u} {b} 0 0) R W r z c p h nf vf = (if {place} + 16 <= WORD /\\ (!j. j < 16 ==> W ({place} + j)) then Mach r z c (WADD p 4) (store 8 (store 8 h {place} (MOD (r {t}) WORD)) ({place} + 8) (MOD (r {u}) WORD)) nf vf else Mach r z c p h nf vf)\" {{ apply two_stores >> arith }}"));
+        let place = format!("(WADD (r {b}) {off})");
+        self.line(format!("have zero{i} \"WADD {whole} {off} = {first}\" {{ rewrite [WADD_def, add_zero]; apply within_word; arith }}\n  have next{i} \"{first} + 8 = {second}\" {{ arith }}\n  have open{i} \"({first} + 16 <= WORD /\\ (!j. j < 16 ==> W ({first} + j))) = T\" {{ apply both_true {{ arith }} {{ have ok \"permits W {first} 16\" {{ assumption }}; unfold_at ok [permits_def]; assumption }} }}\n  have pair{i} \"!R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 0 {t} {u} {b} 0 {off}) R W r z c p h nf vf = (if {place} + 16 <= WORD /\\ (!j. j < 16 ==> W ({place} + j)) then Mach r z c (WADD p 4) (store 8 (store 8 h {place} (MOD (r {t}) WORD)) ({place} + 8) (MOD (r {u}) WORD)) nf vf else Mach r z c p h nf vf)\" {{ apply two_stores >> arith }}"));
         let mut extra = format!(", pair{i}, zero{i}, next{i}, open{i}");
         for (j, (d, k, spot)) in [(t, &index[0], &first), (u, &index[1], &second)]
             .into_iter()
@@ -2519,16 +2975,92 @@ qed"#,
             write!(extra, ", value{name}").unwrap();
             m.memory = format!("(store 8 {} {spot} {value})", m.memory);
         }
-        let op = Insn::StoreTwo(t, u, b);
+        let op = Insn::StoreTwo(t, u, b, far);
         self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
         self.advance(at, at + 4, &extra, m);
         Ok(())
     }
 
+    fn fetch_two(
+        &mut self,
+        m: &mut Simulation,
+        i: usize,
+        at: usize,
+        [t, u, b]: [Reg; 3],
+        far: u8,
+    ) -> Result<(), String> {
+        let region = match m.spots.get(&b) {
+            Some(&region) => region,
+            None => self.region(&m.read(b))?,
+        };
+        let off = 8 * u16::from(far);
+        let (base, len) = (region.0, self.law.signature.room(region));
+        let rbase = word(base);
+        let pair = *m.twins.get(&i).ok_or("missing pair")?;
+        let index = [pair.0, pair.1].map(|x| self.flow.show(x, &plain));
+        let [first, second] = [&index[0], &index[1]].map(|k| address(base, k));
+        let (whole, k, memory) = (m.read(b), &index[0], m.memory.clone());
+        self.line(format!("have span{i} \"{k} + 16 <= {len}\" {TRY}\n  have allow{i} \"permits R ({rbase} + {k}) 16\" {{ apply access_window \"R\" \"{rbase}\" \"{len}\" >> assumption }}\n  have end{i} \"{rbase} + {len} < WORD\" {{ apply span_end \"{rbase}\" \"{len}\" \"h\"; assumption }}"));
+        if k == "0" {
+            self.line(format!("unfold_at allow{i} [add_zero]"));
+        }
+        let place = format!("(WADD (r {b}) {off})");
+        self.line(format!("have zero{i} \"WADD {whole} {off} = {first}\" {{ rewrite [WADD_def, add_zero]; apply within_word; arith }}\n  have next{i} \"{first} + 8 = {second}\" {{ arith }}\n  have open{i} \"({first} + 16 <= WORD /\\ (!j. j < 16 ==> R ({first} + j))) = T\" {{ apply both_true {{ arith }} {{ have ok \"permits R {first} 16\" {{ assumption }}; unfold_at ok [permits_def]; assumption }} }}\n  have pair{i} \"!R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 1 {t} {u} {b} 0 {off}) R W r z c p h nf vf = (if {place} + 16 <= WORD /\\ (!j. j < 16 ==> R ({place} + j)) then Mach (UPDATE (UPDATE r {t} (MOD (load 8 h {place}) WORD)) {u} (MOD (load 8 h ({place} + 8)) WORD)) z c (WADD p 4) h nf vf else Mach r z c p h nf vf)\" {{ intro; apply two_loads >> arith }}"));
+        let mut extra = format!(", pair{i}, zero{i}, next{i}, open{i}");
+        let (mask, mut current) = (self.mask(), memory.clone());
+        if memory != "h" {
+            if self.law.signature.writes(region) {
+                self.line(format!("have ordinary{i} \"ordinary ({rbase}) ({len}) {memory}\" {{ apply live_span \"{mask}\" \"{rbase}\" \"{len}\" \"h\" >> assumption }}"));
+            } else {
+                current = "h".into();
+            }
+        }
+        let mut values = Vec::new();
+        for (j, (k, spot)) in [(&index[0], &first), (&index[1], &second)]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("{i}n{j}");
+            if memory != current {
+                let outside = self.law.signature.excludes(region);
+                self.line(format!("have same{name} \"load 8 {memory} {spot} = load 8 h {spot}\" {{ apply live_packed_read \"8\" \"{mask}\" {{ assumption }} {{ intro; have outside \"~({})\" {{ {outside} }}; absurd }} }}", touched(&mask)));
+                write!(extra, ", same{name}").unwrap();
+            }
+            if self.tall {
+                extra = self.unveil(m, &name, base, &len, k, Size::Double, None) + &extra;
+            }
+            self.line(format!("have bound{name} \"load 8 {current} ({rbase} + {k}) < {}\" {{ apply read_bound \"{rbase}\" \"{len}\" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}\n  have loaded{name} \"load 8 {current} ({rbase} + {k}) < WORD\" {{ unfold [WORD_def]; arith }}", Size::Double.limit()));
+            if k == "0" {
+                self.line(format!(
+                    "unfold_at loaded{name} [add_zero]; unfold_at bound{name} [add_zero]"
+                ));
+            }
+            let value = format!("(load 8 {current} {spot})");
+            self.line(format!("have value{name} \"MOD {value} WORD = {value}\" {{ apply within_word; {{ assumption | arith | {{ unfold [WORD_def]; arith }} }} }}"));
+            write!(extra, ", value{name}").unwrap();
+            values.push(value);
+        }
+        let op = Insn::LoadTwo(t, u, b, far);
+        self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+        self.advance(at, at + 4, &extra, m);
+        for (d, value) in [t, u].into_iter().zip(values) {
+            m.write(d, value);
+        }
+        Ok(())
+    }
+
     fn access(&mut self, m: &mut Simulation, i: usize, at: usize, op: Insn) -> Result<(), String> {
-        let (d, n, r, size, read) = match op {
-            Insn::Load(d, n, r, size) | Insn::Fetch(d, n, r, size) => (d, n, r, size, true),
-            Insn::Store(d, n, r, size) | Insn::Place(d, n, r, size) => (d, n, r, size, false),
+        let (d, n, count, size, read) = match op {
+            Insn::Load(d, n, r, size) | Insn::Fetch(d, n, r, size) => (d, n, m.read(r), size, true),
+            Insn::Store(d, n, r, size) | Insn::Place(d, n, r, size) => {
+                (d, n, m.read(r), size, false)
+            }
+            Insn::Take(d, n, k, size) => {
+                (d, n, (u64::from(k) * size.bytes()).to_string(), size, true)
+            }
+            Insn::Give(d, n, k, size) => {
+                (d, n, (u64::from(k) * size.bytes()).to_string(), size, false)
+            }
             _ => return Err("expected a memory access".into()),
         };
         let permit = if read { "R" } else { "W" };
@@ -2542,7 +3074,6 @@ qed"#,
             .ok_or("expected a slice base for a memory access")?;
         let (base, len) = (buffer.region.0, self.law.signature.room(buffer.region));
         let rbase = word(base);
-        let count = m.read(r);
         let scaled = matches!(op, Insn::Fetch(..) | Insn::Place(..));
         let k = match scaled {
             true => format!("({count} * {})", size.bytes()),
@@ -2555,6 +3086,10 @@ qed"#,
         let fixed = !self.law.signature.writes(buffer.region);
         let outside = self.law.signature.excludes(buffer.region);
         let mut extra = String::new();
+        let shown = match m.spared.get(&i) {
+            Some(&x) => self.flow.show(x, &plain),
+            None => m.read(d),
+        };
         let mut current = memory.clone();
         self.line(if size == Size::Byte {
             format!("have fits{i} \"{k} < {len}\" {TRY}")
@@ -2576,7 +3111,7 @@ qed"#,
             }
         }
         if self.tall {
-            let value = if read { None } else { Some(m.read(d)) };
+            let value = (!read).then(|| shown.clone());
             extra = self.unveil(m, i, base, &len, &k, size, value) + &extra;
         }
         if size == Size::Byte {
@@ -2585,8 +3120,14 @@ qed"#,
                 self.line(format!("unfold_at allow{i} [add_zero]; have allow{i} \"{permit} ({rbase})\" {{ assumption }}"));
             }
             let zero = if k == "0" { ", add_zero" } else { "" };
-            let value = m.read(d);
-            if !read {
+            let value = shown.clone();
+            if !read && m.spared.contains_key(&i) {
+                self.line(format!(
+                    "have byte{i} \"MOD {} 256 = {value}\" {{ arith }}",
+                    m.read(d)
+                ));
+                extra = format!(", store_form, byte{i}{extra}");
+            } else if !read {
                 self.line(format!(
                     "have byte{i} \"MOD {value} 256 = {value}\" {{ apply byte_value; arith }}"
                 ));
@@ -2621,6 +3162,10 @@ qed"#,
         } else {
             m.read(d)
         };
+        if m.spared.contains_key(&i) {
+            self.line(format!("have low{i} \"!m. store {width} m {spot} {value} = store {width} m {spot} {shown}\" {{ intro; apply store_low_{width}; arith }}"));
+            extra = format!(", low{i}{extra}");
+        }
         let rules = m.rules();
         if scaled && size == Size::Double {
             self.line(format!("have turn{i} \"8 * {count} = {k}\" {{ arith }}\n  have edge{i} \"{spot} + 8 < WORD\" {{ arith }}\n  have readable{i} \"!j. j < 8 ==> {permit} ({spot} + j)\" {{ have ok \"permits {permit} {spot} 8\" {{ assumption }}; unfold_at ok [permits_def]; assumption }}\n  have open{i} \"({spot} + 8 < WORD /\\ (!j. j < 8 ==> {permit} ({spot} + j))) = T\" {{ apply both_true >> assumption }}\n  apply enter \"{}\" {{ assumption }}\n  have pc{at} \"WADD {} 4 = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, select_yes, select_no, reflexive, UPDATE_def, pc{at}{rules}, turn{i}, open{i}{extra}]", op.term(), place(at), place(at + 4)));
@@ -2634,6 +3179,8 @@ qed"#,
         let (rule, narrow, more) = if scaled {
             let narrow = format!("  have narrow{i} \"MOD {count} WORD = {count}\" {{ apply within_word; arith [arith_zero_le] }}\n");
             ("scaled_access", narrow, format!(", narrow{i}"))
+        } else if matches!(op, Insn::Take(..) | Insn::Give(..)) {
+            ("near_access", String::new(), String::new())
         } else {
             ("wide_access", String::new(), String::new())
         };
@@ -2641,7 +3188,7 @@ qed"#,
         if read {
             m.write(d, value);
         } else {
-            m.memory = format!("(store {width} {memory} {spot} {value})");
+            m.memory = format!("(store {width} {memory} {spot} {shown})");
         }
         Ok(())
     }
@@ -2658,14 +3205,17 @@ qed"#,
         let (a, b) = m.flags.clone().ok_or("missing compare")?;
         let a_text = a.clone();
         let (taken, jump, equal) = match op {
-            Insn::Bhs(d) => (true, d, false),
-            Insn::Blo(d) => (false, d, false),
+            Insn::Bhs(d) | Insn::Bge(d) => (true, d, false),
+            Insn::Blo(d) | Insn::Blt(d) => (false, d, false),
             Insn::Beq(d) | Insn::Empty(_, d) => (true, d, true),
             Insn::Bne(d) | Insn::Filled(_, d) => (false, d, true),
             _ => unreachable!(),
         };
+        let order = matches!(op, Insn::Bge(_) | Insn::Blt(_));
         let cond = if equal {
             format!("{a} = {b}")
+        } else if order {
+            format!("{} <= {}", up(&b), up(&a))
         } else {
             format!("{b} <= {a}")
         };
@@ -2693,11 +3243,24 @@ qed"#,
                 format!("apply {rule} \"{n}\" \"{}\" \"{}\" \"{jump}\" {{ assumption }}{own} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {small} {{ {choice} }}", a_text, place(to))
             }
         });
-        if test.is_none() {
+        let rules = m.rules();
+        let read = format!("{{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }}");
+        let contrast = match (self.code.segments[&k].code[i.saturating_sub(1)], op) {
+            (Insn::Cmp(n, r), Insn::Bge(_) | Insn::Blt(_)) => Some((
+                format!("order_branch_{} \"{n}\" \"{r}\"", 11 - u8::from(taken)),
+                true,
+            )),
+            (Insn::Cmpi(n, _), Insn::Bge(_) | Insn::Blt(_)) => Some((
+                format!("order_small_{} \"{n}\"", 11 - u8::from(taken)),
+                false,
+            )),
+            _ => None,
+        };
+        if test.is_none() && contrast.is_none() {
             self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
         }
         let sure = match (a.parse::<u64>(), b.parse::<u64>()) {
-            (Ok(a), Ok(b)) => Some(if equal { a == b } else { b <= a }),
+            (Ok(a), Ok(b)) if !order => Some(if equal { a == b } else { b <= a }),
             _ => (equal && a == b).then_some(true),
         };
         if let Some(sure) = sure {
@@ -2743,6 +3306,28 @@ qed"#,
                     "{{ have guard{i} \"{guard}\" {{ assumption }}\n  {}",
                     test(to, &choice)
                 ));
+            } else if let Some((rule, word)) = &contrast {
+                let other = if *word { read.as_str() } else { "" };
+                let near = place(at - 4);
+                let high = |x: &str| match x.parse::<u64>() {
+                    Ok(n) => (n ^ 1 << 63).to_string(),
+                    Err(_) => up(x),
+                };
+                let fixed = [&a, &b].iter().any(|x| x.parse::<u64>().is_ok());
+                let plain = match (fixed, positive) {
+                    (false, _) => String::new(),
+                    (_, true) => format!(
+                        "\n  have open{i} \"{} <= {}\" {{ arith }}",
+                        high(&b),
+                        high(&a)
+                    ),
+                    _ => format!(
+                        "\n  have open{i} \"~({} <= {})\" {{ arith }}",
+                        high(&b),
+                        high(&a)
+                    ),
+                };
+                self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}{plain}\n  apply {rule} \"{a}\" \"{b}\" \"{jump}\" \"{}\" \"{here}\" {{ assumption }} {{ assumption }} {{ apply wadd_small \"{near}\" \"4\" >> arith }} {read} {other} {TRY} {TRY} {{ apply {choose} {{ unfold [up_def]; assumption }} {{ apply wadd_small >> arith }} }}\n  intro", place(to)));
             } else {
                 self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have pc{at} \"(if {cond} then WADD {here} {yes} else WADD {here} {no}) = {}\" {{ apply {choose} {{ assumption }} {{ apply wadd_small >> arith }} }}\n  rewrite [go_def{extra}, pc{at}]", place(to)));
             }
@@ -2977,11 +3562,7 @@ qed"#,
             m.still(&[], self.acting),
             if self.tall {
                 let first = format!("rewrite [select_yes, select_no, reflexive{rules}]; {{ assumption | arith | simp }}");
-                let mut tables = self.code.segments.values().filter_map(|s| s.table.as_ref());
-                match tables.any(|t| t.choices.contains(&(k, to))) {
-                    true => format!(" {{ {{ {first} }} | assumption | arith | {{ simp [UPDATE_def{rules}] >> arith }} }} {{ assumption }}"),
-                    false => format!(" {{ {first} | assumption | arith }} {{ assumption }}"),
-                }
+                format!(" {{ {{ {first} }} | assumption | arith | {{ simp [UPDATE_def{rules}] >> arith }} }} {{ assumption }}")
             } else {
                 String::new()
             }
@@ -3069,6 +3650,18 @@ qed"#,
             let claim = claim.map(|c| self.flow.finished(&c, &all, left));
             let (_, proof) = self.check(line, "Postcondition".into(), facts, &goal, claim.as_ref());
             write!(proofs, "{{ {proof} }} | ").unwrap();
+            let sum = goal.contains(" * 9223372036854775808)");
+            if let Some(claim) = claim.as_ref().filter(|_| sum) {
+                let (end, first) = match claim.is_plain() {
+                    true => (goal.clone(), ""),
+                    false => (last_part(&goal, claim.guards.len()), "intro; "),
+                };
+                write!(
+                    proofs,
+                    "{{ {first}have whole \"{end}\" {{ {proof} }}; arith }} | "
+                )
+                .unwrap();
+            }
             let wrong = claim.as_ref().filter(|c| {
                 let sides = [c.goal.0, c.goal.2].map(|x| self.flow.number(x));
                 let closed = c.bound.is_none() && sides.iter().all(Option::is_some);
@@ -3308,9 +3901,12 @@ struct Simulation {
     state: String,
     memory: String,
     flags: Option<(String, String)>,
+    summed: Option<(Reg, Reg)>,
     joined: Option<String>,
     wraps: BTreeSet<usize>,
+    spared: BTreeMap<usize, Term>,
     twins: BTreeMap<usize, (Term, Term)>,
+    turns: BTreeMap<usize, super::merge::Turned>,
     spots: BTreeMap<Reg, Region>,
     rooms: Vec<String>,
     deep: String,
@@ -3336,9 +3932,12 @@ impl Simulation {
             entry,
             memory,
             flags: None,
+            summed: None,
             joined: None,
             wraps: segment.wraps.clone(),
+            spared: segment.spared.clone(),
             twins: segment.twins.clone(),
+            turns: segment.turns.clone(),
             spots: BTreeMap::new(),
             rooms: Vec::new(),
             deep: String::new(),
@@ -3409,4 +4008,14 @@ impl Simulation {
     fn names(&self) -> String {
         String::new()
     }
+}
+
+fn last_part(goal: &str, guards: usize) -> String {
+    (0..guards)
+        .fold(goal, |text, _| {
+            let inner = text.strip_prefix('(').and_then(|t| t.strip_suffix(')'));
+            let next = inner.and_then(|t| t.split_once(" ==> "));
+            next.map_or(text, |t| t.1)
+        })
+        .to_string()
 }

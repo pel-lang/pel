@@ -1,4 +1,5 @@
 #include "column.h"
+#include <time.h>
 
 enum { AREA = 1 << 23, ROWS = 2600, CASES = 8 };
 
@@ -22,6 +23,8 @@ static uint64_t draw(uint64_t n) {
     seed ^= seed << 17;
     return (seed * 0x9E3779B97F4A7C15u >> 20) % n;
 }
+
+static uint64_t seeded(uint64_t log) { return draw(4) ? log | draw(1ull << 44) << 20 : log; }
 
 static void fail(const char *what, const Plan *p, Result r) {
     printf("%s: answer %d at %d\n", what, (int)r.answer, (int)r.value);
@@ -111,7 +114,7 @@ static void totals(void) {
     fill(&k, &p, (int)draw(7), rows, groups ? groups : 1, (int)draw(2));
     int64_t low = a.value[rows ? draw(rows) : 0], high = a.value[rows ? draw(rows) : 0];
     uint64_t not = draw(2);
-    put(&p, STORE, 0, 64, 6, groups ? 1 + draw(8) : 0, 0);
+    put(&p, STORE, 0, 64, 6, groups ? seeded(1 + draw(8)) : 0, 0);
     put(&p, SCAN, 0, rows, 0, 0, 0);
     put(&p, RANGE, 0, a.step, not, (uint64_t)low, (uint64_t)high);
     put(&p, LOAD, 0, a.step, 0, 0, 0);
@@ -226,8 +229,8 @@ static void joins(void) {
     fill(&b, &p, text ? TEXT : (int)draw(7), others, size, (int)draw(2));
     fill(&c, &p, (int)draw(7), rows, 3, (int)draw(2));
     fill(&d, &p, (int)draw(7), others, 3, (int)draw(2));
-    put(&p, STORE, 0, others + 1, 3, 1 + draw(10), 0);
-    put(&p, STORE, 1, CASES, 1, 1 + draw(4), 0);
+    put(&p, STORE, 0, others + 1, 3, seeded(1 + draw(10)), 0);
+    put(&p, STORE, 1, CASES, 1, seeded(1 + draw(4)), 0);
     for (int side = 0; side < 2; side++) {
         put(&p, SCAN, 0, side ? rows : others, 0, 0, 0);
         put(&p, LOAD, 0, side ? a.step : b.step, 0, 0, 0);
@@ -364,8 +367,8 @@ static void changed(void) {
     fill(&a, &p, (int)draw(7), rows, draw(2) ? 100 : 0, (int)draw(2));
     fill(&b, &p, (int)draw(7), rows, 20, (int)draw(2));
     fill(&c, &p, TEXT, rows, CASES, (int)draw(2));
-    put(&p, STORE, 0, ROWS, 3, 1 + draw(8), draw(2));
-    put(&p, STORE, 1, 400, 5, 1 + draw(8), 1);
+    put(&p, STORE, 0, ROWS, 3, seeded(1 + draw(8)), draw(2));
+    put(&p, STORE, 1, 400, 5, seeded(1 + draw(8)), 1);
     put(&p, STORE, 2, CASES, 1, 3, 0);
     put(&p, SCAN, 0, rows, 0, 0, 0);
     put(&p, LOAD, 0, a.step, 0, 0, 0);
@@ -401,11 +404,11 @@ static void changed(void) {
         uint64_t was = *field, now = draw(3) == 0 ? odd[draw(13)] : draw(2) ? draw(30) : was + draw(5) - 2;
         if (s->op == STORE && now > 5000) now = field == &s->a ? 0 : now;
         *field = now;
-        if (work_size(&p) > AREA || (s->op == STORE && s->c > 16)) *field = was;
+        if (work_size(&p) > AREA || (s->op == STORE && (s->c & 255) > 16)) *field = was;
     }
     if (draw(8) == 0) memmove(p.steps + 8, p.steps + 9, sizeof(Step) * (p.n-- - 9));
     if (draw(4) == 0) for (uint64_t k = 0; k < 20; k++) data[draw(used)] = (uint8_t)draw(256);
-    for (size_t i = 0; i < p.n; i++) if (p.steps[i].op == STORE && (p.steps[i].c > 16 || p.steps[i].a > 5000 || p.steps[i].b > 99)) return;
+    for (size_t i = 0; i < p.n; i++) if (p.steps[i].op == STORE && ((p.steps[i].c & 255) > 16 || p.steps[i].a > 5000 || p.steps[i].b > 99)) return;
     uint64_t outs = draw(2000), mark = 0x5555555555555555;
     for (uint64_t i = 1; i <= outs; i++) out_end[-(int64_t)i] = mark;
     Result r = run(&p, outs, 0);
@@ -442,6 +445,37 @@ static void large(void) {
     }
 }
 
+static double seconds(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+
+static void chosen(void) {
+    enum { COUNT = 100000 };
+    const uint64_t mix = 11400714819323198485u;
+    uint64_t back = 1, *keys = malloc(8 * COUNT), *seen = malloc(16 * COUNT);
+    for (int i = 0; i < 6; i++) back *= 2 - mix * back;
+    for (uint64_t i = 0; i < COUNT; i++) keys[i] = i * back ^ i * back >> 32;
+    Plan p = {0};
+    put(&p, COLUMN, I64, 0, 0, 0, COUNT);
+    put(&p, STORE, 0, COUNT, 1, 17 | (draw(1ull << 44) + 1) << 20, 0);
+    put(&p, SCAN, 0, COUNT, 0, 0, 0);
+    put(&p, LOAD, 0, 0, 0, 0, 0);
+    put(&p, GROUP, 0, 0, 0, 1, 0);
+    put(&p, WALK, 0, 0, 0, 0, 0);
+    put(&p, FETCH, 0, 0, 0, 0, 0);
+    put(&p, EMIT, 0, 0, 0, 1, 0);
+    size_t need = work_size(&p);
+    uint8_t *work = malloc(need);
+    double from = seconds();
+    Result r = column_run(seen, 2 * COUNT, work, need, (uint8_t *)keys, 8 * COUNT, p.steps, p.n);
+    if (seconds() - from > 2) fail("chosen keys are slow", &p, r);
+    if (r.answer || r.value != COUNT) fail("chosen keys", &p, r);
+    for (uint64_t i = 0; i < COUNT; i++) if (seen[2 * i + 1] != keys[i]) fail("a chosen key", &p, r);
+    free(keys), free(seen), free(work);
+}
+
 int main(int argc, char **argv) {
     uint64_t rounds = argc > 1 ? strtoull(argv[1], 0, 10) : 1500;
     data = malloc(AREA);
@@ -458,6 +492,7 @@ int main(int argc, char **argv) {
         for (int k = 0; k < 8; k++) changed();
     }
     large();
+    chosen();
     puts("ok");
     return 0;
 }

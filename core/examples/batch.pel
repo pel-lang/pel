@@ -103,6 +103,18 @@ fn batch_double(w: &mut [u8], b: Batch, bits: u64, y: &mut [u64]) -> Batch
     return batch_ready(w, b, b.at + 24, end);
 }
 
+fn batch_times(w: &mut [u8], a: Batch, seen: usize, active: usize) -> Batch {
+    let mut b = a;
+    if b.at == 0 || w.len() - b.at < 384 { return Batch { at: 0, ..b }; }
+    w.write(b.at + 24, b"SEEN");
+    b = batch_ready(w, b, b.at + 24, b.at + 28);
+    b = batch_whole(w, b, 0, seen);
+    w.write(b.at + 24, b"ACTIVE");
+    b = batch_ready(w, b, b.at + 24, b.at + 30);
+    if active >> 63 == 1 { return batch_whole(w, b, 1, 1); }
+    return batch_whole(w, b, 0, active);
+}
+
 fn batch_close(w: &mut [u8], b: Batch, verb: usize, key: &[u8]) -> usize {
     if b.at == 0 {
         return 0;

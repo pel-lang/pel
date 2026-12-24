@@ -28,12 +28,8 @@ const WAYS: usize = 11;
 
 const NEWLINES: usize = 723401728380766730;
 
-const TEXTS: [u8; 235] = b"usage: lines [-icnv] [--] pattern [file ...]\nlines: the pattern is wrong at byte \nlines: the pattern uses something unsupported at byte \nlines: the pattern is too large\nlines: cannot read \nlines: cannot write\nlines: a line is too long\n";
-
-fn note(from: usize, to: usize) -> usize with io
-    requires from <= to, to <= TEXTS.len()
-{
-    let lost = write_all(ERRORS, TEXTS[from..to]);
+fn note(text: &[u8]) -> usize with io {
+    let lost = write_all(ERRORS, text);
     if lost != 0 { return BROKEN; }
     return BROKEN;
 }
@@ -132,7 +128,7 @@ fn emit_name(args: &[u8], words: &mut [u32], out: &mut [u8]) -> bool with io
 {
     if words[NAMED_LINES] == 0 { return true; }
     if emit_bytes(words, out, args[words[NAME_FROM]..words[NAME_TO]]) == false { return false; }
-    return emit_bytes(words, out, TEXTS[5..6]);
+    return emit_bytes(words, out, b":");
 }
 
 fn show(args: &[u8], words: &mut [u32], out: &mut [u8], text: &[u8], number: usize) -> bool with io
@@ -144,7 +140,7 @@ fn show(args: &[u8], words: &mut [u32], out: &mut [u8], text: &[u8], number: usi
     }
     if emit_bytes(words, out, text) == false { return false; }
     if text.len() > 0 { if text[text.len() - 1] == 10 { return true; } }
-    return emit_bytes(words, out, TEXTS[44..45]);
+    return emit_bytes(words, out, b"\n");
 }
 
 fn show_all(args: &[u8], words: &mut [u32], out: &mut [u8], text: &[u8], number: usize) -> bool with io
@@ -223,15 +219,15 @@ fn search_file(args: &[u8], words: &mut [u32], room: &mut [u8], out: &mut [u8], 
     set_wide(words, TOTAL_LOW, 0);
     set_wide(words, LINE_LOW, 1);
     loop {
-        if have == room.len() { return note(209, 235); }
+        if have == room.len() { return note(b"lines: a line is too long\n"); }
         let (got, error) = read_some(file, room[have..room.len()]);
-        if error != 0 { return note(169, 189); }
+        if error != 0 { return note(b"lines: cannot read \n"); }
         have = have + got;
         let mut end = have;
         if got > 0 { end = after_newline(room, have, searched); }
         if got > 0 && end == searched && searched == 0 { end = 0; }
         if end > 0 && (got == 0 || end > searched) {
-            if scan(args, words, out, room[0..end]) == false { return note(189, 209); }
+            if scan(args, words, out, room[0..end]) == false { return note(b"lines: cannot write\n"); }
             let mut k = 0;
             while end + k < have {
                 room[k] = room[end + k];
@@ -244,8 +240,8 @@ fn search_file(args: &[u8], words: &mut [u32], room: &mut [u8], out: &mut [u8], 
     }
     let total = wide(words, TOTAL_LOW);
     if words[COUNTED] != 0 {
-        if emit_name(args, words, out) == false { return note(189, 209); }
-        if emit_number(words, out, total, 10) == false { return note(189, 209); }
+        if emit_name(args, words, out) == false { return note(b"lines: cannot write\n"); }
+        if emit_number(words, out, total, 10) == false { return note(b"lines: cannot write\n"); }
     }
     if total > 0 { return FOUND; }
     return NOTHING_FOUND;
@@ -280,24 +276,24 @@ pub fn lines(args: &[u8], words: &mut [u32], room: &mut [u8], out: &mut [u8]) ->
         let word = from;
         from = end + 1;
         if end - word == 2 && args[word + 1] == b'-' { break; }
-        if letters_of(words, args[word..end]) == false { return note(0, 45); }
+        if letters_of(words, args[word..end]) == false { return note(b"usage: lines [-icnv] [--] pattern [file ...]\n"); }
     }
-    if from >= args.len() { return note(0, 45); }
+    if from >= args.len() { return note(b"usage: lines [-icnv] [--] pattern [file ...]\n"); }
     let end = string_end(args, from);
     let ways = words[WAYS];
     let work = STATE + PROGRAM_ROOM;
     let (reply, at) = regex_parse(words[STATE..work], words[work..words.len()], args[from..end], ways);
-    if reply == Reply::Full || reply == Reply::Deep { return note(137, 169); }
+    if reply == Reply::Full || reply == Reply::Deep { return note(b"lines: the pattern is too large\n"); }
     if reply != Reply::Ok {
         let mut told = 0;
-        if reply == Reply::Invalid { told = note(45, 81); } else { told = note(82, 136); }
+        if reply == Reply::Invalid { told = note(b"lines: the pattern is wrong at byte "); } else { told = note(b"lines: the pattern uses something unsupported at byte "); }
         if told != BROKEN { return BROKEN; }
         words[USED_OUT] = 0;
         if emit_number(words, out, at, 10) == false { return BROKEN; }
         if write_all(ERRORS, out[0..words[USED_OUT]]) != 0 { return BROKEN; }
         return BROKEN;
     }
-    if regex_open(words[STATE..STATE + at], words[work..words.len()]) != 0 { return note(137, 169); }
+    if regex_open(words[STATE..STATE + at], words[work..words.len()]) != 0 { return note(b"lines: the pattern is too large\n"); }
     from = end + 1;
     let mut status = NOTHING_FOUND;
     if from >= args.len() {
@@ -312,7 +308,7 @@ pub fn lines(args: &[u8], words: &mut [u32], room: &mut [u8], out: &mut [u8]) ->
             words[NAME_TO] = to;
             let (file, missing) = open_input(args[from..to + 1]);
             let mut found = BROKEN;
-            if missing != 0 { found = note(169, 189); } else {
+            if missing != 0 { found = note(b"lines: cannot read \n"); } else {
                 found = search_file(args, words, room, out, file);
                 let (_, lost) = close(file);
                 if lost != 0 { found = BROKEN; }
@@ -323,6 +319,6 @@ pub fn lines(args: &[u8], words: &mut [u32], room: &mut [u8], out: &mut [u8]) ->
         }
         if wrong { status = BROKEN; }
     }
-    if flush(words, out) == false { return note(189, 209); }
+    if flush(words, out) == false { return note(b"lines: cannot write\n"); }
     return status;
 }

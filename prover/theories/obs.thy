@@ -45,6 +45,45 @@ primrec ala:
   (!sz kd t off (r:num -> num) (p:num) o. ala (Ldlit sz kd t off) r p o = o) /\
   (!opc l t u n am off (r:num -> num) (p:num) o. ala (Ldp opc l t u n am off) r p o = SCons (r n) o);
 
+primrec wla:
+  (!u o e d n m (r:num -> num) o1. wla (Wthree u o e d n m) r o1 = o1) /\
+  (!u e d n m (r:num -> num) o1. wla (Wlogic u e d n m) r o1 = o1) /\
+  (!q u o e d n m (r:num -> num) o1. wla (Wlong q u o e d n m) r o1 = o1) /\
+  (!u o l g d n m (r:num -> num) o1. wla (Wpart u o l g d n m) r o1 = o1) /\
+  (!q u o l g d n m (r:num -> num) o1. wla (Wpartl q u o l g d n m) r o1 = o1) /\
+  (!d n (r:num -> num) o1. wla (Wnot d n) r o1 = o1) /\
+  (!d n (r:num -> num) o1. wla (Wcnt d n) r o1 = o1) /\
+  (!u o e d n (r:num -> num) o1. wla (Wrev u o e d n) r o1 = o1) /\
+  (!u e d n (r:num -> num) o1. wla (Wsign u e d n) r o1 = o1) /\
+  (!u o e d n (r:num -> num) o1. wla (Wpairs u o e d n) r o1 = o1) /\
+  (!q e d n (r:num -> num) o1. wla (Wcut q e d n) r o1 = o1) /\
+  (!u e d n (r:num -> num) o1. wla (Wsum u e d n) r o1 = o1) /\
+  (!e d n (r:num -> num) o1. wla (Wadds e d n) r o1 = o1) /\
+  (!u o e d n (r:num -> num) o1. wla (Wmost u o e d n) r o1 = o1) /\
+  (!o e d n m (r:num -> num) o1. wla (Wmix o e d n m) r o1 = o1) /\
+  (!d n m (r:num -> num) o1. wla (Wtable d n m) r o1 = o1) /\
+  (!u o v d n (r:num -> num) o1. wla (Wshift u o v d n) r o1 = o1) /\
+  (!q o v d n (r:num -> num) o1. wla (Wtake q o v d n) r o1 = o1) /\
+  (!q u v d n (r:num -> num) o1. wla (Wgrow q u v d n) r o1 = o1) /\
+  (!v d n (r:num -> num) o1. wla (Wcopy v d n) r o1 = o1) /\
+  (!v d n (r:num -> num) o1. wla (Wdup v d n) r o1 = o1) /\
+  (!v d n (r:num -> num) o1. wla (Wput v d n) r o1 = o1) /\
+  (!q v d n (r:num -> num) o1. wla (Wget q v d n) r o1 = o1) /\
+  (!o d n m (r:num -> num) o1. wla (Wtwo o d n m) r o1 = SCons (dget r n) (SCons (dget r m) o1)) /\
+  (!o d n (r:num -> num) o1. wla (Wone o d n) r o1 = SCons (dget r n) o1) /\
+  (!l o d n m a (r:num -> num) o1. wla (Wfuse l o d n m a) r o1 = SCons (dget r n) (SCons (dget r m) (SCons (dget r a) o1))) /\
+  (!n m (r:num -> num) o1. wla (Wtest n m) r o1 = SCons (dget r n) (SCons (dget r m) o1)) /\
+  (!u d n (r:num -> num) o1. wla (Wreal u d n) r o1 = SCons (r n) o1) /\
+  (!u d n (r:num -> num) o1. wla (Wwhole u d n) r o1 = SCons (dget r n) o1) /\
+  (!l t n i (r:num -> num) o1. wla (Wq l t n i) r o1 = SCons (r n) o1) /\
+  (!s l t n i (r:num -> num) o1. wla (Ws s l t n i) r o1 = SCons (r n) o1) /\
+  (!l t n i (r:num -> num) o1. wla (Wqnear l t n i) r o1 = SCons (r n) o1) /\
+  (!s l t n i (r:num -> num) o1. wla (Wsnear s l t n i) r o1 = SCons (r n) o1) /\
+  (!l t n m o (r:num -> num) o1. wla (Wqfar l t n m o) r o1 = SCons (r n) (SCons (r m) o1)) /\
+  (!s l t n m o (r:num -> num) o1. wla (Wsfar s l t n m o) r o1 = SCons (r n) (SCons (r m) o1)) /\
+  (!s l t u n i (r:num -> num) o1. wla (Wtwin s l t u n i) r o1 = SCons (r n) o1) /\
+  (!l o e t n (r:num -> num) o1. wla (Wmany l o e t n) r o1 = SCons (r n) o1);
+
 primrec la:
   (!d k (r:num -> num) (p:num) o. la (Movz d k) r p o = o) /\
   (!d n (r:num -> num) (p:num) o. la (Mov d n) r p o = o) /\
@@ -80,7 +119,8 @@ primrec la:
   (!t n m (r:num -> num) (p:num) o. la (Ldrq t n m) r p o = SCons (r n + 8 * r m) o) /\
   (!t n m (r:num -> num) (p:num) o. la (Strq t n m) r p o = SCons (r n + 8 * r m) o) /\
   (!k (r:num -> num) (p:num) o. la (Bhs k) r p o = o) /\
-  (!x (r:num -> num) (p:num) o. la (Ext x) r p o = ala x r p o);
+  (!x (r:num -> num) (p:num) o. la (Ext x) r p o = ala x r p o) /\
+  (!x (r:num -> num) (p:num) o. la (Wide x) r p o = wla x r o);
 
 define lk (i:instr) (r:num -> num) (p:num) (o:seq) = SCons p (la i r p o);
 

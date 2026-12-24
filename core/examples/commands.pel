@@ -23,6 +23,7 @@ use fields;
 use names;
 use ordering;
 use hyper;
+use rename;
 use dump;
 use geo;
 use twin;
@@ -54,6 +55,18 @@ const RENAME: usize = b"rename";
 const RENAMENX: usize = b"renamenx";
 const COPY: usize = b"copy";
 const PURGE: usize = b"purge";
+const INNER_KILL: usize = b"kill";
+const INNER_FLUSH: usize = b"flush";
+const INNER_LOAD: usize = b"load";
+const INNER_DEBUG: usize = b"debug";
+const INNER_EXISTS: usize = b"exists";
+const INNER_RESTORE: usize = b"restore";
+const INNER_DELETE: usize = b"delete";
+const INNER_LIST: usize = b"list";
+const INNER_STATS: usize = b"stats";
+const INNER_DUMP: usize = b"dump";
+const INNER_SCRIPT: usize = b"script";
+const INNER_FUNCTION: usize = b"function";
 const SORT: usize = b"sort";
 const SORT_RO: usize = 31369614154952563;
 const LCS: usize = b"lcs";
@@ -156,6 +169,20 @@ fn inner_shape(verb: usize, s: &[u8], a: usize, b: usize) -> (usize, usize)
         return (0, 0);
     }
     if w == X_HELP && n == 4 { return (2, 2); }
+    if verb == INNER_SCRIPT || verb == INNER_FUNCTION {
+        if w == INNER_KILL && n == 4 { return (2, 2); }
+        if w == INNER_FLUSH && n == 5 { return (2, FAR); }
+        if verb == INNER_SCRIPT {
+            if w == INNER_LOAD && n == 4 || w == INNER_DEBUG && n == 5 { return (3, 3); }
+            if w == INNER_EXISTS && n == 6 { return (3, FAR); }
+            return (0, 0);
+        }
+        if w == INNER_LOAD && n == 4 || w == INNER_RESTORE && n == 7 { return (3, FAR); }
+        if w == INNER_DELETE && n == 6 { return (3, 3); }
+        if w == INNER_LIST && n == 4 { return (2, FAR); }
+        if w == INNER_STATS && n == 5 || w == INNER_DUMP && n == 4 { return (2, 2); }
+        return (0, 0);
+    }
     if verb == COMMAND {
         if w == COUNTED { return (2, 2); }
         if w == GETKEYS { return (3, FAR); }
@@ -178,7 +205,7 @@ fn inner_shape(verb: usize, s: &[u8], a: usize, b: usize) -> (usize, usize)
 fn inner_bad(verb: usize, s: &[u8], d: &mut [u8], n: usize, a: usize, b: usize, c: usize, e: usize) -> usize
     requires d.len() >= 1024
 {
-    if n < 2 || verb != MEMORY && verb != COMMAND && verb != XGROUP && verb != XINFO { return 0; }
+    if n < 2 || verb != MEMORY && verb != COMMAND && verb != XGROUP && verb != XINFO && verb != INNER_SCRIPT && verb != INNER_FUNCTION { return 0; }
     let (least, most) = inner_shape(verb, s, c, e);
     if least != 0 && least <= n && n <= most { return 0; }
     if least == 0 {
@@ -283,46 +310,6 @@ fn simple(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if verb == PEXPIRETIME { return expiry(t, m, s[t[FROM]..t[UPTO]], d, 1); }
     if verb == PEXPIREAT { return expire(t, m, s, d); }
     return object(t, m, s, d);
-}
-
-fn rename_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], new: bool) -> usize
-{
-    let mut v: [u8; 8];
-    let base = t[POOL];
-    let (_, a, b) = item(s, t[REST]);
-    let room = cache_room(t, m[0..base], span(b - a, SMALL + 8));
-    if room == false { return full(d, t[CAP], b - a); }
-    let p = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
-    if p == base { return missing(d); }
-    let same = equal(s[a..b], s[t[FROM]..t[UPTO]]);
-    if same == true {
-        if new == true { return number(d, 0); }
-        return okay(d);
-    }
-    let type = typed(m, p);
-    let deadline = m.read_u64_le(p + DEADLINE);
-    let plain = m.read_u32_le(p + VALUE);
-    if plain != 8 { desk_load(m, base, p, type); }
-    let ref = m.read_u64_le(p + NODE + (t[UPTO] - t[FROM]));
-    if new == true {
-        let q = cache_find(t, m[0..base], s[a..b]);
-        if q != base { return number(d, 0); }
-    }
-    v.write_u64_le(0, ref);
-    let (ms, seq) = stream_end(t, m, s[a..b], type);
-    if plain != 8 {
-        m.write_u64_le(base + DESK_FROM, 0);
-        let kept = kind_keep(t, m, s[a..b], DESK + 4);
-        if kept == false { return full(d, t[CAP], b - a); }
-    } else {
-        let done = cache_store(t, m[0..base], s[a..b], v[0..8], deadline, type);
-        if done == false { return full(d, t[CAP], b - a); }
-        root_named(m, base, ref * UNIT + 4, hashed(s[a..b], t[SEED]), ms, seq);
-    }
-    kind_log(t, m, s);
-    cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
-    if new == true { return number(d, 1); }
-    return okay(d);
 }
 
 fn copy_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize

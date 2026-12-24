@@ -110,6 +110,11 @@ fn num_modulo(a: u64, b: u64) -> u64
     return real_add(a, real_times(q, b) ^ SIGN);
 }
 
+fn negated(n: u64) -> u64
+{
+    return n.wrapping_mul(18446744073709551615);
+}
+
 fn num_whole(a: u64) -> (bool, usize)
 {
     if a == 0 { return (true, 0); }
@@ -132,7 +137,7 @@ fn num_of(n: u64, sign: u64) -> u64
 fn num_signed(n: u64) -> u64
 {
     if n >> 63 == 0 { return num_of(n, 0); }
-    return num_of(0 - n, SIGN);
+    return num_of(negated(n), SIGN);
 }
 
 fn num_cast(a: u64) -> u64
@@ -147,7 +152,7 @@ fn num_cast(a: u64) -> u64
     let f = a & LEADING - 1 | LEADING;
     let mut n = 0;
     if e >= 1075 { n = f << e - 1075; } else { n = f >> 1075 - e; }
-    if a >> 63 == 1 { return 0 - n; }
+    if a >> 63 == 1 { return negated(n); }
     return n;
 }
 

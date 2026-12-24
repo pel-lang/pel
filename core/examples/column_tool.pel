@@ -11,7 +11,7 @@ const BUFFER: usize = 131072;
 const NEARLY: usize = 65536;
 const PIECE: usize = 1073741824;
 
-const WORDS: [u8; 205] = b"usage: column FILE\ncannot read a file\nline  is wrong\nwrong value in row  of table \nnot enough memory\n no room for more rows\n a number is too large\n a text is damaged\n step is not allowed here\ncannot write\n";
+const WORDS: [u8; 223] = b"usage: column FILE\ncannot read a file\nline  is wrong\nwrong value in row  of table \nnot enough memory\n no room for more rows\n a number is too large\n a text is damaged\n step is not allowed here\ncannot write\nno random numbers\n";
 
 fn tell(from: usize, to: usize, status: usize) -> usize with io
     requires from <= to, to <= WORDS.len()
@@ -105,15 +105,15 @@ fn read_script(cells: &mut [u64], area: &mut [u8], size: usize) -> usize with io
             if area[a] == b'#' { quiet = true; }
         }
         if !quiet {
-            if w == W_TABLE || w == W_COLUMN {
+            if w == b"table" || w == b"column" {
                 good = false;
                 if cells[PHASE] == 0 {
-                    if w == W_TABLE { good = table_line(cells, area, b, stop); } else {
+                    if w == b"table" { good = table_line(cells, area, b, stop); } else {
                         good = column_line(cells, area, b, stop);
                     }
                 }
             } else {
-                if w == W_PRINT { good = print_line(cells, area, b, stop); } else {
+                if w == b"print" { good = print_line(cells, area, b, stop); } else {
                     if cells[PHASE] == 0 {
                         let status = load_tables(cells, area);
                         if status != 0 { return status; }
@@ -179,7 +179,7 @@ fn put_value(cells: &[u64], area: &mut [u8], base: usize, o: usize, form: u64, p
     let kind = form & 255;
     if kind == S_DATE { return put_date(area[base..], o, x); }
     if kind == S_LETTERS { return put_letters(area[base..], o, x); }
-    let mut high = (x >> 63).wrapping_mul(ONES);
+    let mut high = (x as i64 >> 63) as u64;
     if kind == S_WIDE { high = cells[p + 1]; }
     return put_digits(area[base..], o, x, high, form >> 8);
 }
@@ -223,10 +223,33 @@ fn print_rows(cells: &[u64], area: &mut [u8], rows: usize, width: usize) -> usiz
     return 0;
 }
 
+fn draw_seed(room: &mut [u8]) -> (u64, usize) with io
+    requires room.len() >= 8
+{
+    loop {
+        let (_, error) = random(room[0..8]);
+        if error == 0 { return (room.read_u64_le(0), 0); }
+        if error != INTERRUPTED { return (0, error); }
+    }
+}
+
+fn seed_stores(cells: &mut [u64], steps: usize, seed: u64) -> usize {
+    let mut k = 0;
+    while k < steps {
+        let at = PLAN_AT + STEP * k;
+        if cells[at] == STORE && cells[at + C] < 256 { cells[at + C] = cells[at + C] | seed << 8; }
+        k = k + 1;
+    }
+    return 0;
+}
+
 fn finish(cells: &mut [u64], area: &mut [u8]) -> usize with io {
     let end = cells[DATA_END];
     let steps = cells[STEPS_MADE];
     if end + BUFFER > area.len() { return tell(83, 101, FAILED); }
+    let (seed, dull) = draw_seed(area[end..]);
+    if dull != 0 { return tell(205, 223, FAILED); }
+    seed_stores(cells, steps, seed);
     let (answer, value) = column_run(cells[RESULT_AT..], area[end..], area[0..end],
         cells[PLAN_AT..PLAN_AT + STEP * steps]);
     if answer == Answer::Ok {

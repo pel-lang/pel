@@ -1,0 +1,540 @@
+use halfway;
+use value;
+use integer;
+use nesting;
+use spelling;
+use events;
+use refusals;
+use reader;
+
+lemma dot_silent(s: &[u8], a: usize, i: usize)
+    requires digit(s[i]) == false
+    ensures decimal(s, a, i + 1) == decimal(s, a, i)
+{
+}
+
+lemma dotted_small(s: &[u8], a: usize, i: usize, k: usize)
+    requires a <= i, s[i] == 46
+    ensures decimal(s, a, i + 1 + k) < power(10, i - a + k)
+{
+    induction k;
+    if k == 0 { dot_silent(s, a, i); small(s, a, i - a); }
+    else { another(s, a, i + k); tenfold(i - a + (k - 1)); }
+}
+
+lemma dotted_limit(s: &[u8], a: usize, d: usize, i: usize)
+    requires a <= d, d < i, s[d] == 46, i <= a + 20
+    ensures decimal(s, a, i) <= 10000000000000000000
+{
+    dotted_small(s, a, d, i - d - 1);
+    grows(i - a - 1, 19);
+    tenfold(18);
+    eighteen(18);
+}
+
+spec fn taken_dot(s: &[u8], a: usize, i: usize, w: usize) -> bool {
+    if i <= a + 20 { w == decimal(s, a, i) } else { true }
+}
+
+lemma dot_in(s: &[u8], a: usize, i: usize, w: usize)
+    requires taken_dot(s, a, i, w) == true, i <= a + 20
+    ensures w == decimal(s, a, i)
+{
+}
+
+lemma dot_out(s: &[u8], a: usize, i: usize, w: usize)
+    requires i <= a + 20 ==> w == decimal(s, a, i)
+    ensures taken_dot(s, a, i, w) == true
+{
+}
+
+lemma dot_taken(s: &[u8], a: usize, d: usize, w: usize)
+    requires a <= d, s[d] == 46, taken_up(s, a, d, w) == true
+    ensures taken_dot(s, a, d + 1, w) == true
+{
+    if d <= a + 19 { taken_in(s, a, d, w); dot_silent(s, a, d); }
+    dot_out(s, a, d + 1, w);
+}
+
+lemma dot_stretched(s: &[u8], a: usize, d: usize, i: usize, k: usize, w: usize, e: usize, t: usize)
+    requires a <= d, d < i, s[d] == 46, forall j in i..i + k: digit(s[j]) == true, e == decimal(s, i, i + k), t == power(10, k), i + k <= a + 20, w == decimal(s, a, i)
+    ensures w.wrapping_mul(t).wrapping_add(e) == decimal(s, a, i + k)
+{
+    digits_joined(s, a, i, k, k);
+    dotted_limit(s, a, d, i + k);
+    swapped(w, t, power(10, k));
+    swapped(power(10, k), w, decimal(s, a, i));
+    exact_sum(w, t, e);
+}
+
+lemma dot_grown(s: &[u8], a: usize, d: usize, i: usize, k: usize, w: usize, e: usize, t: usize)
+    requires a <= d, d < i, s[d] == 46, forall j in i..i + k: digit(s[j]) == true, e == decimal(s, i, i + k), t == power(10, k), taken_dot(s, a, i, w) == true
+    ensures taken_dot(s, a, i + k, w.wrapping_mul(t).wrapping_add(e)) == true
+{
+    if i + k <= a + 20 { dot_in(s, a, i, w); dot_stretched(s, a, d, i, k, w, e, t); }
+    dot_out(s, a, i + k, w.wrapping_mul(t).wrapping_add(e));
+}
+
+lemma dot_added(s: &[u8], a: usize, d: usize, i: usize, w: usize)
+    requires a <= d, d < i, s[d] == 46, digit(s[i]) == true, i + 1 <= a + 20, w == decimal(s, a, i)
+    ensures w.wrapping_mul(10).wrapping_add(s[i] - 48) == decimal(s, a, i + 1)
+{
+    digit_more(s, a, i);
+    dotted_limit(s, a, d, i + 1);
+    exact_sum(w, 10, s[i] - 48);
+}
+
+lemma dot_grown_one(s: &[u8], a: usize, d: usize, i: usize, w: usize)
+    requires a <= d, d < i, s[d] == 46, digit(s[i]) == true, taken_dot(s, a, i, w) == true
+    ensures taken_dot(s, a, i + 1, w.wrapping_mul(10).wrapping_add(s[i] - 48)) == true
+{
+    if i + 1 <= a + 20 { dot_in(s, a, i, w); dot_added(s, a, d, i, w); }
+    dot_out(s, a, i + 1, w.wrapping_mul(10).wrapping_add(s[i] - 48));
+}
+
+lemma mark_low(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> mark(s, p, n) == n
+{
+    induction n;
+}
+
+lemma mark_more(s: &[u8], p: usize, i: usize)
+    requires p <= i, mark(s, p, i) == i, s[i] != 69, s[i] != 101
+    ensures mark(s, p, i + 1) == i + 1
+{
+}
+
+lemma mark_shut(s: &[u8], p: usize, i: usize)
+    requires p <= i, mark(s, p, i) == i, s[i] == 69 || s[i] == 101
+    ensures mark(s, p, i + 1) == i
+{
+}
+
+lemma mark_past(s: &[u8], p: usize, i: usize, n: usize)
+    requires mark(s, p, n) == i, i < n
+    ensures mark(s, p, n + 1) == i
+{
+    mark_low(s, p, n);
+    mark_low(s, p, n + 1);
+}
+
+lemma mark_stays(s: &[u8], p: usize, i: usize, n: usize)
+    requires p <= i, mark(s, p, i) == i, s[i] == 69 || s[i] == 101
+    ensures i <= n ==> mark(s, p, n) == i
+{
+    induction n;
+    if i < n { if n == i + 1 { mark_shut(s, p, i); } else { mark_past(s, p, i, n - 1); } }
+}
+
+lemma digit_plain(c: usize)
+    requires digit(c) == true
+    ensures c != 45, c != 46, c != 69, c != 101
+{
+}
+
+lemma mark_row(s: &[u8], p: usize, i: usize, n: usize)
+    requires p <= i, mark(s, p, i) == i, row(s, i, n) == true
+    ensures i <= n ==> mark(s, p, n) == n
+{
+    induction n;
+    if i < n { row_last(s, i, n - 1); digit_plain(s[n - 1]); mark_more(s, p, n - 1); } else { row_none(s, i, n - 1); }
+}
+
+lemma places_low(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> places(s, p, n) == 0
+{
+    induction n;
+}
+
+lemma places_same(s: &[u8], p: usize, i: usize)
+    requires places(s, p, i) == 0, s[i] != 46
+    ensures places(s, p, i + 1) == 0
+{
+}
+
+lemma places_first(s: &[u8], p: usize, i: usize)
+    requires p <= i, s[i] == 46
+    ensures places(s, p, i + 1) == 1
+{
+}
+
+lemma places_more(s: &[u8], p: usize, i: usize)
+    requires p <= i, places(s, p, i) > 0, s[i] != 46
+    ensures places(s, p, i + 1) == places(s, p, i) + 1
+{
+}
+
+lemma places_bare(s: &[u8], p: usize, i: usize, n: usize)
+    requires places(s, p, i) == 0, row(s, i, n) == true
+    ensures i <= n ==> places(s, p, n) == 0
+{
+    induction n;
+    if i < n { row_last(s, i, n - 1); digit_plain(s[n - 1]); places_same(s, p, n - 1); } else { row_none(s, i, n - 1); }
+}
+
+lemma places_row(s: &[u8], p: usize, i: usize, n: usize)
+    requires p <= i, places(s, p, i) > 0, row(s, i, n) == true
+    ensures i <= n ==> places(s, p, n) == places(s, p, i) + (n - i)
+{
+    induction n;
+    if i < n { row_last(s, i, n - 1); digit_plain(s[n - 1]); places_more(s, p, n - 1); } else { row_none(s, i, n - 1); }
+}
+
+lemma decimal_skips(s: &[u8], m: usize, q: usize, n: usize)
+    requires m <= q, decimal(s, m, q) == 0
+    ensures q <= n ==> decimal(s, m, n) == decimal(s, q, n)
+{
+    induction n;
+    if n <= q { none(s, q, q); }
+    else { if digit(s[n - 1]) { digit_more(s, m, n - 1); digit_more(s, q, n - 1); } else { dot_silent(s, m, n - 1); dot_silent(s, q, n - 1); } }
+}
+
+lemma lead_mark(s: &[u8], p: usize, a: usize)
+    requires a == p && s[p] != 45 || a == p + 1 && s[p] == 45
+    ensures mark(s, p, a) == a, places(s, p, a) == 0
+{
+    mark_low(s, p, p);
+    places_low(s, p, p);
+    if a == p + 1 { mark_more(s, p, p); places_same(s, p, p); }
+}
+
+lemma lead_decimal(s: &[u8], p: usize, a: usize, n: usize)
+    requires a == p && s[p] != 45 || a == p + 1 && s[p] == 45
+    ensures decimal(s, p, n) == decimal(s, a, n)
+{
+    if a == p + 1 { sign_decimal(s, p, n); }
+}
+
+lemma bare_parts(s: &[u8], p: usize, a: usize, i: usize)
+    requires a == p && s[p] != 45 || a == p + 1 && s[p] == 45, a <= i, row(s, a, i) == true
+    ensures mark(s, p, i) == i, places(s, p, i) == 0, decimal(s, p, i) == decimal(s, a, i)
+{
+    lead_mark(s, p, a);
+    lead_decimal(s, p, a, i);
+    mark_row(s, p, a, i);
+    places_bare(s, p, a, i);
+}
+
+lemma dotted_parts(s: &[u8], p: usize, a: usize, d: usize, i: usize)
+    requires a == p && s[p] != 45 || a == p + 1 && s[p] == 45, a <= d, row(s, a, d) == true, s[d] == 46, d < i, row(s, d + 1, i) == true
+    ensures mark(s, p, i) == i, places(s, p, i) == i - d, decimal(s, p, i) == decimal(s, a, i)
+{
+    bare_parts(s, p, a, d);
+    lead_decimal(s, p, a, i);
+    mark_more(s, p, d);
+    mark_row(s, p, d + 1, i);
+    places_first(s, p, d);
+    places_row(s, p, d + 1, i);
+}
+
+lemma tenth_decimal(s: &[u8], m: usize, q: usize, z: usize)
+    requires s[m] == 69 || s[m] == 101, q == m + 1 || q == m + 2 && (s[m + 1] == 43 || s[m + 1] == 45), q <= z
+    ensures decimal(s, m, z) == decimal(s, q, z)
+{
+    none(s, m, m);
+    dot_silent(s, m, m);
+    if q == m + 2 { dot_silent(s, m, m + 1); }
+    decimal_skips(s, m, q, z);
+}
+
+lemma plain_scale(s: &[u8], p: usize, z: usize)
+    requires mark(s, p, z) == z
+    ensures above(s, p, z) == 0, below(s, p, z) == less(places(s, p, z))
+{
+}
+
+lemma tenth_mark(s: &[u8], p: usize, m: usize, z: usize)
+    requires p <= m, mark(s, p, m) == m, s[m] == 69 || s[m] == 101, m < z
+    ensures mark(s, p, z) == m
+{
+    mark_stays(s, p, m, z);
+}
+
+lemma tenth_up(s: &[u8], p: usize, m: usize, q: usize, z: usize)
+    requires p <= m, mark(s, p, m) == m, s[m] == 69 || s[m] == 101, q == m + 1 || q == m + 2 && s[m + 1] == 43, q < z, digit(s[q]) == true
+    ensures mark(s, p, z) == m, above(s, p, z) == decimal(s, q, z), below(s, p, z) == less(places(s, p, m))
+{
+    digit_plain(s[q]);
+    tenth_mark(s, p, m, z);
+    tenth_decimal(s, m, q, z);
+}
+
+lemma tenth_down(s: &[u8], p: usize, m: usize, z: usize)
+    requires p <= m, mark(s, p, m) == m, s[m] == 69 || s[m] == 101, s[m + 1] == 45, m + 2 < z
+    ensures mark(s, p, z) == m, above(s, p, z) == 0, below(s, p, z) == decimal(s, m + 2, z) + less(places(s, p, m))
+{
+    tenth_mark(s, p, m, z);
+    tenth_decimal(s, m, m + 2, z);
+}
+
+spec fn measured(s: &[u8], p: usize, z: usize, w: usize, up: usize, down: usize) -> bool {
+    w == decimal(s, p, mark(s, p, z)) && up == above(s, p, z) && down == below(s, p, z)
+}
+
+lemma measured_make(s: &[u8], p: usize, z: usize, w: usize, up: usize, down: usize)
+    requires w == decimal(s, p, mark(s, p, z)), up == above(s, p, z), down == below(s, p, z)
+    ensures measured(s, p, z, w, up, down) == true
+{
+}
+
+spec fn weighed(s: &[u8], p: usize, m: usize, w: usize, shift: usize) -> bool {
+    p <= m && mark(s, p, m) == m && w == decimal(s, p, m) && shift == less(places(s, p, m)) && w <= 10000000000000000000
+}
+
+lemma weighed_make(s: &[u8], p: usize, m: usize, w: usize, shift: usize)
+    requires p <= m, w <= 10000000000000000000, mark(s, p, m) == m, w == decimal(s, p, m), shift == less(places(s, p, m))
+    ensures weighed(s, p, m, w, shift) == true
+{
+}
+
+lemma weighed_parts(s: &[u8], p: usize, m: usize, w: usize, shift: usize)
+    requires weighed(s, p, m, w, shift) == true
+    ensures p <= m, w <= 10000000000000000000, mark(s, p, m) == m, w == decimal(s, p, m), shift == less(places(s, p, m))
+{
+}
+
+lemma weighed_bare(s: &[u8], p: usize, a: usize, g: usize, m: usize, w: usize)
+    requires signed(s, p, a, g) == true, a <= m, m <= a + 19, figures(s, a, m) == true, taken_up(s, a, m, w) == true
+    ensures weighed(s, p, m, w, 0) == true
+{
+    signed_parts(s, p, a, g);
+    rowed(s, a, m);
+    taken_in(s, a, m, w);
+    bare_parts(s, p, a, m);
+    ten_limit(s, a, m);
+    weighed_make(s, p, m, w, 0);
+}
+
+lemma weighed_dotted(s: &[u8], p: usize, a: usize, g: usize, d: usize, m: usize, w: usize)
+    requires signed(s, p, a, g) == true, a <= d, figures(s, a, d) == true, s[d] == 46, d < m, m <= a + 20, figures(s, d + 1, m) == true, taken_dot(s, a, m, w) == true
+    ensures weighed(s, p, m, w, m - d - 1) == true
+{
+    signed_parts(s, p, a, g);
+    rowed(s, a, d);
+    rowed(s, d + 1, m);
+    dot_in(s, a, m, w);
+    dotted_parts(s, p, a, d, m);
+    dotted_limit(s, a, d, m);
+    weighed_make(s, p, m, w, m - d - 1);
+}
+
+lemma weighed_read(s: &[u8], p: usize, a: usize, g: usize, d: usize, m: usize, w: usize, shift: usize)
+    requires signed(s, p, a, g) == true, a <= d, figures(s, a, d) == true, d - a + shift <= 19,
+        shift == 0 ==> m == d && taken_up(s, a, d, w) == true,
+        shift > 0 ==> s[d] == 46 && m == d + 1 + shift && figures(s, d + 1, m) == true && taken_dot(s, a, m, w) == true
+    ensures weighed(s, p, m, w, shift) == true
+{
+    if shift == 0 { weighed_bare(s, p, a, g, m, w); } else { weighed_dotted(s, p, a, g, d, m, w); }
+}
+
+lemma measured_plain(s: &[u8], p: usize, z: usize, w: usize, shift: usize)
+    requires weighed(s, p, z, w, shift) == true
+    ensures measured(s, p, z, w, 0, shift) == true
+{
+    weighed_parts(s, p, z, w, shift);
+    plain_scale(s, p, z);
+    measured_make(s, p, z, w, 0, shift);
+}
+
+lemma measured_up(s: &[u8], p: usize, m: usize, q: usize, z: usize, w: usize, shift: usize, e: usize)
+    requires weighed(s, p, m, w, shift) == true, s[m] == 69 || s[m] == 101, q == m + 1 || q == m + 2 && s[m + 1] == 43, q < z, z <= q + 19, figures(s, q, z) == true, taken_up(s, q, z, e) == true
+    ensures measured(s, p, z, w, e, shift) == true
+{
+    weighed_parts(s, p, m, w, shift);
+    rowed(s, q, z);
+    row_first(s, q, z);
+    taken_in(s, q, z, e);
+    tenth_up(s, p, m, q, z);
+    measured_make(s, p, z, w, e, shift);
+}
+
+lemma measured_down(s: &[u8], p: usize, m: usize, z: usize, w: usize, shift: usize, e: usize)
+    requires weighed(s, p, m, w, shift) == true, s[m] == 69 || s[m] == 101, s[m + 1] == 45, m + 2 < z, z <= m + 21, taken_up(s, m + 2, z, e) == true
+    ensures measured(s, p, z, w, 0, e + shift) == true
+{
+    weighed_parts(s, p, m, w, shift);
+    taken_in(s, m + 2, z, e);
+    tenth_down(s, p, m, z);
+    measured_make(s, p, z, w, 0, e + shift);
+}
+
+spec fn rowed_at(s: &[u8], p: usize, z: usize, w: usize, row: usize, base: usize) -> bool {
+    w == decimal(s, p, mark(s, p, z)) && row + below(s, p, z) == base + above(s, p, z)
+}
+
+lemma measured_row(s: &[u8], p: usize, z: usize, w: usize, up: usize, down: usize, row: usize, base: usize)
+    requires measured(s, p, z, w, up, down) == true, row + down == base + up
+    ensures rowed_at(s, p, z, w, row, base) == true
+{
+}
+
+lemma measured_rows(s: &[u8], p: usize, z: usize, w: usize, e: usize, shift: usize, less: usize, row: usize, base: usize)
+    requires less > 0 ==> measured(s, p, z, w, 0, e + shift) == true && row + e + shift == base, less == 0 ==> measured(s, p, z, w, e, shift) == true && row + shift == base + e
+    ensures rowed_at(s, p, z, w, row, base) == true
+{
+    if less > 0 { measured_row(s, p, z, w, 0, e + shift, row, base); } else { measured_row(s, p, z, w, e, shift, row, base); }
+}
+
+spec fn gauged(s: &[u8], q: usize, z: usize, e: usize, far: usize) -> bool {
+    if e < far { e == decimal(s, q, z) } else { decimal(s, q, z) >= far }
+}
+
+lemma gauged_near(s: &[u8], q: usize, z: usize, e: usize, far: usize)
+    requires gauged(s, q, z, e, far) == true, e < far
+    ensures e == decimal(s, q, z)
+{
+}
+
+lemma gauged_far(s: &[u8], q: usize, z: usize, e: usize, far: usize)
+    requires gauged(s, q, z, e, far) == true, e >= far
+    ensures decimal(s, q, z) >= far
+{
+}
+
+lemma gauged_make(s: &[u8], q: usize, z: usize, e: usize, far: usize)
+    requires e == decimal(s, q, z) || e >= far && decimal(s, q, z) >= far
+    ensures gauged(s, q, z, e, far) == true
+{
+}
+
+lemma gauged_none(s: &[u8], q: usize, far: usize)
+    requires far > 0
+    ensures gauged(s, q, q, 0, far) == true
+{
+    none(s, q, q);
+    gauged_make(s, q, q, 0, far);
+}
+
+lemma gauged_more(s: &[u8], q: usize, z: usize, e: usize, far: usize)
+    requires q <= z, digit(s[z]) == true, gauged(s, q, z, e, far) == true
+    ensures e < far ==> gauged(s, q, z + 1, e * 10 + (s[z] - 48), far) == true, e >= far ==> gauged(s, q, z + 1, e, far) == true
+{
+    digit_more(s, q, z);
+    if e < far { gauged_near(s, q, z, e, far); gauged_make(s, q, z + 1, e * 10 + (s[z] - 48), far); }
+    else { gauged_far(s, q, z, e, far); gauged_make(s, q, z + 1, e, far); }
+}
+
+spec fn tenths(s: &[u8], q: usize, z: usize, e: usize, minus: usize, far: usize) -> bool {
+    if minus == 1 { s[q] == 45 && q + 1 < z && gauged(s, q + 1, z, e, far) }
+    else if s[q] == 43 { q + 1 < z && figures(s, q + 1, z) && gauged(s, q + 1, z, e, far) }
+    else { q < z && figures(s, q, z) && gauged(s, q, z, e, far) }
+}
+
+lemma tenths_make(s: &[u8], q: usize, a: usize, z: usize, e: usize, minus: usize, far: usize)
+    requires minus == 0 && a == q && s[q] != 43 || minus == 0 && a == q + 1 && s[q] == 43 || minus == 1 && a == q + 1 && s[q] == 45, a < z, figures(s, a, z) == true, gauged(s, a, z, e, far) == true
+    ensures tenths(s, q, z, e, minus, far) == true
+{
+}
+
+spec fn sized_at(s: &[u8], p: usize, z: usize, w: usize, row: usize, base: usize, far: usize) -> bool {
+    if w != decimal(s, p, mark(s, p, z)) { false }
+    else if row + below(s, p, z) == base + above(s, p, z) { true }
+    else if above(s, p, z) >= far { row + 19 >= base + far && below(s, p, z) <= 19 }
+    else if below(s, p, z) >= far { row + far <= base && above(s, p, z) == 0 }
+    else { false }
+}
+
+lemma sized_make(s: &[u8], p: usize, z: usize, w: usize, up: usize, down: usize, row: usize, base: usize, far: usize)
+    requires w == decimal(s, p, mark(s, p, z)), up == above(s, p, z), down == below(s, p, z),
+        row + down == base + up || up >= far && down <= 19 && row + 19 >= base + far || up == 0 && far > 0 && down >= far && row + far <= base
+    ensures sized_at(s, p, z, w, row, base, far) == true
+{
+}
+
+lemma sized_plain(s: &[u8], p: usize, z: usize, w: usize, shift: usize, base: usize, far: usize)
+    requires weighed(s, p, z, w, shift) == true, shift <= base
+    ensures sized_at(s, p, z, w, base - shift, base, far) == true
+{
+    weighed_parts(s, p, z, w, shift);
+    plain_scale(s, p, z);
+    sized_make(s, p, z, w, 0, shift, base - shift, base, far);
+}
+
+lemma tenths_down(s: &[u8], q: usize, z: usize, e: usize, far: usize)
+    requires tenths(s, q, z, e, 1, far) == true
+    ensures s[q] == 45, q + 1 < z, gauged(s, q + 1, z, e, far) == true
+{
+}
+
+lemma tenths_up(s: &[u8], q: usize, z: usize, e: usize, far: usize)
+    requires tenths(s, q, z, e, 0, far) == true
+    ensures s[q] == 43 ==> q + 1 < z && figures(s, q + 1, z) == true && gauged(s, q + 1, z, e, far) == true,
+        s[q] != 43 ==> q < z && figures(s, q, z) == true && gauged(s, q, z, e, far) == true
+{
+}
+
+lemma sized_down(s: &[u8], p: usize, m: usize, z: usize, w: usize, shift: usize, e: usize, base: usize, far: usize)
+    requires weighed(s, p, m, w, shift) == true, s[m] == 69 || s[m] == 101, tenths(s, m + 1, z, e, 1, far) == true, shift + e <= base, far > 0
+    ensures sized_at(s, p, z, w, base - shift - e, base, far) == true
+{
+    weighed_parts(s, p, m, w, shift);
+    tenths_down(s, m + 1, z, e, far);
+    tenth_down(s, p, m, z);
+    if e < far { gauged_near(s, m + 2, z, e, far); } else { gauged_far(s, m + 2, z, e, far); }
+    sized_make(s, p, z, w, 0, decimal(s, m + 2, z) + shift, base - shift - e, base, far);
+}
+
+lemma sized_up_at(s: &[u8], p: usize, m: usize, q: usize, z: usize, w: usize, shift: usize, e: usize, base: usize, far: usize)
+    requires weighed(s, p, m, w, shift) == true, s[m] == 69 || s[m] == 101, q == m + 1 || q == m + 2 && s[m + 1] == 43, q < z, figures(s, q, z) == true, gauged(s, q, z, e, far) == true, shift <= base, shift <= 19
+    ensures sized_at(s, p, z, w, base - shift + e, base, far) == true
+{
+    weighed_parts(s, p, m, w, shift);
+    rowed(s, q, z);
+    row_first(s, q, z);
+    tenth_up(s, p, m, q, z);
+    if e < far { gauged_near(s, q, z, e, far); } else { gauged_far(s, q, z, e, far); }
+    sized_make(s, p, z, w, decimal(s, q, z), shift, base - shift + e, base, far);
+}
+
+lemma sized_up(s: &[u8], p: usize, m: usize, z: usize, w: usize, shift: usize, e: usize, base: usize, far: usize)
+    requires weighed(s, p, m, w, shift) == true, s[m] == 69 || s[m] == 101, tenths(s, m + 1, z, e, 0, far) == true, shift <= base, shift <= 19
+    ensures sized_at(s, p, z, w, base - shift + e, base, far) == true
+{
+    tenths_up(s, m + 1, z, e, far);
+    if s[m + 1] == 43 { sized_up_at(s, p, m, m + 2, z, w, shift, e, base, far); } else { sized_up_at(s, p, m, m + 1, z, w, shift, e, base, far); }
+}
+
+lemma placed_signed(s: &[u8], p: usize, a: usize)
+    requires placed(s, p, a) == true
+    ensures signed(s, p, a, a - p) == true
+{
+    placed_parts(s, p, a);
+}
+
+lemma settled_word(s: &[u8], a: usize, z: usize, w: usize, over: usize)
+    requires a <= z, over > 0 ==> decimal(s, a, z) > 18446744073709551615, over == 0 ==> w == decimal(s, a, z)
+    ensures taken_up(s, a, z, w) == true
+{
+    if z <= a + 19 { ten_limit(s, a, z); taken_out(s, a, z, w); } else { taken_far(s, a, z, w); }
+}
+
+lemma few_plain(s: &[u8], p: usize, z: usize, w: usize, digits: usize, shift: usize, base: usize, far: usize)
+    requires digits <= 19 ==> weighed(s, p, z, w, shift) == true, shift <= base
+    ensures digits <= 19 ==> sized_at(s, p, z, w, base - shift, base, far) == true
+{
+    if digits <= 19 { sized_plain(s, p, z, w, shift, base, far); }
+}
+
+lemma few_down(s: &[u8], p: usize, m: usize, z: usize, w: usize, digits: usize, shift: usize, e: usize, base: usize, far: usize)
+    requires digits <= 19 ==> weighed(s, p, m, w, shift) == true, s[m] == 69 || s[m] == 101, tenths(s, m + 1, z, e, 1, far) == true, shift + e <= base, far > 0
+    ensures digits <= 19 ==> sized_at(s, p, z, w, base - shift - e, base, far) == true
+{
+    if digits <= 19 { sized_down(s, p, m, z, w, shift, e, base, far); }
+}
+
+lemma few_up(s: &[u8], p: usize, m: usize, z: usize, w: usize, digits: usize, shift: usize, e: usize, base: usize, far: usize)
+    requires digits <= 19 ==> weighed(s, p, m, w, shift) == true, s[m] == 69 || s[m] == 101, tenths(s, m + 1, z, e, 0, far) == true, shift <= base, shift <= digits
+    ensures digits <= 19 ==> sized_at(s, p, z, w, base - shift + e, base, far) == true
+{
+    if digits <= 19 { sized_up(s, p, m, z, w, shift, e, base, far); }
+}
+
+lemma few_read(s: &[u8], p: usize, a: usize, d: usize, m: usize, w: usize, shift: usize)
+    requires placed(s, p, a) == true, a <= d, figures(s, a, d) == true,
+        shift == 0 ==> m == d && taken_up(s, a, d, w) == true,
+        shift > 0 ==> s[d] == 46 && m == d + 1 + shift && figures(s, d + 1, m) == true && taken_dot(s, a, m, w) == true
+    ensures d - a + shift <= 19 ==> weighed(s, p, m, w, shift) == true
+{
+    placed_signed(s, p, a);
+    if d - a + shift <= 19 { weighed_read(s, p, a, a - p, d, m, w, shift); }
+}

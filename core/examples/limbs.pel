@@ -1,0 +1,480 @@
+use halfway;
+use powers;
+use scan;
+
+const LIMBS: usize = 96;
+const BASE: usize = 4294967296;
+
+spec fn total(a: &[u64], n: usize) -> usize {
+    if n == 0 { 0 } else { total(a, n - 1) + a[n - 1] * power(BASE, n - 1) }
+}
+
+spec fn limbs(a: &[u64], n: usize) -> bool {
+    if n == 0 { true } else { limbs(a, n - 1) && a[n - 1] < BASE }
+}
+
+spec fn trim(a: &[u64], n: usize) -> bool {
+    if n == 0 { true } else { a[n - 1] > 0 }
+}
+
+lemma limb(a: &[u64], n: usize, k: usize)
+    ensures limbs(a, n) && k < n ==> a[k] < BASE
+{
+    induction n;
+}
+
+lemma split(x: usize, a: usize, by: usize, carry: usize)
+    requires a < BASE, by < BASE, carry < BASE, x == a.wrapping_mul(by).wrapping_add(carry)
+    ensures x == a * by + carry, (x >> 32) < BASE, (x & 4294967295) + (x >> 32) * BASE == a * by + carry
+{
+}
+
+lemma limb_step(t: usize, u: usize, p: usize, by: usize, more: usize, a: usize, carry: usize, low: usize, next: usize)
+    requires t + carry * p == u * by + more, low + next * BASE == a * by + carry
+    ensures (t + low * p) + next * (p * BASE) == (u + a * p) * by + more
+{
+    widen(low + next * BASE, a * by + carry, p);
+}
+
+lemma last_limb(a: &[u64], n: usize)
+    requires n > 0
+    ensures total(a, n) == total(a, n - 1) + a[n - 1] * power(BASE, n - 1)
+{
+}
+
+lemma limbs_within(a: &[u64], n: usize)
+    requires n > 0, limbs(a, n) == true
+    ensures limbs(a, n - 1) == true, a[n - 1] < BASE
+{
+}
+
+lemma bare(a: &[u64], n: usize)
+    requires n > 0, trim(a, n) == false
+    ensures a[n - 1] == 0
+{
+}
+
+lemma higher(k: usize)
+    ensures power(BASE, k + 1) == power(BASE, k) * BASE
+{
+}
+
+lemma limb_level(a: &[u64], b: &[u64], k: usize)
+    requires a[k] == b[k]
+    ensures total(a, k + 1) + total(b, k) == total(b, k + 1) + total(a, k)
+{
+    last_limb(a, k + 1);
+    last_limb(b, k + 1);
+}
+
+lemma limb_below(t: usize, x: usize, p: usize)
+    requires t < p, x < BASE
+    ensures t + x * p < p * BASE
+{
+    stretch(x + 1, BASE, p);
+}
+
+lemma as_before(a: &[u64], b: &[u64], n: usize)
+    requires forall j in 0..n: a[j] == b[j]
+    ensures total(a, n) == total(b, n)
+{
+    induction n;
+    if n > 0 {
+        last_limb(a, n);
+        last_limb(b, n);
+        widen(a[n - 1], b[n - 1], power(BASE, n - 1));
+    }
+}
+
+lemma limb_done(prior: &[u64], big: &[u64], first: &[u64], k: usize, by: usize, more: usize, carry: usize, low: usize, next: usize)
+    requires forall j in 0..k: big[j] == prior[j], big[k] == low, prior[k] == first[k],
+        total(prior, k) + carry * power(BASE, k) == total(first, k) * by + more, low + next * BASE == prior[k] * by + carry
+    ensures total(big, k + 1) + next * power(BASE, k + 1) == total(first, k + 1) * by + more
+{
+    as_before(big, prior, k);
+    last_limb(big, k + 1);
+    last_limb(first, k + 1);
+    higher(k);
+    limb_step(total(prior, k), total(first, k), power(BASE, k), by, more, first[k], carry, low, next);
+}
+
+lemma under(a: &[u64], n: usize)
+    ensures limbs(a, n) ==> total(a, n) < power(BASE, n)
+{
+    induction n;
+    if n > 0 && limbs(a, n) { limb_below(total(a, n - 1), a[n - 1], power(BASE, n - 1)); }
+}
+
+lemma weighty(a: &[u64], n: usize)
+    requires n > 0, trim(a, n) == true
+    ensures total(a, n) >= power(BASE, n - 1)
+{
+    stretch(1, a[n - 1], power(BASE, n - 1));
+}
+
+lemma heavy(a: &[u64], n: usize)
+    requires n > 0, limbs(a, n) == true, total(a, n) >= power(BASE, n - 1)
+    ensures trim(a, n) == true
+{
+    if trim(a, n) == false {
+        limbs_within(a, n);
+        under(a, n - 1);
+        last_limb(a, n);
+        bare(a, n);
+    }
+}
+
+lemma stays_trim(a: &[u64], b: &[u64], n: usize, by: usize, more: usize)
+    requires limbs(a, n) == true, trim(b, n) == true, by > 0, total(a, n) == total(b, n) * by + more
+    ensures trim(a, n) == true
+{
+    if n > 0 {
+        weighty(b, n);
+        stretch(1, by, total(b, n));
+        heavy(a, n);
+    }
+}
+
+lemma carry_fits(t: usize, carry: usize, p: usize, q: usize)
+    requires t + carry * p < q, carry > 0
+    ensures p < q
+{
+    stretch(1, carry, p);
+}
+
+lemma room_left(n: usize)
+    requires power(BASE, n) < power(BASE, LIMBS)
+    ensures n < LIMBS
+{
+    if n >= LIMBS { powers_rise(BASE, LIMBS, n); }
+}
+
+fn grow(big: &mut [u64], len: usize, by: u64, more: u64) -> usize
+    requires len <= big.len(), len <= LIMBS, LIMBS <= big.len(), limbs(big, len) == true, by < BASE, more < BASE, trim(big, len) == true, by > 0,
+        total(big, len) * by + more < power(BASE, LIMBS)
+    ensures result <= LIMBS, result <= big.len(), limbs(big, result) == true, total(big, result) == old(total(big, len)) * by + more, trim(big, result) == true
+{
+    snapshot first = big;
+    let mut k = 0;
+    let mut carry = more;
+    while k < len
+        invariant k <= len, len <= big.len(), len <= LIMBS, carry < BASE, limbs(big, k) == true,
+            total(big, k) + carry * power(BASE, k) == total(first, k) * by + more,
+            forall j in k..len: big[j] == first[j]
+    {
+        let a = big[k];
+        limb(first, len, k);
+        let x = a.wrapping_mul(by).wrapping_add(carry);
+        split(x, a, by, carry);
+        snapshot prior = big;
+        big[k] = x & 4294967295;
+        limb_done(prior, big, first, k, by, more, carry, x & 4294967295, x >> 32);
+        carry = x >> 32;
+        k = k + 1;
+    }
+    if carry == 0 {
+        stays_trim(big, first, len, by, more);
+        return len;
+    }
+    carry_fits(total(big, len), carry, power(BASE, len), power(BASE, LIMBS));
+    room_left(len);
+    snapshot last = big;
+    big[len] = carry;
+    as_before(big, last, len);
+    last_limb(big, len + 1);
+    return len + 1;
+}
+
+lemma none_left(t: usize, b: usize, left: usize)
+    requires left == 0
+    ensures t * power(b, left) == t
+{
+}
+
+fn raise(big: &mut [u64], len: usize, fives: usize, twos: usize) -> usize
+    requires len <= LIMBS, LIMBS <= big.len(), limbs(big, len) == true, trim(big, len) == true,
+        total(big, len) * power(5, fives) * power(2, twos) < power(BASE, LIMBS)
+    ensures result <= LIMBS, result <= big.len(), limbs(big, result) == true, trim(big, result) == true,
+        total(big, result) == old(total(big, len)) * power(5, fives) * power(2, twos)
+{
+    snapshot first = big;
+    let mut n = len;
+    let mut left = fives;
+    positive(2, twos);
+    stretch(1, power(2, twos), total(big, len) * power(5, fives));
+    while left >= 13
+        invariant n <= LIMBS, LIMBS <= big.len(), limbs(big, n) == true, trim(big, n) == true,
+            total(big, n) * power(5, left) == total(first, len) * power(5, fives)
+    {
+        climb(total(big, n), 5, left, 13, 1220703125);
+        n = grow(big, n, 1220703125, 0);
+        left = left - 13;
+    }
+    while left > 0
+        invariant n <= LIMBS, LIMBS <= big.len(), limbs(big, n) == true, trim(big, n) == true,
+            total(big, n) * power(5, left) == total(first, len) * power(5, fives)
+    {
+        climb(total(big, n), 5, left, 1, 5);
+        n = grow(big, n, 5, 0);
+        left = left - 1;
+    }
+    none_left(total(big, n), 5, left);
+    left = twos;
+    while left >= 31
+        invariant n <= LIMBS, LIMBS <= big.len(), limbs(big, n) == true, trim(big, n) == true,
+            total(big, n) * power(2, left) == total(first, len) * power(5, fives) * power(2, twos)
+    {
+        climb(total(big, n), 2, left, 31, 2147483648);
+        n = grow(big, n, 1 << 31, 0);
+        left = left - 31;
+    }
+    while left >= 5
+        invariant n <= LIMBS, LIMBS <= big.len(), limbs(big, n) == true, trim(big, n) == true,
+            total(big, n) * power(2, left) == total(first, len) * power(5, fives) * power(2, twos)
+    {
+        climb(total(big, n), 2, left, 5, 32);
+        n = grow(big, n, 32, 0);
+        left = left - 5;
+    }
+    while left > 0
+        invariant n <= LIMBS, LIMBS <= big.len(), limbs(big, n) == true, trim(big, n) == true,
+            total(big, n) * power(2, left) == total(first, len) * power(5, fives) * power(2, twos)
+    {
+        climb(total(big, n), 2, left, 1, 2);
+        n = grow(big, n, 2, 0);
+        left = left - 1;
+    }
+    none_left(total(big, n), 2, left);
+    return n;
+}
+
+lemma trim_same(a: &[u64], b: &[u64], n: usize)
+    requires trim(a, n) == true, forall j in 0..n: b[j] == a[j]
+    ensures trim(b, n) == true
+{
+}
+
+lemma less_long(a: &[u64], n: usize, b: &[u64], m: usize)
+    requires n < m, limbs(a, n) == true, trim(b, m) == true
+    ensures total(a, n) < total(b, m)
+{
+    under(a, n);
+    weighty(b, m);
+    powers_rise(BASE, n, m - 1);
+}
+
+lemma less_at(a: &[u64], b: &[u64], k: usize)
+    requires limbs(a, k) == true, a[k] < b[k]
+    ensures total(a, k + 1) < total(b, k + 1)
+{
+    under(a, k);
+    stretch(a[k] + 1, b[k], power(BASE, k));
+}
+
+fn compare(a: &[u64], n: usize, b: &[u64], m: usize) -> usize
+    requires n <= a.len(), m <= b.len(), limbs(a, n) == true, limbs(b, m) == true, trim(a, n) == true, trim(b, m) == true
+    ensures result <= 2, result == 0 ==> total(a, n) < total(b, m), result == 1 ==> total(a, n) == total(b, m),
+        result == 2 ==> total(a, n) > total(b, m)
+{
+    if n < m {
+        less_long(a, n, b, m);
+        return 0;
+    }
+    if n > m {
+        less_long(b, m, a, n);
+        return 2;
+    }
+    let mut k = n;
+    while k > 0
+        invariant k <= n, n <= a.len(), n <= b.len(), limbs(a, k) == true, limbs(b, k) == true,
+            total(a, n) + total(b, k) == total(b, n) + total(a, k)
+    {
+        k = k - 1;
+        if a[k] < b[k] {
+            less_at(a, b, k);
+            return 0;
+        }
+        if a[k] > b[k] {
+            less_at(b, a, k);
+            return 2;
+        }
+        limb_level(a, b, k);
+    }
+    return 1;
+}
+
+lemma base_twos(n: usize)
+    ensures power(BASE, n) == power(2, 32 * n)
+{
+    induction n;
+    if n > 0 {
+        powers_joined(2, 32 * (n - 1), 32);
+        same_power(2, 32 * (n - 1) + 32, 32 * n);
+    }
+}
+
+lemma long_fits(n: usize)
+    requires n <= 771
+    ensures power(10, n) < power(BASE, LIMBS)
+{
+    powers_rise(10, n, 771);
+    ten_twos(257);
+    base_twos(LIMBS);
+    powers_rise(2, 2570, 3071);
+    next_is(2, 3071, 3072);
+    positive(2, 3071);
+}
+
+lemma unit_step(t: usize, unit: usize, part: usize, c: usize, taken: usize)
+    requires t * unit + part < power(10, taken), c <= 9
+    ensures t * (unit * 10) + (part * 10 + c) == (t * unit + part) * 10 + c, (t * unit + part) * 10 + c < power(10, taken + 1)
+{
+    next_is(10, taken, taken + 1);
+}
+
+lemma grows_long(t: usize, x: usize, taken: usize)
+    requires taken > 0 ==> x >= power(10, taken - 1), taken == 0 ==> x == 0, taken == 0 ==> t > 0
+    ensures x * 10 + t >= power(10, taken)
+{
+    if taken > 0 { next_is(10, taken - 1, taken); }
+}
+
+lemma kept_moves(t: usize, k: usize, rest: usize, v: usize, w: usize)
+    requires was_kept(t, k, rest, v) == true, v == w
+    ensures was_kept(t, k, rest, w) == true
+{
+}
+
+lemma bare_unit(t: usize, unit: usize, part: usize)
+    requires unit <= 1, part < unit
+    ensures t * unit + part == t
+{
+    widen(unit, 1, t);
+}
+
+lemma kept_ends(t: usize, k: usize, rest: usize, l: usize, v: usize)
+    requires was_kept(t, k, rest, v) == true, k == l + rest, rest <= 1
+    ensures rest == 0 ==> was_kept(t, l, 0, v) == true, rest > 0 ==> was_kept(t, l + 1, 1, v) == true
+{
+}
+
+lemma same_held(t: usize, u: usize, k: usize, v: usize)
+    requires t == u
+    ensures was_kept(t, k, 0, v) ==> was_kept(u, k, 0, v) == true, was_cut(t, k, v) ==> was_cut(u, k, v) == true
+{
+}
+
+fn wholly(big: &mut [u64], s: &[u8], from: usize, end: usize) -> (usize, usize)
+    requires from <= end, end <= s.len(), LIMBS <= big.len()
+    ensures result.0 <= LIMBS, result.0 <= big.len(), result.1 <= end, limbs(big, result.0) == true, trim(big, result.0) == true,
+        total(big, result.0) < power(10, 771),
+        was_kept(total(big, result.0), result.1, 0, digits_value(s, from, figures_end(s, from, end))) || was_cut(total(big, result.0), result.1, digits_value(s, from, figures_end(s, from, end)))
+{
+    let mut i = from;
+    let mut n = 0;
+    let mut taken = 0;
+    let mut part = 0;
+    let mut unit = 1;
+    let mut rest = 0;
+    let mut skip = 0;
+    run_none(s, from, from);
+    kept_all(0);
+    while i < end
+        invariant from <= i, i <= end, end <= s.len(), n <= LIMBS, n <= big.len(), LIMBS <= big.len(),
+            part < unit, unit <= 100000000, taken <= 770, rest <= 1, skip <= i, taken < 770 ==> skip == 0, rest > 0 ==> skip > 0,
+            skip == 0 ==> rest == 0, limbs(big, n) == true, trim(big, n) == true, figures_end(s, from, i) == i,
+            was_kept(total(big, n) * unit + part, skip, rest, digits_value(s, from, i)) == true,
+            total(big, n) * unit + part < power(10, taken), taken > 0 ==> total(big, n) * unit + part >= power(10, taken - 1),
+            taken == 0 ==> total(big, n) * unit + part == 0
+    {
+        let c = s[i];
+        if c == b'.' {
+            run_over(s, from, i);
+            reads_dot(s, from, i);
+            i = i + 1;
+            continue;
+        }
+        if c < b'0' || c > b'9' { break; }
+        run_over(s, from, i);
+        reads_digit(s, from, i);
+        i = i + 1;
+        if taken >= 770 {
+            kept_on(total(big, n) * unit + part, skip, rest, digits_value(s, from, i - 1), c - 48);
+            skip = skip + 1;
+            if c != b'0' { rest = 1; }
+            continue;
+        }
+        kept_means(total(big, n) * unit + part, 0, 0, digits_value(s, from, i - 1));
+        kept_all(digits_value(s, from, i));
+        if taken == 0 && c == b'0' { continue; }
+        unit_step(total(big, n), unit, part, c - 48, taken);
+        grows_long(c - 48, total(big, n) * unit + part, taken);
+        taken = taken + 1;
+        part = part * 10 + (c - b'0');
+        unit = unit * 10;
+        if unit > 100000000 {
+            long_fits(taken);
+            n = grow(big, n, unit, part);
+            part = 0;
+            unit = 1;
+        }
+    }
+    run_done(s, from, i, end);
+    long_fits(771);
+    powers_rise(10, taken, 770);
+    next_is(10, 770, 771);
+    kept_moves(total(big, n) * unit + part, skip, rest, digits_value(s, from, i), digits_value(s, from, figures_end(s, from, end)));
+    let left = skip - rest;
+    kept_ends(total(big, n) * unit + part, skip, rest, left, digits_value(s, from, figures_end(s, from, end)));
+    snapshot last = big;
+    if rest > 0 {
+        cut_is(total(big, n) * unit + part, left, digits_value(s, from, figures_end(s, from, end)));
+        unit_step(total(big, n), unit, part, 1, 770);
+        let size = grow(big, n, unit * 10, part * 10 + 1);
+        same_held(10 * (total(last, n) * unit + part) + 1, total(big, size), left, digits_value(s, from, figures_end(s, from, end)));
+        return (size, left);
+    }
+    if unit > 1 {
+        let size = grow(big, n, unit, part);
+        same_held(total(last, n) * unit + part, total(big, size), left, digits_value(s, from, figures_end(s, from, end)));
+        return (size, left);
+    }
+    bare_unit(total(big, n), unit, part);
+    same_held(total(big, n) * unit + part, total(big, n), left, digits_value(s, from, figures_end(s, from, end)));
+    return (n, left);
+}
+
+lemma one_limb(a: &[u64], x: usize)
+    requires a[0] == x % 4294967296, x > 0, x < 4294967296
+    ensures total(a, 1) == x, limbs(a, 1) == true, trim(a, 1) == true
+{
+    last_limb(a, 1);
+}
+
+lemma two_limbs(a: &[u64], x: usize)
+    requires a[0] == x % 4294967296, a[1] == x / 4294967296, x >= 4294967296, x / 4294967296 < 4294967296
+    ensures total(a, 2) == x, limbs(a, 2) == true, trim(a, 2) == true
+{
+    last_limb(a, 1);
+    last_limb(a, 2);
+}
+
+lemma at_length(a: &[u64], n: usize, k: usize, x: usize)
+    requires n == k, total(a, k) == x, limbs(a, k) == true, trim(a, k) == true
+    ensures total(a, n) == x, limbs(a, n) == true, trim(a, n) == true
+{
+}
+
+lemma limbs_are(a: &[u64], x: usize, n: usize)
+    requires a[0] == x % 4294967296, a[1] == x / 4294967296, x > 0, x / 4294967296 < 4294967296, n == 1 && x < 4294967296 || n == 2 && x >= 4294967296
+    ensures total(a, n) == x, limbs(a, n) == true, trim(a, n) == true
+{
+    if n == 1 {
+        one_limb(a, x);
+        at_length(a, n, 1, x);
+    }
+    if n == 2 {
+        two_limbs(a, x);
+        at_length(a, n, 2, x);
+    }
+}

@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import gzip
 import os
 import random
 import select
@@ -154,6 +155,7 @@ def third(args, a, b):
 class Side:
     def __init__(self, command, port):
         self.command, self.port, self.process = [str(c) for c in command], port, None
+        self.name = "redis" if self.command[0] == "redis-server" else "ours"
         self.errors = tempfile.TemporaryFile()
         self.start()
 
@@ -196,12 +198,39 @@ class Side:
             self.kill()
 
 
+TRACE = []
+RECORDS = []
+
+
+def note(*row):
+    if RECORDS:
+        TRACE.append((time.time(), *row))
+
+
+class Heard(Reader):
+    def __init__(self, sock, name):
+        super().__init__(sock)
+        self.name, self.deep = name, 0
+
+    def read(self):
+        self.deep += 1
+        try:
+            got = super().read()
+        finally:
+            self.deep -= 1
+        if not self.deep:
+            note(self.name, "reads", got)
+        return got
+
+
 class Line:
     def __init__(self, side):
         self.sock = side.connect()
-        self.replies = Reader(self.sock)
+        self.name = f"{getattr(side, 'name', 'ours')} {self.sock.getsockname()[1]}"
+        self.replies = Heard(self.sock, self.name)
 
     def send(self, *requests):
+        note(self.name, "sends", requests)
         self.sock.sendall(b"".join(encode(args) for args in requests))
 
     def ask(self, args):
@@ -310,7 +339,8 @@ def counts(ask):
     found = {}
     for name in [plain(x) for x in ask([b"KEYS", b"*"])]:
         if ask([b"TYPE", name]) == b"+stream":
-            for group in ask([b"XINFO", b"GROUPS", name]):
+            groups = ask([b"XINFO", b"GROUPS", name])
+            for group in groups if isinstance(groups, list) else []:
                 group = plain(group[1])
                 for one in ask([b"XPENDING", name, group, b"-", b"+", b"100000"]):
                     found[name, group, plain(one[0])] = plain(one[1]), one[3][1:]
@@ -386,6 +416,10 @@ class Storm:
                 "--dir",
                 work,
             ]
+            if options.keep:
+                words += ["--appendonly", "yes", "--appendfsync", "no"]
+                words += ["--auto-aof-rewrite-percentage", 0]
+                words += ["--aof-timestamp-enabled", "yes"]
             self.theirs = Side(words, other)
         self.hot, self.replies, self.kills, self.stops = {}, 0, 0, 0
         self.slack, self.begun = 0, time.time()
@@ -417,7 +451,7 @@ class Storm:
             self.lines[who] = Line(self.ours), Line(self.theirs)
         return self.lines[who]
 
-    def cool(self, args):
+    def cool(self, args, alone=False):
         now = time.time()
         for name in [n for n, late in self.hot.items() if late < now]:
             del self.hot[name]
@@ -427,12 +461,14 @@ class Storm:
             many = len(held & {*args[3:]}) > 1
             return self.options.known and many or any(map(self.cool, inner(args)))
         if self.options.known:
-            words = {a.upper() for a in args[2:] if len(a) == 5}
-            if (
-                self.waiting
-                and (kind.endswith(b"STORE") or b"STORE" in words)
-                or kind == b"XSETID"
-            ):
+            words = [a.upper() for a in args]
+            stores = kind.endswith(b"STORE") or b"STORE" in words[2:]
+            if stores and self.waiting:
+                at = 1 if kind.endswith(b"STORE") else words.index(b"STORE", 2) + 1
+                to = args[at] if at < len(args) else b""
+                if not alone or self.other.ask([b"TYPE", to]) != b"+none":
+                    return True
+            if kind == b"XSETID":
                 return True
         broad = kind in (b"KEYS", b"DBSIZE", b"RANDOMKEY", b"SCAN")
         return self.hot and (broad or any(a in self.hot for a in args))
@@ -527,7 +563,7 @@ class Storm:
             raise Wrong(f"client {who} {brief(args)}: {brief(a)} instead of {brief(b)}")
 
     def do_do(self, who, args):
-        if self.busy(who) or self.cool(args):
+        if self.busy(who) or self.cool(args, True):
             return
         a, b = self.pair(who)
         kind = args[0].upper()
@@ -1174,8 +1210,30 @@ def settings(rng, options):
     )
 
 
-def attempt(options, steps, limits, until=float("inf")):
+def keep(options, work, storm, name, error):
+    if not options.keep:
+        return
+    folder = Path(options.keep) / f"{name}-{time.time_ns()}"
+    folder.mkdir(parents=True)
+    with gzip.open(folder / "trace.gz", "wt") as out:
+        for when, who, verb, what in TRACE:
+            for one in what if verb == "sends" else [what]:
+                print(f"{when:.6f} {who} {verb} {one!r}", file=out)
+    text = [error]
+    for side in (storm.ours, storm.theirs):
+        with contextlib.suppress(OSError, EOFError, TypeError, AttributeError):
+            now = picture(Line(side).ask)
+            text += [f"{side.name} {key!r} {value!r}" for key, value in now.items()]
+    (folder / "state.txt").write_text("\n".join(text))
+    for one in Path(work).rglob("*"):
+        if one.is_file() and one.stat().st_size < 1 << 26:
+            (folder / one.name).write_bytes(one.read_bytes())
+
+
+def attempt(options, steps, limits, until=float("inf"), name=None):
     with tempfile.TemporaryDirectory(dir=options.work) as work:
+        TRACE.clear()
+        RECORDS[:] = [options.keep] if options.keep else []
         storm = Storm(options, work, limits)
         done = []
         try:
@@ -1183,14 +1241,19 @@ def attempt(options, steps, limits, until=float("inf")):
                 if time.time() > until:
                     break
                 done.append(one)
+                note("storm", "does", one[0])
                 try:
                     storm.run(one)
+                    continue
                 except (Wrong, AssertionError) as e:
-                    return done, str(e)[:1500], storm
+                    error = str(e)[:1500]
                 except (EOFError, OSError) as e:
                     time.sleep(0.2)
                     state = storm.ours.ended()
-                    return done, f"{type(e).__name__} {e}, the server: {state}", storm
+                    error = f"{type(e).__name__} {e}, the server: {state}"
+                if name:
+                    keep(options, work, storm, name, error)
+                return done, error, storm
             return done, None, storm
         finally:
             storm.close()
@@ -1340,7 +1403,7 @@ FIXED = {
 NOT_QUEUED = set(
     words(
         "multi exec discard watch quit reset shutdown debug monitor sync psync hello auth subscribe psubscribe "
-        "ssubscribe unsubscribe punsubscribe sunsubscribe client config command slowlog pubsub script xgroup xinfo"
+        "ssubscribe unsubscribe punsubscribe sunsubscribe client config command slowlog pubsub xgroup xinfo"
         " replicaof slaveof failover flushall "
         "flushdb swapdb select bgrewriteaof bgsave save"
     )
@@ -1404,7 +1467,7 @@ def work(options, seed, out):
         make = crowded if options.crowded else step
         steps = [make(rng) for _ in range(count)]
         try:
-            done, error, storm = attempt(options, steps, limits, until)
+            done, error, storm = attempt(options, steps, limits, until, name)
         except Exception:
             out.put(("fault", name, limits, "", traceback.format_exc()[-1500:], []))
             continue
@@ -1445,6 +1508,7 @@ def main():
     parser.add_argument("--first", action="store_true")
     parser.add_argument("--name", help="repeat one round")
     parser.add_argument("--work", default=None)
+    parser.add_argument("--keep", help="a folder for the whole input of each report")
     parser.add_argument(
         "--known",
         action="store_true",

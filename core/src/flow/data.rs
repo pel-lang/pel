@@ -8,6 +8,7 @@ use crate::parse::Function;
 use std::fmt::Write;
 
 const FREE: Reg = DIRECT as Reg;
+const WIDE: usize = 1 << 24;
 
 const CALM: &str = r#"
 theorem same_calm: !t q v m r. observed t 16 q v m ==> (!j. 16 <= j ==> ~scratch j ==> q j = r j) ==> observed t 16 r v m
@@ -35,11 +36,13 @@ pub(super) struct Data {
     pub code: usize,
     pub bytes: Vec<u8>,
     pub full: bool,
+    pub checked: bool,
 }
 
 impl Data {
-    pub fn new(function: &Function, flow: &Flow) -> Result<Self, String> {
+    pub fn new(function: &Function, flow: &Flow, checked: bool) -> Result<Self, String> {
         let mut out = Self {
+            checked,
             full: function.signature.stack.is_some(),
             ..Self::default()
         };
@@ -73,7 +76,8 @@ impl Data {
     pub fn place(&mut self, parts: &mut [Part]) -> Result<(), String> {
         let full = self.full;
         let lead = self.lead();
-        emit::layout(parts, 4 * lead)?;
+        let most = if self.checked { WIDE } else { emit::CODE };
+        emit::layout(parts, 4 * lead, most)?;
         self.code = parts[0].code.size;
         if lead == 0 {
             return Ok(());
@@ -90,7 +94,14 @@ impl Data {
             let distance = (block.offset - 4 * self.stub.len()) as u32;
             let far = block.far();
             let near = |slot: usize| if far { FREE } else { input(slot) };
-            self.stub.push(Insn::Adr(near(block.slot), distance));
+            let to = near(block.slot);
+            if self.checked {
+                let pages = 0x91400000 | (distance >> 12) << 10 | u32::from(to) << 5;
+                self.stub.push(Insn::Adr(to, distance & 4095));
+                self.stub.push(Insn::Word(pages | u32::from(to)));
+            } else {
+                self.stub.push(Insn::Adr(to, distance));
+            }
             if far {
                 self.stub.push(Insn::Stash(input(block.slot), FREE));
             }
@@ -107,7 +118,7 @@ impl Data {
             self.bytes.push(0);
         }
         let size = self.code + self.bytes.len();
-        if size >= 1 << 20 {
+        if size >= most {
             return Err("the tables do not fit in the image".into());
         }
         for part in parts {
@@ -118,7 +129,8 @@ impl Data {
 
     pub fn lead(&self) -> usize {
         let words = 1 + usize::from(self.full);
-        let each = |b: &Block| words * (1 + usize::from(b.far()));
+        let pages = usize::from(self.checked);
+        let each = |b: &Block| words * (1 + usize::from(b.far())) + pages;
         self.blocks.iter().map(each).sum()
     }
 

@@ -143,6 +143,35 @@ fn sha_block(text: &[u8], at: usize, w: &mut [u32]) -> usize
     return 0;
 }
 
+fn sha_on(text: &[u8], from: usize, to: usize, w: &mut [u32]) -> usize
+    requires w.len() >= SHA_ROOM, from <= to, to <= text.len()
+    ensures from <= result, result <= to, to - result < 64
+{
+    let mut at = from;
+    while to - at >= 64
+        invariant from <= at, at <= to, to <= text.len()
+    {
+        let done = sha_block(text, at, w);
+        at = at + 64;
+    }
+    return at;
+}
+
+fn sha_end(text: &[u8], from: usize, to: usize, n: usize, w: &mut [u32], tail: &mut [u8]) -> usize
+    requires w.len() >= SHA_ROOM, tail.len() >= 128, from <= to, to <= text.len(), to - from < 64, n < 1 << 60
+{
+    let left = to - from;
+    for i in 0..128 { tail[i] = 0; }
+    for i in 0..left { tail[i] = text[from + i]; }
+    tail[left] = 128;
+    let mut end = 64;
+    if left >= 56 { end = 128; }
+    for i in 0..8 { tail[end - 1 - i] = n * 8 >> i * 8 & 255; }
+    let one = sha_block(tail, 0, w);
+    if end == 128 { let two = sha_block(tail, 64, w); }
+    return 0;
+}
+
 pub fn sha256(text: &[u8], w: &mut [u32], tail: &mut [u8]) -> usize
     requires w.len() >= SHA_ROOM, tail.len() >= 128, text.len() < 1 << 60
 {

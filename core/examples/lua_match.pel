@@ -956,7 +956,7 @@ fn form_number(g: &mut [u8], to: usize, v: usize, c: usize, places: usize, flags
         if c == 100 || c == 105 {
             if size >> 63 == 1 {
                 minus = true;
-                size = 0 - size;
+                size = negated(size);
             }
         } else if v >> 63 == 1 { size = 0; }
     }
@@ -1095,7 +1095,7 @@ fn form_text(g: &mut [u8], at: usize, n: usize) -> usize
         if k == 99 {
             let mut letter = num_cast(lua_wanted_number(g, at, n, arg));
             if letter >> 63 == 0 && letter > 2147483647 { letter = 255; }
-            if letter >> 63 == 1 && 0 - letter > 2147483648 { letter = 0; }
+            if letter >> 63 == 1 && negated(letter) > 2147483648 { letter = 0; }
             g[to] = letter & 255;
             let end = form_pad(g, to, to + 1, width, left, false, 0);
             if letter & 255 != 0 { to = end; } else if left == false { to = end - 1; }

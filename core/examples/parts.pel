@@ -1,0 +1,172 @@
+use system;
+use files;
+use terms;
+use trace;
+use replay;
+use refusal;
+use sha256;
+use verdict;
+use forget;
+
+const PART: usize = 8388608;
+const HEADER: usize = 10;
+const UNFINISHED: usize = 26;
+
+spec fn starts(text: &[u8], p: usize) -> bool {
+    p > 0 && text[p - 1] == 10 && text[p] == 98 && text[p + 1] == 101 && text[p + 2] == 103 && text[p + 3] == 105
+        && text[p + 4] == 110 && text[p + 5] == 10
+}
+
+fn last_begin(text: &[u8], end: usize) -> usize
+    requires end + 6 <= text.len()
+    ensures result <= end, result != 0 ==> result > HEADER && starts(text, result) == true
+{
+    let mut p = end;
+    while p > HEADER
+        invariant p <= end, end + 6 <= text.len()
+    {
+        if text[p] == 98 && text[p - 1] == 10 && text[p + 1] == 101 && text[p + 2] == 103 && text[p + 3] == 105
+            && text[p + 4] == 110 && text[p + 5] == 10 { return p; }
+        p = p - 1;
+    }
+    return 0;
+}
+
+fn fill(file: usize, text: &mut [u8], from: usize, to: usize) -> (usize, usize) with io
+    requires from <= to, to <= text.len()
+    ensures from <= result.0, result.0 <= to, result.1 == 0 || result.1 == 1 || result.1 == UNREAD
+{
+    let mut at = from;
+    while at < to
+        invariant from <= at, at <= to, to <= text.len()
+    {
+        let (got, error) = read_some(file, text[at..to]);
+        if error != 0 { return (at, UNREAD); }
+        if got == 0 { return (at, 1); }
+        at = at + got;
+    }
+    return (at, 0);
+}
+
+fn slide(text: &mut [u8], cut: usize, size: usize) -> usize
+    requires HEADER < cut, cut <= size, size <= text.len()
+    ensures result == HEADER + (size - cut), result < size,
+        forall i in 0..size - cut: text[HEADER + i] == old(text[cut + i]),
+        forall i in 0..HEADER: text[i] == old(text[i])
+{
+    let mut i = 0;
+    while i < size - cut
+        invariant i <= size - cut, HEADER < cut, cut <= size, size <= text.len(),
+            forall j in 0..i: text[HEADER + j] == old(text[cut + j]),
+            forall j in cut + i..size: text[j] == old(text[j]),
+            forall j in 0..HEADER: text[j] == old(text[j])
+    {
+        text[HEADER + i] = text[cut + i];
+        i = i + 1;
+    }
+    return HEADER + (size - cut);
+}
+
+fn next_part(file: usize, m: &mut [u32], text: &mut [u8], size: usize, hashed: usize) -> (usize, usize, usize, usize) with io
+    requires m.len() >= HEAD, hashed <= size, size <= text.len()
+    ensures result.0 <= result.1, result.2 <= result.1, result.1 <= text.len()
+{
+    let mut end = size;
+    let mut at = hashed;
+    let mut goal = PART;
+    let mut tries = 64;
+    while tries > 0
+        invariant m.len() >= HEAD, at <= end, end <= text.len()
+    {
+        tries = tries - 1;
+        if goal > text.len() { goal = text.len(); }
+        if goal < end { goal = end; }
+        let (now, state) = fill(file, text, end, goal);
+        end = now;
+        if state > 1 { return (0, end, at, state); }
+        at = sha_on(text, at, end, m[SUM..HEAD]);
+        if state == 1 { return (end, end, at, 1); }
+        if at >= 6 {
+            let p = last_begin(text, at - 6);
+            if p != 0 { return (p, end, at, 0); }
+        }
+        if goal == text.len() { return (0, end, at, LARGE); }
+        goal = goal * 2;
+    }
+    return (0, end, at, LARGE);
+}
+
+fn finish(path: &[u8], m: &mut [u32], out: &mut [u8], theorems: usize, nodes: usize) -> usize with io
+    requires m.len() >= HEAD, LINE <= out.len()
+{
+    let e1 = write_all(OUTPUT, path);
+    if e1 != 0 { return FAILED; }
+    let e2 = show_counts(m[0..HEAD], out, theorems, nodes);
+    if e2 != 0 { return FAILED; }
+    return ACCEPTED;
+}
+
+fn drop_part(m: &mut [u32], open: usize) -> bool
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE
+    ensures m[0] == old(m[0])
+{
+    let kept = trace_forget(m[HEAD..STORE], m[STORE..MEMO], m[STATE..m.len()], open);
+    if kept == false { return false; }
+    if open == 1 {
+        if m[STATE + FILE] <= 1 { return false; }
+        m[STATE + FILE] = m[STATE + FILE] - 1;
+    }
+    return true;
+}
+
+fn check_parts(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> usize with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0,
+        m[0] < NONE, HEADER + 6 <= text.len(), text.len() < NONE
+    ensures result <= FAILED, result == ACCEPTED ==> m[0] == old(m[0]) + 1
+{
+    let name = path.len() - 1;
+    let (file, missing) = open_input(path);
+    if missing != 0 { let e = refuse(path[0..name], out, text[0..0], 0, UNREAD); return FAILED; }
+    let files = m[0];
+    let keys = sha_keys(m[SUM..HEAD]);
+    let mut size = 0;
+    let mut hashed = 0;
+    let mut total = 0;
+    let mut before = 0;
+    let mut theorems = 0;
+    let mut nodes = 0;
+    let mut left = NONE;
+    while left > 0
+        invariant m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0,
+            m[0] == files, files < NONE, hashed <= size, size <= text.len(), text.len() < NONE, name == path.len() - 1
+    {
+        left = left - 1;
+        let (cut, end, at, state) = next_part(file, m, text, size, hashed);
+        if state > 1 { let e = refuse(path[0..name], out, text[0..0], 0, state); return FAILED; }
+        total = total + (end - size);
+        if state == 1 {
+            let (_, open) = close(file);
+            if open != 0 { let e = refuse(path[0..name], out, text[0..0], 0, UNREAD); return FAILED; }
+            let last = sha_end(text, at, end, total, m[SUM..HEAD], out);
+        }
+        let (why, line) = check_text(m, text[0..cut]);
+        if why != 0 {
+            let e = refuse_after(path[0..name], out, text[0..cut], line, why, before);
+            if e != 0 || why == FULL || why == LARGE || why == UNFINISHED && state == 0 { return FAILED; }
+            return REJECTED;
+        }
+        theorems = theorems + m[STATE + REPORTED];
+        if m[STATE + NODES] > nodes { nodes = m[STATE + NODES]; }
+        let e5 = show_names(m[STATE..m.len()], out);
+        if e5 != 0 { return FAILED; }
+        let kept = drop_part(m, 1 - state);
+        if kept == false { let e = refuse(path[0..name], out, text[0..0], 0, UNKEPT); return FAILED; }
+        if state == 1 { return finish(path[0..name], m, out, theorems, nodes); }
+        m[0] = files;
+        before = before + (line - 2);
+        size = slide(text, cut, end);
+        hashed = HEADER + (at - cut);
+    }
+    let e = refuse(path[0..name], out, text[0..0], 0, LARGE);
+    return FAILED;
+}

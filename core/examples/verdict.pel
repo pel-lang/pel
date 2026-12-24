@@ -123,15 +123,23 @@ fn show_text(out: &mut [u8], text: &[u8], line: usize) -> usize with io
     return write_all(ERRORS, out[0..n + 3]);
 }
 
-fn refuse(path: &[u8], out: &mut [u8], text: &[u8], line: usize, why: usize) -> usize with io
+fn refuse_after(path: &[u8], out: &mut [u8], text: &[u8], line: usize, why: usize, before: usize) -> usize with io
     requires LINE <= out.len()
 {
     let e1 = write_all(ERRORS, path);
-    let e2 = show_line(out, line);
+    let mut shown = line;
+    if line != 0 { shown = line + before; }
+    let e2 = show_line(out, shown);
     let e3 = show_reason(out, why);
     if e1 != 0 || e2 != 0 || e3 != 0 { return STUCK; }
     if line == 0 { return 0; }
     return show_text(out, text, line);
+}
+
+fn refuse(path: &[u8], out: &mut [u8], text: &[u8], line: usize, why: usize) -> usize with io
+    requires LINE <= out.len()
+{
+    return refuse_after(path, out, text, line, why, 0);
 }
 
 fn put_name(s: &[u32], out: &mut [u8], at: usize, x: usize) -> usize
@@ -179,7 +187,7 @@ fn show_names(s: &[u32], out: &mut [u8]) -> usize with io
     return write_all(OUTPUT, out[0..at]);
 }
 
-fn judge(m: &mut [u32], text: &[u8]) -> (usize, usize)
+fn check_text(m: &mut [u32], text: &[u8]) -> (usize, usize)
     requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, text.len() < NONE, m[0] < NONE
     ensures result.0 == 0 ==> m[0] == old(m[0]) + 1, result.0 == 0 ==> accepted(m, text, text.len(), result.1) == true,
         result.0 != 0 ==> m[0] == old(m[0])
@@ -242,7 +250,7 @@ fn check_file(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> us
         }
     }
     if m[SHOWN] != 0 { let done = sha256(text[0..size], m[SUM..HEAD], out); }
-    let (why, line) = judge(m, text[0..size]);
+    let (why, line) = check_text(m, text[0..size]);
     if why != 0 {
         let e = refuse(path[0..path.len() - 1], out, text[0..size], line, why);
         if e != 0 || why == FULL || why == LARGE { return FAILED; }

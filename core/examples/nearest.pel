@@ -1,0 +1,1684 @@
+use halfway;
+use powers;
+
+spec fn stands(h: usize, e: usize, d: usize, n: usize, f: usize) -> bool {
+    h * (power(2, e) * d) <= n * power(2, f) && n * power(2, f) < (h + 1) * (power(2, e) * d)
+}
+
+spec fn ten_shift(i: usize) -> usize { (217706 * i + 58980) / 65536 }
+
+lemma shift_sum(i: usize)
+    ensures ten_shift(i) == five_shift(i) + i
+{
+}
+
+lemma tens_split(n: usize)
+    ensures power(10, n) == power(5, n) * power(2, n)
+{
+    induction n;
+}
+
+lemma held_gives(h: usize, u: usize, s: usize, m: usize, x: usize)
+    requires floor_held(h, u, s, m, x)
+    ensures h * u * s <= m * x, m * x < (h + 1) * u * s
+{
+}
+
+lemma stands_is(h: usize, e: usize, d: usize, n: usize, f: usize)
+    requires h * (power(2, e) * d) <= n * power(2, f), n * power(2, f) < (h + 1) * (power(2, e) * d)
+    ensures stands(h, e, d, n, f)
+{
+}
+
+lemma stands_gives(h: usize, e: usize, d: usize, n: usize, f: usize)
+    requires stands(h, e, d, n, f)
+    ensures h * (power(2, e) * d) <= n * power(2, f), n * power(2, f) < (h + 1) * (power(2, e) * d)
+{
+}
+
+lemma stands_from(h: usize, u: usize, s: usize, m: usize, x: usize, k: usize, e: usize, d: usize, n: usize, f: usize)
+    requires floor_held(h, u, s, m, x), k > 0, u * s * k == power(2, e) * d, m * x * k == n * power(2, f)
+    ensures stands(h, e, d, n, f)
+{
+    held_gives(h, u, s, m, x);
+    stretch(h * u * s, m * x, k);
+    strict(m * x, (h + 1) * u * s, k);
+    widen(u * s * k, power(2, e) * d, h);
+    stands_is(h, e, d, n, f);
+}
+
+lemma sum_powers(b: usize, l: usize, m: usize, n: usize)
+    requires l + m == n
+    ensures power(b, l) * power(b, m) == power(b, n)
+{
+    powers_joined(b, l, m);
+    same_power(b, l + m, n);
+}
+
+lemma up_units(b: usize, j: usize, s: usize, t: usize)
+    requires 137 + b + j + 1010 == s + 10
+    ensures power(2, 137) * power(2, b) * (power(2, j + 1010) * t) == power(2, s + 10) * t
+{
+    sum_powers(2, 137, b, 137 + b);
+    sum_powers(2, 137 + b, j + 1010, s + 10);
+}
+
+lemma up_sides(w: usize, lead: usize, j: usize, i: usize)
+    requires j + 342 == i
+    ensures w * power(2, lead) * (power(5, j) * power(2, 127)) * (power(2, j + 1010) * power(10, 342)) == w * power(10, i) * power(2, 1137 + lead)
+{
+    tens_split(j);
+    sum_powers(10, j, 342, i);
+    powers_joined(2, j, 1010);
+    powers_joined(2, 127, 1010);
+    powers_joined(2, 1137, lead);
+}
+
+lemma four_regroup(a: usize, e: usize, f: usize, t: usize, g: usize, w: usize, both: usize, top: usize)
+    requires a * e == g * w, both == f * w, both * t == top
+    ensures a * f * (e * t) == g * top
+{
+    widen(a * e, g * w, f * t);
+}
+
+lemma down_units(p: usize, i: usize, s: usize, e: usize)
+    requires p + i == 342, 137 + e == s + 10 + p
+    ensures power(2, 137) * power(5, p) * (power(2, e) * power(10, i)) == power(2, s + 10) * power(10, 342)
+{
+    tens_split(p);
+    sum_powers(10, p, i, 342);
+    sum_powers(2, 137, e, s + 10 + p);
+    sum_powers(2, s + 10, p, s + 10 + p);
+    four_regroup(power(2, 137), power(2, e), power(5, p), power(10, i), power(2, s + 10), power(2, p), power(10, p), power(10, 342));
+}
+
+lemma down_sides(w: usize, lead: usize, i: usize, c: usize, e: usize)
+    requires c + e == 1137
+    ensures w * power(2, lead) * power(2, c) * (power(2, e) * power(10, i)) == w * power(10, i) * power(2, 1137 + lead)
+{
+    sum_powers(2, c, e, 1137);
+    powers_joined(2, 1137, lead);
+}
+
+spec fn five_frame(i: usize) -> usize {
+    if i >= 342 { power(2, i - 342 + 1010) * power(10, 342) } else { power(2, five_shift(i) + 215) * power(10, i) }
+}
+
+lemma replaced(u: usize, m: usize, s: usize, x: usize, k: usize, a: usize, b: usize, c: usize, top: usize, side: usize)
+    requires s == a, x == b, k == c, u * a * c == top, m * b * c == side
+    ensures u * s * k == top, m * x * k == side
+{
+}
+
+lemma form_up(i: usize)
+    requires i >= 342
+    ensures five_bound(i) == power(2, five_shift(i) - 795), five_value(i) == power(5, i - 342) * power(2, 127),
+        five_frame(i) == power(2, i - 342 + 1010) * power(10, 342)
+{
+}
+
+lemma form_down(i: usize)
+    requires i < 342
+    ensures five_bound(i) == power(5, 342 - i), five_value(i) == power(2, 922 - five_shift(i)),
+        five_frame(i) == power(2, five_shift(i) + 215) * power(10, i)
+{
+}
+
+lemma frame_up(i: usize, w: usize, lead: usize)
+    requires i >= 342, i <= 650
+    ensures five_frame(i) > 0, full_unit() * five_bound(i) * five_frame(i) == power(2, ten_shift(i) + 10) * power(10, 342),
+        w * power(2, lead) * five_value(i) * five_frame(i) == w * power(10, i) * power(2, 1137 + lead)
+{
+    big_guard(i);
+    shift_sum(i);
+    five_unit(i);
+    positive(2, i - 342 + 1010);
+    positive(10, 342);
+    up_units(five_shift(i) - 795, i - 342, ten_shift(i), power(10, 342));
+    up_sides(w, lead, i - 342, i);
+    form_up(i);
+    replaced(full_unit(), w * power(2, lead), five_bound(i), five_value(i), five_frame(i), power(2, five_shift(i) - 795), power(5, i - 342) * power(2, 127), power(2, i - 342 + 1010) * power(10, 342),
+        power(2, ten_shift(i) + 10) * power(10, 342), w * power(10, i) * power(2, 1137 + lead));
+}
+
+lemma frame_down(i: usize, w: usize, lead: usize)
+    requires i < 342
+    ensures five_frame(i) > 0, full_unit() * five_bound(i) * five_frame(i) == power(2, ten_shift(i) + 10) * power(10, 342),
+        w * power(2, lead) * five_value(i) * five_frame(i) == w * power(10, i) * power(2, 1137 + lead)
+{
+    big_guard(i);
+    shift_sum(i);
+    five_unit(i);
+    positive(2, five_shift(i) + 215);
+    positive(10, i);
+    down_units(342 - i, i, ten_shift(i), five_shift(i) + 215);
+    down_sides(w, lead, i, 922 - five_shift(i), five_shift(i) + 215);
+    form_down(i);
+    replaced(full_unit(), w * power(2, lead), five_bound(i), five_value(i), five_frame(i), power(5, 342 - i), power(2, 922 - five_shift(i)), power(2, five_shift(i) + 215) * power(10, i),
+        power(2, ten_shift(i) + 10) * power(10, 342), w * power(10, i) * power(2, 1137 + lead));
+}
+
+lemma frame(i: usize, w: usize, lead: usize)
+    requires i <= 650
+    ensures five_frame(i) > 0, full_unit() * five_bound(i) * five_frame(i) == power(2, ten_shift(i) + 10) * power(10, 342),
+        w * power(2, lead) * five_value(i) * five_frame(i) == w * power(10, i) * power(2, 1137 + lead)
+{
+    if i >= 342 { frame_up(i, w, lead); }
+    if i < 342 { frame_down(i, w, lead); }
+}
+
+lemma value_at(i: usize, w: usize, lead: usize, h: usize)
+    requires i <= 650, w * power(2, lead) > 0, w * power(2, lead) < 4294967296 * 4294967296,
+        h * full_unit() <= w * power(2, lead) * five_table(i), w * power(2, lead) * five_table(i) < (h + 1) * full_unit()
+    ensures stands(h, ten_shift(i) + 10, power(10, 342), w * power(10, i), 1137 + lead)
+{
+    five_truth(i, w * power(2, lead), h);
+    frame(i, w, lead);
+    stands_from(h, full_unit(), five_bound(i), w * power(2, lead), five_value(i), five_frame(i), ten_shift(i) + 10, power(10, 342), w * power(10, i), 1137 + lead);
+}
+
+lemma fewer_bits(h: usize, b: usize, k: usize, e: usize, d: usize, n: usize, f: usize)
+    requires stands(h, e, d, n, f), b * power(2, k) <= h, h < (b + 1) * power(2, k), d > 0
+    ensures stands(b, e + k, d, n, f)
+{
+    stands_gives(h, e, d, n, f);
+    powers_joined(2, e, k);
+    stretch(b * power(2, k), h, power(2, e) * d);
+    stretch(h + 1, (b + 1) * power(2, k), power(2, e) * d);
+    stands_is(b, e + k, d, n, f);
+}
+
+lemma common_bits(b: usize, e: usize, d: usize, n: usize, f: usize, k: usize)
+    requires stands(b, e + k, d, n, f + k)
+    ensures stands(b, e, d, n, f)
+{
+    stands_gives(b, e + k, d, n, f + k);
+    powers_joined(2, e, k);
+    powers_joined(2, f, k);
+    positive(2, k);
+    cancel(b * (power(2, e) * d), n * power(2, f), power(2, k));
+    shrink(n * power(2, f), (b + 1) * (power(2, e) * d), power(2, k));
+    stands_is(b, e, d, n, f);
+}
+
+spec fn middle(bits: usize) -> usize { (2 * fraction(bits) + 1) * power(2, grid(bits)) }
+
+spec fn exact(n: usize) -> usize { n * 2 * power(2, 1075) }
+
+lemma exact_is(n: usize)
+    ensures exact(n) == n * 2 * power(2, 1075)
+{
+}
+
+lemma middle_is(bits: usize)
+    ensures middle(bits) == (2 * fraction(bits) + 1) * power(2, grid(bits))
+{
+}
+
+lemma before_even(n: usize, d: usize, bits: usize, x: usize, y: usize)
+    requires bits % 2 == 0, x == n * 2 * power(2, 1075), y == (2 * fraction(bits) + 1) * power(2, grid(bits)) * d
+    ensures x <= y ==> before(n, d, bits), x > y ==> before(n, d, bits) == false
+{
+}
+
+lemma before_odd(n: usize, d: usize, bits: usize, x: usize, y: usize)
+    requires bits % 2 == 1, x == n * 2 * power(2, 1075), y == (2 * fraction(bits) + 1) * power(2, grid(bits)) * d
+    ensures x < y ==> before(n, d, bits), x >= y ==> before(n, d, bits) == false
+{
+}
+
+lemma before_is(n: usize, d: usize, bits: usize)
+    ensures exact(n) < middle(bits) * d ==> before(n, d, bits), exact(n) <= middle(bits) * d && bits % 2 == 0 ==> before(n, d, bits),
+        exact(n) > middle(bits) * d ==> before(n, d, bits) == false, exact(n) >= middle(bits) * d && bits % 2 == 1 ==> before(n, d, bits) == false
+{
+    exact_is(n);
+    middle_is(bits);
+    widen(middle(bits), (2 * fraction(bits) + 1) * power(2, grid(bits)), d);
+    if bits % 2 == 0 { before_even(n, d, bits, exact(n), middle(bits) * d); }
+    if bits % 2 == 1 { before_odd(n, d, bits, exact(n), middle(bits) * d); }
+}
+
+lemma behind_is(n: usize, d: usize, bits: usize)
+    ensures bits == 0 ==> behind(n, d, bits), bits > 0 && before(n, d, bits - 1) == false ==> behind(n, d, bits)
+{
+}
+
+lemma parts_of(g: usize, f: usize, bits: usize)
+    requires g >= 1, f < 9007199254740992, bits == (g - 1) * 4503599627370496 + f, g == 1 || f >= 4503599627370496
+    ensures grid(bits) == g, fraction(bits) == f
+{
+}
+
+lemma middle_at(g: usize, f: usize, bits: usize)
+    requires g >= 1, f < 9007199254740992, bits == (g - 1) * 4503599627370496 + f, g == 1 || f >= 4503599627370496
+    ensures middle(bits) == (2 * f + 1) * power(2, g)
+{
+    parts_of(g, f, bits);
+}
+
+lemma middle_over(g: usize, f: usize, bits: usize)
+    requires g >= 1, f <= 9007199254740992, bits == (g - 1) * 4503599627370496 + f, g == 1 || f >= 4503599627370496
+    ensures middle(bits) >= (2 * f + 1) * power(2, g)
+{
+    if f < 9007199254740992 { middle_at(g, f, bits); }
+    if f == 9007199254740992 {
+        middle_at(g + 1, 4503599627370496, bits);
+        next_is(2, g, g + 1);
+    }
+}
+
+lemma middle_under(g: usize, f: usize, bits: usize)
+    requires g >= 1, f <= 9007199254740992, f > 0, bits + 1 == (g - 1) * 4503599627370496 + f, g == 1 || f > 4503599627370496
+    ensures middle(bits) == (2 * f - 1) * power(2, g)
+{
+    middle_at(g, f - 1, bits);
+}
+
+lemma middle_border(g: usize, bits: usize)
+    requires g >= 2, bits + 1 == (g - 1) * 4503599627370496 + 4503599627370496
+    ensures middle(bits) < 9007199254740992 * power(2, g)
+{
+    middle_at(g - 1, 9007199254740991, bits);
+    next_is(2, g - 1, g);
+    positive(2, g - 1);
+}
+
+lemma middle_below(g: usize, f: usize, bits: usize)
+    requires g >= 1, f <= 9007199254740992, f > 0, bits + 1 == (g - 1) * 4503599627370496 + f, g == 1 || f >= 4503599627370496
+    ensures middle(bits) < 2 * f * power(2, g)
+{
+    positive(2, g);
+    strict(2 * f - 1, 2 * f, power(2, g));
+    if g == 1 || f > 4503599627370496 { middle_under(g, f, bits); }
+    if g > 1 && f == 4503599627370496 { middle_border(g, bits); }
+}
+
+lemma parity(g: usize, f: usize, bits: usize)
+    requires g >= 1, bits == (g - 1) * 4503599627370496 + f
+    ensures bits % 2 == f % 2
+{
+}
+
+lemma round_behind(n: usize, d: usize, g: usize, f: usize, bits: usize)
+    requires d > 0, g >= 1, f <= 9007199254740992, bits == (g - 1) * 4503599627370496 + f, g == 1 || f >= 4503599627370496,
+        2 * f * power(2, g) * d <= exact(n)
+    ensures behind(n, d, bits)
+{
+    behind_is(n, d, bits);
+    if f > 0 {
+        middle_below(g, f, bits - 1);
+        strict(middle(bits - 1), 2 * f * power(2, g), d);
+        before_is(n, d, bits - 1);
+    }
+}
+
+lemma round_climb(n: usize, d: usize, g: usize, f: usize, bits: usize)
+    requires d > 0, g >= 1, f <= 9007199254740992, f > 0, bits == (g - 1) * 4503599627370496 + f, g == 1 || f > 4503599627370496,
+        (2 * f - 1) * power(2, g) * d <= exact(n), f % 2 == 0 || (2 * f - 1) * power(2, g) * d < exact(n)
+    ensures behind(n, d, bits)
+{
+    behind_is(n, d, bits);
+    parity(g, f, bits);
+    middle_under(g, f, bits - 1);
+    widen(middle(bits - 1), (2 * f - 1) * power(2, g), d);
+    before_is(n, d, bits - 1);
+}
+
+lemma round_before(n: usize, d: usize, g: usize, f: usize, bits: usize)
+    requires g >= 1, f <= 9007199254740992, bits == (g - 1) * 4503599627370496 + f, g == 1 || f >= 4503599627370496,
+        exact(n) <= (2 * f + 1) * power(2, g) * d, f % 2 == 0 || exact(n) < (2 * f + 1) * power(2, g) * d
+    ensures before(n, d, bits)
+{
+    parity(g, f, bits);
+    middle_over(g, f, bits);
+    stretch((2 * f + 1) * power(2, g), middle(bits), d);
+    before_is(n, d, bits);
+}
+
+lemma odd_product(a: usize, c: usize)
+    ensures (2 * a + 1) * (2 * c + 1) == 2 * (2 * a * c + a + c) + 1
+{
+}
+
+lemma odd_times(y: usize, o: usize)
+    requires y % 2 == 1, o % 2 == 1
+    ensures y * o % 2 == 1
+{
+    odd_product(y / 2, o / 2);
+}
+
+lemma odd_power(b: usize, n: usize)
+    requires b % 2 == 1
+    ensures power(b, n) % 2 == 1
+{
+    induction n;
+    if n > 0 {
+        next_power(b, n);
+        odd_times(power(b, n - 1), b);
+    }
+}
+
+lemma half_share(y: usize, a: usize, o: usize, z: usize)
+    requires y == 2 * a, y * o == z * 2
+    ensures a * o == z
+{
+}
+
+lemma halve_share(y: usize, o: usize, z: usize)
+    requires o % 2 == 1, y * o == z * 2
+    ensures y / 2 * o == z, y == 2 * (y / 2)
+{
+    if y % 2 == 1 { odd_times(y, o); }
+    half_share(y, y / 2, o, z);
+}
+
+lemma one_share(y: usize, o: usize, b: usize)
+    requires y * o == b, y > 0
+    ensures b >= o
+{
+    stretch(1, y, o);
+}
+
+lemma odd_share(y: usize, o: usize, b: usize, k: usize)
+    requires o % 2 == 1, y * o == b * power(2, k), y > 0
+    ensures y >= power(2, k), b >= o
+{
+    induction k;
+    if k == 0 { one_share(y, o, b); }
+    if k > 0 {
+        next_power(2, k);
+        halve_share(y, o, b * power(2, k - 1));
+        odd_share(y / 2, o, b, k - 1);
+    }
+}
+
+spec fn meets(i: usize, m: usize, h: usize) -> bool { h * full_unit() * five_bound(i) == m * five_value(i) }
+
+spec fn ties(b: usize, g: usize, d: usize, n: usize) -> bool { exact(n) == b * (power(2, g) * d) }
+
+lemma exact_power(n: usize)
+    ensures exact(n) == n * power(2, 1076)
+{
+    next_is(2, 1075, 1076);
+}
+
+lemma frame_even(x: usize, y: usize, k: usize)
+    requires k > 0
+    ensures x == y ==> x * k == y * k, x * k == y * k ==> x == y
+{
+    if x < y { strict(x, y, k); }
+    if y < x { strict(y, x, k); }
+}
+
+lemma lifted(b: usize, upper: usize, e: usize, g: usize, c: usize, d: usize)
+    requires g + c == e + upper
+    ensures b * power(2, upper) * (power(2, e) * d) == b * (power(2, g) * d) * power(2, c)
+{
+    sum_powers(2, g, c, e + upper);
+    sum_powers(2, e, upper, e + upper);
+    widen(power(2, g) * power(2, c), power(2, e) * power(2, upper), b * d);
+}
+
+lemma tie_at(i: usize, w: usize, lead: usize, b: usize, upper: usize, g: usize)
+    requires i <= 650, g + lead + 61 == ten_shift(i) + 10 + upper
+    ensures meets(i, w * power(2, lead), b * power(2, upper)) == ties(b, g, power(10, 342), w * power(10, i))
+{
+    frame(i, w, lead);
+    frame_even(b * power(2, upper) * full_unit() * five_bound(i), w * power(2, lead) * five_value(i), five_frame(i));
+    widen(full_unit() * five_bound(i) * five_frame(i), power(2, ten_shift(i) + 10) * power(10, 342), b * power(2, upper));
+    lifted(b, upper, ten_shift(i) + 10, g, lead + 61, power(10, 342));
+    exact_power(w * power(10, i));
+    sum_powers(2, 1076, lead + 61, 1137 + lead);
+    positive(2, lead + 61);
+    frame_even(b * (power(2, g) * power(10, 342)), exact(w * power(10, i)), power(2, lead + 61));
+}
+
+lemma halve_none(y: usize, o: usize)
+    requires o % 2 == 1
+    ensures y * 2 != o
+{
+}
+
+lemma balance(y: usize, o: usize, b: usize, p: usize, q: usize)
+    requires o % 2 == 1, y > 0, y * o * power(2, p) == b * power(2, q)
+    ensures b >= o
+{
+    if p <= q {
+        sum_powers(2, q - p, p, q);
+        widen(power(2, q - p) * power(2, p), power(2, q), b);
+        positive(2, p);
+        frame_even(y * o, b * power(2, q - p), power(2, p));
+        odd_share(y, o, b, q - p);
+    }
+    if p > q {
+        sum_powers(2, p - q, q, p);
+        widen(power(2, p - q) * power(2, q), power(2, p), y * o);
+        positive(2, q);
+        positive(2, p - q);
+        frame_even(y * power(2, p - q) * o, b, power(2, q));
+        stretch(1, y * power(2, p - q), o);
+    }
+}
+
+lemma outweigh(w: usize, o: usize, p: usize, q: usize)
+    requires o % 2 == 1, w * power(2, p) == o * power(2, q)
+    ensures w >= o
+{
+    if p <= q {
+        sum_powers(2, q - p, p, q);
+        widen(power(2, q - p) * power(2, p), power(2, q), o);
+        positive(2, p);
+        positive(2, q - p);
+        frame_even(w, o * power(2, q - p), power(2, p));
+        stretch(1, power(2, q - p), o);
+    }
+    if p > q {
+        sum_powers(2, p - q, q, p);
+        widen(power(2, p - q) * power(2, q), power(2, p), w);
+        positive(2, q);
+        next_power(2, p - q);
+        frame_even(w * power(2, p - q), o, power(2, q));
+        halve_none(w * power(2, p - q - 1), o);
+    }
+}
+
+lemma big_five(j: usize)
+    ensures power(5, 24) > 18014398509481984, power(5, 5) == 3125
+{
+}
+
+lemma five_many(j: usize, b: usize)
+    requires power(5, j) <= b, b < 18014398509481984
+    ensures j < 24
+{
+    big_five(j);
+    if j >= 24 { powers_rise(5, 24, j); }
+}
+
+lemma five_few(p: usize, b: usize, w: usize)
+    requires b * power(5, p) <= w, b >= 9007199254740992, w < 4294967296 * 4294967296
+    ensures p < 5
+{
+    big_five(p);
+    if p >= 5 {
+        powers_rise(5, 5, p);
+        stretch(3125, power(5, p), b);
+    }
+}
+
+lemma meets_is(i: usize, m: usize, h: usize)
+    ensures meets(i, m, h) == (h * full_unit() * five_bound(i) == m * five_value(i))
+{
+}
+
+lemma ordered_up(w: usize, l: usize, x: usize, b: usize, u: usize, s: usize)
+    requires b * power(2, u) * power(2, 137) * power(2, s) == w * power(2, l) * (x * power(2, 127))
+    ensures w * x * power(2, l + 127) == b * power(2, u + 137 + s)
+{
+    powers_joined(2, l, 127);
+    powers_joined(2, u, 137);
+    powers_joined(2, u + 137, s);
+}
+
+lemma same_sides(h: usize, u: usize, s: usize, m: usize, x: usize, v: usize, t: usize, y: usize)
+    requires h * u * s == m * x, u == v, s == t, x == y
+    ensures h * v * t == m * y
+{
+}
+
+lemma meet_high(i: usize, w: usize, lead: usize, b: usize, upper: usize)
+    requires i >= 342, i <= 650, w > 0, b < 18014398509481984, meets(i, w * power(2, lead), b * power(2, upper))
+    ensures i <= 365
+{
+    meets_is(i, w * power(2, lead), b * power(2, upper));
+    five_unit(i);
+    form_up(i);
+    same_sides(b * power(2, upper), full_unit(), five_bound(i), w * power(2, lead), five_value(i), power(2, 137), power(2, five_shift(i) - 795), power(5, i - 342) * power(2, 127));
+    ordered_up(w, lead, power(5, i - 342), b, upper, five_shift(i) - 795);
+    odd_power(5, i - 342);
+    balance(w, power(5, i - 342), b, lead + 127, upper + 137 + (five_shift(i) - 795));
+    five_many(i - 342, b);
+}
+
+lemma ordered_down(w: usize, l: usize, c: usize, b: usize, u: usize, o: usize)
+    requires b * power(2, u) * power(2, 137) * o == w * power(2, l) * power(2, c)
+    ensures w * power(2, l + c) == b * o * power(2, u + 137)
+{
+    powers_joined(2, l, c);
+    powers_joined(2, u, 137);
+}
+
+lemma meet_low(i: usize, w: usize, lead: usize, b: usize, upper: usize)
+    requires i < 342, w < 4294967296 * 4294967296, b >= 9007199254740992, b % 2 == 1, meets(i, w * power(2, lead), b * power(2, upper))
+    ensures i >= 338
+{
+    meets_is(i, w * power(2, lead), b * power(2, upper));
+    five_unit(i);
+    form_down(i);
+    same_sides(b * power(2, upper), full_unit(), five_bound(i), w * power(2, lead), five_value(i), power(2, 137), power(5, 342 - i), power(2, 922 - five_shift(i)));
+    ordered_down(w, lead, 922 - five_shift(i), b, upper, power(5, 342 - i));
+    odd_power(5, 342 - i);
+    odd_times(b, power(5, 342 - i));
+    outweigh(w, b * power(5, 342 - i), lead + (922 - five_shift(i)), upper + 137);
+    five_few(342 - i, b, w);
+}
+
+lemma two_digits(h: usize, l: usize, k: usize, w: usize)
+    requires l < w, h * w + l == k * w
+    ensures h == k, l == 0
+{
+    if h < k { stretch(h + 1, k, w); }
+    if k < h { stretch(k + 1, h, w); }
+    if h == k { widen(h, k, w); }
+}
+
+lemma squeezed(a: usize, c: usize, p: usize, w: usize)
+    requires a * w <= p, p < (a + 1) * w, c * w <= p, p < (c + 1) * w
+    ensures a == c
+{
+    if a < c { stretch(a + 1, c, w); }
+    if c < a { stretch(c + 1, a, w); }
+}
+
+lemma one_less(h: usize, l: usize, k: usize, w: usize)
+    requires l < w, h * w + l <= k * w, k * w < h * w + l + w
+    ensures h + 1 == k || h == k && l == 0
+{
+    if k < h { stretch(k + 1, h, w); }
+    if h + 2 <= k { stretch(h + 2, k, w); }
+    if h == k { two_digits(h, l, k, w); }
+}
+
+lemma short_tail(q: usize, m: usize, lo: usize, p: usize, k: usize, w: usize)
+    requires q * w + m * lo == p, m < w, lo < w, k * w * w <= p, p < (k * w + 1) * w
+    ensures q <= k * w, k * w < q + w
+{
+    stretch(m, w, lo);
+    strict(lo, w, w);
+    shrink(q, k * w + 1, w);
+    shrink(k * w, q + w, w);
+}
+
+
+spec fn product_whole(i: usize, m: usize, high: usize, low: usize) -> bool {
+    high * power(2, 64) + low == m * POWERS[2 * i] && high % 512 != 511
+}
+
+spec fn floored(i: usize, m: usize, high: usize, low: usize) -> bool {
+    (high * power(2, 64) + low) * power(2, 64) <= m * five_table(i) && m * five_table(i) < (high * power(2, 64) + low + 1) * power(2, 64)
+}
+
+lemma whole_gives(i: usize, m: usize, high: usize, low: usize)
+    requires product_whole(i, m, high, low)
+    ensures high * power(2, 64) + low == m * POWERS[2 * i], high % 512 != 511
+{
+}
+
+lemma floored_gives(i: usize, m: usize, high: usize, low: usize)
+    requires floored(i, m, high, low)
+    ensures (high * power(2, 64) + low) * power(2, 64) <= m * five_table(i), m * five_table(i) < (high * power(2, 64) + low + 1) * power(2, 64)
+{
+}
+
+lemma table_is(i: usize)
+    ensures five_table(i) == POWERS[2 * i] * power(2, 64) + POWERS[2 * i + 1]
+{
+}
+
+lemma no_tail(i: usize)
+    requires i >= 342, i <= 365
+    ensures POWERS[2 * i + 1] == 0
+{
+    five_known(i);
+}
+
+lemma nine(i: usize)
+    ensures power(2, 9) == 512, power(2, 130) == 4 * (power(2, 64) * power(2, 64)), power(5, 4) == 625, power(2, 7) == 128
+{
+    powers_joined(2, 2, 128);
+    powers_joined(2, 64, 64);
+}
+
+lemma word_is(i: usize)
+    ensures power(2, 64) == 4294967296 * 4294967296, full_unit() == 512 * (power(2, 64) * power(2, 64))
+{
+    five_word(i);
+    unit_is(i);
+    sum_powers(2, 9, 64, 73);
+    nine(i);
+}
+
+lemma whole_product(i: usize, m: usize, t: usize)
+    requires t == POWERS[2 * i] * power(2, 64) + POWERS[2 * i + 1], POWERS[2 * i + 1] == 0
+    ensures m * t == m * POWERS[2 * i] * power(2, 64)
+{
+}
+
+lemma words_exact(i: usize, m: usize, high: usize, low: usize)
+    requires i >= 342, i <= 365, product_whole(i, m, high, low) || floored(i, m, high, low)
+    ensures high * power(2, 64) + low == m * POWERS[2 * i]
+{
+    if product_whole(i, m, high, low) { whole_gives(i, m, high, low); }
+    if floored(i, m, high, low) {
+        floored_gives(i, m, high, low);
+        table_is(i);
+        no_tail(i);
+        whole_product(i, m, five_table(i));
+        positive(2, 64);
+        strict(m * POWERS[2 * i], m * POWERS[2 * i] + 1, power(2, 64));
+        squeezed(high * power(2, 64) + low, m * POWERS[2 * i], m * five_table(i), power(2, 64));
+    }
+}
+
+lemma names_swapped(t: usize, s: usize, x: usize, a: usize, y: usize)
+    requires t * a == y, s == a, x == y
+    ensures t * s == x
+{
+    widen(s, a, t);
+}
+
+lemma same_value(m: usize, t: usize, s: usize, x: usize, a: usize, y: usize)
+    requires t * a == y, s == a, x == y
+    ensures m * t * s == m * x
+{
+    names_swapped(t, s, x, a, y);
+    widen(t * s, x, m);
+}
+
+lemma equal_value(i: usize, m: usize)
+    requires i >= 342, i <= 365
+    ensures m * five_table(i) * five_bound(i) == m * five_value(i), five_bound(i) > 0
+{
+    five_equal(i);
+    form_up(i);
+    positive(2, five_shift(i) - 795);
+    same_value(m, five_table(i), five_bound(i), five_value(i), power(2, five_shift(i) - 795), power(5, i - 342) * power(2, 127));
+}
+
+lemma wide(h: usize, u: usize, w: usize, q: usize)
+    requires u == 512 * (w * w), w > 0
+    ensures h * u == q * w ==> h * 512 * w == q, h * 512 * w == q ==> h * u == q * w
+{
+    frame_even(h * 512 * w, q, w);
+}
+
+lemma unit_square(i: usize)
+    ensures full_unit() == 512 * (power(2, 64) * power(2, 64))
+{
+    word_is(i);
+}
+
+lemma links(a: usize, b: usize, c: usize, x: usize, y: usize, z: usize, o: usize, q: usize)
+    requires c == b, x == y ==> a == c, a == c ==> x == y, y == z, x == z ==> o == q, o == q ==> x == z
+    ensures a == b ==> o == q, o == q ==> a == b
+{
+}
+
+lemma exact_units(i: usize, m: usize, h: usize)
+    requires i >= 342, i <= 365
+    ensures h * full_unit() * five_bound(i) == m * five_value(i) ==> h * 512 * power(2, 64) == m * POWERS[2 * i],
+        h * 512 * power(2, 64) == m * POWERS[2 * i] ==> h * full_unit() * five_bound(i) == m * five_value(i)
+{
+    equal_value(i, m);
+    frame_even(h * full_unit(), m * five_table(i), five_bound(i));
+    table_is(i);
+    no_tail(i);
+    whole_product(i, m, five_table(i));
+    unit_square(i);
+    positive(2, 64);
+    wide(h, full_unit(), power(2, 64), m * POWERS[2 * i]);
+    links(h * full_unit() * five_bound(i), m * five_value(i), m * five_table(i) * five_bound(i), h * full_unit(), m * five_table(i), m * POWERS[2 * i] * power(2, 64), h * 512 * power(2, 64), m * POWERS[2 * i]);
+}
+
+lemma exact_tie(i: usize, m: usize, h: usize, high: usize, low: usize)
+    requires i >= 342, i <= 365, product_whole(i, m, high, low) || floored(i, m, high, low), low < power(2, 64), meets(i, m, h)
+    ensures high == h * 512, low == 0
+{
+    words_exact(i, m, high, low);
+    meets_is(i, m, h);
+    exact_units(i, m, h);
+    two_digits(high, low, h * 512, power(2, 64));
+}
+
+lemma exact_flag(i: usize, m: usize, h: usize, high: usize, low: usize)
+    requires i >= 342, i <= 365, product_whole(i, m, high, low) || floored(i, m, high, low), high == h * 512, low == 0
+    ensures meets(i, m, h)
+{
+    words_exact(i, m, high, low);
+    meets_is(i, m, h);
+    widen(high, h * 512, power(2, 64));
+    exact_units(i, m, h);
+}
+
+lemma floor_inside(p: usize, c: usize, w: usize, m: usize, r: usize, s: usize, x: usize, u: usize)
+    requires p == m * (r + 1), c * w * s == m * x, r * s <= x, x < (r + 1) * s, m > 0, m < w, s > 0, u == w
+    ensures c * w <= p, p < (c + 1) * w
+{
+    strict(x, (r + 1) * s, m);
+    shrink(c * w, m * (r + 1), s);
+    stretch(r * s, x, m);
+    cancel(m * r, c * w, s);
+}
+
+lemma whole_split(i: usize, m: usize, t: usize)
+    requires t == POWERS[2 * i] * power(2, 64) + POWERS[2 * i + 1]
+    ensures m * POWERS[2 * i] * power(2, 64) + m * POWERS[2 * i + 1] == m * t
+{
+}
+
+lemma whole_near(i: usize, m: usize, h: usize, high: usize, low: usize)
+    requires i >= 338, i < 342, m < power(2, 64), low < power(2, 64), product_whole(i, m, high, low),
+        h * 512 * power(2, 64) * power(2, 64) <= m * five_table(i), m * five_table(i) < (h * 512 * power(2, 64) + 1) * power(2, 64)
+    ensures high == h * 512, low == 0
+{
+    whole_gives(i, m, high, low);
+    word_is(i);
+    table_is(i);
+    whole_split(i, m, five_table(i));
+    widen(high * power(2, 64) + low, m * POWERS[2 * i], power(2, 64));
+    short_tail(high * power(2, 64) + low, m, POWERS[2 * i + 1], m * five_table(i), h * 512, power(2, 64));
+    one_less(high, low, h * 512, power(2, 64));
+}
+
+lemma floored_near(i: usize, m: usize, h: usize, high: usize, low: usize)
+    requires low < power(2, 64), floored(i, m, high, low),
+        h * 512 * power(2, 64) * power(2, 64) <= m * five_table(i), m * five_table(i) < (h * 512 * power(2, 64) + 1) * power(2, 64)
+    ensures high == h * 512, low == 0
+{
+    floored_gives(i, m, high, low);
+    squeezed(high * power(2, 64) + low, h * 512 * power(2, 64), m * five_table(i), power(2, 64));
+    two_digits(high, low, h * 512, power(2, 64));
+}
+
+lemma bounds_near(i: usize)
+    requires i >= 338, i < 342
+    ensures five_table(i) == five_true(i) + 1, five_true(i) * five_bound(i) <= five_value(i), five_value(i) < (five_true(i) + 1) * five_bound(i),
+        five_bound(i) > 0, five_bound(i) <= 625
+{
+    table_one(i);
+    five_lower(i);
+    form_down(i);
+    positive(5, 342 - i);
+    powers_rise(5, 342 - i, 4);
+    nine(i);
+}
+
+lemma tie_near(i: usize, m: usize, h: usize, high: usize, low: usize)
+    requires i >= 338, i < 342, m > 0, m < power(2, 64), low < power(2, 64), product_whole(i, m, high, low) || floored(i, m, high, low), meets(i, m, h)
+    ensures high == h * 512, low == 0
+{
+    meets_is(i, m, h);
+    bounds_near(i);
+    word_is(i);
+    floor_inside(m * five_table(i), h * 512 * power(2, 64), power(2, 64), m, five_true(i), five_bound(i), five_value(i), power(2, 64));
+    if product_whole(i, m, high, low) { whole_near(i, m, h, high, low); }
+    if floored(i, m, high, low) { floored_near(i, m, h, high, low); }
+}
+
+lemma odd_parts(i: usize)
+    ensures POWERS[676] % 2 == 1, POWERS[678] % 2 == 1, POWERS[680] == 2 * 5902958103587056517, POWERS[682] == 4 * 3689348814741910323
+{
+}
+
+lemma too_long(m: usize, o: usize, t: usize, a: usize, h: usize)
+    requires o % 2 == 1, t == o * power(2, a), a <= 2, m * t == h * power(2, 73), m > 0
+    ensures m >= power(2, 71)
+{
+    sum_powers(2, 73 - a, a, 73);
+    widen(power(2, 73 - a) * power(2, a), power(2, 73), h);
+    positive(2, a);
+    frame_even(m * o, h * power(2, 73 - a), power(2, a));
+    odd_share(m, o, h, 73 - a);
+    powers_rise(2, 71, 73 - a);
+}
+
+lemma twos_are(i: usize)
+    ensures power(2, 0) == 1, power(2, 1) == 2, power(2, 2) == 4
+{
+}
+
+lemma not_whole(i: usize, m: usize, h: usize)
+    requires i >= 338, i < 342, m > 0, m * POWERS[2 * i] == h * 512 * power(2, 64)
+    ensures m >= power(2, 71)
+{
+    odd_parts(i);
+    powers_joined(2, 9, 64);
+    nine(i);
+    small_powers(0);
+    twos_are(i);
+    if i == 338 { too_long(m, POWERS[676], POWERS[676], 0, h); }
+    if i == 339 { too_long(m, POWERS[678], POWERS[678], 0, h); }
+    if i == 340 { too_long(m, 5902958103587056517, POWERS[680], 1, h); }
+    if i == 341 { too_long(m, 3689348814741910323, POWERS[682], 2, h); }
+}
+
+lemma close_grains(a: usize, b: usize, g: usize, y: usize, z: usize, e: usize)
+    requires y == a * g, z == b * g, y <= z + e, z <= y + e, e < g
+    ensures y == z
+{
+    not_below(a, b, g, y, e);
+    not_below(b, a, g, z, e);
+}
+
+lemma apart_little(p: usize, c: usize, w: usize, m: usize, r: usize, s: usize, x: usize)
+    requires p == m * (r + 1), c * w <= p, p < (c + 1) * w, r * s <= x, x < (r + 1) * s, m > 0, m < w, s > 0
+    ensures c * w * s <= m * x + w * s, m * x <= c * w * s + w * s
+{
+    strict(x, (r + 1) * s, m);
+    strict(p, (c + 1) * w, s);
+    stretch(r * s, x, m);
+    stretch(c * w, p, s);
+    stretch(m, w, s);
+}
+
+lemma grain_sides(i: usize, m: usize, h: usize)
+    requires i < 342
+    ensures m * five_value(i) == m * power(2, 792 - five_shift(i)) * power(2, 130), h * full_unit() * five_bound(i) == h * 128 * five_bound(i) * power(2, 130)
+{
+    big_guard(i);
+    form_down(i);
+    nine(i);
+    five_unit(i);
+    sum_powers(2, 7, 130, 137);
+    widen(full_unit(), 128 * power(2, 130), h * five_bound(i));
+    sum_powers(2, 792 - five_shift(i), 130, 922 - five_shift(i));
+}
+
+lemma small_error(i: usize)
+    requires five_bound(i) <= 625
+    ensures power(2, 64) * five_bound(i) < power(2, 130)
+{
+    word_is(i);
+    nine(i);
+    stretch(five_bound(i), 625, power(2, 64));
+    strict(625, power(2, 64), power(2, 64));
+}
+
+lemma flag_near(i: usize, m: usize, h: usize, high: usize, low: usize)
+    requires i >= 338, i < 342, m > 0, m < power(2, 64), product_whole(i, m, high, low) || floored(i, m, high, low), high == h * 512, low == 0
+    ensures meets(i, m, h)
+{
+    meets_is(i, m, h);
+    bounds_near(i);
+    word_is(i);
+    positive(2, 64);
+    if product_whole(i, m, high, low) {
+        whole_gives(i, m, high, low);
+        not_whole(i, m, h);
+        powers_rise(2, 64, 71);
+    }
+    if floored(i, m, high, low) {
+        floored_gives(i, m, high, low);
+        apart_little(m * five_table(i), h * 512 * power(2, 64), power(2, 64), m, five_true(i), five_bound(i), five_value(i));
+        grain_sides(i, m, h);
+        small_error(i);
+        close_grains(h * 128 * five_bound(i), m * power(2, 792 - five_shift(i)), power(2, 130), h * full_unit() * five_bound(i), m * five_value(i), power(2, 64) * five_bound(i));
+    }
+}
+
+
+lemma same_rest(h: usize, y: usize, k: usize, z: usize, p: usize)
+    requires h * p + y == k * p + z, y < p, z < p
+    ensures y == z, h == k
+{
+    if h < k { stretch(h + 1, k, p); }
+    if k < h { stretch(k + 1, h, p); }
+    if h == k { widen(h, k, p); }
+}
+
+lemma split_by(x: usize, b: usize)
+    requires b > 0
+    ensures x / b * b + x % b == x, x % b < b
+{
+}
+
+lemma joined_halves(q: usize, r: usize, h: usize, t: usize, b: usize, x: usize)
+    requires h * b + t == x, q * b + r == h, r < b, t < b
+    ensures q * (b * b) + (r * b + t) == x, r * b + t < b * b
+{
+    widen(q * b + r, h, b);
+    stretch(r + 1, b, b);
+}
+
+lemma parted(x: usize)
+    ensures x / 4294967296 / 4294967296 * (4294967296 * 4294967296) + x % (4294967296 * 4294967296) == x
+{
+    split_by(x, 4294967296);
+    split_by(x / 4294967296, 4294967296);
+    split_by(x, 4294967296 * 4294967296);
+    joined_halves(x / 4294967296 / 4294967296, x / 4294967296 % 4294967296, x / 4294967296, x % 4294967296, 4294967296, x);
+    same_rest(x / 4294967296 / 4294967296, x / 4294967296 % 4294967296 * 4294967296 + x % 4294967296, x / (4294967296 * 4294967296), x % (4294967296 * 4294967296), 4294967296 * 4294967296);
+}
+
+lemma whole_parts(x: usize, w: usize)
+    requires w == 4294967296 * 4294967296
+    ensures x / 4294967296 / 4294967296 * w + x % (4294967296 * 4294967296) == x
+{
+    parted(x);
+    widen(w, 4294967296 * 4294967296, x / 4294967296 / 4294967296);
+}
+
+lemma ties_is(b: usize, g: usize, d: usize, n: usize)
+    ensures ties(b, g, d, n) == (exact(n) == b * (power(2, g) * d))
+{
+}
+
+lemma settle_even(n: usize, d: usize, g: usize, b: usize, f: usize, bits: usize)
+    requires d > 0, g >= 1, b < 18014398509481984, b == 2 * f, bits == (g - 1) * 4503599627370496 + f, g == 1 || b >= 9007199254740992,
+        stands(b, g, d, n, 1076)
+    ensures behind(n, d, bits), before(n, d, bits)
+{
+    stands_gives(b, g, d, n, 1076);
+    exact_power(n);
+    round_behind(n, d, g, f, bits);
+    round_before(n, d, g, f, bits);
+}
+
+lemma lower_half(b: usize, f: usize, p: usize, d: usize, x: usize)
+    requires b + 1 == 2 * f, b * (p * d) <= x
+    ensures (2 * f - 1) * p * d <= x, x != b * (p * d) ==> (2 * f - 1) * p * d < x
+{
+    widen(b, 2 * f - 1, p * d);
+}
+
+lemma upper_half(b: usize, f: usize, p: usize, d: usize, x: usize)
+    requires b + 1 == 2 * f, x < (b + 1) * (p * d)
+    ensures x < (2 * f + 1) * p * d
+{
+    stretch(b + 1, 2 * f + 1, p * d);
+}
+
+lemma settle_odd(n: usize, d: usize, g: usize, b: usize, f: usize, bits: usize)
+    requires d > 0, g >= 1, b < 18014398509481984, b + 1 == 2 * f, bits == (g - 1) * 4503599627370496 + f, g == 1 || b >= 9007199254740992,
+        stands(b, g, d, n, 1076), f % 2 == 0 || ties(b, g, d, n) == false
+    ensures behind(n, d, bits), before(n, d, bits)
+{
+    stands_gives(b, g, d, n, 1076);
+    exact_power(n);
+    ties_is(b, g, d, n);
+    lower_half(b, f, power(2, g), d, exact(n));
+    upper_half(b, f, power(2, g), d, exact(n));
+    round_climb(n, d, g, f, bits);
+    round_before(n, d, g, f, bits);
+}
+
+lemma settle_tie(n: usize, d: usize, g: usize, b: usize, f: usize, bits: usize)
+    requires d > 0, g >= 1, b < 18014398509481984, b == 2 * f + 1, f % 2 == 0, bits == (g - 1) * 4503599627370496 + f, g == 1 || b >= 9007199254740992,
+        ties(b, g, d, n)
+    ensures behind(n, d, bits), before(n, d, bits)
+{
+    ties_is(b, g, d, n);
+    stretch(2 * f, b, power(2, g) * d);
+    round_behind(n, d, g, f, bits);
+    round_before(n, d, g, f, bits);
+}
+
+lemma shift_power(k: usize)
+    ensures k < 64 ==> 1 << k == power(2, k)
+{
+    induction k;
+}
+
+lemma tall(high: usize, low: usize, w: usize, m: usize, t: usize)
+    requires m >= 9223372036854775808, t >= 9223372036854775808, m * t <= high * w + low, low < w, w == 4294967296 * 4294967296
+    ensures high >= 4611686018427387904
+{
+    stretch(9223372036854775808, t, 9223372036854775808);
+    stretch(9223372036854775808, m, t);
+    if high < 4611686018427387904 { stretch(high + 1, 4611686018427387904, w); }
+}
+
+lemma carried_sum(a: usize, b: usize, c: usize, r: usize, w: usize, m: usize, hi: usize, lo: usize, t: usize)
+    requires a * w + b == m * hi, c * w + r == m * lo, r < w, t == hi * w + lo
+    ensures (a * w + b + c) * w <= m * t, m * t < (a * w + b + c + 1) * w
+{
+    widen(a * w + b, m * hi, w);
+}
+
+lemma whole_is(i: usize, m: usize, high: usize, low: usize)
+    requires high * power(2, 64) + low == m * POWERS[2 * i], high % 512 != 511
+    ensures product_whole(i, m, high, low)
+{
+}
+
+lemma floored_is(i: usize, m: usize, high: usize, low: usize)
+    requires (high * power(2, 64) + low) * power(2, 64) <= m * five_table(i), m * five_table(i) < (high * power(2, 64) + low + 1) * power(2, 64)
+    ensures floored(i, m, high, low)
+{
+}
+
+lemma row_large(i: usize)
+    requires i <= 650
+    ensures POWERS[2 * i] >= 9223372036854775808
+{
+    five_known(i);
+}
+
+lemma as_word(high: usize, low: usize, a: usize, b: usize, c: usize, w: usize)
+    requires high * (4294967296 * 4294967296) + low == a * (4294967296 * 4294967296) + b + c, w == 4294967296 * 4294967296
+    ensures high * w + low == a * w + b + c
+{
+    widen(w, 4294967296 * 4294967296, a);
+    widen(w, 4294967296 * 4294967296, high);
+}
+
+lemma in_words(high: usize, low: usize, a: usize, b: usize, c: usize)
+    requires high * (4294967296 * 4294967296) + low == a * (4294967296 * 4294967296) + b + c
+    ensures high * power(2, 64) + low == a * power(2, 64) + b + c, power(2, 64) == 4294967296 * 4294967296
+{
+    five_word(a);
+    as_word(high, low, a, b, c, power(2, 64));
+}
+
+lemma adjusted(i: usize, m: usize, a: usize, b: usize, c: usize, r: usize, high: usize, low: usize)
+    requires i <= 650, a * power(2, 64) + b == m * POWERS[2 * i], c * power(2, 64) + r == m * POWERS[2 * i + 1], r < power(2, 64),
+        high * power(2, 64) + low == a * power(2, 64) + b + c
+    ensures floored(i, m, high, low)
+{
+    table_is(i);
+    carried_sum(a, b, c, r, power(2, 64), m, POWERS[2 * i], POWERS[2 * i + 1], five_table(i));
+    widen(high * power(2, 64) + low, a * power(2, 64) + b + c, power(2, 64));
+    widen(high * power(2, 64) + low + 1, a * power(2, 64) + b + c + 1, power(2, 64));
+    floored_is(i, m, high, low);
+}
+
+lemma adjusted_tall(i: usize, m: usize, a: usize, b: usize, c: usize, high: usize, low: usize)
+    requires i <= 650, m >= 9223372036854775808, a * power(2, 64) + b == m * POWERS[2 * i], low < power(2, 64),
+        high * power(2, 64) + low == a * power(2, 64) + b + c, power(2, 64) == 4294967296 * 4294967296
+    ensures high >= 4611686018427387904
+{
+    row_large(i);
+    tall(high, low, power(2, 64), m, POWERS[2 * i]);
+}
+
+lemma row_bounds(i: usize)
+    ensures POWERS[2 * i] <= 18446744073709551615, POWERS[2 * i + 1] <= 18446744073709551615
+{
+}
+
+lemma below_top(a: usize, b: usize, v: usize, w: usize, m: usize, hi: usize)
+    requires a * w + b == m * hi, m <= v, hi <= v, w == v + 1, v > 0
+    ensures a < v
+{
+    stretch(m, v, hi);
+    stretch(hi, v, v);
+    strict(v, w, v);
+    shrink(a, v, w);
+}
+
+lemma rebased(c: usize, r: usize, m: usize, x: usize, y: usize)
+    requires c * power(2, 64) + r == m * x, x == y
+    ensures c * power(2, 64) + r == m * y
+{
+    widen(x, y, m);
+}
+
+lemma bounded(i: usize, m: usize, a: usize, b: usize)
+    requires m <= 18446744073709551615, a * power(2, 64) + b == m * POWERS[2 * i]
+    ensures a < 18446744073709551615
+{
+    row_bounds(i);
+    five_word(i);
+    below_top(a, b, 18446744073709551615, power(2, 64), m, POWERS[2 * i]);
+}
+
+lemma straight(i: usize, m: usize, high: usize, low: usize)
+    requires i <= 650, m >= 9223372036854775808, low < 4294967296 * 4294967296, high * power(2, 64) + low == m * POWERS[2 * i], high % 512 != 511
+    ensures product_whole(i, m, high, low), high >= 4611686018427387904
+{
+    five_word(i);
+    row_large(i);
+    tall(high, low, power(2, 64), m, POWERS[2 * i]);
+    whole_is(i, m, high, low);
+}
+
+lemma floored_top(high: usize, low: usize, h: usize, w: usize, p: usize)
+    requires h * 512 <= high, high < (h + 1) * 512, low < w, w > 0, (high * w + low) * w <= p, p < (high * w + low + 1) * w
+    ensures h * 512 * (w * w) <= p, p < (h + 1) * 512 * (w * w)
+{
+    stretch(h * 512, high, w * w);
+    stretch(high + 1, (h + 1) * 512, w * w);
+    stretch(low + 1, w, w);
+}
+
+lemma whole_top(high: usize, low: usize, h: usize, w: usize, m: usize, lo: usize, p: usize)
+    requires h * 512 <= high, high + 2 <= (h + 1) * 512, low < w, m < w, lo < w, (high * w + low) * w + m * lo == p
+    ensures h * 512 * (w * w) <= p, p < (h + 1) * 512 * (w * w)
+{
+    stretch(h * 512, high, w * w);
+    stretch(high + 2, (h + 1) * 512, w * w);
+    stretch(low + 1, w, w);
+    stretch(m, w, lo);
+    strict(lo, w, w);
+}
+
+lemma unit_times(h: usize, u: usize, w: usize)
+    requires u == 512 * (w * w)
+    ensures h * u == h * 512 * (w * w)
+{
+}
+
+lemma top_bits(i: usize, m: usize, high: usize, low: usize)
+    requires i <= 650, m < 4294967296 * 4294967296, low < 4294967296 * 4294967296, product_whole(i, m, high, low) || floored(i, m, high, low)
+    ensures high / 512 * full_unit() <= m * five_table(i), m * five_table(i) < (high / 512 + 1) * full_unit()
+{
+    word_is(i);
+    table_is(i);
+    unit_times(high / 512, full_unit(), power(2, 64));
+    unit_times(high / 512 + 1, full_unit(), power(2, 64));
+    if product_whole(i, m, high, low) {
+        whole_gives(i, m, high, low);
+        whole_split(i, m, five_table(i));
+        widen(high * power(2, 64) + low, m * POWERS[2 * i], power(2, 64));
+        whole_top(high, low, high / 512, power(2, 64), m, POWERS[2 * i + 1], m * five_table(i));
+    }
+    if floored(i, m, high, low) {
+        floored_gives(i, m, high, low);
+        floored_top(high, low, high / 512, power(2, 64), m * five_table(i));
+    }
+}
+
+lemma rounded_is(n: usize, d: usize, bits: usize)
+    requires bits <= 9218868437227405312, behind(n, d, bits), bits == 9218868437227405312 || before(n, d, bits)
+    ensures rounded_to(n, d, bits)
+{
+}
+
+lemma zero_rounds(i: usize)
+    ensures rounded_to(0 * power(10, i), power(10, 342), 0)
+{
+    positive(10, 342);
+    round_behind(0, power(10, 342), 1, 0, 0);
+    middle_at(1, 0, 0);
+    before_is(0, power(10, 342), 0);
+    rounded_is(0, power(10, 342), 0);
+}
+
+lemma infinite(n: usize, d: usize, g: usize, b: usize)
+    requires d > 0, g >= 2047, b >= 9007199254740992, stands(b, g, d, n, 1076)
+    ensures rounded_to(n, d, 9218868437227405312)
+{
+    stands_gives(b, g, d, n, 1076);
+    exact_power(n);
+    powers_rise(2, 2047, g);
+    stretch(9007199254740992, b, power(2, g) * d);
+    stretch(power(2, 2047), power(2, g), 9007199254740992 * d);
+    round_behind(n, d, 2047, 4503599627370496, 9218868437227405312);
+    rounded_is(n, d, 9218868437227405312);
+}
+
+lemma nearest_settled(n: usize, d: usize, g: usize, b: usize, bits: usize)
+    requires d > 0, g >= 1, g < 2047, b < 18014398509481984, g == 1 || b >= 9007199254740992, stands(b, g, d, n, 1076),
+        bits == (g - 1) * 4503599627370496 + (b + b % 2) / 2, b % 4 != 1 || ties(b, g, d, n) == false
+    ensures rounded_to(n, d, bits)
+{
+    if b % 2 == 0 { settle_even(n, d, g, b, b / 2, bits); }
+    if b % 2 == 1 { settle_odd(n, d, g, b, (b + 1) / 2, bits); }
+    rounded_is(n, d, bits);
+}
+
+lemma settled_tie(n: usize, d: usize, g: usize, b: usize, bits: usize)
+    requires d > 0, g >= 1, g < 2047, b < 18014398509481984, g == 1 || b >= 9007199254740992,
+        bits == (g - 1) * 4503599627370496 + (b - 1) / 2, b % 4 == 1, ties(b, g, d, n)
+    ensures rounded_to(n, d, bits)
+{
+    settle_tie(n, d, g, b, (b - 1) / 2, bits);
+    rounded_is(n, d, bits);
+}
+
+lemma ordered_ends(w: usize, e: usize, x: usize, b: usize, p: usize, q: usize, a: usize)
+    requires w * e * p == b * (2 * a), p == 2 * q, a == x * e, e > 0
+    ensures w * q == b * x
+{
+    frame_even(w * q, b * x, 2 * e);
+}
+
+lemma lighter(w: usize, o: usize, p: usize, q: usize)
+    requires o % 2 == 1, w * power(2, p) == o * power(2, q), p > q
+    ensures 1 == 0
+{
+    sum_powers(2, p - q, q, p);
+    widen(power(2, p - q) * power(2, q), power(2, p), w);
+    positive(2, q);
+    next_power(2, p - q);
+    frame_even(w * power(2, p - q), o, power(2, q));
+    halve_none(w * power(2, p - q - 1), o);
+}
+
+lemma tie_small(i: usize, w: usize, b: usize)
+    requires i < 342, b % 2 == 1, ties(b, 1, power(10, 342), w * power(10, i))
+    ensures 1 == 0
+{
+    ties_is(b, 1, power(10, 342), w * power(10, i));
+    exact_power(w * power(10, i));
+    next_is(2, 1075, 1076);
+    sum_powers(10, 342 - i, i, 342);
+    positive(10, i);
+    twos_are(0);
+    ordered_ends(w, power(10, i), power(10, 342 - i), b, power(2, 1076), power(2, 1075), power(10, 342));
+    tens_split(342 - i);
+    odd_power(5, 342 - i);
+    odd_times(b, power(5, 342 - i));
+    lighter(w, b * power(5, 342 - i), 1075, 342 - i);
+}
+
+
+lemma shifted_down(high: usize, p: usize, k: usize, b: usize)
+    requires p == 512 * k, k > 0, b * p <= high, high < (b + 1) * p
+    ensures b * k <= high / 512, high / 512 < (b + 1) * k
+{
+    if high / 512 < b * k { stretch(high / 512 + 1, b * k, 512); }
+    if high / 512 >= (b + 1) * k { stretch((b + 1) * k, high / 512, 512); }
+}
+
+lemma value_bits(i: usize, w: usize, lead: usize, high: usize, low: usize, upper: usize, b: usize)
+    requires i <= 650, w * power(2, lead) > 0, w * power(2, lead) < 4294967296 * 4294967296, low < 4294967296 * 4294967296,
+        product_whole(i, w * power(2, lead), high, low) || floored(i, w * power(2, lead), high, low),
+        b * power(2, 9 + upper) <= high, high < (b + 1) * power(2, 9 + upper)
+    ensures stands(b, ten_shift(i) + 10 + upper, power(10, 342), w * power(10, i), 1137 + lead)
+{
+    top_bits(i, w * power(2, lead), high, low);
+    value_at(i, w, lead, high / 512);
+    nine(i);
+    powers_joined(2, 9, upper);
+    positive(2, upper);
+    positive(10, 342);
+    shifted_down(high, power(2, 9 + upper), power(2, upper), b);
+    fewer_bits(high / 512, b, upper, ten_shift(i) + 10, power(10, 342), w * power(10, i), 1137 + lead);
+}
+
+lemma tie_seen(i: usize, w: usize, lead: usize, high: usize, low: usize, upper: usize, b: usize, up: usize)
+    requires i <= 650, w * power(2, lead) > 0, w * power(2, lead) < 4294967296 * 4294967296, w > 0, w < 4294967296 * 4294967296, low < 4294967296 * 4294967296,
+        product_whole(i, w * power(2, lead), high, low) || floored(i, w * power(2, lead), high, low),
+        b >= 9007199254740992, b < 18014398509481984, b % 2 == 1, up + lead + 61 == ten_shift(i) + 10 + upper, ties(b, up, power(10, 342), w * power(10, i))
+    ensures low == 0, i >= 338, i <= 365, high == b * power(2, 9 + upper)
+{
+    tie_at(i, w, lead, b, upper, up);
+    five_word(i);
+    nine(i);
+    powers_joined(2, 9, upper);
+    if i >= 342 {
+        meet_high(i, w, lead, b, upper);
+        exact_tie(i, w * power(2, lead), b * power(2, upper), high, low);
+    }
+    if i < 342 {
+        meet_low(i, w, lead, b, upper);
+        tie_near(i, w * power(2, lead), b * power(2, upper), high, low);
+    }
+}
+
+lemma tie_meant(i: usize, w: usize, lead: usize, high: usize, low: usize, upper: usize, b: usize, up: usize)
+    requires i >= 338, i <= 365, w * power(2, lead) > 0, w * power(2, lead) < 4294967296 * 4294967296,
+        product_whole(i, w * power(2, lead), high, low) || floored(i, w * power(2, lead), high, low),
+        up + lead + 61 == ten_shift(i) + 10 + upper, low == 0, high == b * power(2, 9 + upper)
+    ensures ties(b, up, power(10, 342), w * power(10, i))
+{
+    tie_at(i, w, lead, b, upper, up);
+    five_word(i);
+    nine(i);
+    powers_joined(2, 9, upper);
+    if i >= 342 { exact_flag(i, w * power(2, lead), b * power(2, upper), high, low); }
+    if i < 342 { flag_near(i, w * power(2, lead), b * power(2, upper), high, low); }
+}
+
+lemma stands_at(h: usize, e: usize, a: usize, d: usize, n: usize, f: usize, c: usize)
+    requires stands(h, e, d, n, f), e == a, f == c
+    ensures stands(h, a, d, n, c)
+{
+}
+
+lemma normal(i: usize, w: usize, lead: usize, upper: usize, b: usize, up: usize)
+    requires up + lead + 61 == ten_shift(i) + 10 + upper, stands(b, ten_shift(i) + 10 + upper, power(10, 342), w * power(10, i), 1137 + lead)
+    ensures stands(b, up, power(10, 342), w * power(10, i), 1076)
+{
+    stands_at(b, ten_shift(i) + 10 + upper, up + (lead + 61), power(10, 342), w * power(10, i), 1137 + lead, 1076 + (lead + 61));
+    common_bits(b, up, power(10, 342), w * power(10, i), 1076, lead + 61);
+}
+
+lemma reduced(b: usize, p: usize, c: usize)
+    requires p > 0, c == b / p
+    ensures c * p <= b, b < (c + 1) * p
+{
+}
+
+lemma low_row(i: usize)
+    ensures i >= 342 ==> ten_shift(i) >= 1136
+{
+}
+
+lemma subnormal(i: usize, w: usize, lead: usize, upper: usize, b: usize, down: usize, c: usize, bits: usize)
+    requires i <= 650, down + ten_shift(i) + 10 + upper == lead + 62, stands(b, ten_shift(i) + 10 + upper, power(10, 342), w * power(10, i), 1137 + lead),
+        lead <= 63, b < 18014398509481984, c * power(2, down) <= b, b < (c + 1) * power(2, down), bits == (c + c % 2) / 2
+    ensures rounded_to(w * power(10, i), power(10, 342), bits)
+{
+    positive(10, 342);
+    positive(2, down);
+    fewer_bits(b, c, down, ten_shift(i) + 10 + upper, power(10, 342), w * power(10, i), 1137 + lead);
+    stands_at(c, ten_shift(i) + 10 + upper + down, 1 + (lead + 61), power(10, 342), w * power(10, i), 1137 + lead, 1076 + (lead + 61));
+    common_bits(c, 1, power(10, 342), w * power(10, i), 1076, lead + 61);
+    stretch(1, power(2, down), c);
+    low_row(i);
+    if c % 4 == 1 && ties(c, 1, power(10, 342), w * power(10, i)) { tie_small(i, w, c); }
+    nearest_settled(w * power(10, i), power(10, 342), 1, c, bits);
+}
+
+lemma all_gone(b: usize, down: usize)
+    requires b < 18014398509481984, down >= 64
+    ensures b < power(2, down)
+{
+    five_word(0);
+    powers_rise(2, 64, down);
+}
+
+lemma tie_settled(n: usize, d: usize, g: usize, b: usize, bits: usize)
+    requires d > 0, g >= 1, g < 2047, b < 18014398509481984, b >= 9007199254740992, stands(b, g, d, n, 1076),
+        bits == (g - 1) * 4503599627370496 + (b + b / 2 % 2) / 2, ties(b, g, d, n)
+    ensures rounded_to(n, d, bits)
+{
+    if b % 4 == 1 { settled_tie(n, d, g, b, bits); }
+    if b % 4 != 1 { nearest_settled(n, d, g, b, bits); }
+}
+
+lemma as_shifted(i: usize, m: usize, x: usize, high: usize, low: usize)
+    requires m == x, product_whole(i, m, high, low) || floored(i, m, high, low)
+    ensures product_whole(i, x, high, low) || floored(i, x, high, low)
+{
+}
+
+lemma untied(i: usize, w: usize, lead: usize, high: usize, low: usize, upper: usize, b: usize, up: usize, place: usize)
+    requires i <= 650, w * power(2, lead) > 0, w * power(2, lead) < 4294967296 * 4294967296, w > 0, w < 4294967296 * 4294967296, low < 4294967296 * 4294967296,
+        product_whole(i, w * power(2, lead), high, low) || floored(i, w * power(2, lead), high, low),
+        b >= 9007199254740992, b < 18014398509481984, up == place + 1, up < 2047, up + lead + 61 == ten_shift(i) + 10 + upper,
+        stands(b, up, power(10, 342), w * power(10, i), 1076),
+        b % 4 != 1 || low > 0 || i < 338 || i > 365 || high != b * power(2, 9 + upper)
+    ensures rounded_to(w * power(10, i), power(10, 342), place * 4503599627370496 + (b + b % 2) / 2)
+{
+    positive(10, 342);
+    if b % 4 == 1 && ties(b, up, power(10, 342), w * power(10, i)) { tie_seen(i, w, lead, high, low, upper, b, up); }
+    nearest_settled(w * power(10, i), power(10, 342), up, b, place * 4503599627370496 + (b + b % 2) / 2);
+}
+
+lemma untied_row(i: usize, w: usize, lead: usize, high: usize, low: usize, upper: usize, b: usize, up: usize, place: usize)
+    requires i <= 650, w * power(2, lead) > 0, w * power(2, lead) < 4294967296 * 4294967296, w > 0, w < 4294967296 * 4294967296, low < 4294967296 * 4294967296,
+        product_whole(i, w * power(2, lead), high, low) || floored(i, w * power(2, lead), high, low),
+        b >= 9007199254740992, b < 18014398509481984, up == place + 1, up < 2047, up + lead + 61 == ten_shift(i) + 10 + upper,
+        stands(b, up, power(10, 342), w * power(10, i), 1076),
+        low > 0 || i < 338 || i > 365
+    ensures rounded_to(w * power(10, i), power(10, 342), place * 4503599627370496 + (b + b % 2) / 2)
+{
+    untied(i, w, lead, high, low, upper, b, up, place);
+}
+
+lemma untied_word(i: usize, w: usize, lead: usize, high: usize, low: usize, upper: usize, b: usize, up: usize, place: usize)
+    requires i <= 650, w * power(2, lead) > 0, w * power(2, lead) < 4294967296 * 4294967296, w > 0, w < 4294967296 * 4294967296, low < 4294967296 * 4294967296,
+        product_whole(i, w * power(2, lead), high, low) || floored(i, w * power(2, lead), high, low),
+        b >= 9007199254740992, b < 18014398509481984, up == place + 1, up < 2047, up + lead + 61 == ten_shift(i) + 10 + upper,
+        stands(b, up, power(10, 342), w * power(10, i), 1076),
+        high != b * power(2, 9 + upper)
+    ensures rounded_to(w * power(10, i), power(10, 342), place * 4503599627370496 + (b + b % 2) / 2)
+{
+    untied(i, w, lead, high, low, upper, b, up, place);
+}
+
+lemma before_scaled(n: usize, d: usize, k: usize, bits: usize)
+    requires k > 0
+    ensures before(n * k, d * k, bits) == before(n, d, bits), exact(n * k) == exact(n) * k,
+        exact(n * k) == middle(bits) * (d * k) ==> exact(n) == middle(bits) * d
+{
+    exact_is(n);
+    exact_is(n * k);
+    before_is(n, d, bits);
+    before_is(n * k, d * k, bits);
+    frame_even(exact(n), middle(bits) * d, k);
+    if exact(n) < middle(bits) * d { strict(exact(n), middle(bits) * d, k); }
+    if exact(n) > middle(bits) * d { strict(middle(bits) * d, exact(n), k); }
+}
+
+lemma behind_only(n: usize, d: usize, bits: usize)
+    requires bits > 0, behind(n, d, bits)
+    ensures before(n, d, bits - 1) == false
+{
+    middle_is(bits - 1);
+    exact_is(n);
+    before_is(n, d, bits - 1);
+}
+
+lemma rounded_same(n: usize, d: usize, m: usize, c: usize, bits: usize)
+    requires before(m, c, bits) == before(n, d, bits), bits > 0 ==> before(m, c, bits - 1) == before(n, d, bits - 1)
+    ensures rounded_to(m, c, bits) == rounded_to(n, d, bits)
+{
+    behind_is(n, d, bits);
+    behind_is(m, c, bits);
+    if bits > 0 && behind(n, d, bits) { behind_only(n, d, bits); }
+    if bits > 0 && behind(m, c, bits) { behind_only(m, c, bits); }
+}
+
+lemma rescaled(n: usize, d: usize, k: usize, bits: usize)
+    requires k > 0
+    ensures rounded_to(n * k, d * k, bits) == rounded_to(n, d, bits)
+{
+    before_scaled(n, d, k, bits);
+    if bits > 0 { before_scaled(n, d, k, bits - 1); }
+    rounded_same(n, d, n * k, d * k, bits);
+}
+
+
+lemma end_rows(i: usize)
+    ensures five_shift(650) == 1510, five_shift(0) == 0, POWERS[1300] >= 9223372036854775808, POWERS[1] < 4294967296 * 4294967296, POWERS[0] < 4294967296 * 4294967296
+{
+}
+
+lemma top_word(i: usize)
+    ensures power(2, 63) == 9223372036854775808
+{
+}
+
+lemma top_chain(t: usize, a: usize, b: usize, f: usize, c: usize)
+    requires t * a <= f * c, a == b, c <= t
+    ensures b * c <= f * c
+{
+    stretch(c, t, b);
+}
+
+lemma row_high(i: usize)
+    requires i <= 650
+    ensures power(2, 63) <= POWERS[2 * i]
+{
+    row_large(i);
+    top_word(i);
+}
+
+lemma row_tall(i: usize)
+    requires i <= 650
+    ensures power(2, 127) <= five_table(i)
+{
+    row_high(i);
+    table_is(i);
+    sum_powers(2, 63, 64, 127);
+    stretch(power(2, 63), POWERS[2 * i], power(2, 64));
+}
+
+lemma top_shift(i: usize)
+    ensures five_shift(650) == 1510
+{
+}
+
+lemma top_row(i: usize)
+    ensures power(2, 715) <= power(5, 308)
+{
+    top_shift(i);
+    same_power(2, five_shift(650) - 795, 715);
+    row_tall(650);
+    five_upper(650);
+    top_chain(five_table(650), power(2, five_shift(650) - 795), power(2, 715), power(5, 308), power(2, 127));
+    positive(2, 127);
+    cancel(power(2, 715), power(5, 308), power(2, 127));
+}
+
+lemma low_table(t: usize, a: usize, b: usize, w: usize)
+    requires t == a * w + b, a < w, b < w
+    ensures t + 1 <= w * w
+{
+    stretch(a + 1, w, w);
+}
+
+lemma low_end(i: usize)
+    ensures power(2, 796) < power(5, 343)
+{
+    end_rows(i);
+    sum_powers(2, 64, 64, 128);
+    sum_powers(2, 2, 126, 128);
+    sum_powers(2, 796, 126, 922);
+    five_word(i);
+    five_lower(0);
+    true_table(0);
+    table_is(0);
+    low_table(five_table(0), POWERS[0], POWERS[1], power(2, 64));
+    next_is(5, 342, 343);
+    twos_are(i);
+    same_power(2, 922 - five_shift(0), 922);
+    if power(5, 343) <= power(2, 796) {
+        stretch(five_true(0) + 1, 4 * power(2, 126), power(5, 342));
+        stretch(power(5, 343), power(2, 796), power(2, 126));
+        positive(2, 922);
+    }
+}
+
+lemma tiny(w: usize, p: usize, bias: usize)
+    requires w < 4294967296 * 4294967296, p + 343 <= bias
+    ensures rounded_to(w * power(10, p), power(10, bias), 0)
+{
+    low_end(p);
+    sum_powers(2, 796, 343, 1139);
+    sum_powers(2, 64, 1075, 1139);
+    five_word(p);
+    tens_split(343);
+    positive(2, 343);
+    positive(10, p);
+    strict(power(2, 796), power(5, 343), power(2, 343));
+    next_is(2, 1075, 1076);
+    positive(2, 1075);
+    strict(w, power(2, 64), power(2, 1075));
+    exact_power(w * power(10, p));
+    sum_powers(10, p, 343, p + 343);
+    powers_rise(10, p + 343, bias);
+    strict(w * power(2, 1075), power(10, 343), power(10, p));
+    middle_at(1, 0, 0);
+    twos_are(p);
+    before_is(w * power(10, p), power(10, bias), 0);
+    behind_is(w * power(10, p), power(10, bias), 0);
+    rounded_is(w * power(10, p), power(10, bias), 0);
+}
+
+lemma top_ten(i: usize)
+    ensures power(2, 1024) <= power(10, 309)
+{
+    top_row(i);
+    tens_split(308);
+    stretch(power(2, 715), power(5, 308), power(2, 308));
+    powers_joined(2, 715, 308);
+    next_is(2, 1023, 1024);
+    next_is(10, 308, 309);
+}
+
+lemma small_word(i: usize)
+    ensures power(2, 53) == 9007199254740992
+{
+}
+
+lemma fifty_three(i: usize)
+    ensures 9007199254740992 * power(2, 2047) == power(2, 1076) * power(2, 1024)
+{
+    sum_powers(2, 53, 2047, 2100);
+    sum_powers(2, 1076, 1024, 2100);
+    small_word(i);
+    widen(power(2, 53), 9007199254740992, power(2, 2047));
+}
+
+lemma enough(w: usize, a: usize, b: usize, t: usize, y: usize)
+    requires w > 0, b <= t
+    ensures a * b * y <= w * (t * y) * a
+{
+    stretch(b, t, a * y);
+    stretch(1, w, t * a * y);
+}
+
+lemma linked(w: usize, x: usize, y: usize, z: usize)
+    requires x == y
+    ensures w * x * z == w * y * z
+{
+}
+
+lemma overflow(w: usize, p: usize, bias: usize)
+    requires w > 0, p >= bias + 309
+    ensures rounded_to(w * power(10, p), power(10, bias), 9218868437227405312)
+{
+    top_ten(p);
+    powers_rise(10, 309, p - bias);
+    sum_powers(10, p - bias, bias, p);
+    fifty_three(p);
+    widen(9007199254740992 * power(2, 2047), power(2, 1076) * power(2, 1024), power(10, bias));
+    enough(w, power(2, 1076), power(2, 1024), power(10, p - bias), power(10, bias));
+    exact_power(w * power(10, p));
+    linked(w, power(10, p - bias) * power(10, bias), power(10, p), power(2, 1076));
+    positive(10, bias);
+    round_behind(w * power(10, p), power(10, bias), 2047, 4503599627370496, 9218868437227405312);
+    rounded_is(w * power(10, p), power(10, bias), 9218868437227405312);
+}
+
+lemma factor_moved(w: usize, a: usize, b: usize, c: usize)
+    requires a * b == c
+    ensures w * a * b == w * c
+{
+    widen(a * b, c, w);
+}
+
+lemma rounded_at(n: usize, d: usize, m: usize, c: usize, bits: usize)
+    requires n == m, d == c, rounded_to(n, d, bits)
+    ensures rounded_to(m, c, bits)
+{
+}
+
+lemma inside_rows(w: usize, p: usize, bias: usize, row: usize, bits: usize)
+    requires row + bias == p + 342, rounded_to(w * power(10, row), power(10, 342), bits)
+    ensures rounded_to(w * power(10, p), power(10, bias), bits)
+{
+    if bias >= 342 {
+        sum_powers(10, row, bias - 342, p);
+        sum_powers(10, 342, bias - 342, bias);
+        positive(10, bias - 342);
+        rescaled(w * power(10, row), power(10, 342), power(10, bias - 342), bits);
+        factor_moved(w, power(10, row), power(10, bias - 342), power(10, p));
+        rounded_at(w * power(10, row) * power(10, bias - 342), power(10, 342) * power(10, bias - 342), w * power(10, p), power(10, bias), bits);
+    }
+    if bias < 342 {
+        sum_powers(10, p, 342 - bias, row);
+        sum_powers(10, bias, 342 - bias, 342);
+        positive(10, 342 - bias);
+        factor_moved(w, power(10, p), power(10, 342 - bias), power(10, row));
+        rounded_at(w * power(10, row), power(10, 342), w * power(10, p) * power(10, 342 - bias), power(10, bias) * power(10, 342 - bias), bits);
+        rescaled(w * power(10, p), power(10, bias), power(10, 342 - bias), bits);
+    }
+}
+
+lemma zero_nearest(p: usize, bias: usize)
+    ensures rounded_to(0 * power(10, p), power(10, bias), 0)
+{
+    positive(10, bias);
+    round_behind(0, power(10, bias), 1, 0, 0);
+    middle_at(1, 0, 0);
+    before_is(0, power(10, bias), 0);
+    rounded_is(0, power(10, bias), 0);
+}
+
+lemma ten_more(top: usize)
+    ensures top == 0 ==> power(2, 9 + top) == 512, top == 1 ==> power(2, 9 + top) == 1024
+{
+}
+
+lemma leading_bits(high: usize, top: usize, bits: usize)
+    requires high >= 4611686018427387904, high <= 18446744073709551615, top == high / 9223372036854775808, bits * power(2, 9 + top) <= high, high < (bits + 1) * power(2, 9 + top)
+    ensures bits >= 9007199254740992, bits < 18014398509481984
+{
+    ten_more(top);
+}

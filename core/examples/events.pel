@@ -1070,7 +1070,7 @@ lemma row_later(s: &[u8], p: usize, q: usize, n: usize)
 }
 
 lemma extent_none(s: &[u8], p: usize, n: usize)
-    ensures n <= p ==> extent(s, p, n) == p
+    ensures n <= p ==> extent(s, p, n) == n
 {
     induction n;
 }
@@ -1096,7 +1096,7 @@ lemma extent_step(s: &[u8], p: usize, i: usize)
 }
 
 lemma extent_lost(s: &[u8], p: usize, i: usize)
-    requires extent(s, p, i) != i || numeral(mode(s, i + 1)) == false
+    requires p <= i, extent(s, p, i) != i || numeral(mode(s, i + 1)) == false
     ensures extent(s, p, i + 1) == extent(s, p, i)
 {
 }
@@ -1110,7 +1110,7 @@ lemma extent_last(s: &[u8], p: usize, i: usize)
 }
 
 lemma extent_stop(s: &[u8], p: usize, z: usize)
-    requires extent(s, p, z) == z, numeral(mode(s, z + 1)) == false
+    requires p <= z, extent(s, p, z) == z, numeral(mode(s, z + 1)) == false
     ensures extent(s, p, z + 1) == z
 {
 }
@@ -1123,7 +1123,7 @@ lemma extent_stays(s: &[u8], p: usize, z: usize, n: usize)
 }
 
 lemma extent_ends(s: &[u8], p: usize, z: usize, n: usize)
-    requires extent(s, p, z) == z, z == n || z < n && numeral(mode(s, z + 1)) == false
+    requires p <= z, extent(s, p, z) == z, z == n || z < n && numeral(mode(s, z + 1)) == false
     ensures extent(s, p, n) == z
 {
     if z < n { extent_stop(s, p, z); extent_stays(s, p, z, n); }
@@ -1536,13 +1536,13 @@ lemma whole_negative(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize
 }
 
 lemma whole_large(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
-    requires e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == true, w == decimal(s, p, z), t[e] == 68, w > 18446744073709551615 || s[p] == 45 && w > 9223372036854775808
+    requires same_double(t, s, p, e) == true, e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == true, w == decimal(s, p, z), t[e] == 68, w > 18446744073709551615 || s[p] == 45 && w > 9223372036854775808
     ensures same_number(t, s, p, e) == true
 {
 }
 
 lemma broken_double(t: &[u64], s: &[u8], p: usize, z: usize, e: usize)
-    requires e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == false, t[e] == 100
+    requires same_double(t, s, p, e) == true, e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == false, t[e] == 100
     ensures same_number(t, s, p, e) == true
 {
 }

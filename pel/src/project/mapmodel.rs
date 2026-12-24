@@ -52,7 +52,7 @@ fn compose(maps: bool) -> Res<Theories> {
         if maps {
             match name {
                 "arm" => {
-                    insert(&mut text, "  | Ext ainstr;", fragment!("instr"))?;
+                    insert(&mut text, "  | Ext ainstr", fragment!("instr"))?;
                     insert(
                         &mut text,
                         "  (!x R W (r:num -> num) z c p (h:num -> num) nf vf. go (Ext x)",

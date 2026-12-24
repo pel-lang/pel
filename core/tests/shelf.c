@@ -1,3 +1,4 @@
+#define DISK_KEPT 30
 #include "trap.h"
 #include "disk.h"
 
@@ -29,7 +30,7 @@ static uint64_t table[TABLE];
 static uint8_t memory[ROOM], area[ROOM], heard[1 << 16], batch[1 << 15];
 static size_t held;
 static int rewritten;
-static uint64_t crashes, kills, short_calls, swaps, runs, pushed;
+static uint64_t crashes, kills, short_calls, swaps, runs, pushed, copies;
 
 static size_t entry(uint8_t *p, int kind, int key, const struct item *x) {
     uint32_t k = kind == 4 ? 0 : 1 + (uint32_t)key % 3, v = kind == 1 ? x->size : 0;
@@ -323,6 +324,18 @@ static void hear(const uint8_t *text, size_t n) {
     held -= at;
 }
 
+static int copied(const struct node *f, uint64_t from) {
+    for (int i = 2; i < NAMES; i++) {
+        if (safe[i] < 0) continue;
+        const struct node *k = &nodes[safe[i]];
+        if (k->held == f->size - from && !memcmp(k->kept, f->now + from, k->held)) {
+            copies++;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void trap(int sig, siginfo_t *info, void *context) {
     (void)sig;
     (void)info;
@@ -342,15 +355,16 @@ static void trap(int sig, siginfo_t *info, void *context) {
         return answer(c, size, 0);
     }
     if (call == WRITE) {
-        check(a == 1, "a write to an unknown file");
+        check(a == 1 || a == 2, "a write to an unknown file");
         if (n) n = 1 + dice(n);
-        hear((const uint8_t *)b, n);
+        if (a == 1) hear((const uint8_t *)b, n);
         return answer(c, n, 0);
     }
     if (call == OPEN) {
         uint64_t flags = REG(c, NAMED + 1);
         if (!strcmp(path, "data/")) return answer(c, FOLDER, 0);
-        check(!strcmp(path, PATH) || !strcmp(path, NEXT), "an unknown path");
+        int part = !strncmp(path, PATH, strlen(PATH)) && !strncmp(path + strlen(PATH), ".cut-", 5);
+        check(part || !strcmp(path, PATH) || !strcmp(path, NEXT), "an unknown path");
         int open = disk_open(path);
         if (flags & O_CREAT) {
             if (open >= 0) return answer(c, 0, EEXIST);
@@ -404,6 +418,7 @@ static void trap(int sig, siginfo_t *info, void *context) {
         return answer(c, 0, 0);
     }
     if (call == CUT) {
+        if (file == bound[0] && b < nodes[file].size) check(copied(&nodes[file], b), "a tail was cut before its copy was safe");
         disk_cut(file, b);
         return answer(c, 0, 0);
     }
@@ -495,6 +510,7 @@ int main(int argc, char **argv) {
         for (long k = 1; k <= total; k++) run(start, k, rounds);
     }
     check(pushed > 0, "no write was pushed out");
+    check(copies > 0, "no tail was copied");
     check(rewritten > seeds * 3 / 4, "the log was seldom rewritten");
     printf("%llu power losses, %llu kills, %llu failed syncs, %llu short writes, "
            "%llu new files, %llu complete runs\n",

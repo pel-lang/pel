@@ -1,0 +1,83 @@
+spec fn power(b: usize, n: usize) -> usize { if n == 0 { 1 } else { power(b, n - 1) * b } }
+
+spec fn grid(bits: usize) -> usize { if bits / 4503599627370496 == 0 { 1 } else { bits / 4503599627370496 } }
+
+spec fn fraction(bits: usize) -> usize {
+    if bits / 4503599627370496 == 0 { bits } else { bits % 4503599627370496 + 4503599627370496 }
+}
+
+spec fn before(n: usize, d: usize, bits: usize) -> bool {
+    if bits % 2 == 0 {
+        n * 2 * power(2, 1075) <= (2 * fraction(bits) + 1) * power(2, grid(bits)) * d
+    } else {
+        n * 2 * power(2, 1075) < (2 * fraction(bits) + 1) * power(2, grid(bits)) * d
+    }
+}
+
+spec fn behind(n: usize, d: usize, bits: usize) -> bool {
+    if bits == 0 { true } else if bits % 2 == 0 { before(n, d, bits - 1) == false || n * 2 * power(2, 1075) == (2 * fraction(bits - 1) + 1) * power(2, grid(bits - 1)) * d } else { before(n, d, bits - 1) == false }
+}
+
+spec fn rounded_to(n: usize, d: usize, bits: usize) -> bool {
+    bits <= 9218868437227405312 && behind(n, d, bits) && (bits == 9218868437227405312 || before(n, d, bits))
+}
+
+lemma positive(b: usize, n: usize)
+    ensures b > 0 ==> power(b, n) > 0
+{
+    induction n;
+}
+
+lemma powers_joined(b: usize, m: usize, n: usize)
+    ensures power(b, m + n) == power(b, m) * power(b, n)
+{
+    induction n;
+}
+
+lemma widen(x: usize, y: usize, p: usize)
+    requires x == y
+    ensures x * p == y * p
+{
+}
+
+lemma stretch(x: usize, y: usize, p: usize)
+    requires x <= y
+    ensures x * p <= y * p
+{
+}
+
+lemma powers_rise(b: usize, m: usize, n: usize)
+    ensures b > 0 && m <= n ==> power(b, m) <= power(b, n)
+{
+    induction n;
+    if m < n && b > 0 { stretch(1, b, power(b, n - 1)); }
+}
+
+lemma shrink(x: usize, y: usize, p: usize)
+    requires x * p < y * p
+    ensures x < y
+{
+    if y <= x { stretch(y, x, p); }
+}
+
+lemma strict(x: usize, y: usize, p: usize)
+    requires x < y, p > 0
+    ensures x * p < y * p
+{
+}
+
+lemma climb(t: usize, b: usize, left: usize, c: usize, by: usize)
+    requires c <= left, by == power(b, c), b > 0
+    ensures t * by * power(b, left - c) == t * power(b, left), t * by <= t * power(b, left)
+{
+    powers_joined(b, c, left - c);
+    positive(b, left - c);
+    stretch(1, power(b, left - c), t * by);
+}
+
+lemma cancel(x: usize, y: usize, p: usize)
+    requires x * p <= y * p, p > 0
+    ensures x <= y
+{
+    if y < x { strict(y, x, p); }
+}

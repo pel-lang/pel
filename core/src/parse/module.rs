@@ -1,3 +1,4 @@
+use super::place::MARK;
 use super::{scan, Token};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,27 +14,44 @@ struct Item<'a> {
 fn opens(token: &str) -> bool {
     matches!(
         token,
-        "fn" | "spec" | "lemma" | "const" | "enum" | "struct" | "fold"
+        "fn" | "spec" | "lemma" | "const" | "enum" | "struct" | "layout" | "fold"
     )
 }
 
-fn uses<'a>(tokens: &[Token<'a>]) -> Result<Vec<&'a str>, String> {
+struct Use<'a> {
+    name: &'a str,
+    pins: Vec<Token<'a>>,
+}
+
+fn uses<'a>(tokens: &[Token<'a>]) -> Result<(Vec<Use<'a>>, usize), String> {
     let mut out = Vec::new();
     let mut at = 0;
     while tokens[at].1 == "use" {
         let line = tokens[at].0;
-        if tokens.get(at + 2).is_none_or(|t| t.1 != ";") {
-            return Err(format!("line {line}: expected 'use name;'"));
+        let word = |at: usize| tokens.get(at).map_or("", |t| t.1);
+        let name = word(at + 1);
+        let mut pins = Vec::new();
+        at += 2;
+        if word(at) == ":" {
+            while matches!(word(at), ":" | ",") && !matches!(word(at + 1), "" | ";") {
+                pins.push(tokens[at + 1]);
+                at += 2;
+            }
         }
-        out.push(tokens[at + 1].1);
-        at += 3;
+        if word(at) != ";" {
+            return Err(format!(
+                "line {line}: expected 'use name;' or 'use name: item, item;'"
+            ));
+        }
+        out.push(Use { name, pins });
+        at += 1;
     }
-    Ok(out)
+    Ok((out, at))
 }
 
 fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
     let mut out = Vec::<Item>::new();
-    let mut at = 3 * uses(tokens)?.len();
+    let mut at = uses(tokens)?.1;
     while !tokens[at].1.is_empty() {
         let from = at;
         let line = tokens[at].0;
@@ -99,12 +117,20 @@ pub fn exports(src: &str) -> Result<Vec<String>, String> {
 
 type Place = (usize, usize);
 
+fn titled(name: &str, e: String) -> String {
+    match e.split_once(": ") {
+        _ if name.is_empty() => e,
+        Some((line, e)) if line.starts_with("line ") => format!("{line} of {name}.pel: {e}"),
+        _ => format!("{name}.pel: {e}"),
+    }
+}
+
 struct Text<'a> {
     name: &'a str,
     source: &'a str,
     tokens: Vec<Token<'a>>,
     items: Vec<Item<'a>>,
-    uses: Vec<usize>,
+    uses: Vec<(usize, Vec<&'a str>)>,
 }
 
 impl<'a> Text<'a> {
@@ -114,7 +140,7 @@ impl<'a> Text<'a> {
         renamed: &dyn Fn(usize) -> Option<&'a str>,
     ) -> String {
         let mut out = String::with_capacity(self.source.len());
-        let used = uses(&self.tokens).map_or(0, |u| 3 * u.len());
+        let used = uses(&self.tokens).map_or(0, |u| u.1);
         let mut from = match used {
             0 => 0,
             n => self.tokens[n - 1].2 + 1,
@@ -126,17 +152,7 @@ impl<'a> Text<'a> {
             let end = last.2 + last.1.len();
             out.push_str(&self.source[from..start]);
             if kept(k) {
-                let first = item.tokens.start + usize::from(item.public);
-                let mut at = self.tokens[first].2;
-                for token in first..item.tokens.end {
-                    if let Some(name) = renamed(token) {
-                        let (_, old, place) = self.tokens[token];
-                        out.push_str(&self.source[at..place]);
-                        out.push_str(name);
-                        at = place + old.len();
-                    }
-                }
-                out.push_str(&self.source[at..end]);
+                out.push_str(&self.piece(k, renamed));
             } else {
                 out.extend(self.source[start..end].chars().filter(|&c| c == '\n'));
             }
@@ -146,12 +162,37 @@ impl<'a> Text<'a> {
         out
     }
 
+    fn piece(&self, k: usize, renamed: &dyn Fn(usize) -> Option<&'a str>) -> String {
+        let item = &self.items[k];
+        let last = self.tokens[item.tokens.end - 1];
+        let first = item.tokens.start + usize::from(item.public);
+        let mut out = String::new();
+        let mut at = self.tokens[first].2;
+        for token in first..item.tokens.end {
+            if let Some(name) = renamed(token) {
+                let (_, old, place) = self.tokens[token];
+                out.push_str(&self.source[at..place]);
+                out.push_str(name);
+                at = place + old.len();
+            }
+        }
+        out + &self.source[at..last.2 + last.1.len()]
+    }
+
     fn word(&self, at: usize) -> &'a str {
         self.tokens.get(at).map_or("", |t| t.1)
     }
 
     fn field(&self, at: usize) -> bool {
-        at > 0 && self.word(at - 1) == "."
+        at > 0 && matches!(self.word(at - 1), "." | "::")
+    }
+
+    fn label(&self, item: &Item, at: usize) -> bool {
+        match item.kind {
+            "enum" => true,
+            "struct" | "layout" => self.word(at + 1) == ":",
+            _ => false,
+        }
     }
 
     fn called(&self, at: usize) -> bool {
@@ -177,7 +218,7 @@ impl<'a> Text<'a> {
 }
 
 fn shared(kind: &str) -> bool {
-    matches!(kind, "const" | "enum" | "struct" | "fold" | "io")
+    matches!(kind, "const" | "enum" | "struct" | "layout" | "fold" | "io")
 }
 
 struct Loader<'a, 'b> {
@@ -189,16 +230,13 @@ struct Loader<'a, 'b> {
 
 impl<'a> Loader<'a, '_> {
     fn load(&mut self, name: &'a str, source: &'a str) -> Result<usize, String> {
-        let named = |e: String| match name {
-            "" => e,
-            _ => format!("{name}: {e}"),
-        };
+        let named = |e: String| titled(name, e);
         let tokens = scan(source).map_err(named)?;
         let items = items(&tokens).map_err(named)?;
         let mut found = Vec::new();
-        for next in uses(&tokens).map_err(named)? {
-            match self.known.get(next) {
-                Some(Some(k)) => found.push(*k),
+        for Use { name: next, pins } in uses(&tokens).map_err(named)?.0 {
+            let k = match self.known.get(next) {
+                Some(Some(k)) => *k,
                 Some(None) => return Err(format!("'{name}' and '{next}' use each other")),
                 None => {
                     let Some(text) = self.given.next() else {
@@ -208,9 +246,15 @@ impl<'a> Loader<'a, '_> {
                     self.known.insert(next, None);
                     let k = self.load(next, text)?;
                     self.known.insert(next, Some(k));
-                    found.push(k);
+                    k
                 }
+            };
+            let missing = |pin: &&Token| !self.texts[k].items.iter().any(|i| i.name == pin.1);
+            if let Some((line, pin, _)) = pins.iter().find(missing) {
+                let text = format!("line {line}: there is no '{pin}' in '{next}'");
+                return Err(named(text));
             }
+            found.push((k, pins.iter().map(|pin| pin.1).collect()));
         }
         self.texts.push(Text {
             name,
@@ -237,11 +281,12 @@ fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option
     if local && !called {
         return Ok(None);
     }
-    let mut found = text
-        .uses
-        .iter()
-        .filter_map(|&t| find(t))
-        .collect::<Vec<_>>();
+    let pinned = |u: &&(usize, Vec<&str>)| u.1.contains(&word);
+    let mut from = text.uses.iter().filter(pinned).collect::<Vec<_>>();
+    if from.is_empty() {
+        from = text.uses.iter().collect();
+    }
+    let mut found = from.iter().filter_map(|u| find(u.0)).collect::<Vec<_>>();
     if found.len() > 1 {
         let offered = |&(t, k): &Place| {
             let item = &texts[t].items[k];
@@ -263,18 +308,25 @@ fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option
         [one] => Ok(Some(one)),
         [a, b, ..] => {
             let (a, b) = (texts[a.0].name, texts[b.0].name);
-            Err(format!("'{word}' is in both '{a}' and '{b}'"))
+            Err(format!(
+                "'{word}' is in both '{a}' and '{b}': say which one, as in 'use {a}: {word};'"
+            ))
         }
     }
 }
 
-fn squeezed(text: &str) -> String {
+fn squeezed(text: &str, name: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut blank = true;
-    for line in text.lines() {
+    let mut last = 0;
+    for (at, line) in (1..).zip(text.lines()) {
         if !(blank && line.trim().is_empty()) {
+            if last + 1 != at || at == 1 {
+                out.push_str(&format!("{MARK}{at} {name}\n"));
+            }
             out.push_str(line);
             out.push('\n');
+            last = at;
         }
         blank = line.trim().is_empty();
     }
@@ -282,6 +334,65 @@ fn squeezed(text: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+struct Sorter<'a, 'b> {
+    text: &'b Text<'a>,
+    needs: BTreeMap<usize, Vec<usize>>,
+    open: Vec<usize>,
+    done: Vec<usize>,
+}
+
+impl Sorter<'_, '_> {
+    fn visit(&mut self, k: usize) -> Result<(), String> {
+        let item = |k: usize| &self.text.items[k];
+        if let Some(from) = self.open.iter().position(|&j| j == k) {
+            let circle = &self.open[from..];
+            if circle.iter().all(|&j| item(j).kind == "fn") {
+                let names = circle.iter().map(|&j| format!("'{}'", item(j).name));
+                let line = self.text.tokens[item(k).tokens.start].0;
+                let names = names.collect::<Vec<_>>().join(" and ");
+                return Err(format!("line {line}: {names} call each other"));
+            }
+            return Ok(());
+        }
+        if self.done.contains(&k) {
+            return Ok(());
+        }
+        self.open.push(k);
+        for next in self.needs.get(&k).cloned().unwrap_or_default() {
+            self.visit(next)?;
+        }
+        self.open.pop();
+        self.done.push(k);
+        Ok(())
+    }
+}
+
+fn sorted(
+    text: &Text,
+    kept: &[usize],
+    root: Option<usize>,
+    needs: BTreeMap<usize, Vec<usize>>,
+) -> Result<Option<Vec<usize>>, String> {
+    let late = |(k, all): (&usize, &Vec<usize>)| all.iter().any(|n| n > k);
+    let after = root.is_some_and(|root| kept.iter().any(|&k| k > root));
+    if !after && !needs.iter().any(late) {
+        return Ok(None);
+    }
+    let mut sorter = Sorter {
+        text,
+        needs,
+        open: Vec::new(),
+        done: Vec::new(),
+    };
+    for &k in kept.iter().filter(|&&k| Some(k) != root) {
+        sorter.visit(k)?;
+    }
+    if let Some(root) = root {
+        sorter.visit(root)?;
+    }
+    Ok(Some(sorter.done))
 }
 
 pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
@@ -309,11 +420,11 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
     let mut loose = BTreeMap::<&str, bool>::new();
     while let Some((t, k)) = open.pop() {
         let text = &texts[t];
-        let locals = text.locals(&text.items[k]);
-        for at in text.items[k].tokens.clone() {
+        let item = &text.items[k];
+        let locals = text.locals(item);
+        for at in item.tokens.clone().filter(|&at| !text.label(item, at)) {
             let word = text.word(at);
             let found = resolve(&texts, t, at, locals.contains(word))?;
-            let found = found.filter(|&n| n.0 < last || n.1 <= root);
             match found {
                 Some(next) => {
                     links.insert((t, at), next);
@@ -361,12 +472,36 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
             let place = links.get(&(t, at)).copied().or_else(own)?;
             fresh.get(&place).map(String::as_str)
         };
-        let part = text.keep(&|k| kept.contains(&(t, k)), &renamed);
-        if t == last {
-            out.push_str(&part);
-        } else {
-            out.push_str(&squeezed(&part));
+        let own = kept.iter().filter(|p| p.0 == t).map(|p| p.1);
+        let own = own.collect::<Vec<_>>();
+        let needs = own.iter().map(|&k| {
+            let at = text.items[k].tokens.clone().map(|at| (t, at));
+            let all = at.filter_map(|at| links.get(&at)).filter(|n| n.0 == t);
+            (k, all.map(|n| n.1).filter(|&n| n != k).collect())
+        });
+        let name = match text.name {
+            "" => ".",
+            name => name,
+        };
+        let sorted = sorted(text, &own, (t == last).then_some(root), needs.collect());
+        if let Some(order) = sorted.map_err(|e| titled(text.name, e))? {
+            for k in order {
+                let line = text.tokens[text.items[k].tokens.start].0;
+                out.push_str(&format!("{MARK}{line} {name}\n"));
+                out.push_str(&text.piece(k, &renamed));
+                out.push('\n');
+            }
+            continue;
         }
+        let part = text.keep(&|k| kept.contains(&(t, k)), &renamed);
+        if t < last {
+            out.push_str(&squeezed(&part, text.name));
+            continue;
+        }
+        if last > 0 {
+            out.push_str(&format!("{MARK}1 .\n"));
+        }
+        out.push_str(&part);
     }
     Ok(out)
 }

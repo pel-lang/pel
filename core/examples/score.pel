@@ -16,6 +16,73 @@ fn score_whole(n: usize) -> usize
     return 1086 - lead << 52 | n << lead >> 11 & 4503599627370495;
 }
 
+fn score_hex(s: &[u8], from: usize) -> (usize, usize)
+{
+    let mut i = from;
+    let mut value = 0;
+    let mut sticky = 0;
+    let mut some = false;
+    let mut dot = false;
+    let mut up = 1048576;
+    while i < s.len() {
+        let mut c = s[i] as usize;
+        if c == 46 && dot == false {
+            dot = true;
+            i = i + 1;
+            continue;
+        }
+        if c > 57 { c = (c | 32) - 39; }
+        if s[i] < 48 || c > 63 || s[i] > 57 && (s[i] | 32 < 97) { break; }
+        i = i + 1;
+        some = true;
+        if value >> 60 == 0 {
+            value = value << 4 | c - 48;
+            if dot == true { up = up - 4; }
+        } else {
+            if c != 48 { sticky = 1; }
+            if dot == false { up = up + 4; }
+        }
+    }
+    if some == false { return (0, 0); }
+    if i < s.len() {
+        if s[i] | 32 != 112 { return (0, 0); }
+        i = i + 1;
+        let mut less = false;
+        if i < s.len() {
+            if s[i] == 45 { less = true; }
+            if s[i] == 45 || s[i] == 43 { i = i + 1; }
+        }
+        if i == s.len() { return (0, 0); }
+        let mut by = 0;
+        while i < s.len() {
+            if s[i] < 48 || s[i] > 57 { return (0, 0); }
+            if by < 50000 { by = by * 10 + (s[i] as usize - 48); }
+            i = i + 1;
+        }
+        if by > 500000 { by = 500000; }
+        if less == true { up = up - by; } else { up = up + by; }
+    }
+    if value == 0 { return (1, 0); }
+    let lead = value.leading_zeros();
+    value = value << lead;
+    let place = up + 63 - lead + 1023;
+    if place >= 1048576 + 2047 { return (2, ENDLESS_SCORE); }
+    let mut shift = 11;
+    let mut high = 0;
+    if place > 1048576 { high = place - 1048576 - 1 << 52; } else { shift = 12 + (1048576 - place); }
+    if shift > 64 { return (2, 0); }
+    let mut bits = 0;
+    if shift < 64 { bits = value >> shift; }
+    let half = 1 << shift - 1;
+    let mut rest = value;
+    if shift < 64 { rest = value & (half * 2 - 1); }
+    if rest > half || rest == half && (sticky == 1 || bits & 1 == 1) { bits = bits + 1; }
+    bits = bits + high;
+    if bits >= ENDLESS_SCORE { return (2, ENDLESS_SCORE); }
+    if bits == 0 { return (2, 0); }
+    return (1, bits);
+}
+
 fn score_read(s: &[u8]) -> (usize, usize)
 {
     let mut big: [u64; 192];
@@ -28,6 +95,13 @@ fn score_read(s: &[u8]) -> (usize, usize)
     }
     let name = word(s, from, s.len());
     if name == INF || name == INFINITY { return (1, sign | ENDLESS_SCORE); }
+    if s.len() > from + 2 {
+        if s[from] == 48 && s[from + 1] | 32 == 120 {
+            let (state, bits) = score_hex(s, from + 2);
+            if bits == 0 { return (state, 0); }
+            return (state, sign | bits);
+        }
+    }
     let mut i = from;
     let mut whole = 0;
     let mut some = 0;

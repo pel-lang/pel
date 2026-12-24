@@ -1,10 +1,15 @@
 pub(crate) mod constant;
+mod failure;
 mod history;
+mod layout;
 pub(crate) mod literal;
 pub mod module;
 mod nest;
+pub mod place;
 mod record;
+mod scope;
 mod search;
+mod signed;
 mod spec;
 mod system;
 mod table;
@@ -51,8 +56,27 @@ pub enum Op {
     Add,
     Mul,
     High,
+    Spin,
     Leading,
     Trailing,
+    Minus,
+    Swap,
+    Not,
+    Carry,
+    Signed,
+    Natural,
+    Exact,
+    Flip,
+    Extend,
+    Into,
+    Onto,
+    Fits,
+    Join,
+    Take,
+    Grow,
+    Share,
+    Rest,
+    Slide,
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +152,7 @@ pub struct Function {
     pub body: Vec<Line>,
     pub helpers: Vec<Self>,
     pub tables: Vec<Table>,
+    pub fields: Arc<[String]>,
     pub(crate) interface: String,
     pub(crate) reduction: Option<Reduction>,
 }
@@ -185,16 +210,21 @@ struct Parser<'a> {
     folds: Vec<(Fold, std::ops::Range<usize>)>,
     specs: Vec<Arc<Spec>>,
     lemmas: Vec<Arc<Lemma>>,
-    constants: Vec<(String, u64)>,
+    constants: Vec<(String, Expr)>,
     records: Vec<Record>,
+    layouts: Vec<layout::Layout>,
+    views: Vec<layout::View>,
+    fields: Vec<String>,
     types: Vec<(String, Shape)>,
     functions: Vec<Form>,
     ghosts: Vec<Form>,
     answers: Vec<Shape>,
     tables: Vec<Table>,
+    texts: Option<(String, Vec<u8>)>,
     ghost: bool,
     acting: bool,
     outside: bool,
+    failing: bool,
     history: history::History,
     pending: Vec<Line>,
     writes: usize,
@@ -238,7 +268,7 @@ fn scan(src: &str) -> Result<Vec<Token<'_>>, String> {
             .any(|p| s.starts_with(p))
             {
                 2
-            } else if b"()[]{}:;,.&=<>+!-*/%|^".contains(&first) {
+            } else if b"()[]{}:;,.&=<>+!-*/%|^?".contains(&first) {
                 1
             } else {
                 return Err(format!("line {}: unexpected character", i + 1));
@@ -273,14 +303,19 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         lemmas: Vec::new(),
         constants: Vec::new(),
         records: Vec::new(),
+        layouts: Vec::new(),
+        views: Vec::new(),
+        fields: Vec::new(),
         types: Vec::new(),
         functions: Vec::new(),
         ghosts: Vec::new(),
         answers: Vec::new(),
         tables: Vec::new(),
+        texts: None,
         ghost: false,
         acting: false,
         outside: false,
+        failing: false,
         history: history::History::default(),
         pending: Vec::new(),
         writes: 0,
@@ -289,7 +324,8 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
 }
 
 pub fn parse(src: &str) -> Result<Function, String> {
-    let mut p = tokenize(src)?;
+    let renamed = scope::renamed(src)?;
+    let mut p = tokenize(renamed.as_deref().unwrap_or(src))?;
     p.function(false)
         .map_err(|e| format!("line {}: {e}", p.line()))
 }
@@ -336,6 +372,43 @@ pub(crate) fn relation(src: &str) -> Result<Relation, String> {
     p.relation().map_err(|e| format!("line {}: {e}", p.line()))
 }
 
+fn conjuncts(guard: Guard, out: &mut Vec<Guard>) {
+    match guard {
+        Guard::And(a, b) => {
+            conjuncts(*a, out);
+            conjuncts(*b, out);
+        }
+        guard => out.push(guard),
+    }
+}
+
+fn bounds(guard: &Guard) -> bool {
+    let plain = |e: &Expr| matches!(e, Expr::Num(_) | Expr::Name(_) | Expr::Length(_));
+    matches!(guard, Guard::Test(_, Condition(a, op, b))
+        if !matches!(op, Cmp::Eq | Cmp::Ne) && plain(a) && plain(b))
+}
+
+fn first(guard: &Guard) -> &Guard {
+    match guard {
+        Guard::And(a, _) => first(a),
+        guard => guard,
+    }
+}
+
+fn paced(guard: Guard) -> Guard {
+    if matches!(first(&guard), Guard::Test(_, Condition(_, op, _)) if *op != Cmp::Eq) {
+        return guard;
+    }
+    let mut all = Vec::new();
+    conjuncts(guard.clone(), &mut all);
+    let Some(at) = all.iter().position(bounds) else {
+        return guard;
+    };
+    let first = all.remove(at);
+    let join = |a, b| Guard::And(Box::new(a), Box::new(b));
+    all.into_iter().fold(first, join)
+}
+
 fn leading(guard: Guard) -> Result<(Condition, Option<Guard>), String> {
     match guard {
         Guard::Test(_, c) => Ok((c, None)),
@@ -347,7 +420,7 @@ fn leading(guard: Guard) -> Result<(Condition, Option<Guard>), String> {
             };
             Ok((first, Some(rest)))
         }
-        _ => Err("a loop condition must start with a comparison".into()),
+        _ => Err("a loop condition needs a part such as 'i < n' that shows its progress".into()),
     }
 }
 
@@ -391,6 +464,8 @@ impl<'a> Parser<'a> {
     fn expect(&mut self, t: &str) -> Result<(), String> {
         if self.eat(t) {
             Ok(())
+        } else if self.token() == "?" {
+            Err("'?' ends a call that is a whole statement or the right side of a 'let'".into())
         } else {
             Err(format!("expected '{t}', found '{}'", self.token()))
         }
@@ -414,6 +489,10 @@ impl<'a> Parser<'a> {
                     | "u16"
                     | "u32"
                     | "u64"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
                     | "bool"
                     | "true"
                     | "false"
@@ -461,8 +540,8 @@ impl<'a> Parser<'a> {
             self.pos += 2;
             self.expect("(")?;
             let mark = self.mark();
-            let alone = matches!(op, Op::Leading | Op::Trailing);
-            if self.ghost && alone {
+            let alone = matches!(op, Op::Leading | Op::Trailing | Op::Swap);
+            if self.ghost && matches!(op, Op::Leading | Op::Trailing) {
                 return Err("a specification cannot use this method yet".into());
             }
             let y = match alone {
@@ -471,7 +550,8 @@ impl<'a> Parser<'a> {
             };
             let y = Box::new(y);
             self.expect(")")?;
-            x = Expr::Binary(op, Box::new(self.held(mark, x)?), y);
+            x = self.held(mark, x)?;
+            x = self.method(op, x, *y)?;
         }
         Err("too many operands".into())
     }
@@ -481,6 +561,10 @@ impl<'a> Parser<'a> {
             (".", "wrapping_add") => Some(Op::Add),
             (".", "wrapping_mul") => Some(Op::Mul),
             (".", "mul_high") => Some(Op::High),
+            (".", "rotate_left_u32") => Some(Op::Spin),
+            (".", "wrapping_sub") => Some(Op::Minus),
+            (".", "add_high") => Some(Op::Carry),
+            (".", "swap_bytes") => Some(Op::Swap),
             (".", "leading_zeros") => Some(Op::Leading),
             (".", "trailing_zeros") => Some(Op::Trailing),
             _ => None,
@@ -495,17 +579,30 @@ impl<'a> Parser<'a> {
             let value = if let Some(op) = self.comparison() {
                 let mark = self.mark();
                 let y = self.expr(depth + 1)?;
-                Expr::Predicate(Box::new(Condition(self.held(mark, x)?, op, y)))
+                let x = self.held(mark, x)?;
+                Expr::Predicate(Box::new(self.contrast(x, op, y)?))
             } else {
                 x
             };
+            if matches!(self.token(), "&&" | "||") {
+                let found = self.token();
+                return Err(format!(
+                    "expected ')', found '{found}': a value in parentheses is one comparison"
+                ));
+            }
             self.expect(")")?;
             Ok(value)
         } else if self.eat("old") {
             self.expect("(")?;
             let x = self.expr(depth + 1)?;
             self.expect(")")?;
-            let old = |x| Expr::Old(Box::new(x));
+            let old = |x| match x {
+                Expr::Binary(Op::Exact, a, b) => {
+                    let [a, b] = [a, b].map(|x| Box::new(Expr::Old(x)));
+                    Expr::Binary(Op::Exact, a, b)
+                }
+                x => Expr::Old(Box::new(x)),
+            };
             match x {
                 Expr::Record(k, all) => {
                     let all = all.into_iter().map(old).collect();
@@ -524,13 +621,22 @@ impl<'a> Parser<'a> {
             };
             self.pos += 1;
             Ok(Expr::Num(u64::from(*b)))
+        } else if self.token().starts_with("b\"") {
+            let bytes = literal::decode(self.token())?;
+            if bytes.is_empty() || bytes.len() > 8 {
+                return Err("a byte string is a number of one to eight bytes here".into());
+            }
+            self.pos += 1;
+            Ok(Expr::Num(literal::word(&bytes)))
         } else if self.token().starts_with(|c: char| c.is_ascii_digit()) {
             Ok(Expr::Num(self.number()?))
         } else {
             let name = self.ident()?;
             let name = self.recalled(name)?;
-            if let Some((_, n)) = self.constants.iter().find(|(c, _)| *c == name) {
-                Ok(Expr::Num(*n))
+            if let Some(value) = self.seen(&name, depth)? {
+                Ok(value)
+            } else if let Some((_, x)) = self.constants.iter().find(|(c, _)| *c == name) {
+                Ok(x.clone())
             } else if self.known_table(&name).is_some() {
                 self.lookup(name, depth)
             } else if let Some(index) = self.known(&name).filter(|_| self.token() == "(") {
@@ -609,20 +715,21 @@ impl<'a> Parser<'a> {
                     self.expect(")")?;
                     return Ok(Expr::Matches(name, Box::new(offset), pattern));
                 }
-                let part = match self.token() {
-                    "read_u16_le" => Part::Wide(Size::Half),
-                    "read_u32_le" => Part::Wide(Size::Word),
-                    "read_u64_le" => Part::Wide(Size::Double),
-                    name if name.starts_with("read") && vector::access(name).is_some() => {
-                        vector::access(name).expect("a vector")
-                    }
-                    method => return Err(format!("unknown slice method '{method}'")),
+                let method = self.token();
+                let found = Self::wide(method).filter(|_| method.starts_with("read"));
+                let lanes = vector::access(method).filter(|_| method.starts_with("read"));
+                if found.is_none() && lanes.is_none() {
+                    return Err(format!("unknown slice method '{method}'"));
                 };
                 self.pos += 1;
                 self.expect("(")?;
-                let index = Box::new(self.expr(depth + 1)?);
+                let index = self.expr(depth + 1)?;
                 self.expect(")")?;
-                Ok(Expr::At(name, index, part))
+                Ok(match (found, lanes) {
+                    (Some((size, signed)), _) => Self::signed_part(name, index, size, signed),
+                    (_, Some(part)) => Expr::At(name, Box::new(index), part),
+                    _ => return Err("unknown slice method".into()),
+                })
             } else {
                 Ok(Expr::Name(name))
             }
@@ -634,8 +741,28 @@ impl<'a> Parser<'a> {
         self.expect(")")?;
         Ok(Expr::Find(Box::new(source), Box::new(value)))
     }
+    fn unary(&mut self, depth: usize) -> Result<Expr, String> {
+        if depth > 64 {
+            return Err("expression too deep".into());
+        }
+        if self.eat("-") {
+            let x = self.unary(depth + 1)?;
+            return self.negative(x);
+        }
+        if !self.eat("!") {
+            return self.atom(depth);
+        }
+        let x = self.unary(depth + 1)?;
+        if matches!(
+            x,
+            Expr::Record(..) | Expr::Predicate(..) | Expr::Variant(..)
+        ) {
+            return Err("'!' needs a number here".into());
+        }
+        self.flipped(x)
+    }
     fn converted(&mut self, depth: usize) -> Result<Expr, String> {
-        let mut x = self.atom(depth)?;
+        let mut x = self.unary(depth)?;
         while self.eat("as") {
             let width = self.scalar()?;
             let Some(size) = width.size() else {
@@ -644,13 +771,21 @@ impl<'a> Parser<'a> {
             if let Expr::Record(..) = x {
                 return Err("a struct cannot be converted".into());
             }
-            if let Ok(limit) = u64::try_from(size.limit()) {
-                x = match x {
-                    Expr::Num(n) => Expr::Num(n % limit),
-                    x if self.widest(&x) <= size => x,
-                    x => Expr::Binary(Op::Rem, Box::new(x), Box::new(Expr::Num(limit))),
-                };
+            if let Width::Signed(_) = width {
+                x = self.cast(x, width)?;
+                continue;
             }
+            x = self.cast(x, Width::Word)?;
+            let limit = u64::try_from(size.limit()).ok();
+            x = match (x, limit) {
+                (Expr::Num(n), limit) => Expr::Num(limit.map_or(n, |limit| n % limit)),
+                (x, Some(_)) if self.widest(&x) <= size => x,
+                (x, Some(limit)) => Expr::Binary(Op::Rem, Box::new(x), Box::new(Expr::Num(limit))),
+                (x, None) if self.ghost => {
+                    Expr::Binary(Op::Natural, Box::new(x), Box::new(Expr::Num(0)))
+                }
+                (x, None) => x,
+            };
         }
         Ok(x)
     }
@@ -664,11 +799,17 @@ impl<'a> Parser<'a> {
                 return Err("too many operands".into());
             }
             let mark = self.mark();
-            let y = Box::new(self.converted(depth)?);
+            let y = self.converted(depth)?;
             x = self.held(mark, x)?;
-            x = match op {
-                None => Expr::Times(Box::new(x), y),
-                Some(op) => Expr::Binary(op, Box::new(x), y),
+            let sign = match op {
+                None => "*",
+                Some(Op::Div) => "/",
+                _ => "%",
+            };
+            x = match (self.signed_sum(sign, x, y)?, op) {
+                (Ok(found), _) => found,
+                (Err((x, y)), None) => Expr::Times(Box::new(x), Box::new(y)),
+                (Err((x, y)), Some(op)) => Expr::Binary(op, Box::new(x), Box::new(y)),
             };
         }
         Ok(x)
@@ -700,7 +841,8 @@ impl<'a> Parser<'a> {
             }
             let mark = self.mark();
             let y = self.bits(depth, level + 1)?;
-            x = Expr::Binary(op, Box::new(self.held(mark, x)?), Box::new(y));
+            x = self.held(mark, x)?;
+            x = self.signed_bits(op, x, y)?;
         }
         Ok(x)
     }
@@ -719,10 +861,10 @@ impl<'a> Parser<'a> {
             let mark = self.mark();
             let y = self.product(depth, &mut count)?;
             x = self.held(mark, x)?;
-            x = if plus {
-                Expr::Plus(Box::new(x), Box::new(y))
-            } else {
-                Expr::Minus(Box::new(x), Box::new(y))
+            x = match self.signed_sum(if plus { "+" } else { "-" }, x, y)? {
+                Ok(found) => found,
+                Err((x, y)) if plus => Expr::Plus(Box::new(x), Box::new(y)),
+                Err((x, y)) => Expr::Minus(Box::new(x), Box::new(y)),
             };
         }
         Ok(x)
@@ -753,7 +895,7 @@ impl<'a> Parser<'a> {
             if matches!(x, Expr::Record(..)) || matches!(y, Expr::Record(..)) {
                 return self.matching(line, x, op, y);
             }
-            Condition(x, op, y)
+            self.contrast(x, op, y)?
         } else if let Expr::Predicate(c) = x {
             *c
         } else {
@@ -779,6 +921,13 @@ impl<'a> Parser<'a> {
         let second = self.expr(0)?;
         self.expect(")")?;
         self.flush(out);
+        let signed = self
+            .contrast(first.clone(), Cmp::Eq, second.clone())
+            .map(|_| {
+                [&first, &second]
+                    .iter()
+                    .any(|x| self.shown(x) != Width::Word)
+            })?;
         let [a, b, x] = ["first", "second", "chosen"].map(|n| format!("${n}{at}"));
         for (name, value) in [(&a, first), (&b, second)] {
             search::expand(line, Stmt::Let(name.clone(), value, false, None), out)?;
@@ -787,7 +936,7 @@ impl<'a> Parser<'a> {
         let take = vec![Line(line, Stmt::Set(x.clone(), Expr::Name(a)))];
         let pick = Stmt::If(test, take, Vec::new());
         out.extend([begin, Stmt::Level, pick].map(|stmt| Line(line, stmt)));
-        Ok(Some(Expr::Name(x)))
+        Ok(Some(Self::known_sign(Expr::Name(x), signed)))
     }
     fn grouped_condition(&self) -> bool {
         if self.token() != "(" {
@@ -825,17 +974,35 @@ impl<'a> Parser<'a> {
         }
         false
     }
+    fn mixes(&self, from: usize) -> bool {
+        let mut level = 0;
+        self.tokens[from..self.pos].iter().any(|(_, t)| {
+            match *t {
+                "(" | "[" => level += 1,
+                ")" | "]" => level -= 1,
+                _ => {}
+            }
+            level == 0 && matches!(*t, "<" | ">" | "<=" | ">=" | "==" | "!=")
+        })
+    }
     fn guard(&mut self, minimum: u8, depth: usize) -> Result<Guard, String> {
         if depth > 64 {
             return Err("condition too deep".into());
         }
         let mut node = if self.eat("!") {
-            Guard::Not(Box::new(self.guard(3, depth + 1)?))
+            let (from, whole) = (self.pos, self.grouped_condition());
+            let inner = self.guard(3, depth + 1)?;
+            if !whole && self.mixes(from) {
+                return Err("write '!(a == b)' or '(!a) == b'".into());
+            }
+            Guard::Not(Box::new(inner))
         } else if self.grouped_condition() {
             self.expect("(")?;
-            let inner = self.guard(0, depth + 1)?;
+            let inner = self.implied(depth + 1)?;
             self.expect(")")?;
             inner
+        } else if self.ghost && self.eat("if") {
+            self.either(depth + 1)?
         } else {
             self.test()?
         };
@@ -884,7 +1051,8 @@ impl<'a> Parser<'a> {
         }
         let Some((fold, _)) = self.folds.iter().find(|(f, _)| f.name == self.token()) else {
             if name.is_none()
-                && (matches!(self.token(), "old" | "(") || self.known(self.token()).is_some())
+                && (matches!(self.token(), "old" | "(" | "!" | "if")
+                    || self.known(self.token()).is_some())
             {
                 return Ok(None);
             }
@@ -1076,7 +1244,7 @@ impl<'a> Parser<'a> {
                 out.push(Line(line, Stmt::For(var, lo, hi, body)));
                 continue;
             } else if self.eat("while") {
-                let (cond, rest) = leading(self.guard(0, 0)?)?;
+                let (cond, rest) = leading(paced(self.guard(0, 0)?))?;
                 if !self.pending.is_empty() {
                     return Err("a loop condition starts with a comparison without a call, and its calls cannot write".into());
                 }
@@ -1107,6 +1275,20 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(")")?;
                 self.expect("=")?;
+                if let Some(values) = self.tried(line, &mut out)? {
+                    if values.len() != given.len() {
+                        return Err(
+                            "'?' takes the error away, so name only the other results".into()
+                        );
+                    }
+                    for ((own, mutable), value) in given.into_iter().zip(values) {
+                        if own != "_" {
+                            self.bound(line, &own, None, value, mutable, &mut out)?;
+                        }
+                    }
+                    self.expect(";")?;
+                    continue;
+                }
                 let Some((name, args)) = self.call()? else {
                     return Err("expected a function call".into());
                 };
@@ -1139,20 +1321,39 @@ impl<'a> Parser<'a> {
                     false => None,
                 };
                 self.expect("=")?;
+                if let Some(mut values) = self.tried(line, &mut out)? {
+                    let (Some(value), true) = (values.pop(), values.is_empty()) else {
+                        return Err("name each result of this call except the error".into());
+                    };
+                    self.bound(line, &n, shape, value, mutable, &mut out)?;
+                    self.expect(";")?;
+                    continue;
+                }
                 if let Some(value) = self.chosen(line, &mut out)? {
                     if shape.is_some() {
                         return Err("a choice between numbers has no written type".into());
                     }
-                    self.declare(&n, Shape::Scalar(Width::Word))?;
+                    self.declare(&n, Shape::Scalar(self.shown(&value)))?;
                     out.push(Line(line, Stmt::Let(n, value, mutable, None)));
                     self.expect(";")?;
                     continue;
                 }
                 let form = record::form(&self.functions, self.token());
                 let wide = form.is_some_and(|f| matches!(f.results[..], [Shape::Record(_)]));
+                let own = match form.map(|f| &f.results[..]) {
+                    Some([own @ Shape::Scalar(Width::Signed(_))]) => *own,
+                    _ => Shape::Scalar(Width::Word),
+                };
                 let direct = shape.is_none() && !wide && self.whole();
-                if let Some((name, args)) = if direct { self.call()? } else { None } {
-                    self.declare(&n, Shape::Scalar(Width::Word))?;
+                if shape.is_none() && self.views() {
+                    if mutable {
+                        return Err(format!("a view keeps its place: write 'let {n}'"));
+                    }
+                    let place = self.placed(&n)?;
+                    self.flush(&mut out);
+                    Stmt::Let(n, place, false, None)
+                } else if let Some((name, args)) = if direct { self.call()? } else { None } {
+                    self.declare(&n, own)?;
                     Stmt::BindCall(n, name, args, mutable)
                 } else {
                     let value = self.value(0)?;
@@ -1181,6 +1382,10 @@ impl<'a> Parser<'a> {
                     let same = |a: &Shape, b: &Shape| match (a, b) {
                         (Shape::Record(a), Shape::Record(b)) => a == b,
                         (Shape::Record(_), _) | (_, Shape::Record(_)) => false,
+                        (Shape::Scalar(a), Shape::Scalar(b)) => {
+                            let signed = |w: &Width| matches!(w, Width::Signed(_));
+                            a == b || !signed(a) && !signed(b)
+                        }
                         _ => true,
                     };
                     if form.is_some_and(|f| {
@@ -1211,18 +1416,24 @@ impl<'a> Parser<'a> {
                     for (value, &shape) in values.iter().zip(&self.answers) {
                         self.expects(value, shape)?;
                     }
-                    let mut values = self.spread(values);
+                    let values = self.spread(values);
+                    let mut values = self.fitted(values, &self.widths(&self.answers))?;
                     match values.len() {
                         1 => Stmt::Return(values.remove(0)),
                         _ => Stmt::Give(values),
                     }
                 } else {
                     let (start, mark) = (self.pos, self.mark());
+                    let truth = self.token() == "!"
+                        && matches!(self.answers[..], [Shape::Scalar(Width::Bool)]);
                     let value = self.expr(0);
-                    if self.token() == ";"
+                    if !truth
+                        && self.token() == ";"
                         && matches!(&value,Ok(e) if !matches!(e,Expr::Predicate(_)))
                     {
-                        Stmt::Return(value?)
+                        let value = vec![value?];
+                        let mut all = self.fitted(value, &self.widths(&self.answers))?;
+                        Stmt::Return(all.remove(0))
                     } else {
                         self.pos = start;
                         self.pending.truncate(mark.0);
@@ -1232,6 +1443,9 @@ impl<'a> Parser<'a> {
                         Stmt::If(test, answer(1), answer(0))
                     }
                 }
+            } else if self.tried(line, &mut out)?.is_some() {
+                self.expect(";")?;
+                continue;
             } else if let Some((name, args)) = self.call()? {
                 self.dropped(&name)?;
                 self.called(line, name, args, &mut out)?;
@@ -1266,13 +1480,12 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let method = match (self.token(), self.tokens.get(self.pos + 1)) {
-                    (".", Some(&(_, "write_u16_le"))) => Some(Part::Wide(Size::Half)),
-                    (".", Some(&(_, "write_u32_le"))) => Some(Part::Wide(Size::Word)),
-                    (".", Some(&(_, "write_u64_le"))) => Some(Part::Wide(Size::Double)),
-                    (".", Some(&(_, name))) if name.starts_with("write") => vector::access(name),
+                    (".", Some(&(_, name))) if name.starts_with("write_") => Self::wide(name)
+                        .map(|(size, signed)| (Part::Wide(size), signed))
+                        .or_else(|| vector::access(name).map(|part| (part, false))),
                     _ => None,
                 };
-                if let Some(part) = method {
+                if let Some((part, signed)) = method {
                     self.pos += 2;
                     self.expect("(")?;
                     let i = self.expr(0)?;
@@ -1281,6 +1494,11 @@ impl<'a> Parser<'a> {
                     let value = self.expr(0)?;
                     let i = self.held(mark, i)?;
                     self.expect(")")?;
+                    let value = match part {
+                        Part::Wide(size) if signed => self.packed(value, Width::Signed(size))?,
+                        Part::Wide(_) => self.packed(value, Width::Word)?,
+                        _ => value,
+                    };
                     Stmt::Write(n, i, value, part)
                 } else {
                     let plain = self.token() == "=" && self.variable(&n).is_none();
@@ -1290,6 +1508,7 @@ impl<'a> Parser<'a> {
                         self.pos = start;
                         self.plain(0)?
                     };
+                    let (place, turned) = layout::big(place);
                     self.expect("=")?;
                     let mark = self.mark();
                     let value = match self.chosen(line, &mut out)? {
@@ -1298,6 +1517,10 @@ impl<'a> Parser<'a> {
                     };
                     let place = self.rooted(mark, place)?;
                     self.flush(&mut out);
+                    let value = match turned {
+                        Some(size) => self.reversed(line, value, size, &mut out)?,
+                        None => value,
+                    };
                     self.assign(line, place, value, &mut out)?;
                     self.expect(";")?;
                     continue;
@@ -1329,14 +1552,18 @@ impl<'a> Parser<'a> {
             return Ok(unit);
         }
         let unit = match self.token() {
-            "u8" => Size::Byte,
-            "u16" => Size::Half,
-            "u32" => Size::Word,
-            "u64" | "usize" => Size::Double,
+            "u8" | "i8" => Size::Byte,
+            "u16" | "i16" => Size::Half,
+            "u32" | "i32" => Size::Word,
+            "u64" | "usize" | "i64" => Size::Double,
             other => return Err(format!("unsupported slice element '{other}'")),
         };
+        let signed = self.token().starts_with('i');
         self.pos += 1;
-        Ok(Unit::of(unit))
+        Ok(Unit {
+            signed,
+            ..Unit::of(unit)
+        })
     }
     fn scalar(&mut self) -> Result<Width, String> {
         let known = match self.token() {
@@ -1345,6 +1572,10 @@ impl<'a> Parser<'a> {
             "u16" => Some(Width::Half),
             "u8" => Some(Width::Byte),
             "bool" => Some(Width::Bool),
+            "i64" => Some(Width::Signed(Size::Double)),
+            "i32" => Some(Width::Signed(Size::Word)),
+            "i16" => Some(Width::Signed(Size::Half)),
+            "i8" => Some(Width::Signed(Size::Byte)),
             name => vector::vector(name).map(Width::Vector),
         };
         if let Some(width) = known {
@@ -1455,6 +1686,7 @@ impl<'a> Parser<'a> {
             }
             if last {
                 found.interface = self.interface(&found, start..end, &skipped);
+                self.label(&mut found, &mut helpers);
                 found.helpers = helpers;
                 self.remember(&mut found)?;
                 return Ok(found);
@@ -1493,9 +1725,7 @@ impl<'a> Parser<'a> {
 
     fn variants(&mut self) -> Result<(), String> {
         let name = self.ident()?;
-        if self.enumeration(&name).is_ok() || self.record(&name).is_some() {
-            return Err(format!("duplicate type '{name}'"));
-        }
+        self.unused(&name)?;
         self.expect("{")?;
         let mut variants = vec![];
         loop {
@@ -1515,8 +1745,10 @@ impl<'a> Parser<'a> {
 
     fn items(&mut self, skipped: &mut Vec<std::ops::Range<usize>>) -> Result<(), String> {
         self.acting = false;
-        while matches!(self.token(), "spec" | "lemma" | "const" | "struct" | "enum")
-            || self.token() == "system" && self.follows("io")
+        while matches!(
+            self.token(),
+            "spec" | "lemma" | "const" | "struct" | "enum" | "layout"
+        ) || self.token() == "system" && self.follows("io")
         {
             if self.token() == "system" {
                 self.chronicle()?;
@@ -1529,26 +1761,16 @@ impl<'a> Parser<'a> {
                     self.constant_table(name)?;
                     continue;
                 }
-                for token in ["usize", "="] {
-                    self.expect(token)?;
-                }
-                let n = if self.token().starts_with("b\"") {
-                    let bytes = literal::decode(self.token())?;
-                    if bytes.len() > 8 {
-                        return Err("a constant holds at most eight bytes".into());
-                    }
-                    self.pos += 1;
-                    literal::word(&bytes)
-                } else {
-                    self.fixed()?
-                };
+                let width = self.scalar()?;
+                self.expect("=")?;
+                let n = self.constant(width)?;
                 self.expect(";")?;
-                if self.constants.iter().any(|(c, _)| *c == name)
-                    || self.known_table(&name).is_some()
-                {
+                if self.constants.iter().any(|c| c.0 == name) || self.known_table(&name).is_some() {
                     return Err(format!("duplicate constant '{name}'"));
                 }
                 self.constants.push((name, n));
+            } else if self.eat("layout") {
+                self.layout()?;
             } else if self.token() == "struct" {
                 self.structure()?;
             } else if self.token() == "spec" {
@@ -1603,18 +1825,26 @@ impl<'a> Parser<'a> {
         self.expect(")")?;
         self.expect("->")?;
         let mut results = Vec::new();
-        if self.eat("(") {
-            results.push(self.shape()?);
-            while self.eat(",") {
-                results.push(self.shape()?);
+        let mut fails = false;
+        let several = self.eat("(");
+        loop {
+            if fails {
+                return Err("'error' is only the type of the last result".into());
             }
+            let (shape, error) = self.outcome()?;
+            results.push(shape);
+            fails = error;
+            if !several || !self.eat(",") {
+                break;
+            }
+        }
+        if several {
             self.expect(")")?;
             if results.len() < 2 {
                 return Err("a function returns one to eight values".into());
             }
-        } else {
-            results.push(self.shape()?);
         }
+        self.failing = fails;
         let mut others = results.iter().flat_map(|&s| self.parts("", s));
         let result = others.next().ok_or("missing result")?.1;
         let others = others.map(|p| p.1).collect::<Vec<_>>();
@@ -1630,6 +1860,7 @@ impl<'a> Parser<'a> {
             writes: signature.has_writes(),
             effects: false,
             outside,
+            fails: fails || outside,
         });
         let effects = self.effects()?;
         self.acting = effects;
@@ -1638,23 +1869,43 @@ impl<'a> Parser<'a> {
         }
         if outside && (!effects || (result, &others[..]) != (Width::Word, &[Width::Word])) {
             return Err(
-                "a system call has the results (usize, usize) with io: a value and an error".into(),
+                "a system call has the results (usize, error) with io: a value and an error".into(),
             );
         }
         if self.eat("stack") {
             let n = self.fixed()?;
             signature.stack = Some(n);
         }
-        let decreases = match self.token() {
-            "decreases" => {
-                let line = self.line();
-                self.pos += 1;
-                Some((line, self.expr(0)?))
+        let mut decreases = None;
+        let mut requires = Vec::new();
+        for _ in 0..2 {
+            let line = self.line();
+            if decreases.is_none() && self.eat("decreases") {
+                decreases = Some((line, self.expr(0)?));
+            } else if requires.is_empty() {
+                requires = self.claims("requires")?;
             }
-            _ => None,
+        }
+        let (mut ensures, reduction) = self.post()?;
+        let line = self.line();
+        let plain = |goal| Claim {
+            range: None,
+            guards: Vec::new(),
+            goal,
         };
-        let requires = self.claims("requires")?;
-        let (ensures, reduction) = self.post()?;
+        for v in &signature.scalars {
+            let known = self.ranged(&v.name, v.width).into_iter();
+            requires.extend(known.map(|c| (line, plain(c))));
+        }
+        let widths = self.widths(&self.answers);
+        for (k, &width) in widths.iter().enumerate() {
+            let name = match widths.len() {
+                1 => "result".to_string(),
+                _ => format!("result.{k}"),
+            };
+            let known = self.ranged(&name, width).into_iter();
+            ensures.extend(known.map(|c| (line, plain(c))));
+        }
         let end = self.pos;
         let mut locals = Vec::new();
         let system = match outside {
@@ -1676,6 +1927,7 @@ impl<'a> Parser<'a> {
         let found = Function {
             helpers: Vec::new(),
             tables: Vec::new(),
+            fields: Arc::default(),
             interface: String::new(),
             reduction,
             enums: self.enums.clone(),

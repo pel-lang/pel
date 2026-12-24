@@ -1,6 +1,7 @@
 import datetime
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import command_tree as bundle
+import machine
 import verification as ci
 
 NOW = datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
@@ -48,6 +50,10 @@ def evidence(number=8, tree=TREE):
             "programs-second",
             "programs-third",
         ]
+    ]
+    jobs += [
+        dict(jobs[1], name=name, conclusion="skipped", steps=[])
+        for name in sorted(ci.SPARE)
     ]
     jobs[0]["steps"].append(dict(name=ci.MATCH, conclusion="success"))
     jobs[3]["steps"] = [
@@ -92,7 +98,7 @@ def selection(*records, data=None):
             return dict(workflow_runs=[run for run, _ in records])
         for run, jobs in records:
             if f"/runs/{run['id']}/jobs?" in endpoint:
-                return dict(total_count=len(ci.JOBS) + 1, jobs=jobs)
+                return dict(total_count=len(ci.JOBS | ci.SPARE) + 1, jobs=jobs)
         if f"/git/trees/{OTHER}?recursive=1" in endpoint:
             return snapshot() if data is None else data
         raise AssertionError(endpoint)
@@ -110,7 +116,9 @@ class Verification(unittest.TestCase):
         self.assertEqual(decide((run, jobs)), 8)
         self.assertIsNone(decide((run, jobs[:-1])))
         for job in jobs:
-            for bad in ("failure", "skipped", "cancelled", "timed_out"):
+            for bad in {"success", "failure", "skipped", "cancelled", "timed_out"} - {
+                job["conclusion"]
+            }:
                 with patch.dict(job, conclusion=bad):
                     self.assertIsNone(decide((run, jobs)))
             with patch.dict(job, head_sha="c" * 40):
@@ -177,6 +185,54 @@ class Verification(unittest.TestCase):
                         self.assertEqual(selection((run, jobs), older), (None, None))
                 with patch.dict(run, conclusion="timed_out"):
                     self.assertEqual(selection((run, jobs), older), (None, None))
+
+    def test_the_spare_machine_confirms_no_tree(self):
+        run, jobs = evidence(9)
+        run["conclusion"] = "cancelled"
+        checks = {job["name"]: job for job in jobs}
+        steps = checks["preview"]["steps"]
+        checks["preview"].update(conclusion="cancelled", steps=[])
+        checks["machine"].update(conclusion="success")
+        checks["preview-15"].update(conclusion="success", steps=steps)
+        self.assertEqual(selection((run, jobs)), (None, None))
+        self.assertEqual(selection((run, jobs), evidence(7)), (7, 7))
+        checks["preview-15"]["conclusion"] = "failure"
+        self.assertEqual(selection((run, jobs), evidence(7)), (None, None))
+
+    def test_the_spare_machine_starts_only_without_a_first_one(self):
+        absent = dict(
+            name="preview", status="completed", conclusion="cancelled", steps=[]
+        )
+        other = dict(absent, name="programs")
+        self.assertTrue(machine.missing([other, absent]))
+        self.assertFalse(machine.missing([other]))
+        self.assertFalse(machine.missing([absent, absent]))
+        for change in (
+            dict(steps=[dict(name="Set up job", conclusion="success")]),
+            dict(status="queued", conclusion=None),
+            dict(conclusion="failure"),
+            dict(conclusion="timed_out"),
+            dict(conclusion="skipped"),
+            dict(conclusion="success"),
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(machine.missing([other, absent | change]))
+
+    def test_both_machines_run_the_same_steps(self):
+        workflow = (Path(__file__).parent / "workflows/preview.yml").read_text()
+        jobs = dict(
+            re.findall(
+                r"^  ([\w-]+):\n((?:    .*\n|\n)+)",
+                workflow.split("\njobs:\n")[1],
+                re.M,
+            )
+        )
+        self.assertEqual(jobs.keys(), ci.JOBS | ci.SPARE | {"tree"})
+        self.assertIn("    runs-on: macos-26\n", jobs["preview"])
+        self.assertIn("    steps: &preview\n", jobs["preview"])
+        self.assertIn("    runs-on: macos-15\n", jobs["preview-15"])
+        self.assertTrue(jobs["preview-15"].endswith("    steps: *preview\n"))
+        self.assertIn("needs.machine.outputs.missing == 'true'", jobs["preview-15"])
 
     def test_only_isolated_programs_can_be_reused(self):
         full = evidence(7, OTHER)

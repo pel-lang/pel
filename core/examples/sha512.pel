@@ -1,0 +1,211 @@
+enum Long { Ok, Space, Long }
+
+const WORDS: usize = 88;
+const BLOCK: usize = 128;
+const ROOM: usize = 256;
+const HASH: usize = 64;
+const MOST: usize = 1 << 60;
+const PAIRS: usize = 16711935;
+const QUADS: usize = 71777214294589695;
+const HALVES: usize = 281470681808895;
+
+const ROUND: [u64; 80] = [
+    4794697086780616226, 8158064640168781261, 13096744586834688815, 16840607885511220156,
+    4131703408338449720, 6480981068601479193, 10538285296894168987, 12329834152419229976,
+    15566598209576043074, 1334009975649890238, 2608012711638119052, 6128411473006802146,
+    8268148722764581231, 9286055187155687089, 11230858885718282805, 13951009754708518548,
+    16472876342353939154, 17275323862435702243, 1135362057144423861, 2597628984639134821,
+    3308224258029322869, 5365058923640841347, 6679025012923562964, 8573033837759648693,
+    10970295158949994411, 12119686244451234320, 12683024718118986047, 13788192230050041572,
+    14330467153632333762, 15395433587784984357, 489312712824947311, 1452737877330783856,
+    2861767655752347644, 3322285676063803686, 5560940570517711597, 5996557281743188959,
+    7280758554555802590, 8532644243296465576, 9350256976987008742, 10552545826968843579,
+    11727347734174303076, 12113106623233404929, 14000437183269869457, 14369950271660146224,
+    15101387698204529176, 15463397548674623760, 17586052441742319658, 1182934255886127544,
+    1847814050463011016, 2177327727835720531, 2830643537854262169, 3796741975233480872,
+    4115178125766777443, 5681478168544905931, 6601373596472566643, 7507060721942968483,
+    8399075790359081724, 8693463985226723168, 9568029438360202098, 10144078919501101548,
+    10430055236837252648, 11840083180663258601, 13761210420658862357, 14299343276471374635,
+    14566680578165727644, 15097957966210449927, 16922976911328602910, 17689382322260857208,
+    500013540394364858, 748580250866718886, 1242879168328830382, 1977374033974150939,
+    2944078676154940804, 3659926193048069267, 4368137639120453308, 4836135668995329356,
+    5532061633213252278, 6448918945643986474, 6902733635092675308, 7801388544844847127
+];
+
+inline fn turned(x: u64) -> u64 {
+    let a = x >> 8 & QUADS | (x & QUADS) << 8;
+    let b = a >> 16 & HALVES | (a & HALVES) << 16;
+    return b >> 32 | b << 32;
+}
+
+fn sha512_begin(w: &mut [u64]) -> usize
+    requires w.len() == WORDS
+{
+    w[0] = 7640891576956012808;
+    w[1] = 13503953896175478587;
+    w[2] = 4354685564936845355;
+    w[3] = 11912009170470909681;
+    w[4] = 5840696475078001361;
+    w[5] = 11170449401992604703;
+    w[6] = 2270897969802886507;
+    w[7] = 6620516959819538809;
+    return 0;
+}
+
+fn sha512_block(w: &mut [u64], text: &[u8], at: usize) -> usize
+    requires w.len() == WORDS, at + BLOCK <= text.len()
+{
+    let mut i = 0;
+    while i < 16
+        invariant i <= 16
+    {
+        w[8 + i] = turned(text.read_u64_le(at + 8 * i));
+        i = i + 1;
+    }
+    while i < 80
+        invariant 16 <= i, i <= 80
+    {
+        let x = w[i - 7];
+        let y = w[i + 6];
+        let p = (x >> 1 | x << 63) ^ (x >> 8 | x << 56) ^ x >> 7;
+        let q = (y >> 19 | y << 45) ^ (y >> 61 | y << 3) ^ y >> 6;
+        w[8 + i] = w[i - 8].wrapping_add(p).wrapping_add(w[i + 1]).wrapping_add(q);
+        i = i + 1;
+    }
+    let mut a = w[0];
+    let mut b = w[1];
+    let mut c = w[2];
+    let mut d = w[3];
+    let mut e = w[4];
+    let mut f = w[5];
+    let mut g = w[6];
+    let mut h = w[7];
+    i = 0;
+    while i < 80
+        invariant i <= 80
+    {
+        let r = (e >> 14 | e << 50) ^ (e >> 18 | e << 46) ^ (e >> 41 | e << 23);
+        let t = h.wrapping_add(r).wrapping_add(g ^ e & (f ^ g)).wrapping_add(ROUND[i]).wrapping_add(w[8 + i]);
+        let s = (a >> 28 | a << 36) ^ (a >> 34 | a << 30) ^ (a >> 39 | a << 25);
+        let u = s.wrapping_add(a & b | c & (a | b));
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t);
+        d = c;
+        c = b;
+        b = a;
+        a = t.wrapping_add(u);
+        i = i + 1;
+    }
+    w[0] = w[0].wrapping_add(a);
+    w[1] = w[1].wrapping_add(b);
+    w[2] = w[2].wrapping_add(c);
+    w[3] = w[3].wrapping_add(d);
+    w[4] = w[4].wrapping_add(e);
+    w[5] = w[5].wrapping_add(f);
+    w[6] = w[6].wrapping_add(g);
+    w[7] = w[7].wrapping_add(h);
+    return 0;
+}
+
+fn sha512_add(w: &mut [u64], b: &mut [u8], n: usize, text: &[u8]) -> usize
+    requires w.len() == WORDS, b.len() == ROOM, n + text.len() < MOST
+    ensures result == n + text.len()
+{
+    let have = n & 127;
+    let mut at = 0;
+    if have > 0 {
+        while at < text.len() && have + at < BLOCK
+            invariant at <= text.len(), have + at <= BLOCK
+        {
+            b[have + at] = text[at];
+            at = at + 1;
+        }
+        if have + at < BLOCK { return n + text.len(); }
+        sha512_block(w, b, 0);
+    }
+    while text.len() - at >= BLOCK
+        invariant at <= text.len()
+    {
+        sha512_block(w, text, at);
+        at = at + BLOCK;
+    }
+    let mut k = 0;
+    while at < text.len()
+        invariant at <= text.len(), k + (text.len() - at) < BLOCK
+    {
+        b[k] = text[at];
+        k = k + 1;
+        at = at + 1;
+    }
+    return n + text.len();
+}
+
+fn sha512_last(w: &mut [u64], b: &mut [u8], n: usize) -> usize
+    requires w.len() == WORDS, b.len() == ROOM, n < MOST
+{
+    let have = n & 127;
+    let mut end = BLOCK;
+    if have >= 112 { end = ROOM; }
+    b[have] = 128;
+    let mut i = have + 1;
+    while i < end
+        invariant have < i, i <= end
+    {
+        b[i] = 0;
+        i = i + 1;
+    }
+    b.write_u64_le(end - 8, turned(n * 8));
+    sha512_block(w, b, 0);
+    if end == ROOM { sha512_block(w, b, BLOCK); }
+    return 0;
+}
+
+fn sha512_close(out: &mut [u8], w: &mut [u64], b: &mut [u8], n: usize) -> usize
+    requires w.len() == WORDS, b.len() == ROOM, n < MOST, HASH <= out.len()
+{
+    sha512_last(w, b, n);
+    let mut i = 0;
+    while i < 8
+        invariant i <= 8
+    {
+        out.write_u64_le(8 * i, turned(w[i]));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn sha512_wipe(w: &mut [u64], b: &mut [u8]) -> usize
+    requires w.len() == WORDS, b.len() == ROOM
+{
+    let mut i = 0;
+    while i < WORDS
+        invariant i <= WORDS
+    {
+        w[i] = 0;
+        i = i + 1;
+    }
+    i = 0;
+    while i < ROOM
+        invariant i <= ROOM
+    {
+        b[i] = 0;
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn sha512(out: &mut [u8], text: &[u8]) -> Long
+    stack 2048
+{
+    let mut w: [u64; 88];
+    let mut b: [u8; 256];
+    if out.len() < HASH { return Long::Space; }
+    if text.len() >= MOST { return Long::Long; }
+    sha512_begin(w);
+    let n = sha512_add(w, b, 0, text);
+    sha512_close(out, w, b, n);
+    sha512_wipe(w, b);
+    return Long::Ok;
+}

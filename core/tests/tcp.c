@@ -123,12 +123,18 @@ static void watch(int h) {
     Host *x = &host[h];
     N n = (N)x->tn;
     if (!rule_link_right(x->t, n) || !rule_base_right(x->t, n, x->m, (N)x->mn)) failed(__FILE__, __LINE__, "base");
+    if (!rule_table_right(x->t, n) || !rule_heads_right(x->t, n)) failed(__FILE__, __LINE__, "table");
     uint64_t whole = 0, live = 0;
     for (uint64_t i = 0; i <= x->t[BUCKET_MASK]; i++)
         for (uint64_t c = x->t[BUCKETS + i]; c; c = x->t[c + 2]) CHECK(++whole <= x->t[CONNS]);
     for (uint64_t k = 0; k < x->t[CONNS]; k++) {
         N c = (N)(x->t[TABLE] + k * SLOT);
         states[x->t[c]]++;
+        if (!rule_slot_safe(x->t, n, c) || !rule_links_safe(x->t, n, c)) {
+            fprintf(stderr, "slot %llu state %llu numbers %d send %d receive %d end %d", (unsigned long long)k, (unsigned long long)x->t[c],
+                rule_numbers_safe(x->t, n, c), rule_send_right(x->t, n, c), rule_receive_right(x->t, n, c), rule_end_right(x->t, n, c));
+            failed(__FILE__, __LINE__, "safe");
+        }
         if (x->t[c]) live++, CHECK(found(x->t, (uint64_t)c) == (uint64_t)c);
         if (rule_slot_right(x->t, n, c) && rule_slot_kept(x->was, n, x->t, n, c)) continue;
 #define SAY(rule) fprintf(stderr, " " #rule " %d", rule_##rule(x->t, n, c))

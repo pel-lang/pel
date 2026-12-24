@@ -26,6 +26,13 @@ impl Flow {
                     Logic::Or => (a.0, (a.1 + b.1).min(MAX)),
                     Logic::Xor => (0, (a.1 + b.1).min(MAX)),
                     Logic::Leading | Logic::Trailing => (0, 64),
+                    Logic::Minus
+                    | Logic::Swap
+                    | Logic::Flip
+                    | Logic::Extend
+                    | Logic::Slide
+                    | Logic::Share => (0, MAX),
+                    Logic::Carry => (0, 1),
                 }
             }
             Node::Wrap(a) => match self.range(a, known, facts)? {

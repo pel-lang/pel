@@ -6,7 +6,7 @@ spec fn failed(before: usize, error: usize) -> usize {
     if error == 0 { before } else { before + 1 }
 }
 
-fn open_input(path: &[u8]) -> (usize, usize) with io
+fn open_input(path: &[u8]) -> (usize, error) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
     ensures result.0 < 4294967296, io.got == old(io.got), io.ended == old(io.ended),
         io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1)
@@ -22,7 +22,7 @@ fn open_input(path: &[u8]) -> (usize, usize) with io
     }
 }
 
-fn open_both(path: &[u8]) -> (usize, usize) with io
+fn open_both(path: &[u8]) -> (usize, error) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
     ensures result.0 < 4294967296, io.got == old(io.got), io.ended == old(io.ended),
         io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1)
@@ -38,7 +38,7 @@ fn open_both(path: &[u8]) -> (usize, usize) with io
     }
 }
 
-fn cut_file(file: usize, size: usize) -> usize with io {
+fn cut_file(file: usize, size: usize) -> error with io {
     loop {
         let (_, error) = cut(file, size);
         if error != INTERRUPTED {
@@ -47,7 +47,7 @@ fn cut_file(file: usize, size: usize) -> usize with io {
     }
 }
 
-fn read_all(file: usize, room: &mut [u8]) -> (usize, usize) with io
+fn read_all(file: usize, room: &mut [u8]) -> (usize, error) with io
     ensures result.0 <= room.len(), io.got == old(io.got) + result.0,
         result.0 > 0 ==> io.got <= io.input.len(),
         forall j in 0..result.0: room[j] == io.input[old(io.got) + j],
@@ -74,7 +74,7 @@ fn read_all(file: usize, room: &mut [u8]) -> (usize, usize) with io
     return (at, 0);
 }
 
-fn read_some(file: usize, room: &mut [u8]) -> (usize, usize) with io
+fn read_some(file: usize, room: &mut [u8]) -> (usize, error) with io
     ensures result.0 <= room.len()
 {
     loop {
@@ -85,7 +85,7 @@ fn read_some(file: usize, room: &mut [u8]) -> (usize, usize) with io
     }
 }
 
-fn write_all(file: usize, text: &[u8]) -> usize with io
+fn write_all(file: usize, text: &[u8]) -> error with io
     requires file < 4294967296
     ensures io.got == old(io.got), io.ended == old(io.ended),
         old(io.sent) <= io.sent, io.sent <= old(io.sent) + text.len(),
@@ -118,7 +118,7 @@ fn write_all(file: usize, text: &[u8]) -> usize with io
     return 0;
 }
 
-fn read_from(file: usize, room: &mut [u8], from: usize) -> usize with io
+fn read_from(file: usize, room: &mut [u8], from: usize) -> error with io
     requires from <= 9223372036854775807 - room.len(), room.len() < 9223372036854775808
 {
     let mut at = 0;
@@ -138,7 +138,7 @@ fn read_from(file: usize, room: &mut [u8], from: usize) -> usize with io
     return 0;
 }
 
-fn write_to(file: usize, text: &[u8], from: usize) -> usize with io
+fn write_to(file: usize, text: &[u8], from: usize) -> error with io
     requires file < 4294967296, from <= 9223372036854775807 - text.len(), text.len() < 9223372036854775808
 {
     let mut at = 0;
@@ -158,7 +158,7 @@ fn write_to(file: usize, text: &[u8], from: usize) -> usize with io
     return 0;
 }
 
-fn sync_file(file: usize) -> usize with io {
+fn sync_file(file: usize) -> error with io {
     loop {
         let (_, error) = sync(file);
         if error != INTERRUPTED {
@@ -167,7 +167,7 @@ fn sync_file(file: usize) -> usize with io {
     }
 }
 
-fn sync_bytes(file: usize) -> usize with io {
+fn sync_bytes(file: usize) -> error with io {
     loop {
         let (_, error) = sync_data(file);
         if error != INTERRUPTED {
@@ -176,7 +176,7 @@ fn sync_bytes(file: usize) -> usize with io {
     }
 }
 
-fn sync_folder(path: &[u8]) -> usize with io
+fn sync_folder(path: &[u8]) -> error with io
     requires 0 < path.len(), path[path.len() - 1] == 0
 {
     let (folder, missing) = open_input(path);

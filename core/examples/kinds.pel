@@ -551,7 +551,12 @@ fn pool_loose_space(p: &[u8], need: usize) -> bool
 {
     let room = pool_room(p);
     if room >= need { return true; }
-    return (room + p.read_u64_le(TOP) - START - p.read_u64_le(HELD)) / 2 >= need;
+    let mut end = room + p.read_u64_le(TOP);
+    let fence = p.read_u64_le(FENCE);
+    if fence != 0 && fence < end { end = fence; }
+    let held = START + p.read_u64_le(HELD);
+    if end < held { return false; }
+    return (end - held) / 2 >= need;
 }
 
 fn pool_one_piece(p: &[u8], size: usize) -> bool
@@ -590,6 +595,32 @@ fn record_room(t: &mut [u64], m: &mut [u8]) -> bool
     return cache_room(t, m[0..t[POOL]], size);
 }
 
+fn kinds_empty(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
+{
+    let base = t[POOL];
+    if base == m.len() { return 0; }
+    let p = cache_find(t, m[0..base], key);
+    if p == base { return 0; }
+    if m[p + STATE + 1] == 0 || m.read_u32_le(p + VALUE) != 8 { return 0; }
+    let r = m.read_u64_le(p + NODE + key.len()) * UNIT + 4;
+    if m[base + r + KIND] == HASH_KIND && m[base + r + DEEP] == 1 { agenda_set(m[base..m.len()], r, 0); }
+    root_empty(m[base..m.len()], r, 65536);
+    return 1;
+}
+
+fn kinds_top(m: &[u8], base: usize) -> usize
+{
+    return base + m.read_u64_le(base + TOP);
+}
+
+fn kinds_fence(m: &mut [u8], base: usize, share: usize) -> usize
+{
+    let top = kinds_top(m, base);
+    m.write_u64_le(base + FENCE, share);
+    if top > base + share { return top; }
+    return base + share;
+}
+
 fn kinds_ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
 {
     let base = t[POOL];
@@ -598,6 +629,10 @@ fn kinds_ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
     if need > m.len() - base { return false; }
     record_room(t, m);
     root_mourn(m[base..m.len()], 8);
+    if m.read_u32_le(base + REPLAY) == 1 && m.read_u64_le(base + FENCE) == 0 && m.read_u64_le(base + HELD) > (m.len() - base) / 2 {
+        roots_sweep(t, m, 32);
+        root_mourn(m[base..m.len()], 256);
+    }
     let mut swept = 0;
     let mut turns = 0;
     let mut left = 18446744073709551615;
@@ -776,12 +811,20 @@ fn agenda_tick(t: &mut [u64], m: &mut [u8]) -> usize
     return 0;
 }
 
+fn record_store(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], late: usize, kind: usize) -> bool
+{
+    let before = t[EVICTED];
+    let good = cache_store(t, m[0..t[POOL]], key, value, late, kind);
+    if HARSH != 0 && t[EVICTED] != before { t[LOST] = 1; }
+    return good;
+}
+
 fn kind_adopt(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize, kind: usize, late: usize) -> bool
 {
     let mut v: [u8; 8];
     let base = t[POOL];
     v.write_u64_le(0, r / UNIT);
-    let good = cache_store(t, m[0..base], key, v[0..8], late, kind);
+    let good = record_store(t, m, key, v[0..8], late, kind);
     if good == false { root_drop(m[base..m.len()], r); }
     return good;
 }
@@ -884,7 +927,7 @@ fn kind_keep(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> bool
             t[CHANGES] = t[CHANGES] + 1;
             return true;
         }
-        return cache_store(t, m[0..base], key, v[0..n], late, kind);
+        return record_store(t, m, key, v[0..n], late, kind);
     }
     let first = table_bucket(m[base..m.len()], r, 0);
     if first == SPARE { used = m.read_u32_le(base + SPARE + USED); }

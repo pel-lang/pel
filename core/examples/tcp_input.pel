@@ -5,6 +5,9 @@ use tcp_state;
 use tcp;
 
 fn challenge(t: &mut [u64], c: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len()
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i != c + CHALLENGED && i != c + MARK && i != CHALLENGES ==> t[i] == old(t[i])
 {
     if t[c + CHALLENGED] > t[NOW] { return 0; }
     t[c + CHALLENGED] = t[NOW] + CHALLENGE_GAP;
@@ -14,6 +17,9 @@ fn challenge(t: &mut [u64], c: usize) -> usize
 }
 
 fn options(p: &[u8], from: usize, body: usize) -> (usize, usize, bool, usize, usize)
+    requires from + 20 <= body, body <= p.len()
+    ensures result.0 <= LOW16, result.1 <= 14 || result.1 == 255, result.4 == 0 || result.3 + 8 * result.4 <= body,
+        result.4 <= 32
 {
     let mut mss = 536;
     let mut shift = 255;
@@ -21,7 +27,9 @@ fn options(p: &[u8], from: usize, body: usize) -> (usize, usize, bool, usize, us
     let mut blocks = 0;
     let mut many = 0;
     let mut i = from + 20;
-    while i < body {
+    while i < body
+        invariant from + 20 <= i, i <= body, mss <= LOW16, shift <= 14 || shift == 255, many == 0 || blocks + 8 * many <= body, many <= 32
+    {
         let kind = p[i];
         if kind == 0 { break; }
         if kind == 1 {
@@ -58,6 +66,10 @@ fn agree(t: &mut [u64], p: &[u8], c: usize, from: usize, body: usize) -> usize
 }
 
 fn measured(t: &mut [u64], c: usize, r: usize) -> usize
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + SRTT] < TIME_END, t[c + VAR] < TIME_END, r < TIME_END,
+        t[LEAST] <= LONGEST
+    ensures t[c + SRTT] < TIME_END, t[c + VAR] < TIME_END, t[c + RTO] <= LONGEST,
+        forall i in 0..t.len(): i != c + SRTT && i != c + VAR && i != c + RTO ==> t[i] == old(t[i])
 {
     let mut srtt = t[c + SRTT];
     let mut var = t[c + VAR];
@@ -76,6 +88,11 @@ fn measured(t: &mut [u64], c: usize, r: usize) -> usize
 }
 
 fn sampled(t: &mut [u64], c: usize, ack: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), t[c + SRTT] < TIME_END, t[c + VAR] < TIME_END,
+        t[LEAST] <= LONGEST
+    ensures link_right(t) == true, t[c + SRTT] < TIME_END, t[c + VAR] < TIME_END,
+        t[c + RTO] <= LONGEST || t[c + RTO] == old(t[c + RTO]),
+        forall i in 0..t.len(): i != c + SRTT && i != c + VAR && i != c + RTO && i != c + SAMPLE ==> t[i] == old(t[i])
 {
     let end = t[c + SAMPLE];
     if end == 0 || ack < end { return 0; }
@@ -110,18 +127,23 @@ fn learn_marks(t: &mut [u64], p: &[u8], c: usize, from: usize, body: usize, ack:
     let (_, _, _, blocks, many) = options(p, from, body);
     let first = t[c + ISS];
     let una = t[c + UNA];
-    let before = range_bytes(t, c + MARKS);
+    let top = t[c + MAX];
+    let before = range_bytes(t, c + MARKS, una, top);
     let mut i = 0;
     while i < many {
         let lo = near(first, una, swap32(p.read_u32_le(blocks + 8 * i)));
         let hi = near(first, una, swap32(p.read_u32_le(blocks + 8 * i + 4)));
-        if ack < lo && una < lo && lo < hi && hi <= t[c + MAX] { range_add(t, c + MARKS, MARKS_MOST, lo, hi); }
+        if ack < lo && una < lo && lo < hi && hi <= top { range_add(t, c + MARKS, MARKS_MOST, lo, hi, una, top); }
         i = i + 1;
     }
-    return range_bytes(t, c + MARKS) > before;
+    return range_bytes(t, c + MARKS, una, top) > before;
 }
 
 fn grow(t: &mut [u64], c: usize, acked: usize, flight: usize, una: usize) -> usize
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + CWND] <= WINDOW_MOST + 2 * LOW16, t[c + MSS] <= LOW16,
+        t[c + ACKED] <= ACKED_MOST, acked <= LONGWAY, flight <= LONGWAY
+    ensures t[c + CWND] <= WINDOW_MOST + 2 * LOW16, t[c + ACKED] <= ACKED_MOST,
+        forall i in 0..t.len(): i != c + CWND && i != c + ACKED ==> t[i] == old(t[i])
 {
     let cwnd = t[c + CWND];
     let mss = t[c + MSS];
@@ -148,14 +170,15 @@ fn advanced(t: &mut [u64], c: usize, ack: usize) -> usize
     let una = t[c + UNA];
     let mss = t[c + MSS];
     let acked = ack - una;
-    let flight = t[c + MAX] - una;
+    let top = t[c + MAX];
+    let flight = top - una;
+    range_cut(t, c + MARKS, MARKS_MOST, ack, top);
+    if t[c + MARKS] > 0 && t[c + MARKS + 1] <= ack { t[c + MARKS] = 0; }
     t[c + UNA] = ack;
     t[c + NXT] = most(t[c + NXT], ack);
     t[c + TRIES] = 0;
     t[c + BACKOFF] = 0;
     sampled(t, c, ack);
-    range_cut(t, c + MARKS, ack);
-    if t[c + MARKS] > 0 && t[c + MARKS + 1] <= ack { t[c + MARKS] = 0; }
     let left = t[c + MAX] - ack;
     let mut again = true;
     if has(t, c, M_RECOVER) {
@@ -302,7 +325,7 @@ fn take_bytes(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, body: usize, end:
         let size = b - a;
         t[c + SEEN] = least(most(t[c + SEEN], end - body), t[MTU] - 40);
         if a > next {
-            let (lo, kept) = range_add(t, holes, HOLES_MOST, a, b);
+            let (lo, kept) = range_add(t, holes, HOLES_MOST, a, b, next, adv);
             mark(t, c, M_ACK);
             if !kept {
                 count(t, NO_RANGE);
@@ -324,10 +347,10 @@ fn take_bytes(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, body: usize, end:
                         i = i + 1;
                     }
                 }
-                range_cut(t, holes, top);
+                range_cut(t, holes, HOLES_MOST, top, adv);
             }
             t[c + RNXT] = top;
-            t[c + UNACKED] = t[c + UNACKED] + size;
+            t[c + UNACKED] = least(t[c + UNACKED] + size, LONG);
             tell(t, c, READABLE);
             if t[c + UNACKED] >= 2 * t[c + SEEN] { mark(t, c, M_ACK); }
             if t[c + ACK_AT] == 0 { arm(t, c + ACK_AT, t[NOW] + t[DELAY]); }

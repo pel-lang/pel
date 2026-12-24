@@ -46,7 +46,7 @@ uint64_t cache_open(uint64_t *, uint64_t, uint64_t, uint64_t);
 uint64_t log_survives(const uint8_t *, uint64_t, const uint8_t *, uint64_t,
                       uint64_t, uint64_t, uint64_t, uint64_t);
 
-enum { PLACE = 65600 };
+enum { PLACE = 131136 };
 enum { KEYS = 240, SLOTS = 1056 + 1024, BYTES = 1 << 18, ROOM = 1 << 15 };
 enum { PAST = 4096, NOW = 0, EVICT = 12, MOST_WORD = 16, EVICTED = 18, LOST = 26 };
 

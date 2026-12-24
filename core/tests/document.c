@@ -23,12 +23,13 @@ static unsigned char *region(void) {
   return base + page;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  size_t spare = argc > 1 ? strtoul(argv[1], NULL, 10) : 200;
   unsigned char *text = region(), *out = region(), *tape = region();
   uint32_t n;
   while (fread(&n, sizeof n, 1, stdin) == 1) {
-    if (n > MOST / 8 - 200) return 1;
-    size_t words = (size_t)n + 200;
+    if (spare > 200 || n > MOST / 8 - 200) return 1;
+    size_t words = (size_t)n + spare;
     struct answer last = {0, 0};
     for (int side = 0; side < 2; side++) {
       unsigned char *s = side ? text : text + MOST - n;

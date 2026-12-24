@@ -602,7 +602,7 @@ fn pack_whole(g: &mut [u8], to: usize, n: usize) -> usize
         g[to] = 207;
         return pack_big(g, to + 1, n, 8);
     }
-    let m = 0 - n;
+    let m = negated(n);
     if m <= 32 { return pack_big(g, to, n & 255, 1); }
     if m <= 128 { return pack_big(g, to, 208 << 8 | n & 255, 2); }
     if m <= 32768 { return pack_big(g, to, 209 << 16 | n & 65535, 3); }
@@ -852,10 +852,10 @@ fn unpack_values(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
         }
         if kind == 10 { v = num_signed(k); }
         if kind == 11 {
-            if wide < 8 && k >> 8 * wide - 1 == 1 { k = k - (1 << 8 * wide); }
+            if wide < 8 && k >> 8 * wide - 1 == 1 { k = k.wrapping_add(negated(1 << 8 * wide)); }
             v = num_signed(k);
         }
-        if kind == 12 { v = num_signed(c - 256); }
+        if kind == 12 { v = num_signed(negated(256 - c)); }
         if kind == 4 {
             if wide == 0 { k = c & 31; }
             if k > end - p { return pack_short(g); }

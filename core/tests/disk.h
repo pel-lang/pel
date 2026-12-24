@@ -7,11 +7,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef DISK_KEPT
+#define DISK_KEPT 0
+#endif
+
 #ifndef DISK_MOST
 #define DISK_MOST (1 << 18)
 #endif
 
-enum { FILES = 64, OPS = 4096, NAMES = 2, MOST = DISK_MOST };
+enum { FILES = 64, OPS = 4096, NAMES = 2 + DISK_KEPT, MOST = DISK_MOST };
 
 struct op {
   uint8_t *data;
@@ -48,7 +52,11 @@ static uint64_t dice(uint64_t n) {
 }
 
 static int name_of(const char *path) {
-  return strstr(path, ".ne") != NULL;
+  const char *cut = strstr(path, ".cut-");
+  if (!cut) return strstr(path, ".ne") != NULL;
+  int name = 1 + atoi(cut + 5);
+  check(1 < name && name < NAMES, "too many kept files");
+  return name;
 }
 
 static void burn(void) {

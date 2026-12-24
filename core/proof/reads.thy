@@ -41,6 +41,10 @@ proof
   simp [ago_def, aget_def, alim_def, aext_def, pow2_three, wide, fixed, one, once]
 qed
 
+theorem near_access: !sz kind t n off R W r z c p h nf vf.
+  ago (Ldst sz kind t n 0 off) R W r z c p h nf vf = amem (pow2 sz) kind t n (WADD (r n) off) r r R W z c p h nf vf
+proof intro; simp [ago_def, aaddr_def, awb_def] qed
+
 theorem scaled_access: !sz kind t n m R W r z c p h nf vf.
   ago (Ldsr sz kind t n m 3 1) R W r z c p h nf vf =
     amem (pow2 sz) kind t n (WADD (r n) (MOD (MOD (if m = 31 then 0 else r m) WORD * pow2 sz) WORD)) r r R W z c p h nf vf

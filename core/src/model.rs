@@ -20,6 +20,7 @@ pub enum Width {
     Word,
     Enum(usize),
     Vector(Size),
+    Signed(Size),
 }
 
 impl Width {
@@ -35,6 +36,7 @@ impl Width {
             Self::Half => Some(Size::Half),
             Self::Long => Some(Size::Word),
             Self::Word => Some(Size::Double),
+            Self::Signed(size) => Some(size),
             Self::Bool | Self::Enum(_) | Self::Vector(_) => None,
         }
     }
@@ -45,11 +47,12 @@ impl Width {
             Self::Byte => u8::MAX.into(),
             Self::Half => u16::MAX.into(),
             Self::Long => u32::MAX.into(),
-            Self::Word | Self::Vector(_) => u64::MAX,
+            Self::Word | Self::Vector(_) | Self::Signed(_) => u64::MAX,
         }
     }
     pub fn narrow(self) -> Option<Size> {
-        self.size().filter(|&s| s != Size::Double)
+        let signed = matches!(self, Self::Signed(_));
+        self.size().filter(|&s| s != Size::Double && !signed)
     }
 }
 
@@ -145,6 +148,7 @@ impl Size {
 pub enum Part {
     Element,
     Wide(Size),
+    Named(usize, Size),
     Field(u64, Size),
     Lanes(Size),
 }
@@ -153,18 +157,21 @@ pub enum Part {
 pub struct Unit {
     pub stride: u64,
     pub record: Option<usize>,
+    pub signed: bool,
 }
 
 impl Unit {
     pub const BYTE: Self = Self {
         stride: 1,
         record: None,
+        signed: false,
     };
 
     pub fn of(size: Size) -> Self {
         Self {
             stride: size.bytes(),
             record: None,
+            signed: false,
         }
     }
 
@@ -180,6 +187,9 @@ impl Unit {
                 },
             )),
             (None, Part::Wide(size)) if self == Self::BYTE => Ok((0, size)),
+            (None, Part::Named(_, size)) if self == Self::BYTE || self.stride == size.bytes() => {
+                Ok((0, size))
+            }
             (Some(_), Part::Field(offset, size)) => Ok((offset, size)),
             (None, Part::Lanes(size)) if self == Self::BYTE || self.stride == size.bytes() => {
                 Ok((0, Size::Quad))
@@ -370,6 +380,7 @@ pub struct Graph<E> {
     pub(crate) laws: Vec<Obligation>,
     pub(crate) derived: Option<Test>,
     pub(crate) titles: HashMap<usize, String>,
+    pub(crate) fields: HashMap<Test, String>,
     pub(crate) reduction: Option<Reduction>,
     pub checks: Vec<Obligation>,
     pub(crate) library: Library,
@@ -414,7 +425,7 @@ pub type Declaration = Graph<()>;
 impl<E> Graph<E> {
     pub fn limit(&self, width: Width) -> Option<u64> {
         match width {
-            Width::Word | Width::Vector(_) => None,
+            Width::Word | Width::Vector(_) | Width::Signed(_) => None,
             Width::Byte => Some(1 << 8),
             Width::Half => Some(1 << 16),
             Width::Long => Some(1 << 32),
@@ -525,6 +536,7 @@ struct Builder<'a> {
     edges: Vec<loops::Edge>,
     derived: Option<Test>,
     titles: HashMap<usize, String>,
+    fields: HashMap<Test, String>,
 }
 
 impl<'a> Builder<'a> {
@@ -564,6 +576,12 @@ impl<'a> Builder<'a> {
         });
         Ok(())
     }
+    fn label(&mut self, part: Part, bounds: Test) {
+        if let Part::Named(k, _) = part {
+            let name = self.function.fields[k].clone();
+            self.fields.entry(bounds).or_insert(name);
+        }
+    }
     fn element(
         &mut self,
         s: &State,
@@ -574,12 +592,15 @@ impl<'a> Builder<'a> {
         let unit = self.function.signature.unit(region);
         let (offset, size) = unit.part(part)?;
         if unit == Unit::BYTE {
-            self.access(s, region, index, size)?;
+            let bounds = self.access(s, region, index, size)?;
+            self.label(part, bounds);
             return Ok((index, size));
         }
         self.number(index)?;
         let limit = self.term(Value::Argument(region.length()));
-        self.need(s, Reason::Access, Test(index, Cmp::Lt, limit))?;
+        let bounds = Test(index, Cmp::Lt, limit);
+        self.label(part, bounds);
+        self.need(s, Reason::Access, bounds)?;
         let index = match self.values[index.0] {
             Value::Num(i) => Value::Num(
                 i.checked_mul(unit.stride)
@@ -596,7 +617,7 @@ impl<'a> Builder<'a> {
         let offset = self.term(Value::Num(offset));
         Ok((self.term(Value::Plus(index, offset)), size))
     }
-    fn access(&mut self, s: &State, region: Region, index: Id, size: Size) -> Result<(), String> {
+    fn access(&mut self, s: &State, region: Region, index: Id, size: Size) -> Result<Test, String> {
         self.number(index)?;
         let limit = self.term(Value::Argument(region.length()));
         let bounds = if size == Size::Byte {
@@ -613,7 +634,8 @@ impl<'a> Builder<'a> {
             };
             Test(end, Cmp::Le, limit)
         };
-        self.need(s, Reason::Access, bounds)
+        self.need(s, Reason::Access, bounds)?;
+        Ok(bounds)
     }
     fn bind(&self, state: &mut State, name: &str, x: Binding) -> Result<(), String> {
         if name == "result"
@@ -1014,7 +1036,7 @@ impl<'a> Builder<'a> {
             self.claim(s, c)?;
         }
         let (cmp, limit) = match self.function.result {
-            Width::Word | Width::Vector(_) => (Cmp::Le, u64::MAX),
+            Width::Word | Width::Vector(_) | Width::Signed(_) => (Cmp::Le, u64::MAX),
             Width::Byte => (Cmp::Lt, 1 << 8),
             Width::Half => (Cmp::Lt, 1 << 16),
             Width::Long => (Cmp::Lt, 1 << 32),
@@ -1114,6 +1136,7 @@ impl<'a> Builder<'a> {
             requires,
             derived: self.derived,
             titles: std::mem::take(&mut self.titles),
+            fields: std::mem::take(&mut self.fields),
             reduction,
             laws,
             library: Library::default(),
@@ -1137,6 +1160,7 @@ fn builder(f: &Function) -> Builder<'_> {
         edges: Vec::new(),
         derived: None,
         titles: HashMap::new(),
+        fields: HashMap::new(),
     }
 }
 

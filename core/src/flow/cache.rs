@@ -7,12 +7,13 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-const SOURCES: [(&str, &str); 32] = [
+const SOURCES: [(&str, &str); 37] = [
     ("build.rs", include_str!("build.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
     ("cache.rs", include_str!("cache.rs")),
     ("carry.rs", include_str!("carry.rs")),
     ("carry/range.rs", include_str!("carry/range.rs")),
+    ("checks.rs", include_str!("checks.rs")),
     ("closed.rs", include_str!("closed.rs")),
     ("data.rs", include_str!("data.rs")),
     ("emit.rs", include_str!("emit.rs")),
@@ -22,17 +23,21 @@ const SOURCES: [(&str, &str); 32] = [
     ("inline.rs", include_str!("inline.rs")),
     ("lane.rs", include_str!("lane.rs")),
     ("linear.rs", include_str!("linear.rs")),
+    ("merge.rs", include_str!("merge.rs")),
     ("prefix.rs", include_str!("prefix.rs")),
     ("proof.rs", include_str!("proof.rs")),
     ("proof/array.rs", include_str!("proof/array.rs")),
+    ("proof/blend.rs", include_str!("proof/blend.rs")),
     ("proof/call.rs", include_str!("proof/call.rs")),
     ("proof/split.rs", include_str!("proof/split.rs")),
     ("proof/frame.rs", include_str!("proof/frame.rs")),
     ("proof/glide.rs", include_str!("proof/glide.rs")),
     ("proof/system.rs", include_str!("proof/system.rs")),
+    ("proof/turn.rs", include_str!("proof/turn.rs")),
     ("proof/local.rs", include_str!("proof/local.rs")),
     ("proof/rooms.rs", include_str!("proof/rooms.rs")),
     ("ring.rs", include_str!("ring.rs")),
+    ("signed.rs", include_str!("signed.rs")),
     ("sample.rs", include_str!("sample.rs")),
     ("scan.rs", include_str!("scan.rs")),
     ("solve.rs", include_str!("solve.rs")),

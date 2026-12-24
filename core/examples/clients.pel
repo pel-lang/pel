@@ -11,6 +11,7 @@ const LOANS: usize = 8;
 const DEEPS: usize = 4;
 const BUFFERS: usize = 2 * LOANS + 1 + DEEPS;
 const RECORD: usize = 512;
+const LONGEST_NAME: usize = 512;
 const SLOW: usize = 1048576;
 
 const HOST_WIDE: usize = 1;
@@ -92,7 +93,6 @@ const F_GLOBS: usize = 160;
 const F_LISTED: usize = 168;
 const F_WATCHES: usize = 176;
 const F_EARS: usize = 184;
-const F_NAME: usize = 192;
 const F_HELD: usize = 256;
 const F_UNTIL: usize = 264;
 const F_DEEP: usize = 272;
@@ -279,6 +279,8 @@ fn give_back(a: &mut [u8], b: Board, i: usize) -> usize {
     a.write_u64_le(FREE_LOANS, a.read_u64_le(FREE_LOANS) | 1 << c.loan);
     return 0;
 }
+
+fn name_of(b: Board, i: usize) -> usize { return CLIENTS + b.slots * (RECORD + 16) + i * LONGEST_NAME; }
 
 fn slow_of(b: Board) -> usize { return b.parts - INDEX - SLOW; }
 

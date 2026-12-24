@@ -1,4 +1,4 @@
-use super::{Condition, Expr, Guard, Line, Parser, Stmt};
+use super::{Expr, Guard, Line, Parser, Stmt};
 use crate::model::{Cmp, Part, Size, Unit, Width};
 use std::ops::Range;
 
@@ -7,6 +7,7 @@ pub(super) enum Shape {
     Scalar(Width),
     Record(usize),
     Slice(Unit),
+    View(usize),
 }
 
 struct Field {
@@ -29,6 +30,13 @@ pub(super) struct Record {
     align: u64,
 }
 
+impl Record {
+    pub(super) fn width_of(&self, path: &str) -> Option<Width> {
+        let leaf = self.leaves.iter().find(|l| l.path == path)?;
+        Some(leaf.width)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Form {
     pub name: String,
@@ -38,6 +46,7 @@ pub(super) struct Form {
     pub writes: bool,
     pub effects: bool,
     pub outside: bool,
+    pub fails: bool,
 }
 
 pub(super) fn form<'a>(forms: &'a [Form], name: &str) -> Option<&'a Form> {
@@ -66,9 +75,7 @@ impl Parser<'_> {
     pub(super) fn structure(&mut self) -> Result<(), String> {
         self.expect("struct")?;
         let name = self.ident()?;
-        if self.record(&name).is_some() || self.enumeration(&name).is_ok() {
-            return Err(format!("duplicate type '{name}'"));
-        }
+        self.unused(&name)?;
         self.expect("{")?;
         let mut fields = Vec::<Field>::new();
         let mut leaves = Vec::new();
@@ -87,7 +94,9 @@ impl Parser<'_> {
                     (bytes, bytes)
                 }
                 Shape::Record(k) => (self.records[k].size, self.records[k].align),
-                Shape::Slice(_) => return Err("a struct cannot hold a slice".into()),
+                Shape::Slice(_) | Shape::View(_) => {
+                    return Err("a struct cannot hold a slice".into())
+                }
             };
             let start = size.next_multiple_of(own);
             match shape {
@@ -101,7 +110,7 @@ impl Parser<'_> {
                     width,
                     offset: start,
                 }),
-                Shape::Slice(_) => {}
+                Shape::Slice(_) | Shape::View(_) => {}
             }
             size = start + bytes;
             align = align.max(own);
@@ -151,6 +160,7 @@ impl Parser<'_> {
         Ok(Unit {
             stride: own.size,
             record: Some(record),
+            signed: false,
         })
     }
 
@@ -163,12 +173,12 @@ impl Parser<'_> {
                     .map(|l| (format!("{name}.{}", l.path), l.width))
                     .collect()
             }
-            Shape::Slice(_) => Vec::new(),
+            Shape::Slice(_) | Shape::View(_) => Vec::new(),
         }
     }
 
     pub(super) fn declare(&mut self, name: &str, shape: Shape) -> Result<(), String> {
-        let wide = |s: Shape| matches!(s, Shape::Record(_));
+        let wide = |s: Shape| matches!(s, Shape::Record(_) | Shape::View(_));
         if name == "result" && wide(shape)
             || self.known_table(name).is_some()
             || self.typed(name).is_some_and(|old| wide(old) || wide(shape))
@@ -197,11 +207,20 @@ impl Parser<'_> {
             record: Some(k), ..
         })) = self.typed(&name)
         else {
-            return Expr::At(name, Box::new(index), Part::Element);
+            let signed = match self.typed(&name) {
+                Some(Shape::Slice(unit)) if unit.signed => unit.part(Part::Element).ok(),
+                _ => None,
+            };
+            let own = Expr::At(name, Box::new(index), Part::Element);
+            return match signed {
+                Some((_, size)) => Self::loaded(own, Width::Signed(size)),
+                None => own,
+            };
         };
         let leaves = self.records[k].leaves.iter().filter_map(|leaf| {
             let part = Part::Field(leaf.offset, leaf.width.size()?);
-            Some(Expr::At(name.clone(), Box::new(index.clone()), part))
+            let own = Expr::At(name.clone(), Box::new(index.clone()), part);
+            Some(Self::loaded(own, leaf.width))
         });
         Expr::Record(k, leaves.collect())
     }
@@ -259,7 +278,10 @@ impl Parser<'_> {
                 }
             }
             self.expects(&value, shape)?;
+            let widths = self.parts("", shape).into_iter().map(|p| p.1);
+            let widths = widths.collect::<Vec<_>>();
             let values = self.spread(vec![value]);
+            let values = self.fitted(values, &widths)?;
             for (slot, value) in found[leaves].iter_mut().zip(values) {
                 if slot.replace(value).is_some() {
                     return Err(format!("repeated field '{name}'"));
@@ -279,6 +301,7 @@ impl Parser<'_> {
         match shape {
             Shape::Record(k) => format!("the struct '{}'", self.records[k].name),
             Shape::Slice(_) => "a slice".into(),
+            Shape::View(_) => "a view".into(),
             Shape::Scalar(_) => "a scalar".into(),
         }
     }
@@ -335,7 +358,11 @@ impl Parser<'_> {
             }
             None => {}
         }
-        Ok(self.spread(args))
+        let all = self.spread(args);
+        match form {
+            Some(form) => self.fitted(all, &self.widths(&form.params)),
+            None => Ok(all),
+        }
     }
 
     pub(super) fn answer(&mut self) -> Result<Expr, String> {
@@ -378,7 +405,8 @@ impl Parser<'_> {
             return Err("structs of one type support only equality and inequality".into());
         }
         let tests = x.into_iter().zip(y);
-        let tests = tests.map(|(a, b)| Guard::Test(line, Condition(a, op, b)));
+        let tests = tests.map(|(a, b)| Ok(Guard::Test(line, self.contrast(a, op, b)?)));
+        let tests = tests.collect::<Result<Vec<_>, String>>()?.into_iter();
         let whole = tests.reduce(|a, b| match op {
             Cmp::Eq => Guard::And(Box::new(a), Box::new(b)),
             _ => Guard::Or(Box::new(a), Box::new(b)),
@@ -402,15 +430,18 @@ impl Parser<'_> {
             (None, Expr::Record(k, _)) => Some(Shape::Record(*k)),
             (shape, _) => shape,
         };
-        self.declare(name, shape.unwrap_or(Shape::Scalar(Width::Word)))?;
+        let own = self.shown(&value);
+        self.declare(name, shape.unwrap_or(Shape::Scalar(own)))?;
         let Some(shape) = shape else {
             return super::search::expand(line, Stmt::Let(name.into(), value, mutable, None), out);
         };
+        let free = matches!(shape, Shape::Scalar(_));
         for ((part, width), value) in self
             .parts(name, shape)
             .into_iter()
             .zip(self.spread(vec![value]))
         {
+            let value = self.received(value, width, free)?;
             let stmt = Stmt::Let(part, value, mutable, Some(width));
             super::search::expand(line, stmt, out)?;
         }
@@ -421,6 +452,7 @@ impl Parser<'_> {
         let found = match e {
             _ if self.answers.is_empty() => None,
             Expr::Name(name) => match self.typed(name) {
+                Some(Shape::Scalar(Width::Signed(_))) => None,
                 Some(Shape::Scalar(width)) => width.size(),
                 _ => self.field_width(name),
             },
@@ -439,7 +471,42 @@ impl Parser<'_> {
             return None;
         };
         let leaf = self.records[k].leaves.iter().find(|l| l.path == path)?;
-        leaf.width.size()
+        leaf.width
+            .size()
+            .filter(|_| !matches!(leaf.width, Width::Signed(_)))
+    }
+
+    pub(super) fn field(&self, name: &str) -> Option<Width> {
+        if name == "result" || name.starts_with("result.") {
+            let all = self.answers.iter().flat_map(|&s| self.parts("", s));
+            let at = name.strip_prefix("result.").map_or(Ok(0), str::parse);
+            return all.map(|p| p.1).nth(at.ok()?);
+        }
+        let (own, path) = name.split_once('.')?;
+        let Shape::Record(k) = self.typed(own)? else {
+            return None;
+        };
+        let mut all = self.records[k].leaves.iter();
+        all.find(|l| l.path == path).map(|l| l.width)
+    }
+
+    pub(super) fn fitted(&self, all: Vec<Expr>, widths: &[Width]) -> Result<Vec<Expr>, String> {
+        let known = |k: usize| widths.get(k).copied();
+        all.into_iter()
+            .enumerate()
+            .map(|(k, x)| match known(k) {
+                Some(width) => self.received(x, width, false),
+                None => Ok(x),
+            })
+            .collect()
+    }
+
+    pub(super) fn widths(&self, shapes: &[Shape]) -> Vec<Width> {
+        let all = shapes.iter().flat_map(|&s| match s {
+            Shape::Slice(_) => vec![("".to_string(), Width::Bool)],
+            s => self.parts("", s),
+        });
+        all.map(|p| p.1).collect()
     }
 
     pub(super) fn hidden(&mut self) -> String {
@@ -447,13 +514,19 @@ impl Parser<'_> {
         format!("#{}", self.fresh)
     }
 
-    fn settled(&mut self, line: usize, value: Expr, out: &mut Vec<Line>) -> Result<Expr, String> {
+    pub(super) fn settled(
+        &mut self,
+        line: usize,
+        value: Expr,
+        out: &mut Vec<Line>,
+    ) -> Result<Expr, String> {
         if matches!(value, Expr::Name(_) | Expr::Num(_) | Expr::Variant(..)) {
             return Ok(value);
         }
+        let signed = self.shown(&value) != Width::Word;
         let name = self.hidden();
         super::search::expand(line, Stmt::Let(name.clone(), value, false, None), out)?;
-        Ok(Expr::Name(name))
+        Ok(Self::known_sign(Expr::Name(name), signed))
     }
 
     pub(super) fn assign(
@@ -490,6 +563,12 @@ impl Parser<'_> {
             }
         }
         for (place, value) in places.into_iter().zip(values) {
+            let (place, width) = self.place(place);
+            let value = match &place {
+                Expr::Name(own) if matches!(&value, Expr::Name(name) if name == own) => value,
+                Expr::Name(_) => self.received(value, width, false)?,
+                _ => self.packed(value, width)?,
+            };
             let stmt = match place {
                 Expr::Name(name) if matches!(&value, Expr::Name(own) if *own == name) => continue,
                 Expr::Name(name) => Stmt::Set(name, value),
@@ -519,7 +598,14 @@ impl Parser<'_> {
             let own = self.parts(&name, shape).into_iter().map(|p| p.0);
             let own = own.collect::<Vec<_>>();
             all.push(match shape {
-                Shape::Record(k) => Expr::Record(k, own.iter().cloned().map(Expr::Name).collect()),
+                Shape::Record(k) => {
+                    let own = own.iter().cloned().zip(self.parts("", shape));
+                    let own = own.map(|(n, (_, width))| {
+                        Self::known_sign(Expr::Name(n), matches!(width, Width::Signed(_)))
+                    });
+                    Expr::Record(k, own.collect())
+                }
+                Shape::Scalar(Width::Signed(_)) => Self::known_sign(Expr::Name(name), true),
                 _ => Expr::Name(name),
             });
             names.extend(own.into_iter().map(|n| (n, false)));

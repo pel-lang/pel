@@ -190,13 +190,14 @@ impl Writer<'_> {
         format!("{{ assumption | {{ unfold [laned_def]; intro; {{ {near} | {{ {split} }} | {{ rewrite [UPDATE_def]; {{ {near} | {{ {split} }} }} }} }} }} }}")
     }
 
-    fn calm(&self, state: &str, base: &str) -> String {
+    fn calm(&self, state: &str, base: &str, low: bool) -> String {
         let link = if self.code.linked {
             "~(j = 30) ==> "
         } else {
             ""
         };
-        format!("(!j. 16 <= j ==> ~scratch j ==> {link}{state} j = {base} j)")
+        let low = if low { "~(j = 31) ==> " } else { "" };
+        format!("(!j. 16 <= j ==> ~scratch j ==> {link}{low}{state} j = {base} j)")
     }
 
     fn carried(&self, m: &Simulation, (d, b): (Reg, Reg), next: &str) -> Carried {
@@ -224,12 +225,14 @@ impl Writer<'_> {
             out.vars.push(v);
             out.values.push(text);
         }
-        out.before.push(self.calm("r", "s"));
-        out.after.push(self.calm(next, "s"));
-        let rule = if self.code.linked {
-            "near_linked"
-        } else {
-            "near_saved"
+        let low = self.code.frame > 0 && m.regs[31] != "(r 31)";
+        out.before.push(self.calm("r", "s", low));
+        out.after.push(self.calm(next, "s", low));
+        let rule = match (self.code.linked, low) {
+            (true, true) => "near_deep",
+            (true, false) => "near_linked",
+            (false, true) => "near_lowered",
+            (false, false) => "near_saved",
         };
         out.proofs.push(format!("{{ apply {rule} \"{next}\" \"r\" \"{d}\" \"{b}\" >> {{ assumption | {{ left; arith }} | {{ right; arith }} }} }}"));
         out.given.push("{ assumption | { intro; { assumption | { apply saved >> assumption } | { ifs >> { arith | { apply saved >> assumption } } } | { simp [UPDATE_def]; ifs >> { arith | { apply saved >> assumption } } } | STILL } } }".replace("STILL", &m.still(&[], false)).replace("saved", &format!("saved{}", m.tag())));
@@ -238,6 +241,7 @@ impl Writer<'_> {
 
     fn renew(&mut self, m: &mut Simulation, gone: &[Reg], lits: &[Reg]) {
         m.turn += 1;
+        let low = self.code.frame > 0 && m.regs[31] != "(r 31)";
         let tag = m.tag();
         let state = format!("w{}", "'".repeat(m.turn - 1));
         self.line("intro");
@@ -260,7 +264,7 @@ impl Writer<'_> {
                 self.line(format!("have k{r} \"{text}\" {{ assumption }}"));
             }
         }
-        let calm = self.calm(&state, "r");
+        let calm = self.calm(&state, "r", low);
         self.line(format!("have saved{tag} \"{calm}\" {{ assumption }}"));
         for (t, text) in self.lits(&state) {
             if lits.contains(&t) {
@@ -580,21 +584,27 @@ impl Writer<'_> {
         );
         self.line(format!("have fits{i} \"{index} + 16 <= {room}\" {TRY}\n  have end{i} \"{rat} + {room} < WORD\" {{ apply span_end \"{rat}\" \"{room}\" \"h\"; assumption }}\n  have open{i} \"!j. j < 16 ==> R ({place} + j)\" {{ intro; {turn}; apply may_access \"R\" \"{rat}\" \"{room}\" >> {{ assumption | arith }} }}"));
         let now = m.memory.clone();
+        let real = self.veiled(&m.deep, &now);
+        let clear = match self.tall {
+            true => format!("have out \"~H ({rat} + ({index} + j))\" {{ apply clear_at \"H\" \"{rat}\" \"{room}\" >> {{ assumption | arith }} }}; have lift \"{real} ({rat} + ({index} + j)) = {now} ({rat} + ({index} + j))\" {{ apply veil_out; assumption }}; rewrite [lift]; "),
+            false => String::new(),
+        };
         let equal = match now == shown {
+            true if self.tall => format!("{{ intro; {turn}; {clear}close }}"),
             true => "{ intro; close }".to_string(),
             false => format!(
-                "{{ intro; {turn}; apply live_read \"{mask}\" >> {{ assumption | {{ {} }} }} }}",
+                "{{ intro; {turn}; {clear}apply live_read \"{mask}\" >> {{ assumption | {{ {} }} }} }}",
                 self.law.signature.excludes(region)
             ),
         };
         self.line(format!(
-            "have equal{i} \"!j. j < 16 ==> {now} ({place} + j) = {shown} ({place} + j)\" {equal}"
+            "have equal{i} \"!j. j < 16 ==> {real} ({place} + j) = {shown} ({place} + j)\" {equal}"
         ));
         let whole = match now == "h" {
             true => "assumption".to_string(),
             false => format!("{{ assumption | {{ apply live_span \"{mask}\" \"{rat}\" \"{room}\" \"h\" >> assumption }} }}"),
         };
-        self.line(format!("have whole{i} \"ordinary ({rat}) ({room}) {now}\" {{ {whole} }}\n  have octets{i} \"!j. j < 16 ==> {now} ({place} + j) < 256\" {{ intro; {turn}; apply typed_at \"{rat}\" \"{room}\" >> {{ assumption | arith }} }}"));
+        self.line(format!("have whole{i} \"ordinary ({rat}) ({room}) {now}\" {{ {whole} }}\n  have octets{i} \"!j. j < 16 ==> {real} ({place} + j) < 256\" {{ intro; {turn}; {clear}apply typed_at \"{rat}\" \"{room}\" >> {{ assumption | arith }} }}"));
         let rules = m.rules();
         let read = format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}] }} | arith | simp | {{ simp [UPDATE_def{rules}] }} }}");
         let mut given = " { assumption }".repeat(count + 1) + &read;
@@ -668,7 +678,8 @@ impl Writer<'_> {
         let vars = self.typed_vars(h);
         let mut facts = self.known(h);
         let texts = facts.texts(self.flow, &plain);
-        let admitted = self.admitted();
+        let (admitted, opened) = (self.admitted(), self.opened());
+        let (ghosts, frame) = (self.ghosts(), self.given());
         let name = self.flow.classes[glide.class].name();
         let key = glide.key.map(|k| self.flow.show(k.byte, &plain));
         let class = self.flow.classes[glide.class].applied(key.as_deref());
@@ -706,7 +717,7 @@ impl Writer<'_> {
         own_premises.push(format!("{class} ({memory} {})", address(base, &x)));
         self.out.push_str(&std::mem::take(&mut self.lemmas));
         let lines = lines.iter().map(|l| format!("  {l}\n")).collect::<String>();
-        writeln!(self.out, "\ntheorem slide{h}: !R W (r:num -> num) (h:num -> num){vars}. {} ==> ({goal})\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{admitted}_def]\n  have here \"{class} ({memory} {})\" {{ assumption }}\n  unfold_at here [{name}_def]\n{lines}{raised}  conjs >> {TRY}\nqed", own_premises.join(" ==> "), address(base, &x)).unwrap();
+        writeln!(self.out, "\ntheorem slide{h}: !R W{ghosts} (r:num -> num) (h:num -> num){vars}. {} ==> ({goal})\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{opened}]\n  have here \"{class} ({memory} {})\" {{ assumption }}\n  unfold_at here [{name}_def]\n{lines}{raised}  conjs >> {TRY}\nqed", own_premises.join(" ==> "), address(base, &x)).unwrap();
         let many = shifted("n".into());
         let every = |n: &str| {
             format!(
@@ -719,7 +730,7 @@ impl Writer<'_> {
             all.push(format!("{x} + {n} <= {room}"));
             all.push(every(n));
             format!(
-                "!R W (r:num -> num) (h:num -> num){vars}. {} ==> ({})",
+                "!R W{ghosts} (r:num -> num) (h:num -> num){vars}. {} ==> ({})",
                 all.join(" ==> "),
                 self.stated(&moving, names)
             )
@@ -729,7 +740,7 @@ impl Writer<'_> {
                 (Some(to), true) => format!(" \"{to}\""),
                 _ => format!(" \"{}\"", plain(Slot::Param(p))),
             });
-            " \"R\" \"W\" \"r\" \"h\"".to_string() + &vars.collect::<String>()
+            format!(" \"R\" \"W\"{frame} \"r\" \"h\"") + &vars.collect::<String>()
         };
         let here = format!("({x} + n)");
         let step = |slot: Slot| match slot {
@@ -797,6 +808,7 @@ impl Writer<'_> {
         let class = self.flow.classes[glide.class].applied(key.as_deref());
         let memory = self.flow.show(glide.memory, &plain);
         let spot = address(glide.region.0, &at);
-        Some(format!("have climbed \"({goal})\" {{ apply climb{h} \"{n}\" \"R\" \"W\" \"r\" \"h\"{vars} >> {{ assumption | arith | {{ intro; apply run_each \"16\" \"\\i. {class} ({memory} ({} + i))\"; {{ assumption | arith }} }} }} }}{parts}", bare(&spot)))
+        let frame = self.given();
+        Some(format!("have climbed \"({goal})\" {{ apply climb{h} \"{n}\" \"R\" \"W\"{frame} \"r\" \"h\"{vars} >> {{ assumption | arith | {{ intro; apply run_each \"16\" \"\\i. {class} ({memory} ({} + i))\"; {{ assumption | arith }} }} }} }}{parts}", bare(&spot)))
     }
 }

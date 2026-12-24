@@ -70,6 +70,13 @@ def commands(tool, folder, rng):
     want |= {b"a": b"one", b"b": b"two"}
     order = b"".join(k + b"\t" + want[k] + b"\n" for k in sorted(want))
     assert run(tool, file, "scan") == (0, order) and run(tool, file, "check") == (0, b"")
+    wide = bytes(rng.choices(b"abcdefgh", k=300000))
+    text = b"b\ttwo\nwide\t" + wide + b"\nmore\t" + wide[::-1] + b"\n"
+    assert run(tool, file, "load", "1", text=text)[0] == 0
+    assert run(tool, file, "get", "wide") == (0, wide + b"\n")
+    assert run(tool, file, "get", "more") == (0, wide[::-1] + b"\n")
+    assert run(tool, file, "del", "wide")[0] == run(tool, file, "del", "more")[0] == 0
+    assert run(tool, file, "scan") == (0, order) and run(tool, file, "check") == (0, b"")
     whole = file.read_bytes()
     file.write_bytes(whole[: len(whole) // 2])
     assert run(tool, file, "check")[0] == 2

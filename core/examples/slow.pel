@@ -168,7 +168,7 @@ fn slow_note(a: &mut [u8], b: Board, i: usize, s: usize, u: usize, took: usize, 
     at = slow_words(a, at + 2, s, u);
     let peer = put_peer(a, at + 64, field(a, i, F_PEER));
     at = put_part(a, at, at + 64, peer - (at + 64));
-    at = put_part(a, at, spot(i) + F_NAME, field(a, i, F_NAMED));
+    at = put_part(a, at, name_of(b, i), field(a, i, F_NAMED));
     let p = slow_place(g, id);
     a.write_u32_le(p, start);
     a.write_u32_le(p + 4, at - (g + start));

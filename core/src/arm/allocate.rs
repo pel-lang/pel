@@ -15,6 +15,7 @@ impl<R: Copy> Insn<R> {
             Self::Movz(d, _)
             | Self::Adr(d, _)
             | Self::Movk(d, _, _)
+            | Self::Movn(d, _)
             | Self::Mov(d, _)
             | Self::Add(d, _, _)
             | Self::Mul(d, _, _)
@@ -49,12 +50,16 @@ impl Insn<usize> {
             | Fetch(_, n, m, _)
             | OrelseSame(n, m)
             | Pick(_, n, m)
-            | Select(_, n, m, _)
+            | Select(_, n, m, ..)
             | Hop(_, n, m, _)
             | High(_, n, m)
             | Choose(_, n, m, ..)
+            | Cmn(n, m)
+            | Slide(_, n, m)
+            | Share(_, n, m)
             | Cmp(n, m) => vec![n, m],
-            Cmpi(n, _)
+            Spin(_, n, _)
+            | Cmpi(n, _)
             | Empty(n, _)
             | Filled(n, _)
             | Masked(_, _, n, _)
@@ -62,21 +67,26 @@ impl Insn<usize> {
             | Reverse(_, n)
             | Mirror(_, n)
             | Zeros(_, n)
+            | Not(_, n)
+            | Spread(_, n, ..)
+            | Carry(_, n)
             | Orelse(n, _)
             | Leap(n)
             | Cmni(n, _) => {
                 vec![n]
             }
-            Store(t, n, m, _) | Place(t, n, m, _) | StoreTwo(t, n, m) => vec![t, n, m],
-            Spot(_, n, m) | Along(_, n, m, _) => vec![n, m],
+            Store(t, n, m, _) | Place(t, n, m, _) | StoreTwo(t, n, m, _) => vec![t, n, m],
+            Take(_, n, ..) | LoadTwo(_, _, n, _) => vec![n],
+            Give(t, n, ..) => vec![t, n],
+            Spot(_, n, m) | Along(_, n, m, _) | Blend(_, _, n, m, ..) => vec![n, m],
             Call(_) | Again(_) => (0..8).collect(),
             Ret => vec![0],
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
-            Movz(..) | Adr(..) | Base(..) | Hole | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_)
-            | Recall(..) | Fill(..) | Lanes(_) | Vector(_) | Trap(_) | Lower(_) | Raise(_)
-            | Near(..) => vec![],
+            Movz(..) | Movn(..) | Adr(..) | Base(..) | Hole | Beq(_) | Jump(_) | Bhs(_)
+            | Blo(_) | Bne(_) | Bge(_) | Blt(_) | Recall(..) | Fill(..) | Lanes(_) | Vector(_)
+            | Trap(_) | Stop | Word(_) | Lower(_) | Raise(_) | Near(..) => vec![],
         }
     }
     fn color(self, reg: &[Reg]) -> Insn {
@@ -85,6 +95,7 @@ impl Insn<usize> {
             Movz(d, v) => Movz(reg[d], v),
             Adr(d, off) => Adr(reg[d], off),
             Movk(d, lane, v) => Movk(reg[d], lane, v),
+            Movn(d, v) => Movn(reg[d], v),
             Stash(d, n) => Stash(d, reg[n]),
             Recall(d, n) => Recall(reg[d], n),
             Lower(n) => Lower(n),
@@ -108,7 +119,10 @@ impl Insn<usize> {
             Fetch(t, n, m, size) => Fetch(reg[t], reg[n], reg[m], size),
             Place(t, n, m, size) => Place(reg[t], reg[n], reg[m], size),
             Spot(d, n, m) => Spot(reg[d], reg[n], reg[m]),
-            StoreTwo(t, u, b) => StoreTwo(reg[t], reg[u], reg[b]),
+            LoadTwo(t, u, b, k) => LoadTwo(reg[t], reg[u], reg[b], k),
+            StoreTwo(t, u, b, k) => StoreTwo(reg[t], reg[u], reg[b], k),
+            Take(t, n, k, size) => Take(reg[t], reg[n], k, size),
+            Give(t, n, k, size) => Give(reg[t], reg[n], k, size),
             LoadPair(t, u, b) => LoadPair(reg[t], reg[u], reg[b]),
             StorePair(t, u, b) => StorePair(reg[t], reg[u], reg[b]),
             RepeatHs(k) => RepeatHs(k),
@@ -120,6 +134,15 @@ impl Insn<usize> {
             Reverse(d, n) => Reverse(reg[d], reg[n]),
             Mirror(d, n) => Mirror(reg[d], reg[n]),
             Zeros(d, n) => Zeros(reg[d], reg[n]),
+            Blend(op, d, n, m, right, k) => Blend(op, reg[d], reg[n], reg[m], right, k),
+            Not(d, n) => Not(reg[d], reg[n]),
+            Spread(d, n, r, s) => Spread(reg[d], reg[n], r, s),
+            Slide(d, n, m) => Slide(reg[d], reg[n], reg[m]),
+            Share(d, n, m) => Share(reg[d], reg[n], reg[m]),
+            Bge(k) => Bge(k),
+            Blt(k) => Blt(k),
+            Cmn(n, m) => Cmn(reg[n], reg[m]),
+            Carry(d, n) => Carry(reg[d], reg[n]),
             Lanes(op) => Lanes(op),
             Vector(op) => Vector(op),
             Along(d, n, m, k) => Along(reg[d], reg[n], reg[m], k),
@@ -129,12 +152,15 @@ impl Insn<usize> {
             Masked(op, d, n, v) => Masked(op, reg[d], reg[n], v),
             Pick(d, n, m) => Pick(reg[d], reg[n], reg[m]),
             High(d, n, m) => High(reg[d], reg[n], reg[m]),
-            Select(d, n, m, c) => Select(reg[d], reg[n], reg[m], c),
+            Spin(d, n, by) => Spin(reg[d], reg[n], by),
+            Select(d, n, m, c, next) => Select(reg[d], reg[n], reg[m], c, next),
             Base(d, k) => Base(reg[d], k),
             Hop(d, n, m, s) => Hop(reg[d], reg[n], reg[m], s),
             Leap(n) => Leap(reg[n]),
             Hole => Hole,
             Trap(n) => Trap(n),
+            Stop => Stop,
+            Word(n) => Word(n),
             Cmni(n, i) => Cmni(reg[n], i),
             Choose(d, n, m, high, minus) => Choose(reg[d], reg[n], reg[m], high, minus),
             Orelse(n, i) => Orelse(reg[n], i),

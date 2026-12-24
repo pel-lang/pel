@@ -1,0 +1,47 @@
+pub fn above(a: u64, b: u64, c: u64) -> u64
+    requires c < 1125899906842624
+    ensures result == c * 8 + a.add_high(b)
+{
+    return (c << 3) + a.add_high(b);
+}
+
+pub fn packed(a: u64, c: u64) -> u64
+    requires c < 1099511627776
+    ensures result == c * 256 + a.swap_bytes() / 281474976710656 % 256
+{
+    return (c << 8) + (a.swap_bytes() >> 48 & 255);
+}
+
+pub fn without(a: u64, c: u64) -> u64
+    requires c < 1099511627776
+    ensures result == (!a) & c * 8
+{
+    return (!a) & c << 3;
+}
+
+pub fn step(x: i64, y: i64, n: u64) -> u64
+    requires n < 1000
+    ensures result <= n + 1
+{
+    let found = choose(x < y, 0, n + 1);
+    return found;
+}
+
+pub fn sign(x: i64) -> u64
+    ensures result <= 1
+{
+    let found = choose(x < 0, 1, 0);
+    return found;
+}
+
+pub fn joined(p: &mut [u8], x: i64) -> u64
+    requires p.len() >= 16
+    ensures result == p.read_u64_le(8), Pair::at(p).low == 80
+{
+    let pair = Pair::at(p);
+    pair.low = 80;
+    pair.high = pair.high;
+    return pair.word;
+}
+
+layout Pair { low: u16be, high: u16be at 4, word: u64 at 8 }

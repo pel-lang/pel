@@ -1,0 +1,101 @@
+spec fn turned(x: u64) -> u64 { !x }
+
+spec fn mask(x: u64, m: u64) -> u64 { !(x | m) & !m }
+
+spec fn pair(x: u64) -> u64 {
+    if x == 0 { !x } else { !!x }
+}
+
+spec fn shut(a: bool) -> bool { !a }
+
+spec fn other(x: u64) -> bool { !(x == 1) }
+
+spec fn even(x: u64) -> bool { x % 2 == 0 }
+
+spec fn odd(x: u64) -> bool { !even(x) }
+
+spec fn full(x: u64) -> bool { (!x) == 0 }
+
+spec fn both(x: u64, a: bool) -> bool { !a && (!x) != 0 }
+
+spec fn group(x: u64, a: bool) -> bool { (!a || x == 3) && !(x == 4) }
+
+spec fn mark(x: u64, a: bool) -> bool { !a ==> (!x) == 0 }
+
+spec fn way(x: u64, a: bool) -> bool { !(a ==> x == 1) }
+
+spec fn cut(x: u64, a: bool) -> bool { if !a { !(x == 2) } else { a } }
+
+fn turn(x: u64) -> u64
+    ensures result == turned(x)
+{
+    return !x;
+}
+
+fn masked(x: u64, m: u64) -> u64
+    ensures result == mask(x, m)
+{
+    return !(x | m) & !m;
+}
+
+fn paired(x: u64) -> u64
+    ensures result == pair(x)
+{
+    if x == 0 { return !x; }
+    return x;
+}
+
+fn closed(a: bool) -> bool
+    ensures result == shut(a)
+{
+    return !a;
+}
+
+fn others(x: u64) -> bool
+    ensures result == other(x)
+{
+    return x != 1;
+}
+
+fn odds(x: u64) -> bool
+    ensures result == odd(x)
+{
+    return x % 2 != 0;
+}
+
+fn whole(x: u64) -> bool
+    ensures result == full(x)
+{
+    return x == 18446744073709551615;
+}
+
+fn joined(x: u64, a: bool) -> bool
+    ensures result == both(x, a)
+{
+    return !a && x != 18446744073709551615;
+}
+
+fn grouped(x: u64, a: bool) -> bool
+    ensures result == group(x, a)
+{
+    if x == 4 { return false; }
+    return !a || x == 3;
+}
+
+fn marks(x: u64, a: bool) -> bool
+    ensures result == mark(x, a)
+{
+    return a || x == 18446744073709551615;
+}
+
+fn ways(x: u64, a: bool) -> bool
+    ensures result == way(x, a)
+{
+    return a && x != 1;
+}
+
+fn cuts(x: u64, a: bool) -> bool
+    ensures result == cut(x, a)
+{
+    return a || x != 2;
+}

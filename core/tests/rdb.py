@@ -103,7 +103,52 @@ def score(rng, signed):
     return rng.choice((rng.randrange(-1000, 1000), near or "-0" if signed else near + 0.0))
 
 
-def fill(redis, rng, count, kinds=range(7), signed=True):
+def stream(rng, key, size):
+    calls, ids, at = [], [], rng.choice((1, 1700000000000, 2**63))
+    names = [text(rng) for _ in range(rng.choice((1, 1, 3)))]
+    for _ in range(size):
+        if rng.random() < 0.7:
+            at += rng.choice((1, 1, 300, 2**33))
+            ids.append(b"%d-%d" % (at, rng.choice((0, 1, 70000, 2**62))))
+        else:
+            head, tail = (ids[-1] if ids else b"1-0").split(b"-")
+            ids.append(b"%s-%d" % (head, int(tail) + rng.choice((1, 200))))
+        if rng.random() < 0.05:
+            names = [text(rng) for _ in range(rng.choice((1, 2, 9)))]
+        calls.append(request("XADD", key, ids[-1], *(x for n in names for x in (n, text(rng)))))
+    for name in rng.sample((b"one", b"two", b"", b"n\0" * 90), rng.choice((0, 1, 2, 4))):
+        start = rng.choice((b"0", b"$", rng.choice(ids)))
+        more = ["ENTRIESREAD", rng.randrange(size + 1)] if rng.random() < 0.3 else []
+        calls.append(request("XGROUP", "CREATE", key, name, start, *more))
+        for _ in range(rng.choice((0, 1, 5))):
+            who = rng.choice((b"ann", b"ben", b"m\0" * 40))
+            pick = rng.choice(("CREATE", "READ", "READ", "ACK", "CLAIM"))
+            some = rng.sample(ids, min(size, 5))
+            if pick == "CREATE":
+                calls.append(request("XGROUP", "CREATECONSUMER", key, name, who))
+            elif pick == "READ":
+                count = rng.choice((1, 10, 500))
+                calls.append(request("XREADGROUP", "GROUP", name, who, "COUNT", count, "STREAMS", key, ">"))
+            elif pick == "ACK":
+                calls.append(request("XACK", key, name, *some))
+            else:
+                calls.append(request("XCLAIM", key, name, who, 0, *some, "RETRYCOUNT", rng.choice((1, 900))))
+    if rng.random() < 0.3:
+        calls.append(request("XDEL", key, *rng.sample(ids, min(size, 7))))
+    if rng.random() < 0.1:
+        calls.append(request("XTRIM", key, "MAXLEN", rng.choice((0, 1))))
+    if rng.random() < 0.3 and at < 2**62:
+        if rng.random() < 0.5:
+            age, most = rng.choice((1000, 86400)), rng.choice((2, 100, 10000))
+            calls.append(request("XCFGSET", key, "IDMP-DURATION", age, "IDMP-MAXSIZE", most))
+        for _ in range(rng.choice((0, 1, 30))):
+            who, what = rng.choice((b"p", b"q" * 80)), b"%d" % rng.randrange(20)
+            way = ["IDMP", who, what] if rng.random() < 0.8 else ["IDMPAUTO", who]
+            calls.append(request("XADD", key, *way, "*", "f", what))
+    return calls
+
+
+def fill(redis, rng, count, kinds=range(8), signed=True):
     later = int(time.time() * 1000) + 3600_000
     calls = []
     for i in range(count):
@@ -123,6 +168,8 @@ def fill(redis, rng, count, kinds=range(7), signed=True):
         elif kind == 4:
             pairs = [x for _ in range(size) for x in (score(rng, signed), text(rng))]
             calls.append(request("ZADD", key, *pairs))
+        elif kind == 7:
+            calls += stream(rng, key, size)
         else:
             fields = [text(rng) for _ in range(size)]
             calls.append(request("HSET", key, *(x for f in fields for x in (f, text(rng)))))
@@ -153,6 +200,16 @@ def entries(data):
         at += (size + 7) // 8 * 8 + 32
 
 
+def plain(call):
+    rows = call.split(b"\r\n", 5)
+    if rows[2].upper() == b"XCFGSET" or b"\r\n$4\r\nIDMP\r\n" in call[:400]:
+        return None
+    at = call.rfind(b"\r\n$4\r\nSEEN\r\n")
+    if rows[2].upper() == b"XGROUP" and at > 0:
+        return b"*5" + call[2 : at + 2]
+    return call
+
+
 def replay(redis, data):
     calls = []
     for kind, key, value, number in entries(data):
@@ -161,7 +218,9 @@ def replay(redis, data):
         if kind in (1, 3) and number:
             calls.append(request("PEXPIREAT", key, number))
         if kind == 5:
-            calls.append(value)
+            value = plain(value)
+            if value:
+                calls.append(value)
         if kind not in (1, 3, 5):
             raise SystemExit(f"an entry of kind {kind}")
     for i in range(0, len(calls), 50):
@@ -170,7 +229,23 @@ def replay(redis, data):
                 raise SystemExit(f"an entry was refused: {answer}")
 
 
-def state(redis):
+def told(redis, key, whole):
+    def table(row):
+        return dict(zip(row[::2], row[1::2], strict=True))
+
+    out = table(redis("XINFO", "STREAM", key, "FULL", "COUNT", 0))
+    out = {k: v for k, v in out.items() if not k.startswith((b"radix", b"iids", b"idmp", b"pids")) or whole and k[:5] != b"radix"}
+    out[b"groups"] = [table(g) for g in out[b"groups"]]
+    for g in out[b"groups"]:
+        g[b"consumers"] = [table(c) for c in g[b"consumers"]]
+        if not whole:
+            g[b"consumers"] = [c[b"name"] for c in g[b"consumers"]]
+            del g[b"pending"], g[b"pel-count"], g[b"lag"]
+            g[b"entries-read"] = min(g[b"entries-read"] or 0, out[b"entries-added"])
+    return out
+
+
+def state(redis, whole):
     keys = sorted(redis("KEYS", "*"))
     out = {}
     for key in keys:
@@ -180,19 +255,41 @@ def state(redis):
             fields = sorted(redis("HKEYS", key))
             found = redis("HPEXPIRETIME", key, "FIELDS", len(fields), *fields)
             times = dict(zip(fields, found, strict=True))
+        if kind == b"stream":
+            times = told(redis, key, whole)
         digest = redis("DEBUG", "DIGEST-VALUE", key)[0]
         out[key] = (kind, digest, redis("PEXPIRETIME", key), times)
     return out
 
 
-def compare(a, b, what):
-    left, right = state(a), state(b)
+def compare(a, b, what, whole=False):
+    left, right = state(a, whole), state(b, whole)
     if left != right:
         wrong = [k for k in left.keys() | right.keys() if left.get(k) != right.get(k)]
         for k in wrong[:3]:
-            print(k[:90], str(left.get(k))[:200], str(right.get(k))[:200])
+            one, two = left.get(k), right.get(k)
+            if one and two and one[0] == two[0] == b"stream":
+                one, two = one[3], two[3]
+                fields = [f for f in one if one[f] != two.get(f)]
+                one, two = {f: one[f] for f in fields}, {f: two.get(f) for f in fields}
+            print(k[:90], str(one)[:500], str(two)[:500])
         raise SystemExit(f"{what}: {len(wrong)} of {len(left)} keys differ")
     return len(left)
+
+
+def sent(a, b, key):
+    found, size = 0, a("XLEN", key)
+    for who in (b"p", b"q" * 80):
+        for i in range(20):
+            for way in (["IDMP", who, i], ["IDMPAUTO", who]):
+                call = ["XADD", key, *way, "*", "f", i]
+                one, two = a(*call), b(*call)
+                new = [redis("XLEN", key) for redis in (a, b)]
+                if new[0] != new[1]:
+                    raise SystemExit(f"{key[:90]}: {call} gives {one} and {two}")
+                found += new[0] == size
+                size = new[0]
+    return found
 
 
 def damage(command, folder, rng):
@@ -248,7 +345,7 @@ def writing(read, write, seed):
         folder = Path(folder)
         first, second = Redis(folder), None
         try:
-            fill(first, rng, 300, (0, 0, 1, 2, 3, 4, 5, 6), signed=False)
+            fill(first, rng, 300, (0, 0, 1, 2, 3, 4, 5, 6, 7), signed=False)
             if rng.random() < 0.3:
                 first("SET", "large", rng.randbytes(3 << 20))
             first("SAVE")
@@ -257,7 +354,9 @@ def writing(read, write, seed):
             subprocess.run([read, folder / "dump.rdb", folder / "log"], check=True)
             subprocess.run([write, folder / "log", back], check=True)
             second = Redis(folder / "again")
-            return compare(first, second, f"seed {seed}, written")
+            keys = compare(first, second, f"seed {seed}, written", True)
+            streams = [k for k in first("KEYS", "*") if first("TYPE", k) == b"stream"]
+            return keys, sum(sent(first, second, k) for k in streams)
         finally:
             first.close()
             if second:
@@ -270,8 +369,8 @@ def main():
     seeds = range(first, first + rounds)
     keys = sum(reading([read], seed) for seed in seeds)
     print(f"{rounds} RDB files from redis-server read, {keys} keys equal")
-    keys = sum(writing(read, write, seed) for seed in seeds)
-    print(f"{rounds} RDB files loaded by redis-server, {keys} keys equal")
+    keys, found = map(sum, zip(*(writing(read, write, seed) for seed in seeds), strict=True))
+    print(f"{rounds} RDB files loaded by redis-server, {keys} keys equal, {found} repeated entries found")
 
 
 if __name__ == "__main__":

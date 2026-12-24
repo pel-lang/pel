@@ -98,6 +98,7 @@ VL = {
     'Vhi': ('qvhi', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
     'Vshrn': ('qvshrn', ['d', 'n'], [], [('vn', 'n')], False),
 }
+NONE = 'wdecode w'
 
 
 def leafmap():
@@ -112,7 +113,7 @@ def leafmap():
 
 
 def leaf_call(term, M):
-    term = unparen(term)
+    term = 'Undefined' if term == NONE else unparen(term)
     a = args(term)
     if a[0] == 'reg':
         return '(if %s = 31 then %s else %s)' % (a[1], leaf_call('Undefined', M), leaf_call(a[2], M))
@@ -144,6 +145,8 @@ def qrun_def():
 
 
 def leaf_tac(term, M):
+    if term == NONE:
+        return 'rewrite [none]; ' + leaf_tac('Undefined', M)
     term = unparen(term)
     a = args(term)
     if a[0] == 'reg':
@@ -171,9 +174,10 @@ proof intro; cases "b" { simp [h3]; apply h1; assumption } { simp [h3]; apply h2
     tac = leaf_tac('Undefined', M)
     for c, l in reversed(decode_lines()):
         tac = 'apply qgo_if { intro; %s } { intro; %s }' % (leaf_tac(l, M), tac)
-    L.append('''theorem qrun_go: !w z c p %s %s %s r h nf vf. qin %s r h ==> qagree (qrun w z c p %s %s %s nf vf) (go (decode w) (qR %s) (qR %s) r z c p h nf vf) mb r h
+    L.append('''theorem qrun_go: !w z c p %s %s %s r h nf vf. wdecode w = Undefined ==> qin %s r h ==> qagree (qrun w z c p %s %s %s nf vf) (go (decode w) (qR %s) (qR %s) r z c p h nf vf) mb r h
 proof
   intro
+  have none "wdecode w = Undefined" { assumption }
   unfold [qrun_def, decode_def, reg_def]
   %s
 qed''' % (RL, WL, S, S, RL, WL, S, RL, WL, tac))

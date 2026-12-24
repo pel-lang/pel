@@ -1,3 +1,5 @@
+use halfway;
+
 const VALUE: usize = 0;
 const AFTER: usize = 1;
 const FIRST: usize = 2;
@@ -241,7 +243,7 @@ spec fn members(s: &[u8], p: usize, n: usize) -> usize {
 spec fn numeral(mode: usize) -> bool { mode >= MINUS && mode <= POWER }
 
 spec fn extent(s: &[u8], p: usize, n: usize) -> usize {
-    if n == 0 { p } else if n - 1 >= p && extent(s, p, n - 1) == n - 1 && numeral(mode(s, n)) { n } else { extent(s, p, n - 1) }
+    if n == 0 { 0 } else if n - 1 < p { n } else if extent(s, p, n - 1) == n - 1 && numeral(mode(s, n)) { n } else { extent(s, p, n - 1) }
 }
 
 spec fn whole(s: &[u8], p: usize, n: usize) -> bool {
@@ -328,10 +330,8 @@ spec fn same_container(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool {
 
 spec fn same_word(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool { tape[e] == s[p] && tape[e + 1] == 0 }
 
-spec fn power(b: usize, n: usize) -> usize { if n == 0 { 1 } else { power(b, n - 1) * b } }
-
 spec fn mark(s: &[u8], p: usize, n: usize) -> usize {
-    if n == 0 { p } else if n - 1 >= p && mark(s, p, n - 1) == n - 1 && s[n - 1] != 69 && s[n - 1] != 101 { n } else { mark(s, p, n - 1) }
+    if n == 0 { 0 } else if n - 1 < p { n } else if mark(s, p, n - 1) == n - 1 && s[n - 1] != 69 && s[n - 1] != 101 { n } else { mark(s, p, n - 1) }
 }
 
 spec fn places(s: &[u8], p: usize, n: usize) -> usize {
@@ -340,31 +340,13 @@ spec fn places(s: &[u8], p: usize, n: usize) -> usize {
 
 spec fn above(s: &[u8], p: usize, z: usize) -> usize {
     let m = mark(s, p, z);
-    if m < z && s[m + 1] != 45 { decimal(s, m, z) } else { 0 }
+    if m + 1 < z && s[m + 1] != 45 { decimal(s, m, z) } else { 0 }
 }
 
 spec fn below(s: &[u8], p: usize, z: usize) -> usize {
     let m = mark(s, p, z);
     let shift = places(s, p, m);
-    if m < z && s[m + 1] == 45 { decimal(s, m, z) + less(shift) } else { less(shift) }
-}
-
-spec fn grid(bits: usize) -> usize { if bits / 4503599627370496 == 0 { 1 } else { bits / 4503599627370496 } }
-
-spec fn fraction(bits: usize) -> usize {
-    if bits / 4503599627370496 == 0 { bits } else { bits % 4503599627370496 + 4503599627370496 }
-}
-
-spec fn before(n: usize, d: usize, bits: usize) -> bool {
-    if bits % 2 == 0 {
-        n * 2 * power(2, 1075) <= (2 * fraction(bits) + 1) * power(2, grid(bits)) * d
-    } else {
-        n * 2 * power(2, 1075) < (2 * fraction(bits) + 1) * power(2, grid(bits)) * d
-    }
-}
-
-spec fn behind(n: usize, d: usize, bits: usize) -> bool {
-    if bits == 0 { true } else if bits % 2 == 0 { before(n, d, bits - 1) == false || n * 2 * power(2, 1075) == (2 * fraction(bits - 1) + 1) * power(2, grid(bits - 1)) * d } else { before(n, d, bits - 1) == false }
+    if m + 1 < z && s[m + 1] == 45 { decimal(s, m, z) + less(shift) } else { less(shift) }
 }
 
 spec fn nearest_double(s: &[u8], p: usize, z: usize, bits: usize) -> bool {
@@ -380,17 +362,17 @@ spec fn integral(tape: &[u64], e: usize, first: usize, m: usize) -> bool {
     else { tape[e] == 68 }
 }
 
-spec fn same_number(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool {
-    let z = extent(s, p, s.len());
-    if e + 1 >= tape.len() || p >= s.len() || z > s.len() { false }
-    else if whole(s, p, z) { integral(tape, e, s[p], decimal(s, p, z)) } else { tape[e] == 100 }
-}
-
 spec fn same_double(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool {
     if tape[e] == 68 || tape[e] == 100 {
         if s[p] == 45 { tape[e + 1] >= 9223372036854775808 && nearest_double(s, p, extent(s, p, s.len()), tape[e + 1] - 9223372036854775808) }
         else { nearest_double(s, p, extent(s, p, s.len()), tape[e + 1]) }
     } else { true }
+}
+
+spec fn same_number(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool {
+    let z = extent(s, p, s.len());
+    if e + 1 >= tape.len() || p >= s.len() || z > s.len() { false }
+    else if whole(s, p, z) { integral(tape, e, s[p], decimal(s, p, z)) && same_double(tape, s, p, e) } else { tape[e] == 100 && same_double(tape, s, p, e) }
 }
 
 spec fn same(tape: &[u64], out: &[u8], s: &[u8], p: usize, used: usize) -> bool {
@@ -408,10 +390,6 @@ spec fn huge(s: &[u8], p: usize) -> bool {
 
 spec fn represented(tape: &[u64], out: &[u8], s: &[u8], used: usize, n: usize) -> bool {
     if n == 0 { true } else if starts(s, n - 1) { represented(tape, out, s, used, n - 1) && same(tape, out, s, n - 1, used) } else { represented(tape, out, s, used, n - 1) }
-}
-
-spec fn rounded(tape: &[u64], s: &[u8], n: usize) -> bool {
-    if n == 0 { true } else if starts(s, n - 1) { rounded(tape, s, n - 1) && same_double(tape, s, n - 1, entry(s, n - 1)) } else { rounded(tape, s, n - 1) }
 }
 
 spec fn represents(tape: &[u64], out: &[u8], s: &[u8], length: usize) -> bool {

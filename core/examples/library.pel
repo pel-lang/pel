@@ -1,0 +1,580 @@
+use double;
+use real;
+use log;
+use cache;
+use server;
+use digits;
+use score;
+use number;
+use sha1;
+use match;
+use lua_compile;
+use lua_run;
+use lua_match;
+
+const H_LOADING: usize = 400;
+const H_LIBS: usize = 408;
+const H_LIBS_NEXT: usize = 416;
+const H_LIBS_END: usize = 424;
+const H_FOUND: usize = 432;
+const H_TITLE: usize = 440;
+const H_TITLE_N: usize = 448;
+const H_LIBRARY: usize = 456;
+const H_LIBS_NEW: usize = 464;
+const H_REPLACING: usize = 472;
+const H_ASKED: usize = 480;
+const H_ASKED_N: usize = 488;
+const NAME_WORD: usize = 1701667182;
+const LUA_WORD: usize = 1635085345;
+const LOADS: usize = 1;
+const SEEKS: usize = 2;
+const SHELF_SIZE: usize = 0;
+const SHELF_COUNT: usize = 4;
+const SHELF_NAME: usize = 8;
+const SHELF_CODE: usize = 12;
+const SHELF_FIRST: usize = 16;
+const SHELF_SHA: usize = 24;
+const SHELF_TEXT: usize = 48;
+const L_FUNCTION_NAME: usize = 1;
+const L_CALLBACK: usize = 2;
+const L_DESCRIPTION: usize = 3;
+const L_FLAGS: usize = 4;
+
+fn library_letters(g: &[u8], a: usize, n: usize) -> bool
+{
+    let mut i = 0;
+    while i < n {
+        let c = g[a + i];
+        let low = c | 32;
+        if (low < 97 || low > 122) && (c < 48 || c > 57) && c != 95 { return false; }
+        i = i + 1;
+    }
+    return n > 0;
+}
+
+fn library_named(g: &[u8], at: usize, n: usize) -> usize
+{
+    let mut p = g.read_u64_le(H_LIBS);
+    let end = g.read_u64_le(H_LIBS_NEXT);
+    while p < end {
+        if g.read_u32_le(p + SHELF_NAME) == n && lua_equal(g, p + SHELF_TEXT, at, n) == true { return p; }
+        p = p + g.read_u32_le(p + SHELF_SIZE);
+    }
+    return 0;
+}
+
+fn library_item(g: &[u8], r: usize, at: usize, n: usize) -> usize
+{
+    let mut p = r + g.read_u32_le(r + SHELF_FIRST);
+    let mut left = g.read_u32_le(r + SHELF_COUNT);
+    while left > 0 {
+        left = left - 1;
+        if g.read_u32_le(p + 8) == n && lua_equal(g, p + 16, at, n) == true { return p; }
+        p = p + g.read_u32_le(p);
+    }
+    return 0;
+}
+
+fn library_alike(g: &[u8], r: usize, at: usize, n: usize) -> usize
+{
+    let mut p = r + g.read_u32_le(r + SHELF_FIRST);
+    let mut left = g.read_u32_le(r + SHELF_COUNT);
+    while left > 0 {
+        left = left - 1;
+        if g.read_u32_le(p + 8) == n {
+            let mut i = 0;
+            let mut same = true;
+            while i < n && same == true {
+                let mut a = g[p + 16 + i];
+                let mut b = g[at + i];
+                if a >= 65 && a <= 90 { a = a + 32; }
+                if b >= 65 && b <= 90 { b = b + 32; }
+                if a != b { same = false; }
+                i = i + 1;
+            }
+            if same == true { return p; }
+        }
+        p = p + g.read_u32_le(p);
+    }
+    return 0;
+}
+
+fn library_owner(g: &[u8], at: usize, n: usize, except: usize) -> (usize, usize)
+{
+    let mut r = g.read_u64_le(H_LIBS);
+    let end = g.read_u64_le(H_LIBS_NEXT);
+    while r < end {
+        if r != except {
+            let p = library_alike(g, r, at, n);
+            if p != 0 { return (r, p); }
+        }
+        r = r + g.read_u32_le(r + SHELF_SIZE);
+    }
+    return (0, 0);
+}
+
+fn library_drop(g: &mut [u8], r: usize, end: usize) -> usize
+{
+    let size = g.read_u32_le(r + SHELF_SIZE);
+    lua_move(g, r, r + size, end - r - size);
+    g.write_u64_le(H_LIBS_NEW, 1);
+    return size;
+}
+
+fn library_raise(g: &mut [u8], n: usize) -> usize
+{
+    let v = lua_wrap(g, L_ERR_FIELD, 3, lua_string(g, MSG + 64, n));
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    g.write_u64_le(H_ERRVAL, v);
+    g.write_u64_le(H_ERR, X_VALUE);
+    return 0;
+}
+
+fn library_part(g: &mut [u8], v: usize) -> usize
+{
+    if v >> 48 != T_STRING { return 0; }
+    let (a, n) = lua_text_of(g, v);
+    g.write(MSG, b"function_name");
+    if n == 13 && lua_equal(g, a, MSG, 13) == true { return L_FUNCTION_NAME; }
+    g.write(MSG, b"callback");
+    if n == 8 && lua_equal(g, a, MSG, 8) == true { return L_CALLBACK; }
+    g.write(MSG, b"description");
+    if n == 11 && lua_equal(g, a, MSG, 11) == true { return L_DESCRIPTION; }
+    g.write(MSG, b"flags");
+    if n == 5 && lua_equal(g, a, MSG, 5) == true { return L_FLAGS; }
+    return 0;
+}
+
+fn library_flag(g: &mut [u8], v: usize) -> usize
+{
+    if v >> 48 != T_STRING { return 0; }
+    let (a, n) = lua_text_of(g, v);
+    g.write(MSG, b"no-writes");
+    if n == 9 && lua_equal(g, a, MSG, 9) == true { return 1; }
+    g.write(MSG, b"allow-oom");
+    if n == 9 && lua_equal(g, a, MSG, 9) == true { return 2; }
+    g.write(MSG, b"allow-stale");
+    if n == 11 && lua_equal(g, a, MSG, 11) == true { return 4; }
+    g.write(MSG, b"no-cluster");
+    if n == 10 && lua_equal(g, a, MSG, 10) == true { return 8; }
+    g.write(MSG, b"allow-cross-slot-keys");
+    if n == 21 && lua_equal(g, a, MSG, 21) == true { return 16; }
+    return 0;
+}
+
+fn library_flags(g: &mut [u8], v: usize) -> (bool, usize)
+{
+    if v == L_NIL { return (true, 0); }
+    if v >> 48 != T_TABLE {
+        g.write(MSG + 64, b"ERR flags argument to redis.register_function must be a table representing function flags");
+        library_raise(g, 89);
+        return (false, 0);
+    }
+    let t = v & L_AT;
+    let mut flags = 0;
+    let mut i = 1;
+    let mut left = 4294967295;
+    while left > 0 {
+        left = left - 1;
+        let w = lua_get(g, t, num_of(i, 0));
+        if w == L_NIL { break; }
+        let flag = library_flag(g, w);
+        if flag == 0 {
+            g.write(MSG + 64, b"ERR unknown flag given");
+            library_raise(g, 22);
+            return (false, 0);
+        }
+        flags = flags | flag;
+        i = i + 1;
+    }
+    return (true, flags);
+}
+
+fn library_keep(g: &mut [u8], name: usize, text: usize, flags: usize) -> usize
+{
+    let r = g.read_u64_le(H_LIBS_NEXT);
+    let (a, n) = lua_text_of(g, name);
+    if library_letters(g, a, n) == false {
+        g.write(MSG + 64, b"ERR Library names can only contain letters, numbers, or underscores(_) and must be at least one character long");
+        return library_raise(g, 110);
+    }
+    if library_item(g, r, a, n) != 0 {
+        g.write(MSG + 64, b"ERR Function already exists in the library");
+        return library_raise(g, 42);
+    }
+    let mut b = 0;
+    let mut k = 0;
+    let mut there = 0;
+    if text != L_NIL {
+        let (x, y) = lua_text_of(g, text);
+        b = x;
+        k = y;
+        there = 1;
+    }
+    let p = r + g.read_u32_le(r + SHELF_SIZE);
+    let size = 16 + (n + k + 7) / 8 * 8;
+    if p + size > g.read_u64_le(H_LIBS_END) {
+        g.write(MSG + 64, b"ERR no room for more functions, start the server with a larger area");
+        return library_raise(g, 67);
+    }
+    g.write_u32_le(p, size);
+    g.write_u32_le(p + 4, flags);
+    g.write_u32_le(p + 8, n);
+    g.write_u32_le(p + 12, k + there);
+    lua_move(g, p + 16, a, n);
+    lua_move(g, p + 16 + n, b, k);
+    g.write_u32_le(r + SHELF_COUNT, g.read_u32_le(r + SHELF_COUNT) + 1);
+    g.write_u32_le(r + SHELF_SIZE, p + size - r);
+    return 0;
+}
+
+fn library_register(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    let how = g.read_u64_le(H_LOADING);
+    let d = MSG + 64;
+    if how == 0 {
+        g.write(MSG, b"attempt to call field 'register_function' (a nil value)");
+        g.write_u64_le(H_MSG_N, 55);
+        g.write_u64_le(H_ERR, X_PLAIN);
+        return 0;
+    }
+    if n < 1 || n > 2 {
+        g.write(d, b"ERR wrong number of arguments to redis.register_function");
+        return library_raise(g, 56);
+    }
+    let mut name = lua_argument(g, at, n, 0);
+    let mut call = lua_argument(g, at, n, 1);
+    let mut text = L_NIL;
+    let mut marks = L_NIL;
+    if n == 1 {
+        if name >> 48 != T_TABLE {
+            g.write(d, b"ERR calling redis.register_function with a single argument is only applicable to Lua table (representing named arguments).");
+            return library_raise(g, 122);
+        }
+        let t = name & L_AT;
+        name = L_NIL;
+        let mut key = L_NIL;
+        let mut left = 4294967295;
+        while left > 0 {
+            left = left - 1;
+            let (next, v) = lua_after(g, t, key);
+            if next == L_NIL { break; }
+            key = next;
+            let part = library_part(g, key);
+            if part == 0 {
+                g.write(d, b"ERR unknown argument given to redis.register_function");
+                return library_raise(g, 53);
+            }
+            if part == L_FUNCTION_NAME {
+                name = v;
+                if v >> 48 != T_STRING {
+                    g.write(d, b"ERR function_name argument given to redis.register_function must be a string");
+                    return library_raise(g, 76);
+                }
+            }
+            if part == L_CALLBACK {
+                call = v;
+                if v >> 48 != T_FUNCTION {
+                    g.write(d, b"ERR callback argument given to redis.register_function must be a function");
+                    return library_raise(g, 73);
+                }
+            }
+            if part == L_DESCRIPTION {
+                text = v;
+                if v >> 48 != T_STRING {
+                    g.write(d, b"ERR description argument given to redis.register_function must be a string");
+                    return library_raise(g, 74);
+                }
+            }
+            if part == L_FLAGS { marks = v; }
+        }
+        if name == L_NIL {
+            g.write(d, b"ERR redis.register_function must get a function name argument");
+            return library_raise(g, 61);
+        }
+        if call == L_NIL {
+            g.write(d, b"ERR redis.register_function must get a callback argument");
+            return library_raise(g, 56);
+        }
+    } else {
+        if name >> 48 != T_STRING {
+            g.write(d, b"ERR first argument to redis.register_function must be a string");
+            return library_raise(g, 62);
+        }
+        if call >> 48 != T_FUNCTION {
+            g.write(d, b"ERR second argument to redis.register_function must be a function");
+            return library_raise(g, 65);
+        }
+    }
+    if how == SEEKS {
+        let (a, k) = lua_text_of(g, name);
+        if k == g.read_u64_le(H_TITLE_N) && lua_equal(g, a, g.read_u64_le(H_TITLE), k) == true { g.write_u64_le(H_FOUND, call); }
+        return 0;
+    }
+    let (good, flags) = library_flags(g, marks);
+    if good == false { return 0; }
+    return library_keep(g, name, text, flags);
+}
+
+fn library_word(g: &[u8], from: usize, end: usize) -> (usize, usize)
+{
+    let mut a = from;
+    while a < end && g[a] <= 32 { a = a + 1; }
+    let mut b = a;
+    while b < end && g[b] > 32 { b = b + 1; }
+    return (a, b);
+}
+
+fn library_flaw(g: &[u8], a: usize, b: usize, d: &mut [u8], n: usize, after: usize) -> usize
+{
+    let mut k = 0;
+    while k < 128 && a + k < b {
+        let mut c = g[a + k];
+        if c < 32 { c = 32; }
+        d[n + k] = c;
+        k = k + 1;
+    }
+    let mut at = n + k;
+    if after == 1 {
+        d.write(at, b"' already exists");
+        at = at + 16;
+    }
+    if after == 2 {
+        d.write(at, b"' not found");
+        at = at + 11;
+    }
+    if after == 3 {
+        d.write(at, b" already exists");
+        at = at + 15;
+    }
+    d.write(at, b"\r\n");
+    return at + 2;
+}
+
+fn library_open(g: &mut [u8], s: &[u8], replace: bool, d: &mut [u8]) -> usize
+{
+    let r = g.read_u64_le(H_LIBS_NEXT);
+    let n = s.len();
+    if r + n + 4096 > g.read_u64_le(H_LIBS_END) {
+        d.write(0, b"-ERR no room for more functions, start the server with a larger area\r\n");
+        return 70;
+    }
+    let raw = r + 2048;
+    copy(g[raw..raw + n], s);
+    let mut end = raw;
+    while end < raw + n && g[end] != 10 { end = end + 1; }
+    if n < 2 || g.read_u16_le(raw) != 8483 {
+        d.write(0, b"-ERR Missing library metadata\r\n");
+        return 31;
+    }
+    if end == raw + n {
+        d.write(0, b"-ERR Invalid library metadata\r\n");
+        return 31;
+    }
+    let (_, engine) = library_word(g, raw, end);
+    let mut p = engine;
+    let mut a = 0;
+    let mut k = 0;
+    let mut left = end;
+    while left > 0 {
+        left = left - 1;
+        let (u, v) = library_word(g, p, end);
+        if u == v { break; }
+        p = v;
+        let mut fits = false;
+        if v - u >= 5 && g.read_u32_le(u) == NAME_WORD && g[u + 4] == 61 { fits = true; }
+        if fits == false {
+            d.write(0, b"-ERR Invalid metadata value given: ");
+            return library_flaw(g, u, v, d, 35, 0);
+        }
+        if a != 0 {
+            d.write(0, b"-ERR Invalid metadata value, name argument was given multiple times\r\n");
+            return 69;
+        }
+        a = u + 5;
+        k = v - a;
+        if k > 1 && (g[a] == 34 || g[a] == 39) && g[a + k - 1] == g[a] {
+            a = a + 1;
+            k = k - 2;
+        }
+    }
+    if a == 0 {
+        d.write(0, b"-ERR Library name was not given\r\n");
+        return 33;
+    }
+    if library_letters(g, a, k) == false || k > 1024 {
+        d.write(0, b"-ERR Library names can only contain letters, numbers, or underscores(_) and must be at least one character long\r\n");
+        return 113;
+    }
+    if engine != raw + 5 || g.read_u32_le(raw + 1) | 538976256 != LUA_WORD {
+        d.write(0, b"-ERR Engine '");
+        return library_flaw(g, raw + 2, engine, d, 13, 2);
+    }
+    let old_one = library_named(g, a, k);
+    if old_one != 0 && replace == false {
+        d.write(0, b"-ERR Library '");
+        return library_flaw(g, a, a + k, d, 14, 1);
+    }
+    g.write_u64_le(H_REPLACING, old_one);
+    sha1(s, g[r + SHELF_SHA..r + SHELF_SHA + 20]);
+    g[r + SHELF_SHA + 19] = g[r + SHELF_SHA + 19] ^ 255;
+    lua_move(g, r + SHELF_TEXT, a, k);
+    lua_move(g, r + SHELF_TEXT + k, raw, n);
+    let first = (SHELF_TEXT + k + n + 7) / 8 * 8;
+    g.write_u32_le(r + SHELF_SIZE, first);
+    g.write_u32_le(r + SHELF_COUNT, 0);
+    g.write_u32_le(r + SHELF_NAME, k);
+    g.write_u32_le(r + SHELF_CODE, n);
+    g.write_u32_le(r + SHELF_FIRST, first);
+    g.write_u32_le(r + 20, 0);
+    return 0;
+}
+
+fn library_put(g: &mut [u8], to: usize, a: usize, n: usize) -> usize
+{
+    g[to] = 36;
+    let p = digits(g, to + 1, n);
+    g.write(p, b"\r\n");
+    lua_move(g, p + 2, a, n);
+    g.write(p + 2 + n, b"\r\n");
+    return p + 4 + n;
+}
+
+fn library_done(g: &mut [u8], from: usize) -> usize
+{
+    let r = g.read_u64_le(H_LIBS_NEXT);
+    let count = g.read_u32_le(r + SHELF_COUNT);
+    let former = g.read_u64_le(H_REPLACING);
+    if count == 0 {
+        g.write(from, b"-ERR No functions registered\r\n");
+        return 30;
+    }
+    let mut p = r + g.read_u32_le(r + SHELF_FIRST);
+    let mut i = 0;
+    while i < count {
+        let n = g.read_u32_le(p + 8);
+        let (other, _) = library_owner(g, p + 16, n, former);
+        if other != 0 {
+            g.write(from, b"-ERR Function ");
+            let mut k = 0;
+            while k < n && k < 2048 {
+                g[from + 14 + k] = g[p + 16 + k];
+                k = k + 1;
+            }
+            g.write(from + 14 + k, b" already exists\r\n");
+            return 31 + k;
+        }
+        p = p + g.read_u32_le(p);
+        i = i + 1;
+    }
+    let k = g.read_u32_le(r + SHELF_NAME);
+    let to = library_put(g, from, r + SHELF_TEXT, k);
+    let mut next = r + g.read_u32_le(r + SHELF_SIZE);
+    if former != 0 { next = next - library_drop(g, former, next); }
+    g.write_u64_le(H_LIBS_NEXT, next);
+    g.write_u64_le(H_LIBS_NEW, 1);
+    return to - from;
+}
+
+fn library_mark(g: &mut [u8], to: usize, flags: usize) -> usize
+{
+    let mut p = to;
+    if flags & 1 != 0 {
+        g.write(p, b"+no-writes\r\n");
+        p = p + 12;
+    }
+    if flags & 2 != 0 {
+        g.write(p, b"+allow-oom\r\n");
+        p = p + 12;
+    }
+    if flags & 4 != 0 {
+        g.write(p, b"+allow-stale\r\n");
+        p = p + 14;
+    }
+    if flags & 8 != 0 {
+        g.write(p, b"+no-cluster\r\n");
+        p = p + 13;
+    }
+    if flags & 16 != 0 {
+        g.write(p, b"+allow-cross-slot-keys\r\n");
+        p = p + 24;
+    }
+    return p;
+}
+
+fn library_list(g: &mut [u8], from: usize, end: usize, pattern: &[u8], code: bool) -> usize
+{
+    let last = g.read_u64_le(H_LIBS_NEXT);
+    let mut total = 0;
+    let mut turn = 0;
+    let mut to = from;
+    while turn < 2 {
+        let mut r = g.read_u64_le(H_LIBS);
+        if turn == 1 { to = heading(g, from, total); }
+        while r < last {
+            let size = g.read_u32_le(r + SHELF_SIZE);
+            let k = g.read_u32_le(r + SHELF_NAME);
+            let fits = matches(pattern, g[r + SHELF_TEXT..r + SHELF_TEXT + k]);
+            if fits == true && turn == 0 { total = total + 1; }
+            if fits == true && turn == 1 {
+                let count = g.read_u32_le(r + SHELF_COUNT);
+                if to + 3 * size + 200 * count + 1024 > end { return 0; }
+                if code == true { g.write(to, b"*8\r\n"); } else { g.write(to, b"*6\r\n"); }
+                g.write(to + 4, b"$12\r\nlibrary_name\r\n");
+                to = library_put(g, to + 23, r + SHELF_TEXT, k);
+                g.write(to, b"$6\r\nengine\r\n$3\r\nLUA\r\n$9\r\nfunctions\r\n");
+                to = heading(g, to + 36, count);
+                let mut p = r + g.read_u32_le(r + SHELF_FIRST);
+                let mut i = 0;
+                while i < count {
+                    let n = g.read_u32_le(p + 8);
+                    let text = g.read_u32_le(p + 12);
+                    let flags = g.read_u32_le(p + 4);
+                    g.write(to, b"*6\r\n$4\r\nname\r\n");
+                    to = library_put(g, to + 14, p + 16, n);
+                    g.write(to, b"$11\r\ndescription\r\n");
+                    to = to + 18;
+                    if text == 0 {
+                        g.write(to, b"$-1\r\n");
+                        to = to + 5;
+                    } else { to = library_put(g, to, p + 16 + n, text - 1); }
+                    g.write(to, b"$5\r\nflags\r\n");
+                    to = heading(g, to + 11, (flags & 1) + (flags >> 1 & 1) + (flags >> 2 & 1) + (flags >> 3 & 1) + (flags >> 4 & 1));
+                    to = library_mark(g, to, flags);
+                    p = p + g.read_u32_le(p);
+                    i = i + 1;
+                }
+                if code == true {
+                    g.write(to, b"$12\r\nlibrary_code\r\n");
+                    to = library_put(g, to + 19, r + SHELF_TEXT + k, g.read_u32_le(r + SHELF_CODE));
+                }
+            }
+            r = r + size;
+        }
+        turn = turn + 1;
+    }
+    return to;
+}
+
+fn library_counts(g: &[u8]) -> (usize, usize)
+{
+    let mut count = 0;
+    let mut functions = 0;
+    let mut r = g.read_u64_le(H_LIBS);
+    while r < g.read_u64_le(H_LIBS_NEXT) {
+        count = count + 1;
+        functions = functions + g.read_u32_le(r + SHELF_COUNT);
+        r = r + g.read_u32_le(r + SHELF_SIZE);
+    }
+    return (count, functions);
+}
+
+fn library_engines(d: &mut [u8], at: usize, count: usize, functions: usize) -> usize
+{
+    d.write(at, b"\r\n$7\r\nengines\r\n*2\r\n$3\r\nLUA\r\n*4\r\n$15\r\nlibraries_count\r\n:");
+    let mut p = digits(d, at + 55, count);
+    d.write(p, b"\r\n$15\r\nfunctions_count\r\n:");
+    p = digits(d, p + 25, functions);
+    d.write(p, b"\r\n");
+    return p + 2;
+}

@@ -1,4 +1,6 @@
 use double;
+use powers;
+use halfway;
 use value;
 use nesting;
 use integer;
@@ -6,6 +8,8 @@ use spelling;
 use events;
 use refusals;
 use reader;
+use dotted;
+use rounds;
 
 enum Reply { Ok, Invalid, Range, Full }
 
@@ -64,9 +68,10 @@ fn skip(s: &[u8], from: usize) -> usize
 
 fn exponent(s: &[u8], from: usize) -> (usize, usize, usize)
     requires from <= s.len()
-    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0, result.1 < 11 * FAR,
+    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0, result.1 < 22 * FAR,
         result.0 > 0 ==> powered(s, from, result.0) == true, result.0 > 0 ==> halted(s, result.0) == true,
-        result.0 == 0 ==> powerless(s, from) == true
+        result.0 == 0 ==> powerless(s, from) == true, result.2 <= 1,
+        result.0 > 0 ==> tenths(s, from, result.0, result.1, result.2, 2 * FAR) == true
 {
     let mut i = from;
     let mut e = 0;
@@ -78,10 +83,12 @@ fn exponent(s: &[u8], from: usize) -> (usize, usize, usize)
     let start = i;
     assert start == from || start == from + 1 && (s[from] == 43 || s[from] == 45);
     figure_none(s, start, start);
+    gauged_none(s, start, 2 * FAR);
     while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-        invariant from <= start, start <= i, i <= s.len(), e < 11 * FAR, figures(s, start, i) == true
+        invariant from <= start, start <= i, i <= s.len(), e < 22 * FAR, figures(s, start, i) == true, gauged(s, start, i, e, 2 * FAR) == true
     {
-        if e < FAR { e = e * 10 + (s[i] - b'0'); }
+        gauged_more(s, start, i, e, 2 * FAR);
+        if e < 2 * FAR { e = e * 10 + (s[i] - b'0'); }
         figure_more(s, start, i);
         i = i + 1;
     }
@@ -91,12 +98,15 @@ fn exponent(s: &[u8], from: usize) -> (usize, usize, usize)
         return (0, 0, 0);
     }
     powered_at(s, from, start, i);
+    assert minus == 0 && start == from && s[from] != 43 || minus == 0 && start == from + 1 && s[from] == 43 || minus == 1 && start == from + 1 && s[from] == 45;
+    tenths_make(s, from, start, i, e, minus, 2 * FAR);
     return (i, e, minus);
 }
 
 fn scaled_bits(end: usize, w: u64, digits: usize, scale: usize) -> (usize, usize, usize)
     requires scale <= 4 * BIAS
-    ensures result.0 == end, result.1 == DOUBLE || result.1 == HARD
+    ensures result.0 == end, result.1 == DOUBLE || result.1 == HARD,
+        result.1 == DOUBLE ==> digits <= 19 && rounded_to(w * power(10, scale), power(10, BIAS), result.2) == true
 {
     if digits > 19 { return (end, HARD, 0); }
     let bits = scaled(w, scale, BIAS);
@@ -104,15 +114,20 @@ fn scaled_bits(end: usize, w: u64, digits: usize, scale: usize) -> (usize, usize
 }
 
 fn finish(s: &[u8], from: usize, at: usize, w: u64, digits: usize, shift: usize) -> (usize, usize, usize)
-    requires 0 < at, at <= s.len(), s.len() < FAR, shift <= at, partly(s, from, at) == true
+    requires 0 < at, at <= s.len(), s.len() < FAR, shift <= at, partly(s, from, at) == true,
+        shift <= digits, digits <= 19 ==> weighed(s, from, at, w, shift) == true
     ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> at <= result.0,
         result.0 > 0 ==> real(s, from, result.0) == true,
         result.0 > 0 ==> result.1 == DOUBLE || result.1 == HARD,
+        result.1 == DOUBLE ==> valued(s, from, result.0, result.2) == true && result.2 <= INFINITE,
         result.1 == 0 || result.1 == DOUBLE || result.1 == HARD
 {
     if at == s.len() || s[at] != b'e' && s[at] != b'E' {
         partly_end(s, from, at);
-        return scaled_bits(at, w, digits, BIAS - shift);
+        few_plain(s, from, at, w, digits, shift, BIAS, 2 * FAR);
+        let (last, tag, bits) = scaled_bits(at, w, digits, BIAS - shift);
+        valued_few(s, from, at, at, w, shift, digits, BIAS - shift, BIAS, 2 * FAR, tag, bits);
+        return (last, tag, bits);
     }
     let (end, e, minus) = exponent(s, at + 1);
     if end == 0 {
@@ -120,27 +135,39 @@ fn finish(s: &[u8], from: usize, at: usize, w: u64, digits: usize, shift: usize)
         return (0, 0, at);
     }
     partly_tenth(s, from, at, end);
-    if minus == 1 { return scaled_bits(end, w, digits, BIAS - shift - e); }
-    return scaled_bits(end, w, digits, BIAS - shift + e);
+    if minus == 1 {
+        few_down(s, from, at, end, w, digits, shift, e, BIAS, 2 * FAR);
+        let (last, tag, bits) = scaled_bits(end, w, digits, BIAS - shift - e);
+        valued_few(s, from, at, end, w, shift, digits, BIAS - shift - e, BIAS, 2 * FAR, tag, bits);
+        return (last, tag, bits);
+    }
+    few_up(s, from, at, end, w, digits, shift, e, BIAS, 2 * FAR);
+    let (last, tag, bits) = scaled_bits(end, w, digits, BIAS - shift + e);
+    valued_few(s, from, at, end, w, shift, digits, BIAS - shift + e, BIAS, 2 * FAR, tag, bits);
+    return (last, tag, bits);
 }
 
 fn fractional(s: &[u8], from: usize, start: usize, dot: usize, whole: u64) -> (usize, usize, usize)
     requires start < dot, dot < s.len(), s.len() < FAR,
-        mantissa(s, from, dot, state(s, from) / 128) == true, s[dot] == 46 || s[dot] == 101 || s[dot] == 69
+        mantissa(s, from, dot, state(s, from) / 128) == true, s[dot] == 46 || s[dot] == 101 || s[dot] == 69,
+        placed(s, from, start) == true, figures(s, start, dot) == true, taken_up(s, start, dot, whole) == true
     ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> dot <= result.0,
         result.0 > 0 ==> real(s, from, result.0) == true,
         result.0 > 0 ==> result.1 == DOUBLE || result.1 == HARD,
+        result.1 == DOUBLE ==> valued(s, from, result.0, result.2) == true && result.2 <= INFINITE,
         result.1 == 0 || result.1 == DOUBLE || result.1 == HARD
 {
     if s[dot] != b'.' {
         partly_bare(s, from, dot);
+        few_read(s, from, start, dot, dot, whole, 0);
         return finish(s, from, dot, whole, dot - start, 0);
     }
     figure_none(s, dot + 1, dot + 1);
     let mut i = dot + 1;
     let mut w = whole;
+    dot_taken(s, start, dot, whole);
     while s.len() - i >= 8
-        invariant dot < i, i <= s.len(), figures(s, dot + 1, i) == true
+        invariant dot < i, i <= s.len(), figures(s, dot + 1, i) == true, taken_dot(s, start, i, w) == true
     {
         let x = s.read_u64_le(i);
         let y = x ^ 3472328296227680304;
@@ -151,13 +178,18 @@ fn fractional(s: &[u8], from: usize, start: usize, dot: usize, whole: u64) -> (u
         let two = (x & 1085102592571150095).wrapping_mul(2561) >> 8;
         let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
         let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+        converted(s, i, x & 1085102592571150095, two & 71777214294589695, four & 281470681808895);
+        eighth(s, i);
+        hundred(8);
+        dot_grown(s, start, dot, i, 8, w, eight, 100000000);
         w = w.wrapping_mul(100000000).wrapping_add(eight);
         i = i + 8;
     }
     while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-        invariant dot < i, i <= s.len(), figures(s, dot + 1, i) == true
+        invariant dot < i, i <= s.len(), figures(s, dot + 1, i) == true, taken_dot(s, start, i, w) == true
     {
         figure_more(s, dot + 1, i);
+        dot_grown_one(s, start, dot, i, w);
         w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
         i = i + 1;
     }
@@ -168,6 +200,7 @@ fn fractional(s: &[u8], from: usize, start: usize, dot: usize, whole: u64) -> (u
         return (0, 0, i);
     }
     dotted_partly(s, from, dot, i);
+    few_read(s, from, start, dot, i, w, shift);
     return finish(s, from, i, w, dot - start + shift, shift);
 }
 
@@ -211,6 +244,7 @@ fn settle(s: &[u8], from: usize, start: usize, end: usize, w: u64, over: usize) 
         over > 0 ==> decimal(s, start, end) > 18446744073709551615, over == 0 ==> w == decimal(s, start, end)
     ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> from < result.0,
         result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 && result.1 != HARD ==> answered(s, from, result.0, result.1, result.2) == true,
+        result.0 > 0 && (result.1 == DOUBLE || result.1 == LARGE) ==> signed_bits(s, from, result.0, result.2) == true,
         result.0 > 0 && result.1 == HARD ==> oversize(s, from, start, result.0) == true,
         result.1 == NATURAL ==> result.0 == end && result.2 == decimal(s, start, end),
         result.1 == NATURAL ==> start == from || result.2 == 0,
@@ -220,10 +254,15 @@ fn settle(s: &[u8], from: usize, start: usize, end: usize, w: u64, over: usize) 
     settle_read(s, from, start, end);
     placed_parts(s, from, start);
     if end < s.len() && (s[end] == b'.' || s[end] == b'e' || s[end] == b'E') {
+        settled_word(s, start, end, w, over);
         let (last, tag, bits) = fractional(s, from, start, end, w);
         real_maybe(s, from, start, last, bits);
-        real_maybe(s, from, start, last, bits | 1 << 63);
-        if tag == DOUBLE && start > from { return (last, tag, bits | 1 << 63); }
+        if tag == DOUBLE && start > from {
+            real_maybe(s, from, start, last, bits + (1 << 63));
+            signed_bits_make(s, from, start, last, bits, 1 << 63);
+            return (last, tag, bits + (1 << 63));
+        }
+        if tag == DOUBLE { signed_bits_make(s, from, start, last, bits, 0); }
         return (last, tag, bits);
     }
     settle_ends(s, from, start, end);
@@ -247,6 +286,7 @@ fn unsigned(s: &[u8], from: usize, start: usize) -> (usize, usize, usize)
     requires from <= start, start < s.len(), s.len() < FAR, launched(s, from) == true, placed(s, from, start) == true, digit(s[from]) == true || s[from] == 45
     ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> from < result.0,
         result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 && result.1 != HARD ==> answered(s, from, result.0, result.1, result.2) == true,
+        result.0 > 0 && (result.1 == DOUBLE || result.1 == LARGE) ==> signed_bits(s, from, result.0, result.2) == true,
         result.0 > 0 && result.1 == HARD ==> oversize(s, from, start, result.0) == true,
         result.1 == NATURAL ==> result.2 == decimal(s, start, result.0),
         result.1 == NATURAL ==> start == from || result.2 == 0,
@@ -275,6 +315,7 @@ fn digits(s: &[u8], from: usize) -> (usize, usize, usize)
     requires from < s.len(), s.len() < FAR, launched(s, from) == true, digit(s[from]) == true || s[from] == 45
     ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> from < result.0,
         result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 && result.1 != HARD ==> answered(s, from, result.0, result.1, result.2) == true,
+        result.0 > 0 && (result.1 == DOUBLE || result.1 == LARGE) ==> signed_bits(s, from, result.0, result.2) == true,
         result.0 > 0 && result.1 == HARD && s[from] == 45 ==> oversize(s, from, from + 1, result.0) == true,
         result.0 > 0 && result.1 == HARD && s[from] != 45 ==> oversize(s, from, from, result.0) == true,
         result.1 == NATURAL && s[from] != 45 ==> result.2 == decimal(s, from, result.0),
@@ -317,7 +358,8 @@ fn tagged(s: &[u8], from: usize, end: usize) -> usize
 fn number(big: &mut [u64], s: &[u8], from: usize) -> (usize, usize, u64)
     requires from < s.len(), SCRATCH <= big.len(), s.len() < FAR, launched(s, from) == true, digit(s[from]) == true || s[from] == 45
     ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> from < result.0,
-        result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 ==> answered(s, from, result.0, result.1, result.2) == true
+        result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 ==> answered(s, from, result.0, result.1, result.2) == true,
+        result.0 > 0 && (result.1 == DOUBLE || result.1 == LARGE) ==> signed_bits(s, from, result.0, result.2) == true
 {
     let (end, word, data) = digits(s, from);
     if word != HARD || end == 0 { return (end, word, data); }
@@ -325,12 +367,16 @@ fn number(big: &mut [u64], s: &[u8], from: usize) -> (usize, usize, u64)
         let tag = tagged(s, from + 1, end);
         let bits = precise(big, s, from + 1, end);
         placed_make(s, from, from + 1);
-        answered_hard(s, from, from + 1, end, tag, bits | 1 << 63);
-        return (end, tag, bits | 1 << 63);
+        valued_text(s, from, from + 1, end, bits);
+        signed_bits_make(s, from, from + 1, end, bits, 1 << 63);
+        answered_hard(s, from, from + 1, end, tag, bits + (1 << 63));
+        return (end, tag, bits + (1 << 63));
     }
     let tag = tagged(s, from, end);
     let bits = precise(big, s, from, end);
     placed_make(s, from, from);
+    valued_text(s, from, from, end, bits);
+    signed_bits_make(s, from, from, end, bits, 0);
     answered_hard(s, from, from, end, tag, bits);
     return (end, tag, bits);
 }
@@ -646,6 +692,7 @@ fn plain_values(tape: &mut [u64], s: &[u8], out: &[u8], from: usize, size: usize
                 }
                 let start = i;
                 assert signed(s, first, start, minus) == true;
+                assert minus == 0 || minus == 1 << 63;
                 let mut w = s[i];
                 if w < b'0' || w > b'9' {
                     minus_lost(tape, out, s, first, n, up, close, count, used);
@@ -727,8 +774,9 @@ fn plain_values(tape: &mut [u64], s: &[u8], out: &[u8], from: usize, size: usize
                         i = i + 1;
                         let dot = i;
                         figure_none(s, dot, dot);
+                        dot_taken(s, start, spot, w);
                         while s.len() - i >= 8
-                            invariant dot <= i, i <= s.len(), figures(s, dot, i) == true
+                            invariant dot <= i, i <= s.len(), figures(s, dot, i) == true, taken_dot(s, start, i, w) == true
                         {
                             let x = s.read_u64_le(i);
                             let y = x ^ 3472328296227680304;
@@ -749,25 +797,37 @@ fn plain_values(tape: &mut [u64], s: &[u8], out: &[u8], from: usize, size: usize
                                 let two = low.wrapping_mul(2561) >> 8;
                                 let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
                                 let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+                                converted(s, i, low, two & 71777214294589695, four & 281470681808895);
+                                eighth(s, i);
+                                hundred(8);
+                                dot_grown(s, start, spot, i, 8, w, eight, 100000000);
                                 w = w.wrapping_mul(100000000).wrapping_add(eight);
                                 i = i + 8;
                                 continue;
                             }
-                            let part = low << 8 << 56 - 8 * k;
+                            let once = low << 8;
+                            let part = once << 56 - 8 * k;
                             let two = part.wrapping_mul(2561) >> 8;
                             let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
                             let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
-                            w = w.wrapping_mul(TENS[k]).wrapping_add(eight);
+                            value(s, i, k, 56 - 8 * k, x, low, once, part, two & 71777214294589695, four & 281470681808895);
+                            let ten = TENS[k];
+                            tens_power(k);
+                            assert ten == power(10, k);
+                            dot_grown(s, start, spot, i, k, w, eight, ten);
+                            w = w.wrapping_mul(ten).wrapping_add(eight);
                             if s.len() - i < k { return (DIGITS, first, i, n, up, close, count); }
                             i = i + k;
                             break;
                         }
                         assert dot <= i && i <= s.len();
                         assert figures(s, dot, i) == true;
+                        assert taken_dot(s, start, i, w) == true;
                         while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-                            invariant dot <= i, i <= s.len(), figures(s, dot, i) == true
+                            invariant dot <= i, i <= s.len(), figures(s, dot, i) == true, taken_dot(s, start, i, w) == true
                         {
                             figure_more(s, dot, i);
+                            dot_grown_one(s, start, spot, i, w);
                             w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
                             i = i + 1;
                         }
@@ -780,9 +840,12 @@ fn plain_values(tape: &mut [u64], s: &[u8], out: &[u8], from: usize, size: usize
                     }
                     assert shift > 0 ==> reach(s, first, i, state(s, first) / 128, FRAC) == true;
                     assert shift > 0 ==> whole(s, first, i) == false;
+                    assert shift == 0 ==> i == spot && taken_up(s, start, spot, w) == true;
+                    assert shift > 0 ==> s[spot] == 46 && i == spot + 1 + shift && figures(s, spot + 1, i) == true && taken_dot(s, start, i, w) == true;
                     assert shift > 0 && i < s.len() ==> digit(s[i]) == false;
                     assert shift == 0 ==> mantissa(s, first, i, state(s, first) / 128) == true && i == spot;
                     if digits + shift > 19 || w == 0 { return (DIGITS, first, i, n, up, close, count); }
+                    weighed_read(s, first, start, minus, spot, i, w, shift);
                     let mut power = FARTHEST + LOWEST - shift;
                     if i < s.len() && (s[i] == b'e' || s[i] == b'E') {
                         let tenth = i;
@@ -793,17 +856,31 @@ fn plain_values(tape: &mut [u64], s: &[u8], out: &[u8], from: usize, size: usize
                             i = i + 1;
                         }
                         let place = i;
+                        assert less == 0 ==> place == tenth + 1 || place == tenth + 2 && s[tenth + 1] == 43;
+                        assert less > 0 ==> place == tenth + 2 && s[tenth + 1] == 45;
                         figure_none(s, place, place);
                         let mut e = 0;
+                        none(s, place, place);
+                        taken_out(s, place, place, 0);
                         while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-                            invariant place <= i, i <= s.len(), figures(s, place, i) == true
+                            invariant place <= i, i <= s.len(), figures(s, place, i) == true, taken_up(s, place, i, e) == true
                         {
                             figure_more(s, place, i);
+                            grown_one(s, place, i, e);
                             e = e.wrapping_mul(10).wrapping_add(s[i] - b'0');
                             i = i + 1;
                         }
                         if i > s.len() || i == place || i - place > 3 || e > 999 { return (DIGITS, first, i, n, up, close, count); }
-                        if less > 0 { power = power - e; } else { power = power + e; }
+                        if less > 0 {
+                            measured_down(s, first, tenth, i, w, shift, e);
+                            power = power - e;
+                        } else {
+                            measured_up(s, first, tenth, place, i, w, shift, e);
+                            power = power + e;
+                        }
+                        assert less > 0 ==> measured(s, first, i, w, 0, e + shift) == true && power + e + shift == FARTHEST + LOWEST;
+                        assert less == 0 ==> measured(s, first, i, w, e, shift) == true && power + shift == FARTHEST + LOWEST + e;
+                        measured_rows(s, first, i, w, e, shift, less, power, FARTHEST + LOWEST);
                         if power < FARTHEST || power > FARTHEST + 650 {
                             return (DIGITS, first, i, n, up, close, count);
                         }
@@ -811,25 +888,20 @@ fn plain_values(tape: &mut [u64], s: &[u8], out: &[u8], from: usize, size: usize
                         real_read(s, first, i, POWER, close, n, up);
                     } else {
                         real_read(s, first, i, FRAC, close, n, up);
+                        measured_plain(s, first, i, w, shift);
+                        measured_row(s, first, i, w, 0, shift, power, FARTHEST + LOWEST);
                     }
                     assert read_real(s, first, i, close, n + 2, up) == true;
+                    assert rowed_at(s, first, i, w, power, FARTHEST + LOWEST) == true;
+                    rowed_near(s, first, i, w, power, FARTHEST + LOWEST, FARTHEST);
                     power = power - FARTHEST;
-                    let lead = w.leading_zeros();
-                    w = w << lead;
-                    let five = POWERS[2 * power];
-                    let high = w.mul_high(five);
-                    let upper = high >> 63;
-                    let bits = high >> upper + 9;
-                    let scale = (217706 * power + 58980 >> 16) + upper;
-                    if scale <= lead + 52 { return (DIGITS, first, i, n, up, close, count); }
-                    let place = scale - lead - 52;
-                    if high & 511 == 511 || bits & 3 == 1 && bits << upper + 9 == high || place > 2044 {
-                        return (DIGITS, first, i, n, up, close, count);
-                    }
+                    let bits = rounding(w, POWERS[2 * power], POWERS[2 * power + 1], power);
+                    if bits >= INFINITE { return (DIGITS, first, i, n, up, close, count); }
                     snapshot before = tape;
                     tape[n] = DOUBLE;
-                    let field = place << 52;
-                    tape[n + 1] = field.wrapping_add(bits.wrapping_add(bits & 1) >> 1).wrapping_add(minus);
+                    tape[n + 1] = bits + minus;
+                    near_row(s, first, i, w, power, bits, close, n + 2, up);
+                    double_signed(tape, s, first, start, i, n, minus, bits);
                     tight_double(before, tape, out, s, first, i, n, up, close, count, used);
                     n = n + 2;
                     loose_late(tape, out, s, i, n, up, close, count, used);
@@ -955,7 +1027,8 @@ fn plain_values(tape: &mut [u64], s: &[u8], out: &[u8], from: usize, size: usize
 pub fn json_read(tape: &mut [u64], out: &mut [u8], s: &[u8]) -> (Reply, usize)
     requires s.len() < FAR, tape.len() < FAR, s.len() <= out.len()
     ensures result.0 == Reply::Ok ==> HEAD <= result.1 && result.1 <= tape.len(), result.0 == Reply::Ok ==> represents(tape, out, s, result.1) == true,
-        result.0 == Reply::Invalid ==> valid(s) == false, result.0 == Reply::Full ==> too_short(tape, s) == true
+        result.0 == Reply::Invalid ==> valid(s) == false, result.0 == Reply::Full ==> too_short(tape, s) == true,
+        result.0 == Reply::Range ==> too_large(s, result.1) == true
 {
     if tape.len() < HEAD + ROOM {
         short_make(tape, s);
@@ -1029,12 +1102,17 @@ pub fn json_read(tape: &mut [u64], out: &mut [u8], s: &[u8]) -> (Reply, usize)
             continue;
         }
         tight_launched(tape, out, s, at, n, up, close, count, used);
+        tight_starts(tape, out, s, at, n, up, close, count, used);
         snapshot before = tape;
         let (next, tag, bits) = number(tape[n..tape.len()], s, at);
         if next == 0 { return (Reply::Invalid, bits); }
-        if tag | 32 == DOUBLE && bits & INFINITE == INFINITE { return (Reply::Range, at); }
+        if (tag == DOUBLE || tag == LARGE) && bits & 9223372036854775807 >= INFINITE {
+            large_word(s, at, next, bits);
+            return (Reply::Range, at);
+        }
         tape[n] = tag;
         tape[n + 1] = bits;
+        double_word(tape, s, at, next, n, tag, bits);
         tight_counted(before, tape, out, s, at, next, n, up, close, count, used);
         i = next;
         n = n + 2;

@@ -1,0 +1,811 @@
+use halfway;
+use powers;
+use nearest;
+use scan;
+
+lemma shape_low(bits: usize)
+    requires bits < 4503599627370496
+    ensures middle(bits) == (2 * bits + 1) * power(2, 1)
+{
+    middle_at(1, bits, bits);
+}
+
+lemma shape_high(bits: usize)
+    requires bits >= 4503599627370496
+    ensures middle(bits) == (2 * (bits % 4503599627370496 + 4503599627370496) + 1) * power(2, bits / 4503599627370496)
+{
+    middle_at(bits / 4503599627370496, bits % 4503599627370496 + 4503599627370496, bits);
+}
+
+lemma gained(y: usize, z: usize, f: usize, p: usize, k: usize)
+    requires y == (2 * f + 1) * p, z == (2 * f + 1 + k) * p, k >= 2, f < 9007199254740992
+    ensures z * 18014398509481984 >= y * 18014398509481985
+{
+    stretch(2 * f + 1, k * 9007199254740992, 2 * p);
+}
+
+lemma next_at(g: usize, f: usize, bits: usize)
+    requires g >= 1, f < 9007199254740992, bits == (g - 1) * 4503599627370496 + f, g == 1 || f >= 4503599627370496
+    ensures middle(bits + 1) * 18014398509481984 >= middle(bits) * 18014398509481985, middle(bits) > 0, middle(bits) < middle(bits + 1)
+{
+    positive(2, g);
+    middle_at(g, f, bits);
+    stretch(1, 2 * f + 1, power(2, g));
+    if f + 1 < 9007199254740992 {
+        middle_at(g, f + 1, bits + 1);
+        gained(middle(bits), middle(bits + 1), f, power(2, g), 2);
+    }
+    if f + 1 == 9007199254740992 {
+        middle_at(g + 1, 4503599627370496, bits + 1);
+        next_is(2, g, g + 1);
+        widen(2 * f + 4, 18014398509481986, power(2, g));
+        gained(middle(bits), middle(bits + 1), f, power(2, g), 3);
+    }
+}
+
+lemma next_middle(bits: usize)
+    ensures middle(bits + 1) * 18014398509481984 >= middle(bits) * 18014398509481985, middle(bits) > 0, middle(bits) < middle(bits + 1)
+{
+    if bits < 4503599627370496 { next_at(1, bits, bits); }
+    if bits >= 4503599627370496 { next_at(bits / 4503599627370496, bits % 4503599627370496 + 4503599627370496, bits); }
+}
+
+lemma middles_rise(x: usize, y: usize)
+    ensures x <= y ==> middle(x) <= middle(y)
+{
+    induction y;
+    if x < y { next_middle(y - 1); }
+}
+
+lemma went_past(n: usize, d: usize, bits: usize)
+    requires before(n, d, bits) == false
+    ensures exact(n) >= middle(bits) * d
+{
+    before_is(n, d, bits);
+}
+
+lemma not_passed(n: usize, d: usize, bits: usize)
+    requires before(n, d, bits) == true
+    ensures exact(n) <= middle(bits) * d
+{
+    before_is(n, d, bits);
+}
+
+lemma exact_rises(n: usize, m: usize)
+    requires n <= m
+    ensures exact(n) <= exact(m)
+{
+    exact_is(n);
+    exact_is(m);
+    stretch(2 * n, 2 * m, power(2, 1075));
+}
+
+lemma falling(n: usize, m: usize, d: usize, bits: usize)
+    requires n <= m, before(m, d, bits) == true
+    ensures before(n, d, bits) == true
+{
+    exact_rises(n, m);
+    not_passed(m, d, bits);
+    before_is(m, d, bits);
+    before_is(n, d, bits);
+}
+
+lemma rounded_means(n: usize, d: usize, bits: usize)
+    requires rounded_to(n, d, bits) == true
+    ensures bits <= 9218868437227405312, behind(n, d, bits) == true, bits < 9218868437227405312 ==> before(n, d, bits) == true
+{
+}
+
+lemma climbing(n: usize, m: usize, d: usize, bits: usize)
+    requires n <= m, behind(n, d, bits) == true
+    ensures behind(m, d, bits) == true
+{
+    behind_is(m, d, bits);
+    if bits > 0 {
+        behind_only(n, d, bits);
+        if before(m, d, bits - 1) { falling(n, m, d, bits - 1); }
+    }
+}
+
+lemma between_same(a: usize, v: usize, c: usize, d: usize, bits: usize)
+    requires a <= v, v <= c, rounded_to(a, d, bits) == true, rounded_to(c, d, bits) == true
+    ensures rounded_to(v, d, bits) == true
+{
+    rounded_means(a, d, bits);
+    rounded_means(c, d, bits);
+    climbing(a, v, d, bits);
+    if bits < 9218868437227405312 { falling(v, c, d, bits); }
+    rounded_is(v, d, bits);
+}
+
+lemma ordered(a: usize, c: usize, d: usize, x: usize, y: usize)
+    requires a <= c, rounded_to(a, d, x) == true, rounded_to(c, d, y) == true, d > 0
+    ensures x <= y
+{
+    rounded_means(a, d, x);
+    rounded_means(c, d, y);
+    if y < x {
+        behind_only(a, d, x);
+        falling(a, c, d, y);
+        if y < x - 1 {
+            went_past(a, d, x - 1);
+            not_passed(a, d, y);
+            next_middle(y);
+            middles_rise(y + 1, x - 1);
+            strict(middle(y), middle(y + 1), d);
+            stretch(middle(y + 1), middle(x - 1), d);
+        }
+    }
+}
+
+lemma one_answer(n: usize, d: usize, x: usize, y: usize)
+    requires rounded_to(n, d, x) == true, rounded_to(n, d, y) == true, d > 0
+    ensures x == y
+{
+    ordered(n, n, d, x, y);
+    ordered(n, n, d, y, x);
+}
+
+lemma little_step(a: usize, c: usize, x: usize)
+    requires a > 0, (c - a) * 1000000000000000000 <= a, a <= c
+    ensures c * 18014398509481984 < a * 18014398509481985
+{
+}
+
+lemma step_scaled(w: usize, p: usize, u: usize, a: usize, c: usize)
+    requires w >= 1000000000000000000, p > 0, u > 0, a == w * p * u, c == (w + 1) * p * u
+    ensures a > 0, a <= c, (c - a) * 1000000000000000000 <= a, c <= 2 * a
+{
+    positive(p * u, 1);
+    stretch(1000000000000000000, w, p * u);
+}
+
+lemma no_two(a: usize, c: usize, y: usize, z: usize, t: usize, d: usize)
+    requires c * 18014398509481984 < a * 18014398509481985, a <= y * d, z * d <= c, y * 18014398509481985 <= z * 18014398509481984
+    ensures false
+{
+    stretch(y * 18014398509481985, z * 18014398509481984, d);
+}
+
+lemma neighbours(w: usize, p: usize, d: usize, low: usize, high: usize)
+    requires w >= 1000000000000000000, p > 0, d > 0, low != high,
+        rounded_to(w * p, d, low) == true, rounded_to((w + 1) * p, d, high) == true
+    ensures high == low + 1, exact(w * p) <= middle(low) * d, middle(low) * d <= exact((w + 1) * p), exact((w + 1) * p) <= 2 * exact(w * p)
+{
+    positive(2, 1075);
+    exact_is(w * p);
+    exact_is((w + 1) * p);
+    step_scaled(w, p, 2 * power(2, 1075), exact(w * p), exact((w + 1) * p));
+    little_step(exact(w * p), exact((w + 1) * p), 0);
+    stretch(w, w + 1, p);
+    ordered(w * p, (w + 1) * p, d, low, high);
+    rounded_means(w * p, d, low);
+    rounded_means((w + 1) * p, d, high);
+    not_passed(w * p, d, low);
+    behind_only((w + 1) * p, d, high);
+    went_past((w + 1) * p, d, high - 1);
+    if high > low + 1 {
+        next_middle(low);
+        middles_rise(low + 1, high - 1);
+        stretch(middle(low + 1), middle(high - 1), d);
+        no_two(exact(w * p), exact((w + 1) * p), middle(low), middle(low + 1), 0, d);
+    }
+}
+
+lemma choose_low(a: usize, v: usize, d: usize, bits: usize)
+    requires a <= v, rounded_to(a, d, bits) == true, exact(v) < middle(bits) * d || bits % 2 == 0 && exact(v) == middle(bits) * d
+    ensures rounded_to(v, d, bits) == true
+{
+    rounded_means(a, d, bits);
+    climbing(a, v, d, bits);
+    before_is(v, d, bits);
+    rounded_is(v, d, bits);
+}
+
+lemma choose_high(v: usize, c: usize, d: usize, bits: usize)
+    requires v <= c, rounded_to(c, d, bits + 1) == true, exact(v) > middle(bits) * d || bits % 2 == 1 && exact(v) == middle(bits) * d
+    ensures rounded_to(v, d, bits + 1) == true
+{
+    rounded_means(c, d, bits + 1);
+    before_is(v, d, bits);
+    behind_is(v, d, bits + 1);
+    if bits + 1 < 9218868437227405312 { falling(v, c, d, bits + 1); }
+    rounded_is(v, d, bits + 1);
+}
+
+spec fn over(x: usize, y: usize) -> usize { if x > y { x - y } else { 0 } }
+
+spec fn least(x: usize, y: usize) -> usize { if x > y { y } else { x } }
+
+lemma over_is(x: usize, y: usize)
+    ensures x > y ==> over(x, y) == x - y, x <= y ==> over(x, y) == 0, over(x, y) + least(x, y) == x, least(x, y) == least(y, x)
+{
+}
+
+lemma shared(b: usize, x: usize, y: usize)
+    ensures power(b, over(x, y)) * power(b, least(x, y)) == power(b, x)
+{
+    over_is(x, y);
+    sum_powers(b, over(x, y), least(x, y), x);
+}
+
+lemma four_parts(t: usize, f: usize, a: usize, b: usize, c: usize, d: usize, x: usize, y: usize)
+    requires a * b == x, c * d == y, f == x * y
+    ensures t * f == t * a * c * (b * d)
+{
+    widen(a * b, x, c * d);
+    widen(c * d, y, x);
+    widen(a * b * (c * d), f, t);
+}
+
+lemma five_two(b: usize, x: usize, y: usize, z: usize)
+    requires x + y == z
+    ensures power(10, x) * power(2, y) == power(5, x) * power(2, z)
+{
+    tens_split(x);
+    sum_powers(2, x, y, z);
+    widen(power(10, x), power(5, x) * power(2, x), power(2, y));
+    widen(power(2, x) * power(2, y), power(2, z), power(5, x));
+}
+
+lemma value_split(t: usize, e: usize, b: usize, g: usize)
+    requires g >= 1
+    ensures exact(t * power(10, e)) == t * power(5, over(e, b)) * power(2, over(e + 1076, b + g)) * (power(5, least(e, b)) * power(2, least(e + 1076, b + g)))
+{
+    exact_power(t * power(10, e));
+    five_two(0, e, 1076, e + 1076);
+    widen(power(10, e) * power(2, 1076), power(5, e) * power(2, e + 1076), t);
+    shared(5, e, b);
+    shared(2, e + 1076, b + g);
+    four_parts(t, power(5, e) * power(2, e + 1076), power(5, over(e, b)), power(5, least(e, b)), power(2, over(e + 1076, b + g)), power(2, least(e + 1076, b + g)), power(5, e), power(2, e + 1076));
+}
+
+lemma middle_split(m: usize, e: usize, b: usize, g: usize)
+    requires g >= 1
+    ensures m * power(2, g) * power(10, b) == m * power(5, over(b, e)) * power(2, over(b + g, e + 1076)) * (power(5, least(e, b)) * power(2, least(e + 1076, b + g)))
+{
+    five_two(0, b, g, b + g);
+    widen(power(10, b) * power(2, g), power(5, b) * power(2, b + g), m);
+    shared(5, b, e);
+    shared(2, b + g, e + 1076);
+    over_is(b, e);
+    over_is(b + g, e + 1076);
+    same_power(5, least(b, e), least(e, b));
+    same_power(2, least(b + g, e + 1076), least(e + 1076, b + g));
+    four_parts(m, power(5, b) * power(2, b + g), power(5, over(b, e)), power(5, least(e, b)), power(2, over(b + g, e + 1076)), power(2, least(e + 1076, b + g)), power(5, b), power(2, b + g));
+}
+
+lemma same_order(x: usize, y: usize, p: usize, q: usize, k: usize)
+    requires p == x * k, q == y * k, k > 0
+    ensures x < y ==> p < q, x == y ==> p == q, x > y ==> p > q, p <= 4 * q ==> x <= 4 * y, q <= 4 * p ==> y <= 4 * x
+{
+    if x < y { strict(x, y, k); }
+    if x > y { strict(y, x, k); }
+    if x == y { widen(x, y, k); }
+    if x > 4 * y { strict(4 * y, x, k); }
+    if y > 4 * x { strict(4 * x, y, k); }
+}
+
+lemma five_sevens(n: usize)
+    ensures power(5, 3 * n) <= power(2, 7 * n)
+{
+    induction n;
+    if n > 0 {
+        powers_joined(5, 3 * (n - 1), 3);
+        same_power(5, 3 * (n - 1) + 3, 3 * n);
+        powers_joined(2, 7 * (n - 1), 7);
+        same_power(2, 7 * (n - 1) + 7, 7 * n);
+        stretch(power(5, 3 * (n - 1)), power(2, 7 * (n - 1)), 125);
+    }
+}
+
+lemma both_under(x: usize, y: usize, p: usize, q: usize, r: usize)
+    requires x < p, y <= q, p * q == r, q > 0
+    ensures x * y < r
+{
+    stretch(y, q, x);
+    strict(x, p, q);
+}
+
+lemma quarter(x: usize, y: usize, n: usize)
+    requires y < power(2, n), x <= 4 * y, n <= 3069
+    ensures x < power(2, 3072), y < power(2, 3072)
+{
+    next_is(2, n, n + 1);
+    next_is(2, n + 1, n + 2);
+    powers_rise(2, n + 2, 3072);
+}
+
+lemma never_large(t: usize, m: usize, e: usize, b: usize, g: usize, x: usize, y: usize)
+    requires t < power(10, 771), m < power(2, 54), g >= 1, g <= 2046,
+        x == t * power(5, over(e, b)) * power(2, over(e + 1076, b + g)), y == m * power(5, over(b, e)) * power(2, over(b + g, e + 1076)),
+        x <= 4 * y, y <= 4 * x
+    ensures x < power(2, 3072), y < power(2, 3072)
+{
+    over_is(e, b);
+    over_is(b, e);
+    over_is(e + 1076, b + g);
+    over_is(b + g, e + 1076);
+    if e <= b && e + 1076 <= b + g {
+        ten_twos(257);
+        quarter(y, x, 2570);
+    }
+    if e >= b && e + 1076 >= b + g { quarter(x, y, 54); }
+    if e < b && e + 1076 > b + g {
+        powers_rise(5, b - e, 1077);
+        five_sevens(359);
+        positive(2, 2513);
+        sum_powers(2, 54, 2513, 2567);
+        both_under(m, power(5, b - e), power(2, 54), power(2, 2513), power(2, 2567));
+        quarter(x, y, 2567);
+    }
+    if e > b && e + 1076 < b + g {
+        powers_rise(2, b + g - (e + 1076), 970);
+        positive(2, 970);
+        sum_powers(2, 54, 970, 1024);
+        both_under(m, power(2, b + g - (e + 1076)), power(2, 54), power(2, 970), power(2, 1024));
+        quarter(x, y, 1024);
+    }
+}
+
+lemma whole_or_not(q: usize, i: usize, p: usize, u: usize, y: usize)
+    requires y == i * p * u
+    ensures y <= q * p * u || y >= (q + 1) * p * u
+{
+    if i <= q { stretch(i, q, p * u); }
+    if i > q { stretch(q + 1, i, p * u); }
+}
+
+lemma five_eights(n: usize)
+    ensures power(2, 3 * n) <= power(10, n)
+{
+    induction n;
+    if n > 0 {
+        powers_joined(2, 3 * (n - 1), 3);
+        same_power(2, 3 * (n - 1) + 3, 3 * n);
+        next_is(10, n - 1, n);
+        stretch(power(2, 3 * (n - 1)), power(10, n - 1), 8);
+    }
+}
+
+lemma tiny_middle(j: usize, r: usize)
+    requires j <= 1074, r <= 1076
+    ensures power(2, 54) * power(5, j) * power(2, r) <= power(10, 769) * power(2, 1076)
+{
+    powers_rise(5, j, 1075);
+    powers_rise(2, r, 1076);
+    sum_powers(5, 769, 306, 1075);
+    five_sevens(102);
+    sum_powers(2, 54, 714, 768);
+    next_is(2, 768, 769);
+    tens_split(769);
+    stretch(power(5, 306), power(2, 714), power(5, 769) * power(2, 54));
+    stretch(power(2, 768), power(2, 769), power(5, 769));
+    stretch(power(5, j), power(5, 1075), power(2, 54));
+    stretch(power(2, 54) * power(5, j), power(10, 769), power(2, r));
+    stretch(power(2, r), power(2, 1076), power(10, 769));
+}
+
+lemma exact_strict(n: usize, m: usize)
+    requires n < m
+    ensures exact(n) < exact(m)
+{
+    exact_power(n);
+    exact_power(m);
+    positive(2, 1076);
+    strict(n, m, power(2, 1076));
+}
+
+lemma exact_twice(n: usize, m: usize)
+    requires n <= 2 * m
+    ensures exact(n) <= 2 * exact(m)
+{
+    exact_power(n);
+    exact_power(m);
+    stretch(n, 2 * m, power(2, 1076));
+}
+
+lemma far_right(m: usize, g: usize, b: usize, q: usize, p: usize)
+    requires m < power(2, 54), g <= 2046, q >= power(10, 769), p >= power(10, b)
+    ensures 2 * (m * power(2, g) * power(10, b)) < q * p * power(2, 1076)
+{
+    positive(10, b);
+    positive(2, g);
+    five_eights(769);
+    powers_rise(2, 2101, 2307);
+    powers_rise(2, g, 2046);
+    sum_powers(2, 54, 2046, 2100);
+    next_is(2, 2100, 2101);
+    strict(m, power(2, 54), power(2, g));
+    stretch(power(2, g), power(2, 2046), power(2, 54));
+    strict(2 * (m * power(2, g)), power(10, 769), power(10, b));
+    stretch(power(10, 769), q, power(10, b));
+    stretch(power(10, b), p, q);
+    positive(2, 1076);
+    stretch(1, power(2, 1076), q * p);
+}
+
+lemma grouped(m: usize, a: usize, b: usize, c: usize, x: usize, y: usize, z: usize, w: usize)
+    requires a * b == x, y * z == w, c * w == x
+    ensures m * a * b == m * c * z * y
+{
+    widen(a * b, x, m);
+    widen(c * w, x, m);
+    widen(y * z, w, m * c);
+}
+
+lemma lattice(m: usize, g: usize, b: usize, q: usize, e: usize)
+    requires e <= b, g + (b - e) >= 1076
+    ensures m * power(2, g) * power(10, b) <= q * power(10, e) * power(2, 1076) || m * power(2, g) * power(10, b) >= (q + 1) * power(10, e) * power(2, 1076)
+{
+    five_two(0, b - e, g, g + (b - e));
+    sum_powers(2, g + (b - e) - 1076, 1076, g + (b - e));
+    sum_powers(10, b - e, e, b);
+    widen(power(10, b - e) * power(2, g), power(5, b - e) * power(2, g + (b - e)), m * power(10, e));
+    widen(power(2, g + (b - e) - 1076) * power(2, 1076), power(2, g + (b - e)), m * power(5, b - e) * power(10, e));
+    widen(power(10, b - e) * power(10, e), power(10, b), m * power(2, g));
+    whole_or_not(q, m * power(5, b - e) * power(2, g + (b - e) - 1076), power(10, e), power(2, 1076), m * power(2, g) * power(10, b));
+}
+
+lemma short_of(m: usize, g: usize, b: usize, q: usize, e: usize)
+    requires m < power(2, 54), g >= 1, e <= b, g + (b - e) < 1076, q >= power(10, 769)
+    ensures m * power(2, g) * power(10, b) <= q * power(10, e) * power(2, 1076)
+{
+    five_two(0, b - e, g, g + (b - e));
+    sum_powers(10, b - e, e, b);
+    tiny_middle(b - e, g + (b - e));
+    widen(power(10, b - e) * power(2, g), power(5, b - e) * power(2, g + (b - e)), m * power(10, e));
+    widen(power(10, b - e) * power(10, e), power(10, b), m * power(2, g));
+    stretch(m, power(2, 54), power(5, b - e) * power(2, g + (b - e)));
+    stretch(power(10, 769), q, power(2, 1076));
+    stretch(m * power(5, b - e) * power(2, g + (b - e)), q * power(2, 1076), power(10, e));
+}
+
+lemma no_middle(m: usize, g: usize, b: usize, q: usize, e: usize)
+    requires m < power(2, 54), g >= 1, g <= 2046, q >= power(10, 769), q * power(10, e) * power(2, 1076) <= 2 * (m * power(2, g) * power(10, b))
+    ensures m * power(2, g) * power(10, b) <= exact(q * power(10, e)) || m * power(2, g) * power(10, b) >= exact((q + 1) * power(10, e))
+{
+    exact_power(q * power(10, e));
+    exact_power((q + 1) * power(10, e));
+    if e > b {
+        powers_rise(10, b, e);
+        far_right(m, g, b, q, power(10, e));
+    }
+    if e <= b {
+        if g + (b - e) >= 1076 { lattice(m, g, b, q, e); }
+        if g + (b - e) < 1076 { short_of(m, g, b, q, e); }
+    }
+}
+
+lemma cut_gives(t: usize, k: usize, v: usize)
+    requires was_cut(t, k, v) == true
+    ensures t == 10 * (t / 10) + 1, t / 10 >= power(10, 769), t / 10 * power(10, k + 1) < v, v < (t / 10 + 1) * power(10, k + 1)
+{
+    kept_means(t / 10, k + 1, 1, v);
+}
+
+lemma cut_range(t: usize, q: usize, k: usize, v: usize, x: usize, e: usize)
+    requires t == 10 * q + 1, q >= 1, q * power(10, k + 1) < v, v < (q + 1) * power(10, k + 1), x + k == e
+    ensures q * power(10, e + 1) < v * power(10, x), v * power(10, x) < (q + 1) * power(10, e + 1),
+        q * power(10, e + 1) < t * power(10, e), t * power(10, e) < (q + 1) * power(10, e + 1)
+{
+    sum_powers(10, x, k + 1, e + 1);
+    next_is(10, e, e + 1);
+    positive(10, x);
+    positive(10, e);
+    strict(q * power(10, k + 1), v, power(10, x));
+    strict(v, (q + 1) * power(10, k + 1), power(10, x));
+    widen(power(10, x) * power(10, k + 1), power(10, e + 1), q);
+    widen(power(10, x) * power(10, k + 1), power(10, e + 1), q + 1);
+    widen(power(10, e + 1), power(10, e) * 10, q);
+    widen(power(10, e + 1), power(10, e) * 10, q + 1);
+    strict(10 * q, t, power(10, e));
+    strict(t, 10 * q + 10, power(10, e));
+}
+
+lemma same_place(low: usize, high: usize, n: usize, m: usize, y: usize)
+    requires low < n, n < high, low < m, m < high, high <= 2 * low, y <= exact(low) || y >= exact(high), y <= 2 * exact(n), exact(n) <= 2 * y
+    ensures exact(n) < y ==> exact(m) < y, exact(n) > y ==> exact(m) > y, exact(n) != y, exact(m) != y, exact(m) <= 4 * y, y <= 4 * exact(m)
+{
+    exact_strict(low, n);
+    exact_strict(n, high);
+    exact_strict(low, m);
+    exact_strict(m, high);
+    exact_twice(high, low);
+}
+
+spec fn height(bits: usize, bias: usize) -> usize { middle(bits) * power(10, bias) }
+
+lemma height_is(bits: usize, bias: usize, g: usize, f: usize)
+    requires bits < 4503599627370496 ==> g == 1, bits < 4503599627370496 ==> f == bits,
+        bits >= 4503599627370496 ==> g == bits / 4503599627370496, bits >= 4503599627370496 ==> f == bits % 4503599627370496 + 4503599627370496
+    ensures height(bits, bias) == (2 * f + 1) * power(2, g) * power(10, bias), 2 * f + 1 < 18014398509481984
+{
+    middle_at(g, f, bits);
+}
+
+lemma grid_small(bits: usize, g: usize)
+    requires bits < 9218868437227405312, bits < 4503599627370496 ==> g == 1, bits >= 4503599627370496 ==> g == bits / 4503599627370496
+    ensures g >= 1, g <= 2046
+{
+}
+
+lemma fifty_four(i: usize)
+    ensures power(2, 54) == 18014398509481984
+{
+}
+
+lemma shifted_over(x: usize, y: usize)
+    ensures over(x, y) == over(x + 1, y + 1)
+{
+}
+
+lemma same_exact(t: usize, u: usize, e: usize)
+    requires t == u
+    ensures exact(t * power(10, e)) == exact(u * power(10, e))
+{
+}
+
+lemma carried_by(r: usize, t: usize, p: usize, q: usize, u: usize, v: usize, w: usize)
+    requires r == t * power(5, p) * power(2, q), t == u, p == v, q == w
+    ensures r == u * power(5, v) * power(2, w)
+{
+}
+
+lemma ranked(order: usize, x: usize, y: usize, p: usize, q: usize)
+    requires x == p, y == q, order == 0 ==> x < y, order == 1 ==> x == y, order == 2 ==> x > y
+    ensures order == 0 ==> p < q, order == 1 ==> p == q, order == 2 ==> p > q
+{
+}
+
+lemma weighed(t: usize, m: usize, e: usize, b: usize, g: usize, x: usize, y: usize, z: usize)
+    requires t < power(10, 771), m < 18014398509481984, g >= 1, g <= 2046, z == m * power(2, g) * power(10, b),
+        x == t * power(5, over(e, b)) * power(2, over(e + 1076, g + b)), y == m * power(5, over(b, e)) * power(2, over(g + b, e + 1076)),
+        exact(t * power(10, e)) <= 4 * z, z <= 4 * exact(t * power(10, e))
+    ensures x < power(2, 3072), y < power(2, 3072), x < y ==> exact(t * power(10, e)) < z, x == y ==> exact(t * power(10, e)) == z, x > y ==> exact(t * power(10, e)) > z
+{
+    value_split(t, e, b, g);
+    middle_split(m, e, b, g);
+    positive(5, least(e, b));
+    positive(2, least(e + 1076, b + g));
+    strict(0, power(5, least(e, b)), power(2, least(e + 1076, b + g)));
+    same_order(x, y, exact(t * power(10, e)), z, power(5, least(e, b)) * power(2, least(e + 1076, b + g)));
+    fifty_four(0);
+    never_large(t, m, e, b, g, x, y);
+}
+
+lemma judge_all(t: usize, k: usize, v: usize, x: usize, e: usize)
+    requires was_kept(t, k, 0, v) == true, e == x + k
+    ensures t * power(10, e) == v * power(10, x)
+{
+    kept_means(t, k, 0, v);
+    sum_powers(10, k, x, e);
+    widen(power(10, k) * power(10, x), power(10, e), t);
+    widen(t * power(10, k), v, power(10, x));
+}
+
+lemma judge_cut(t: usize, k: usize, v: usize, x: usize, e: usize, m: usize, g: usize, b: usize, y: usize)
+    requires was_cut(t, k, v) == true, e == x + k, m < 18014398509481984, g >= 1, g <= 2046, y == m * power(2, g) * power(10, b),
+        y <= 2 * exact(v * power(10, x)), exact(v * power(10, x)) <= 2 * y
+    ensures exact(v * power(10, x)) < y ==> exact(t * power(10, e)) < y, exact(v * power(10, x)) > y ==> exact(t * power(10, e)) > y,
+        exact(v * power(10, x)) != y, exact(t * power(10, e)) != y, exact(t * power(10, e)) <= 4 * y, y <= 4 * exact(t * power(10, e))
+{
+    cut_gives(t, k, v);
+    positive(10, 769);
+    cut_range(t, t / 10, k, v, x, e);
+    fifty_four(0);
+    exact_strict(t / 10 * power(10, e + 1), v * power(10, x));
+    exact_power(t / 10 * power(10, e + 1));
+    no_middle(m, g, b, t / 10, e + 1);
+    stretch(1, t / 10, power(10, e + 1));
+    same_place(t / 10 * power(10, e + 1), (t / 10 + 1) * power(10, e + 1), v * power(10, x), t * power(10, e), y);
+}
+
+lemma judge(t: usize, k: usize, v: usize, x: usize, e: usize, m: usize, g: usize, b: usize, y: usize)
+    requires was_kept(t, k, 0, v) || was_cut(t, k, v), e == x + k, m < 18014398509481984, g >= 1, g <= 2046, y == m * power(2, g) * power(10, b),
+        y <= 2 * exact(v * power(10, x)), exact(v * power(10, x)) <= 2 * y
+    ensures exact(t * power(10, e)) < y ==> exact(v * power(10, x)) < y, exact(t * power(10, e)) > y ==> exact(v * power(10, x)) > y,
+        exact(t * power(10, e)) == y ==> exact(v * power(10, x)) == y, exact(t * power(10, e)) <= 4 * y, y <= 4 * exact(t * power(10, e))
+{
+    if was_kept(t, k, 0, v) { judge_all(t, k, v, x, e); }
+    if was_kept(t, k, 0, v) == false { judge_cut(t, k, v, x, e, m, g, b, y); }
+}
+
+lemma judged(t: usize, k: usize, v: usize, x: usize, e: usize, bits: usize, b: usize)
+    requires was_kept(t, k, 0, v) || was_cut(t, k, v), e == x + k, bits < 9218868437227405312,
+        height(bits, b) <= 2 * exact(v * power(10, x)), exact(v * power(10, x)) <= 2 * height(bits, b)
+    ensures exact(t * power(10, e)) < height(bits, b) ==> exact(v * power(10, x)) < height(bits, b),
+        exact(t * power(10, e)) > height(bits, b) ==> exact(v * power(10, x)) > height(bits, b),
+        exact(t * power(10, e)) == height(bits, b) ==> exact(v * power(10, x)) == height(bits, b),
+        exact(t * power(10, e)) <= 4 * height(bits, b), height(bits, b) <= 4 * exact(t * power(10, e))
+{
+    if bits < 4503599627370496 {
+        height_is(bits, b, 1, bits);
+        judge(t, k, v, x, e, 2 * bits + 1, 1, b, height(bits, b));
+    }
+    if bits >= 4503599627370496 {
+        height_is(bits, b, bits / 4503599627370496, bits % 4503599627370496 + 4503599627370496);
+        judge(t, k, v, x, e, 2 * (bits % 4503599627370496 + 4503599627370496) + 1, bits / 4503599627370496, b, height(bits, b));
+    }
+}
+
+lemma height_means(bits: usize, b: usize)
+    ensures height(bits, b) == middle(bits) * power(10, b)
+{
+}
+
+lemma near_value(w: usize, r: usize, v: usize, x: usize, p: usize)
+    requires was_kept(w, r, 1, v) == true, p == x + r
+    ensures w * power(10, p) <= v * power(10, x), v * power(10, x) <= (w + 1) * power(10, p)
+{
+    kept_means(w, r, 1, v);
+    sum_powers(10, r, x, p);
+    widen(power(10, r) * power(10, x), power(10, p), w);
+    widen(power(10, r) * power(10, x), power(10, p), w + 1);
+    stretch(w * power(10, r), v, power(10, x));
+    stretch(v, (w + 1) * power(10, r), power(10, x));
+}
+
+lemma around(w: usize, p: usize, b: usize, v: usize, low: usize, high: usize)
+    requires w >= 1000000000000000000, low != high, rounded_to(w * power(10, p), power(10, b), low) == true,
+        rounded_to((w + 1) * power(10, p), power(10, b), high) == true, w * power(10, p) <= v, v <= (w + 1) * power(10, p)
+    ensures high == low + 1, low < 9218868437227405312, height(low, b) <= 2 * exact(v), exact(v) <= 2 * height(low, b)
+{
+    positive(10, p);
+    positive(10, b);
+    neighbours(w, power(10, p), power(10, b), low, high);
+    rounded_means((w + 1) * power(10, p), power(10, b), high);
+    exact_rises(w * power(10, p), v);
+    exact_rises(v, (w + 1) * power(10, p));
+    height_means(low, b);
+}
+
+lemma verdict(a: usize, v: usize, c: usize, b: usize, low: usize, order: usize)
+    requires a <= v, v <= c, rounded_to(a, power(10, b), low) == true, rounded_to(c, power(10, b), low + 1) == true, order <= 2,
+        order == 0 ==> exact(v) < height(low, b), order == 1 ==> exact(v) == height(low, b), order == 2 ==> exact(v) > height(low, b)
+    ensures order == 0 || order == 1 && low % 2 == 0 ==> rounded_to(v, power(10, b), low) == true,
+        order == 2 || order == 1 && low % 2 == 1 ==> rounded_to(v, power(10, b), low + 1) == true
+{
+    height_means(low, b);
+    if order == 0 || order == 1 && low % 2 == 0 { choose_low(a, v, power(10, b), low); }
+    if order == 2 || order == 1 && low % 2 == 1 { choose_high(v, c, power(10, b), low); }
+}
+
+lemma digits_bound(s: &[u8], p: usize, n: usize)
+    ensures digits_value(s, p, n) < power(10, n)
+{
+    induction n;
+    if n > 0 {
+        next_is(10, n - 1, n);
+        positive(10, n - 1);
+    }
+}
+
+lemma zero_amount(n: usize, p: usize, b: usize, bits: usize, q: usize, c: usize)
+    requires n == 0, rounded_to(n * power(10, p), power(10, b), bits) == true
+    ensures rounded_to(n * power(10, q), power(10, c), bits) == true
+{
+    positive(10, b);
+    zero_nearest(p, b);
+    zero_nearest(q, c);
+    one_answer(n * power(10, p), power(10, b), bits, 0);
+}
+
+lemma far_up(d: usize, p: usize, b: usize, bits: usize, q: usize, c: usize)
+    requires d > 0, p >= b + 309, q >= c + 309, rounded_to(d * power(10, p), power(10, b), bits) == true
+    ensures rounded_to(d * power(10, q), power(10, c), bits) == true
+{
+    positive(10, b);
+    overflow(d, p, b);
+    overflow(d, q, c);
+    one_answer(d * power(10, p), power(10, b), bits, 9218868437227405312);
+}
+
+lemma tiny_many(d: usize, k: usize, p: usize, b: usize)
+    requires d < power(10, k), p + k + 343 <= b
+    ensures rounded_to(d * power(10, p), power(10, b), 0) == true
+{
+    sum_powers(10, k, p, p + k);
+    tiny(1, p + k, b);
+    zero_nearest(p, b);
+    stretch(d, power(10, k), power(10, p));
+    between_same(0, d * power(10, p), power(10, p + k), power(10, b), 0);
+}
+
+lemma far_down(d: usize, k: usize, p: usize, b: usize, bits: usize, q: usize, c: usize)
+    requires d < power(10, k), p + k + 343 <= b, q + k + 343 <= c, rounded_to(d * power(10, p), power(10, b), bits) == true
+    ensures rounded_to(d * power(10, q), power(10, c), bits) == true
+{
+    positive(10, b);
+    tiny_many(d, k, p, b);
+    tiny_many(d, k, q, c);
+    one_answer(d * power(10, p), power(10, b), bits, 0);
+}
+
+lemma moved_by(d: usize, p: usize, b: usize, bits: usize, q: usize, c: usize)
+    requires p + c == q + b, b >= c, rounded_to(d * power(10, p), power(10, b), bits) == true
+    ensures rounded_to(d * power(10, q), power(10, c), bits) == true
+{
+    sum_powers(10, q, b - c, p);
+    sum_powers(10, c, b - c, b);
+    positive(10, b - c);
+    factor_moved(d, power(10, q), power(10, b - c), power(10, p));
+    rounded_at(d * power(10, p), power(10, b), d * power(10, q) * power(10, b - c), power(10, c) * power(10, b - c), bits);
+    rescaled(d * power(10, q), power(10, c), power(10, b - c), bits);
+}
+
+lemma scale_meant(d: usize, k: usize, x: usize, f: usize, v: usize, e: usize, less: bool, b: usize, bits: usize)
+    requires d < power(10, k), k < 36028797018963968, f <= k, capped(e, v) == true, b == 1152921504606846976,
+        less ==> x + e + f == b, less == false ==> x + f == b + e, rounded_to(d * power(10, x), power(10, b), bits) == true
+    ensures less ==> rounded_to(d * power(10, 0), power(10, f + v), bits) == true, less == false ==> rounded_to(d * power(10, v), power(10, f), bits) == true
+{
+    capped_means(e, v);
+    if d == 0 {
+        zero_amount(d, x, b, bits, 0, f + v);
+        zero_amount(d, x, b, bits, v, f);
+    }
+    if d > 0 && less == false {
+        if v < 72057594037927936 { moved_by(d, x, b, bits, v, f); }
+        if v >= 72057594037927936 { far_up(d, x, b, bits, v, f); }
+    }
+    if less {
+        if v < 72057594037927936 { moved_by(d, x, b, bits, 0, f + v); }
+        if v >= 72057594037927936 { far_down(d, k, x, b, bits, 0, f + v); }
+    }
+}
+
+lemma nineteen(k: usize)
+    ensures k <= 19 ==> power(10, k) <= 10000000000000000000, k >= 18 ==> power(10, k) >= 1000000000000000000
+{
+    if k <= 19 { powers_rise(10, k, 19); }
+    if k >= 18 { powers_rise(10, 18, k); }
+}
+
+lemma word_grows(w: usize, seen: usize, c: usize)
+    requires w < power(10, seen), seen < 19, c <= 9, seen > 0 ==> w >= power(10, seen - 1), seen == 0 ==> c > 0
+    ensures w * 10 + c < power(10, seen + 1), w * 10 + c < 10000000000000000000, w * 10 + c >= power(10, seen)
+{
+    next_is(10, seen, seen + 1);
+    nineteen(seen + 1);
+    if seen > 0 { next_is(10, seen - 1, seen); }
+}
+
+lemma plain_value(w: usize, r: usize, v: usize, x: usize, p: usize, b: usize, bits: usize)
+    requires was_kept(w, r, 0, v) == true, p == x + r, rounded_to(w * power(10, p), power(10, b), bits) == true
+    ensures rounded_to(v * power(10, x), power(10, b), bits) == true
+{
+    judge_all(w, r, v, x, p);
+    rounded_at(w * power(10, p), power(10, b), v * power(10, x), power(10, b), bits);
+}
+
+lemma minus_is(s: &[u8], p: usize, n: usize)
+    ensures minus(s, p, n) == true || minus(s, p, n) == false
+{
+}
+
+lemma placed_at(d: usize, u: usize, v: usize, c: usize, x: usize, y: usize, bits: usize)
+    requires d == c, u == x, v == y, rounded_to(d * power(10, u), power(10, v), bits) == true
+    ensures rounded_to(c * power(10, x), power(10, y), bits) == true
+{
+}
+
+lemma meant(s: &[u8], p: usize, n: usize, i: usize, m: usize, f: usize, x: usize, bits: usize)
+    requires n < 36028797018963968, m <= n, figures_end(s, p, n) == m, i == m + 1 || i == n && m == n, f == fractional_digits(s, p, m), f <= m,
+        minus(s, i, n) ==> x + f <= 1152921504606846976, minus(s, i, n) == false ==> x + f >= 1152921504606846976,
+        minus(s, i, n) ==> capped(1152921504606846976 - f - x, digits_value(s, i, n)),
+        minus(s, i, n) == false ==> capped(x + f - 1152921504606846976, digits_value(s, i, n)),
+        rounded_to(digits_value(s, p, m) * power(10, x), power(10, 1152921504606846976), bits) == true
+    ensures rounded_to(digits_value(s, p, figures_end(s, p, n)) * power(10, tens_above(s, p, n)), power(10, tens_below(s, p, n)), bits) == true
+{
+    tens_are(s, p, n, i, m, f);
+    digits_bound(s, p, m);
+    minus_is(s, i, n);
+    if minus(s, i, n) {
+        scale_meant(digits_value(s, p, m), m, x, f, digits_value(s, i, n), 1152921504606846976 - f - x, true, 1152921504606846976, bits);
+        placed_at(digits_value(s, p, m), 0, f + digits_value(s, i, n), digits_value(s, p, figures_end(s, p, n)), tens_above(s, p, n), tens_below(s, p, n), bits);
+    }
+    if minus(s, i, n) == false {
+        scale_meant(digits_value(s, p, m), m, x, f, digits_value(s, i, n), x + f - 1152921504606846976, false, 1152921504606846976, bits);
+        placed_at(digits_value(s, p, m), digits_value(s, i, n), f, digits_value(s, p, figures_end(s, p, n)), tens_above(s, p, n), tens_below(s, p, n), bits);
+    }
+}

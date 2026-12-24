@@ -82,7 +82,7 @@ fn implied(
                 Width::Long => 1 << 32 <= bound,
                 Width::Bool => 2 <= bound,
                 Width::Enum(n) => function.enums[n].variants.len() as u64 <= bound,
-                Width::Word | Width::Vector(_) => false,
+                Width::Word | Width::Vector(_) | Width::Signed(_) => false,
             },
             _ => false,
         };
@@ -188,7 +188,10 @@ impl<'a> Builder<'a> {
             }
             Stmt::While(c, body) => {
                 let (Expr::Name(n), Cmp::Lt, Expr::Length(region)) = (&c.0, c.1, &c.2) else {
-                    return Err("expected a loop cursor below the range length".into());
+                    return Err(
+                        "a loop condition needs a part such as 'i < n' that shows its progress"
+                            .into(),
+                    );
                 };
                 let (range, _) = self.region(&s, region, Mode::Runtime)?;
                 (n.as_str(), None, range.length(), body)

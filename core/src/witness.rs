@@ -1,7 +1,11 @@
 use crate::flow::sample::Gap;
 use crate::model::*;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+
+const SLOTS: usize = 512;
+const CELLS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Slot {
@@ -10,7 +14,12 @@ enum Slot {
 }
 
 #[derive(Default)]
-struct Point(BTreeMap<Slot, u64>);
+struct Point(BTreeMap<Slot, u64>, Option<Zeros>);
+
+struct Zeros {
+    seen: RefCell<Vec<(Slot, u64)>>,
+    work: Cell<usize>,
+}
 
 enum Probe {
     Missing(Slot),
@@ -22,11 +31,22 @@ impl Point {
     fn lookup(&self, slot: Slot) -> Result<u64, Probe> {
         self.0.get(&slot).copied().ok_or(Probe::Missing(slot))
     }
+    fn zero(&self, region: Region, i: u64, size: u64) -> Option<u64> {
+        let seen = &mut *self.1.as_ref()?.seen.borrow_mut();
+        let cell = (Slot::Memory(region, i), size);
+        seen.retain(|other| *other != cell);
+        if seen.len() == CELLS {
+            seen.remove(0);
+        }
+        seen.push(cell);
+        Some(0)
+    }
     fn read(&self, gap: &Gap) -> Option<u64> {
         let slot = match *gap {
             Gap::Argument(r) => Slot::Register(r),
             Gap::Byte(region, i) => Slot::Memory(region, i),
-            Gap::Cell(..) | Gap::Invalid => return None,
+            Gap::Cell(region, i, size) => return self.zero(region, i, size),
+            Gap::Invalid => return None,
         };
         self.0.get(&slot).copied()
     }
@@ -44,7 +64,8 @@ impl Point {
                 }
                 let known = |k| self.0.contains_key(&Slot::Memory(region, i + k));
                 if !(0..size.bytes()).any(known) {
-                    return Err(Probe::Unread(region, i, size.bytes()));
+                    let zero = self.zero(region, i, size.bytes());
+                    return zero.ok_or(Probe::Unread(region, i, size.bytes()));
                 }
                 let mut value = 0;
                 for k in 0..size.bytes() {
@@ -68,9 +89,15 @@ impl Point {
             _ => Err(Probe::Invalid),
         }
     }
+    fn forget(&self) {
+        if let Some(zeros) = &self.1 {
+            zeros.seen.borrow_mut().clear();
+        }
+    }
     fn next<E>(&self, m: &Graph<E>) -> Result<(), Probe> {
         let mut missing = None;
         for &Test(a, op, b) in &m.requires {
+            self.forget();
             match (self.value(m, a), self.value(m, b)) {
                 (Ok(x), Ok(y)) if op.test(x, y) => {}
                 (Err(Probe::Invalid), _) | (_, Err(Probe::Invalid)) | (Ok(_), Ok(_)) => {
@@ -89,14 +116,17 @@ impl Point {
             }
         }
         if let (None, Some(demand)) = (missing, &m.library.demand) {
-            return demand
-                .holds(&|gap| self.read(gap))
-                .map_err(|gap| match gap {
-                    Gap::Argument(r) => Probe::Missing(Slot::Register(r)),
-                    Gap::Byte(region, i) => Probe::Missing(Slot::Memory(region, i)),
-                    Gap::Cell(region, i, size) => Probe::Unread(region, i, size),
-                    Gap::Invalid => Probe::Invalid,
-                });
+            let read = |gap: &Gap| self.read(gap);
+            let found = match &self.1 {
+                None => demand.holds(&read),
+                Some(zeros) => demand.fits(&read, &|| self.forget(), &zeros.work),
+            };
+            return found.map_err(|gap| match gap {
+                Gap::Argument(r) => Probe::Missing(Slot::Register(r)),
+                Gap::Byte(region, i) => Probe::Missing(Slot::Memory(region, i)),
+                Gap::Cell(region, i, size) => Probe::Unread(region, i, size),
+                Gap::Invalid => Probe::Invalid,
+            });
         }
         match missing {
             None => Ok(()),
@@ -106,13 +136,13 @@ impl Point {
         }
     }
     fn explore<E>(&mut self, m: &Graph<E>, choices: &BTreeSet<u64>, fuel: &mut usize) -> bool {
-        if *fuel == 0 || self.0.len() > 64 {
+        if *fuel == 0 || self.0.len() > SLOTS {
             return false;
         }
         *fuel -= 1;
         let (slot, size) = match self.next(m) {
             Ok(()) => return self.allocate(m),
-            Err(Probe::Invalid) => return false,
+            Err(Probe::Invalid) => return self.repair(m, choices, fuel),
             Err(Probe::Missing(slot)) => (slot, 1),
             Err(Probe::Unread(region, i, size)) => (Slot::Memory(region, i), size),
         };
@@ -120,9 +150,28 @@ impl Point {
             Slot::Register(_) => vec![slot],
             Slot::Memory(region, i) => (i..i + size).map(|i| Slot::Memory(region, i)).collect(),
         };
-        let bound = match slot {
+        self.fill(m, choices, fuel, &slots)
+    }
+    fn repair<E>(&mut self, m: &Graph<E>, choices: &BTreeSet<u64>, fuel: &mut usize) -> bool {
+        let seen = self.1.as_ref().map(|zeros| zeros.seen.borrow().clone());
+        seen.into_iter().flatten().rev().any(|(slot, size)| {
+            let Slot::Memory(region, i) = slot else {
+                return false;
+            };
+            let slots = (i..i + size).map(|i| Slot::Memory(region, i));
+            self.fill(m, choices, fuel, &slots.collect::<Vec<_>>())
+        })
+    }
+    fn fill<E>(
+        &mut self,
+        m: &Graph<E>,
+        choices: &BTreeSet<u64>,
+        fuel: &mut usize,
+        slots: &[Slot],
+    ) -> bool {
+        let bound = match slots[0] {
             Slot::Register(i) => m.limit(m.signature.scalar(i).unwrap_or(Width::Word)),
-            Slot::Memory(..) => 1u64.checked_shl(8 * size as u32),
+            Slot::Memory(..) => 1u64.checked_shl(8 * slots.len() as u32),
         };
         for &x in choices {
             if bound.is_some_and(|bound| x >= bound) {
@@ -144,7 +193,7 @@ impl Point {
             }
         }
         for slot in slots {
-            self.0.remove(&slot);
+            self.0.remove(slot);
         }
         false
     }
@@ -197,9 +246,12 @@ impl<E> Graph<E> {
         inputs: &str,
     ) -> Result<String, String> {
         let mut choices = BTreeSet::from([0, 1, 255, u64::MAX]);
-        for n in self.library.demand.iter().flat_map(|d| d.numbers()) {
-            choices.extend([n.saturating_sub(1), n, n.saturating_add(1)]);
-        }
+        let near = |most| {
+            let all = self.library.demand.iter().flat_map(|d| d.numbers(most));
+            all.flat_map(|n| [n.saturating_sub(1), n, n.saturating_add(1)])
+                .collect::<Vec<_>>()
+        };
+        choices.extend(near(64));
         let mut seen = BTreeSet::new();
         let mut stack = self
             .requires
@@ -259,20 +311,37 @@ impl<E> Graph<E> {
                 }
             }
         }
-        if !point.explore(self, &choices, &mut 8192) {
+        let start = point.0.clone();
+        let found = point.explore(self, &choices, &mut 8192) || {
+            let zeros = Zeros {
+                seen: RefCell::default(),
+                work: Cell::new(1 << 25),
+            };
+            point = Point(start, Some(zeros));
+            choices.extend(near(usize::MAX));
+            point.explore(self, &choices, &mut (1 << 17))
+        };
+        if !found {
             return Err("no entry witness found for the preconditions".into());
         }
         let regs = point.function(true);
         let memory = point.function(false);
-        let reads = if seen
-            .iter()
-            .any(|&id| matches!(self.value(id), Value::Read(_, _, _, size) if size != Size::Byte))
-        {
+        let reads = if point.1.is_some() && memory != "0"
+            || seen.iter().any(
+                |&id| matches!(self.value(id), Value::Read(_, _, _, size) if size != Size::Byte),
+            ) {
             ", read_number, load_def"
         } else {
             ""
         };
         let own = format!("{label}_");
+        let (empty, blank) = match point.1.is_some() && memory == "0" {
+            false => (String::new(), String::new()),
+            true => (
+                format!("theorem {own}empty: !n a. load n (\\j. 0) a = 0\nproof apply num_induct >> intro >> simp [load_def] qed\n\n"),
+                format!(", {own}empty"),
+            ),
+        };
         let demand = self.library.demand.as_ref();
         let steps = match demand.map(|d| d.unrolled(&|gap| point.read(gap), &own)) {
             None => Default::default(),
@@ -290,27 +359,41 @@ impl<E> Graph<E> {
             Some(demand) => {
                 let open = " [read_number, load_def]";
                 let mut tries = String::new();
-                for (name, last) in demand.ranges(&|gap| point.read(gap)) {
+                let read = |gap: &Gap| point.read(gap);
+                let wide = point.1.is_some();
+                let ranges = match wide {
+                    true => demand.special(&read),
+                    false => {
+                        let all = demand.ranges(&read).into_iter();
+                        all.map(|(name, last)| (name, (0..last).collect()))
+                            .collect()
+                    }
+                };
+                let rest = match wide {
+                    true => format!("intro; {{ arith | ifs >> {{ arith | simp }} | {{ simp{open} >> ifs >> simp }} }}"),
+                    false => "intro; arith".to_string(),
+                };
+                for (name, places) in ranges {
                     tries.push_str(" | { intro1; ");
-                    for n in 0..last {
+                    for n in &places {
                         let case = format!("{name} = {n}");
                         write!(tries, "cases \"{case}\" {{ have same \"{case}\" {{ assumption }}; rewrite [same]; simp{open} }} {{ ").unwrap();
                     }
-                    tries.push_str("intro; arith");
-                    tries.push_str(&" }".repeat(last as usize + 1));
+                    tries.push_str(&rest);
+                    tries.push_str(&" }".repeat(places.len() + 1));
                 }
                 tries.push_str(" | compute [and_byte, or_byte, xor_byte, anded_if, ored_if, xored_if, and_bit_def, or_bit_def, xor_bit_def]");
                 format!(" >> {{ conjs >> {{ assumption | arith | {{ simp{open} >> arith }} | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")
             }
         };
         Ok(format!(
-            r#"{theorems}theorem {label}: {premise}
+            r#"{empty}{theorems}theorem {label}: {premise}
 proof
 {notes}  unfold [{premise}_def]
   exists "\j. {regs}"
   exists "\j. {memory}"
   have bytes_ok "!j. {memory} < 256" {{ intro; repeat {{ apply conditional_byte {{ simp }} }}; simp }}
-  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{reads}{rules}]{close}
+  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{blank}{reads}{rules}]{close}
 qed
 
 "#

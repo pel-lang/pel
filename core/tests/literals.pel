@@ -1,0 +1,53 @@
+enum Side {
+    Left,
+    Right,
+}
+
+const HIGH: u64 = 1 << 63;
+const TOP: u8 = 255;
+const WIDE: u32 = 65536 * 65535;
+const LOUD: bool = true;
+const FIRST: Side = Side::Right;
+const NAME: usize = b"digit";
+
+fn copy(d: &mut [u8], at: usize, s: &[u8]) -> usize
+    requires at <= d.len(), s.len() <= d.len() - at
+    ensures result == at + s.len(), forall j in 0..s.len(): d[at + j] == s[j],
+        forall j in 0..at: d[j] == old(d[j])
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: d[at + j] == s[j], forall j in 0..at: d[j] == old(d[j])
+    {
+        d[at + i] = s[i];
+    }
+    return at + s.len();
+}
+
+pub fn greet(d: &mut [u8], twice: usize) -> usize
+    requires d.len() >= 16
+    ensures d[0] == b'o', d[1] == b'k', result >= 3, result <= 6
+{
+    let mut at = copy(d, 0, b"ok ");
+    if twice == 1 { at = copy(d, at, b"ok "); }
+    return at;
+}
+
+pub fn kinds(x: usize) -> usize
+    ensures x == b"digit" ==> result == 1, x == b"no" ==> result == 2,
+        x == HIGH ==> result == 3, result <= 4
+{
+    if x == b"digit" { return 1; }
+    if x == b"no" { return 2; }
+    if x == HIGH { return 3; }
+    let side = FIRST;
+    if side == Side::Right && LOUD { return 4; }
+    return 0;
+}
+
+pub fn limits(x: usize) -> usize
+    ensures result <= 2, x <= TOP ==> result == 0, x > WIDE ==> result == 2
+{
+    if x <= TOP { return 0; }
+    if x > WIDE { return 2; }
+    return 1;
+}

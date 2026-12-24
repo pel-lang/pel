@@ -17,6 +17,7 @@ const L_TABLE: usize = 18445618173802708992;
 const L_FUNCTION: usize = 18445899648779419648;
 const L_SYSTEM: usize = 18446181123756130304;
 const L_NULL: usize = 18446181123756130559;
+const L_ERR_FIELD: usize = 7500389;
 const L_BOX: usize = 18446462598732840960;
 const L_EMPTY: usize = 18446744073709551615;
 const T_BOOL: usize = 65530;
@@ -764,8 +765,9 @@ fn lua_minus(n: usize) -> bool
 fn lua_place(n: usize, size: usize) -> usize
 {
     if n >> 63 == 0 { return n; }
-    if 0 - n > size { return 0; }
-    return size - (0 - n) + 1;
+    let back = negated(n);
+    if back > size { return 0; }
+    return size - back + 1;
 }
 
 fn lua_put(g: &mut [u8], at: usize, v: usize) -> usize
@@ -934,11 +936,46 @@ fn lua_do_table(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
     return lua_put(g, at, most);
 }
 
+fn lua_chance(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    let next = g.read_u64_le(H_CHANCE).wrapping_mul(25214903917).wrapping_add(11) & 281474976710655;
+    g.write_u64_le(H_CHANCE, next);
+    let r = num_divide(num_of((next >> 17) % 2147483647, 0), num_of(2147483647, 0));
+    if n == 0 { return lua_put(g, at, r); }
+    let mut low = 1;
+    let mut high = lua_wanted_int(g, at, n, 0, 0);
+    if n == 2 {
+        low = high;
+        high = lua_wanted_int(g, at, n, 1, 0);
+    }
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if n > 2 {
+        g.write(MSG, b"wrong number of arguments");
+        g.write_u64_le(H_MSG_N, 25);
+        g.write_u64_le(H_ERR, X_PLAIN);
+        return 0;
+    }
+    if low ^ SIGN > high ^ SIGN {
+        g.write(MSG, b"bad argument #1 to 'random' (interval is empty)");
+        if n == 2 { g[MSG + 14] = 50; }
+        g.write_u64_le(H_MSG_N, 47);
+        g.write_u64_le(H_ERR, X_PLAIN);
+        return 0;
+    }
+    let wide = num_add(num_add(num_signed(high), num_signed(low) ^ SIGN), num_of(1, 0));
+    return lua_put(g, at, num_add(num_floor(real_times(r, wide)), num_signed(low)));
+}
+
 fn lua_do_math(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
 {
+    if id == 74 { return lua_chance(g, at, n); }
     let x = lua_wanted_number(g, at, n, 0);
     if g.read_u64_le(H_ERR) != 0 { return 0; }
     if id == 65 { return lua_put(g, at, num_floor(x)); }
+    if id == 75 {
+        g.write_u64_le(H_CHANCE, (num_cast(x) & 4294967295) << 16 | 13070);
+        return 0;
+    }
     if id == 66 { return lua_put(g, at, num_floor(x ^ SIGN) ^ SIGN); }
     if id == 69 { return lua_put(g, at, x & SIZED); }
     if id == 70 { return lua_put(g, at, num_root(x)); }
@@ -1000,7 +1037,7 @@ fn lua_do_base(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
         if base == 16 && e - p > 2 && g[p] == 48 && g[p + 1] | 32 == 120 { p = p + 2; }
         let (good, x) = num_radix(g[0..e], p, base);
         if good == false { return lua_put(g, at, L_NIL); }
-        if sign != 0 && x != MOST_WHOLE { return lua_put(g, at, num_of(0 - x, 0)); }
+        if sign != 0 && x != MOST_WHOLE { return lua_put(g, at, num_of(negated(x), 0)); }
         return lua_put(g, at, num_of(x, 0));
     }
     if id == 5 {
@@ -1032,7 +1069,7 @@ fn lua_do_base(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
         }
         let k = lua_wanted_int(g, at, n, 0, 1);
         let mut from = k;
-        if lua_minus(k) == true { from = n - (0 - k); }
+        if lua_minus(k) == true { from = n.wrapping_add(k); }
         if from == 0 || from > n && lua_minus(from) == true {
             lua_say(g, S_CONTENT, 0, 0);
             return 0;
@@ -1086,14 +1123,14 @@ fn lua_do_base(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
     let last = lua_wanted_int(g, at, n, 2, g.read_u32_le(t + 12));
     if g.read_u64_le(H_ERR) != 0 { return 0; }
     if (last ^ SIGN) < (first ^ SIGN) { return 0; }
-    let count = last - first + 1;
+    let count = last.wrapping_add(negated(first)).wrapping_add(1);
     if count >= MOST_RESULTS || at + 8 * count + 4096 > g.read_u64_le(H_STACK_END) {
         lua_say(g, S_UNPACK, 0, 0);
         return 0;
     }
     let mut i = 0;
     while i < count {
-        g.write_u64_le(at + 8 * i, lua_get(g, t, num_signed(first + i)));
+        g.write_u64_le(at + 8 * i, lua_get(g, t, num_signed(first.wrapping_add(i))));
         i = i + 1;
     }
     return count;
@@ -1304,7 +1341,12 @@ fn lua_blame(g: &mut [u8], pc: usize) -> usize
     let mut p = to;
     if pc != 0 {
         g.write(to, b"user_script:");
-        p = digits(g, to + 12, row);
+        p = to + 12;
+        if g.read_u64_le(C_LIBRARY) != 0 {
+            g.write(to, b"user_function:");
+            p = to + 14;
+        }
+        p = digits(g, p, row);
         g.write(p, b": ");
         p = p + 2;
     }

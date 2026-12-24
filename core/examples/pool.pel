@@ -17,6 +17,7 @@ const PACE: usize = 1040;
 const WARY: usize = 1048;
 const REPLAY: usize = 1052;
 const SEEN: usize = 1056;
+const FENCE: usize = 1064;
 const DESK: usize = 1072;
 const DESK_LATE: usize = 1104;
 const DESK_FROM: usize = 1112;
@@ -438,6 +439,8 @@ fn pool_room(p: &[u8]) -> usize
 {
     let mut end = p.len();
     if end > ROOF { end = ROOF; }
+    let fence = p.read_u64_le(FENCE);
+    if fence != 0 && fence < end { end = fence; }
     let top = p.read_u64_le(TOP);
     if top > end { return 0; }
     return end - top;
