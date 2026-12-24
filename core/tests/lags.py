@@ -1,5 +1,9 @@
 import argparse
 import random
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cache import Replies, Server, encode, unused
 
