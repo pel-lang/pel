@@ -68,9 +68,6 @@ impl Claim {
 impl Parser<'_> {
     pub(super) fn chronicle(&mut self) -> Result<(), String> {
         self.pos += 2;
-        if !self.history.words.is_empty() || !self.history.streams.is_empty() {
-            return Err("a program has one history".into());
-        }
         self.expect("{")?;
         while !self.eat("}") {
             let name = format!("io.{}", self.ident()?);

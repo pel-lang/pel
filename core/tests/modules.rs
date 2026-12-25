@@ -127,7 +127,7 @@ fn booleans_are_distinct_from_bytes() {
 #[test]
 fn slice_equality_uses_contents_and_length() {
     let src = "fn test(a:&[u8], b:&[u8], value:bool)->bool ensures result==(a==b) {return value;}";
-    let m = pel_core::reference(src).unwrap();
+    let m = model::elaborate(&parse::plain(src).unwrap()).unwrap();
     for (a, b, expected) in [
         (0..0, 4..4, 1),
         (0..2, 2..4, 1),
@@ -146,7 +146,7 @@ fn slice_equality_uses_contents_and_length() {
             .is_err());
     }
     let src="fn keep(a:&mut [u8], x:u8)->usize requires 0<a.len() ensures a==old(a) { a[0]=x; return 1; }";
-    let m = pel_core::reference(src).unwrap();
+    let m = model::elaborate(&parse::plain(src).unwrap()).unwrap();
     let mut value = [7, 2, 4];
     assert_eq!(m.evaluate(&mut value, &[7]).unwrap(), 1);
     assert!(m.evaluate(&mut value, &[8]).is_err());

@@ -80,22 +80,6 @@ impl<'a> Reader<'a> {
             shift += 7;
         }
     }
-
-    pub fn bytes(&mut self, size: usize) -> Option<&'a [u8]> {
-        let (head, rest) = (self.0.get(..size)?, self.0.get(size..)?);
-        self.0 = rest;
-        Some(head)
-    }
-
-    pub fn text(&mut self) -> Option<&'a str> {
-        let size = self.number()?;
-        std::str::from_utf8(self.bytes(size)?).ok()
-    }
-}
-
-pub fn text(out: &mut Vec<u8>, text: &str) {
-    number(out, text.len());
-    out.extend(text.as_bytes());
 }
 
 fn shape(op: usize) -> (u8, &'static str) {
@@ -157,8 +141,7 @@ pub fn pack<'a>(
 
 pub fn unpack(
     body: &[u8],
-    names: &[&str],
-    variables: &[Name],
+    names: &[(String, Name)],
     uses: &[usize],
     id: usize,
     out: &mut String,
@@ -173,7 +156,8 @@ pub fn unpack(
             if matches!(kind, b'w' | b'x') {
                 let n = read.number()?;
                 out.push(' ');
-                out.push_str(if kind == b'x' { variables.get(n)? } else { names.get(n)? });
+                let (long, short) = names.get(n)?;
+                out.push_str(if kind == b'x' { short } else { long });
                 return Some(());
             }
             let n = match (kind, class(kind)) {
@@ -220,13 +204,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(old, [41, 7]);
-        let list = names.list.iter().map(String::as_str).collect::<Vec<_>>();
-        let plain = list.iter().map(|&n| n.into()).collect::<Vec<Name>>();
+        let list = names.list.iter().map(|n| (n.clone(), n.as_str().into())).collect::<Vec<(String, Name)>>();
         let mut same = String::new();
-        unpack(&body, &list, &plain, &[41, 7], 90, &mut same).unwrap();
+        unpack(&body, &list, &[41, 7], 90, &mut same).unwrap();
         assert_eq!(same, BLOCK);
         let mut moved = String::new();
-        unpack(&body, &list, &plain, &[3, 12], 100, &mut moved).unwrap();
+        unpack(&body, &list, &[3, 12], 100, &mut moved).unwrap();
         let expected = BLOCK.replace("SEALED 41", "SEALED 3").replace("SEALED 7", "SEALED 12");
         assert_eq!(moved, expected.replace("seal 90", "seal 100"));
         assert!(body.len() * 3 < BLOCK.len());
@@ -239,16 +222,15 @@ mod tests {
             assert!(pack(text, &mut names, Some, |id| id).is_none(), "{text}");
         }
         let body = pack(BLOCK, &mut names, Some, |_| 0).unwrap();
-        let list = names.list.iter().map(String::as_str).collect::<Vec<_>>();
-        let plain = list.iter().map(|&n| n.into()).collect::<Vec<Name>>();
+        let list = names.list.iter().map(|n| (n.clone(), n.as_str().into())).collect::<Vec<(String, Name)>>();
         for at in 0..body.len() {
             for bit in 0..8 {
                 let mut bad = body.clone();
                 bad[at] ^= 1 << bit;
-                let _ = unpack(&bad, &list, &plain, &[1], 2, &mut String::new());
+                let _ = unpack(&bad, &list, &[1], 2, &mut String::new());
             }
-            let _ = unpack(&body[..at], &list, &plain, &[1], 2, &mut String::new());
+            let _ = unpack(&body[..at], &list, &[1], 2, &mut String::new());
         }
-        assert!(unpack(&body, &list, &plain, &[], 2, &mut String::new()).is_none());
+        assert!(unpack(&body, &list, &[], 2, &mut String::new()).is_none());
     }
 }

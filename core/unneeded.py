@@ -7,12 +7,12 @@ import tempfile
 import time
 
 LITERAL = re.compile(r"//[^\n]*|b?\"(?:\\.|[^\"\\])*\"|b?'(?:\\.|[^'\\])'")
-WORDS = re.compile(r"\b(?:requires|ensures|invariant|decreases|example|stack|with|cleared)\b(?=\s*[\w(!])")
+WORDS = re.compile(r"\b(?:requires|ensures|releases|invariant|decreases|example|stack|with|cleared)\b(?=\s*[\w(!])")
 ITEM = re.compile(
     r"^(pub fn|inline fn|system fn|spec fn|fn|lemma|pub const|const|pub enum|enum|pub struct|struct|layout|system|use)\b\s*(\w*)",
     re.M,
 )
-SLOWEST = 8
+SLOWEST = 20
 GRACE = 10
 
 
@@ -383,6 +383,14 @@ class Search:
             self.gone = pieces
         return bool(held)
 
+    def gather(self, groups):
+        groups = [g for g in groups if g]
+        if self.settle([*self.gone, *(p for g in groups for p in g)], GRACE):
+            return
+        if len(groups) > 1 and time.monotonic() < self.deadline:
+            self.gather(groups[: len(groups) // 2])
+            self.gather(groups[len(groups) // 2 :])
+
     def round(self, left):
         self.outer, self.sets = [], {}
         groups = {}
@@ -393,12 +401,13 @@ class Search:
         tasks = [self.body(n, groups[n]) for n in order]
         tasks += [self.contracts([p]) for p in outer]
         done = self.run(*tasks)
-        base = [*self.gone, *(p for name in order for p in self.sets.get(name, []))]
-        if not self.settle(base, GRACE) or not done:
+        self.gather([self.sets.get(name, []) for name in order])
+        if not done:
             return False
         keep = []
-        done = self.run(self.together(base, sorted(self.outer, key=lambda p: p.start), keep))
-        return self.settle([*base, *keep], GRACE) and done
+        done = self.run(self.together(list(self.gone), sorted(self.outer, key=lambda p: p.start), keep))
+        self.gather([[p] for p in keep])
+        return done
 
     def all(self):
         left = self.source.pieces

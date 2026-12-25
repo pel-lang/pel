@@ -172,11 +172,17 @@ proof intro; simp [UPDATE_def, h1] qed
 theorem up_same: !(u:num -> num) d v. UPDATE u d v d = v
 proof intro; simp [UPDATE_def] qed
 
+define taken (r:num -> num) h a k =
+  (a = load 8 h (r 31 + 8) /\ ?z. a + k = z + 1 /\ h z = 0 /\ load 8 h (r 31 + 8 * load 8 h (r 31)) <= z /\
+    (!x. load 8 h (r 31 + 8 * load 8 h (r 31)) <= x ==> x < z ==> ~(h x = 0)));
+define spanned n (r:num -> num) h a k =
+  ((a = 0 /\ k = 0 \/ r 31 <= a /\ a + k <= r 31 + n) /\ (0 < load 8 h (r 31) ==> taken r h a k));
+
 define sized i = (if i = 0 then 6425678848 else if i = 1 then 67108864 else if i = 2 then 16777216 else 23072768);
 
 define stage (room:num -> num) (room_size:num -> num) k (r:num -> num) (h:num -> num) (w:num -> num) (m:num -> num) =
-  (w 19 = load 8 h (r 31) /\ w 20 = r 31 + 8 /\ w 31 = r 31 /\ w 47 = k /\
-    (!i. 41 <= i ==> i <= 46 ==> w i = r i) /\ (!i. 50 <= i ==> i <= 53 ==> w i = r i) /\
+  (w 19 = load 8 h (r 31) /\ w 20 = r 31 + 8 /\ w 31 = r 31 /\ w 49 = k /\
+    (!i. 41 <= i ==> i <= 48 ==> w i = r i) /\ (!i. 50 <= i ==> i <= 55 ==> w i = r i) /\
     (!i. i < k ==> w (21 + i) = room i /\ room_size i = sized i) /\
     (!x. m x = h x \/ (m x = 0 /\ ?i. i < k /\ byte_in (room i) (room_size i) x)));
 
@@ -187,8 +193,8 @@ proof
   have o19 "UPDATE w d v 19 = w 19" { apply off; arith }
   have o20 "UPDATE w d v 20 = w 20" { apply off; arith }
   have o31 "UPDATE w d v 31 = w 31" { apply off; arith }
-  have o47 "UPDATE w d v 47 = w 47" { apply off; arith }
-  rewrite [o19, o20, o31, o47]
+  have o49 "UPDATE w d v 49 = w 49" { apply off; arith }
+  rewrite [o19, o20, o31, o49]
   conjs >> { assumption | { intro; have o "UPDATE w d v i = w i" { apply off; arith }; rewrite [o]; apply h6 >> assumption } | { intro; have o "UPDATE w d v i = w i" { apply off; arith }; rewrite [o]; apply h7 >> assumption } |
     { intro; have o "UPDATE w d v (21 + i) = w (21 + i)" { apply off; arith }; rewrite [o]; apply h8; assumption } }
 qed
@@ -197,30 +203,30 @@ theorem quiet_ghost: !i. ~(40 < i /\ i < 50) ==> ~(i = 1000) ==> ~ghost i
 proof intro; intro; unfold_at h3 [ghost_def]; cases h3 { absurd } { have y "40 < i /\ i < 50" { split >> assumption }; absurd } qed
 
 theorem stage_kept: !room room_size k r h w m u. stage room room_size k r h w m ==> (!i. ~(i = 0) ==> ~ghost i ==> u i = w i) ==>
-  (!i. 41 <= i ==> i <= 47 ==> u i = w i) ==> k < 9 ==> stage room room_size k r h u m
+  (!i. 41 <= i ==> i <= 49 ==> u i = w i) ==> k < 9 ==> stage room room_size k r h u m
 proof
   intro; unfold_at h1 [stage_def]; unfold [stage_def]
   have off "!i. 19 <= i ==> i <= 40 ==> u i = w i" { intro; apply h2 { arith } { apply quiet_ghost >> { intro; arith } } }
-  have far "!i. 50 <= i ==> i <= 53 ==> u i = w i" { intro; apply h2 { arith } { apply quiet_ghost >> { intro; arith } } }
+  have far "!i. 50 <= i ==> i <= 55 ==> u i = w i" { intro; apply h2 { arith } { apply quiet_ghost >> { intro; arith } } }
   have o19 "u 19 = w 19" { apply off >> arith }
   have o20 "u 20 = w 20" { apply off >> arith }
   have o31 "u 31 = w 31" { apply off >> arith }
-  have o47 "u 47 = w 47" { apply h3 >> arith }
-  rewrite [o19, o20, o31, o47]
+  have o49 "u 49 = w 49" { apply h3 >> arith }
+  rewrite [o19, o20, o31, o49]
   conjs >> { assumption | { intro; have o "u i = w i" { apply h3 >> arith }; rewrite [o]; apply h8 >> assumption } | { intro; have o "u i = w i" { apply far >> arith }; rewrite [o]; apply h9 >> assumption } |
     { intro; have o "u (21 + i) = w (21 + i)" { apply off >> arith }; rewrite [o]; apply h10; assumption } }
 qed
 
 theorem stage_next: !d v room room_size k r h a m u m1. stage room room_size k r h a m ==> k < 4 ==> (!i. ~(i = 0) ==> ~ghost i ==> u i = a i) ==>
-  (!i. 41 <= i ==> i <= 46 ==> u i = a i) ==> u 47 = k + 1 ==> v = room k ==> room_size k = sized k ==> (!i. i < sized k ==> m1 (v + i) = 0) ==>
+  (!i. 41 <= i ==> i <= 48 ==> u i = a i) ==> u 49 = k + 1 ==> v = room k ==> room_size k = sized k ==> (!i. i < sized k ==> m1 (v + i) = 0) ==>
   framed (byte_in v (sized k)) m m1 ==> d = 21 + k ==> stage room room_size (k + 1) r h (UPDATE u d v) m1
 proof
   intro
   have k4 "k < 4" { assumption }
   have dk "d = 21 + k" { assumption }
   have keep "!i. ~(i = 0) ==> ~ghost i ==> u i = a i" { assumption }
-  have keep2 "!i. 41 <= i ==> i <= 46 ==> u i = a i" { assumption }
-  have u47 "u 47 = k + 1" { assumption }
+  have keep2 "!i. 41 <= i ==> i <= 48 ==> u i = a i" { assumption }
+  have u49 "u 49 = k + 1" { assumption }
   have vr "v = room k" { assumption }
   have rs "room_size k = sized k" { assumption }
   have clear "!i. i < sized k ==> m1 (v + i) = 0" { assumption }
@@ -228,8 +234,8 @@ proof
   unfold_at frame [framed_def, byte_in_def]
   have st "stage room room_size k r h a m" { assumption }
   unfold_at st [stage_def]; unfold [stage_def]
-  have b41 "!i. 41 <= i ==> i <= 46 ==> a i = r i" { assumption }
-  have b50 "!i. 50 <= i ==> i <= 53 ==> a i = r i" { assumption }
+  have b41 "!i. 41 <= i ==> i <= 48 ==> a i = r i" { assumption }
+  have b50 "!i. 50 <= i ==> i <= 55 ==> a i = r i" { assumption }
   have br "!i. i < k ==> a (21 + i) = room i /\ room_size i = sized i" { assumption }
   have bm "!x. m x = h x \/ (m x = 0 /\ ?i. i < k /\ byte_in (room i) (room_size i) x)" { assumption }
   have off "!i. 19 <= i ==> i <= 40 ==> ~(i = 21 + k) ==> UPDATE u d v i = a i" { intro; have n "~(i = d)" { arith }; have o "UPDATE u d v i = u i" { apply up_other; assumption }; rewrite [o]; apply keep { arith } { apply quiet_ghost >> { intro; arith } } }
@@ -237,8 +243,8 @@ proof
   have o19 "UPDATE u d v 19 = a 19" { apply off >> arith }
   have o20 "UPDATE u d v 20 = a 20" { apply off >> arith }
   have o31 "UPDATE u d v 31 = a 31" { apply off >> arith }
-  have o47 "UPDATE u d v 47 = u 47" { apply far >> arith }
-  rewrite [o19, o20, o31, o47]
+  have o49 "UPDATE u d v 49 = u 49" { apply far >> arith }
+  rewrite [o19, o20, o31, o49]
   conjs
   { assumption } { assumption } { assumption } { assumption }
   { intro; have o "UPDATE u d v i = u i" { apply far; assumption }; have o1 "u i = a i" { apply keep2 >> assumption }; rewrite [o, o1]; apply b41 >> assumption }
@@ -294,28 +300,28 @@ proof
   have km "map_asked k'" { unfold [map_asked_def, call_number_def]; simp [copy, a0, a1, a2, a3, a4, a5, a8, pos] }
   have mapped "map_answer room room_size k' m w' v e m'" { unfold_at given [system_answers_def]; have g5 "map_asked k' ==> map_answer room room_size k' m w' v e m'" { assumption }; apply g5; assumption }
   unfold_at mapped [map_answer_def, others_kept_def, rooms_made_def, bytes_read_def, failures_def]
-  have others "!i. 41 <= i ==> i <= 47 ==> ~(i = 47) ==> ~(i = 47) ==> ~(i = 44) ==> w' i = k' i" { assumption }
+  have others "!i. 41 <= i ==> i <= 49 ==> ~(i = 49) ==> ~(i = 49) ==> ~(i = 49) ==> ~(i = 44) ==> w' i = k' i" { assumption }
   have fails "w' 44 = k' 44" { assumption }
-  have outcome "if e = 0 then v = room (k' 47) /\ k' 1 = room_size (k' 47) /\ w' 47 = k' 47 + 1 /\ (!i. i < k' 1 ==> m' (v + i) = 0) /\ framed (byte_in v (k' 1)) m m' else w' 47 = k' 47 /\ m' = m" { assumption }
-  have a47 "a 47 = k" { unfold_at sa [stage_def]; assumption }
-  have k47 "k' 47 = k" { rewrite [copy, a47, reflexive] }
+  have outcome "if e = 0 then v = room (k' 49) /\ k' 1 = room_size (k' 49) /\ w' 49 = k' 49 + 1 /\ (!i. i < k' 1 ==> m' (v + i) = 0) /\ framed (byte_in v (k' 1)) m m' else w' 49 = k' 49 /\ m' = m" { assumption }
+  have a49 "a 49 = k" { unfold_at sa [stage_def]; assumption }
+  have k49 "k' 49 = k" { rewrite [copy, a49, reflexive] }
   have k1 "k' 1 = sized k" { rewrite [copy, a1, reflexive] }
   have plain "!i. ~(i = 0) ==> ~ghost i ==> w' i = a i" { intro; unfold_at told [linux_answer_def]; have l "!i. ~(i = 0) ==> ~ghost i ==> w' i = k' i" { assumption }; have l1 "w' i = k' i" { apply l >> assumption }; rewrite [l1, copy, reflexive] }
-  have ghosts "!i. 41 <= i ==> i <= 46 ==> w' i = a i" { intro; by_cases "i = 44" { have i4 "i = 44" { assumption }; rewrite [i4, fails, copy, reflexive] }; have l1 "w' i = k' i" { apply others >> { assumption | arith } }; rewrite [l1, copy, reflexive] }
+  have ghosts "!i. 41 <= i ==> i <= 48 ==> w' i = a i" { intro; by_cases "i = 44" { have i4 "i = 44" { assumption }; rewrite [i4, fails, copy, reflexive] }; have l1 "w' i = k' i" { apply others >> { assumption | arith } }; rewrite [l1, copy, reflexive] }
   have here "q + 20 + 4 = q + 24" { arith }
   have cmp2 "f (q + 24 + 4) = Bhs off" { have e2 "q + 24 + 4 = q + 28" { arith }; rewrite [e2]; assumption }
   rewrite [here]
   apply s_failed "q + 32" "g" "v" "e" "d'" "off" "k'" { assumption } { assumption } { assumption } { arith } { arith } { arith } { assumption }
   { intro; have e0 "e = 0" { assumption }
-    simp_at outcome [e0, k47, k1]
+    simp_at outcome [e0, k49, k1]
     apply s_mov "q + 36" "d" "0" { assumption } { arith } { arith }
     apply h18
     have w0 "w' 0 = v" { assumption }; rewrite [w0]; have rs "room_size k = sized k" { rewrite [h31, reflexive] }
     apply stage_next "d" "v" "room" "room_size" "k" "r" "h" "a" "m" "w'" "m'" >> { assumption } }
   intro; have e1 "~(e = 0)" { assumption }
-  simp_at outcome [e1, k47]
+  simp_at outcome [e1, k49]
   apply h19; have mm "m' = m" { assumption }; rewrite [mm]
-  apply stage_kept "room" "room_size" "k" "r" "h" "a" "m" "w'" { assumption } { assumption } { intro; by_cases "i = 47" { have i7 "i = 47" { assumption }; rewrite [i7, a47]; assumption } apply ghosts >> arith } { arith }
+  apply stage_kept "room" "room_size" "k" "r" "h" "a" "m" "w'" { assumption } { assumption } { intro; by_cases "i = 49" { have i7 "i = 49" { assumption }; rewrite [i7, a49]; assumption } apply ghosts >> arith } { arith }
 qed
 
 theorem permits_at: !W b n x. permits W b n ==> b <= x ==> x < b + n ==> W x
@@ -401,15 +407,17 @@ proof
   have u8 "u 8 = 64" { simp [h21, UPDATE_def] }
   have su "stage room room_size k r h u m" { rewrite [h21]; repeat { apply stage_put { arith } }; assumption }
   rewrite [same]
-  unfold_at fl [files_def, input_at_def, input_size_def, output_at_def, output_size_def]
+  unfold_at fl [files_def, input_at_def, input_size_def, output_at_def, output_size_def, names_at_def, names_size_def]
   have fu "files u m"
   { have su2 "stage room room_size k r h u m" { assumption }; unfold_at su2 [stage_def]
-    have far "!i. 50 <= i ==> i <= 53 ==> u i = r i" { assumption }
+    have far "!i. 50 <= i ==> i <= 55 ==> u i = r i" { assumption }
     have e0 "u 50 = r 50" { apply far >> arith }
     have e1 "u 51 = r 51" { apply far >> arith }
     have e2 "u 52 = r 52" { apply far >> arith }
     have e3 "u 53 = r 53" { apply far >> arith }
-    unfold [files_def, input_at_def, input_size_def, output_at_def, output_size_def]; rewrite [e0, e1, e2, e3]
+    have e4 "u 54 = r 54" { apply far >> arith }
+    have e5 "u 55 = r 55" { apply far >> arith }
+    unfold [files_def, input_at_def, input_size_def, output_at_def, output_size_def, names_at_def, names_size_def]; rewrite [e0, e1, e2, e3, e4, e5]
     conjs >> { apply buffer_kept "room" "room_size" "k" "r" "h" "u" >> assumption } }
   have big "WORD = 18446744073709551616" { simp [WORD_def] }
   have asked "write_asked R u m"
@@ -421,7 +429,7 @@ proof
   intro
   have copy "!i. k' i = u i" { assumption }
   have given "system_answers room room_size R W k' m w' v e m'" { assumption }
-  have asked2 "write_asked R k' m" { unfold_at asked [write_asked_def, call_number_def, files_def, input_at_def, input_size_def, output_at_def, output_size_def]; unfold [write_asked_def, call_number_def, files_def, input_at_def, input_size_def, output_at_def, output_size_def]; simp [copy]; conjs >> assumption }
+  have asked2 "write_asked R k' m" { unfold_at asked [write_asked_def, call_number_def, files_def, input_at_def, input_size_def, output_at_def, output_size_def, names_at_def, names_size_def]; unfold [write_asked_def, call_number_def, files_def, input_at_def, input_size_def, output_at_def, output_size_def, names_at_def, names_size_def]; simp [copy]; conjs >> assumption }
   have answered "write_answer k' m w' v e m'" { unfold_at given [system_answers_def]; have g2 "write_asked R k' m ==> write_answer k' m w' v e m'" { assumption }; apply g2; assumption }
   unfold_at answered [write_answer_def]
   have mm "m' = m" { assumption }
@@ -436,9 +444,20 @@ proof
   { simp [UPDATE_def] } { simp [UPDATE_def] }
 qed
 
+define stops (h:num -> num) a e = (?z. e = z + 1 /\ h z = 0 /\ a <= z /\ (!x. a <= x ==> x < z ==> ~(h x = 0)));
+
+theorem stops_here: !h a. h a = 0 ==> stops h a (a + 1)
+proof intro; unfold [stops_def]; exists "a"; conjs >> { assumption | arith | { rewrite [reflexive] } | { intro; have no "F" { arith }; absurd } } qed
+
+theorem stops_later: !h a e. stops h (a + 1) e ==> ~(h a = 0) ==> stops h a e
+proof
+  intro; unfold_at h1 [stops_def]; cases h1; unfold [stops_def]; exists "z"; conjs >> { assumption | arith | { intro; by_cases "x = a" { have xa "x = a" { assumption }; have hx "h x = 0" { assumption }; unfold_at hx [xa]; absurd }
+    have on "!x. a + 1 <= x ==> x < z ==> ~(h x = 0)" { assumption }; have nx "~(h x = 0)" { apply on >> arith }; absurd } }
+qed
+
 theorem to_end: !D f R W q last P asking replying answer K (h:num -> num). f q = Ext (Ldst 0 1 9 8 2 1) ==> f (q + 4) = Ext (Cbr 0 1 9 18446744073709551612) ==> q + 8 < WORD ==> last + 1 < WORD ==> h last = 0 ==>
   !w z c nf vf. last = w 8 + D ==> (!x. w 8 <= x ==> x <= last ==> R x /\ h x < 256) ==>
-  (!u z c. (!i. ~(i = 8) ==> ~(i = 9) ==> u i = w i) ==> w 8 < u 8 ==> u 8 <= last + 1 ==> acts asking replying answer K f R W (Mach u z c (q + 8) h nf vf) P) ==>
+  (!u z c. (!i. ~(i = 8) ==> ~(i = 9) ==> u i = w i) ==> w 8 < u 8 ==> u 8 <= last + 1 ==> stops h (w 8) (u 8) ==> acts asking replying answer K f R W (Mach u z c (q + 8) h nf vf) P) ==>
   acts asking replying answer K f R W (Mach w z c q h nf vf) P
 proof
   apply num_induct
@@ -447,7 +466,7 @@ proof
     have range "!x. w 8 <= x ==> x <= last ==> R x /\ h x < 256" { assumption }
     have first "R (w 8) /\ h (w 8) < 256" { apply range >> arith }
     cases first
-    have out "!u z c. (!i. ~(i = 8) ==> ~(i = 9) ==> u i = w i) ==> w 8 < u 8 ==> u 8 <= last + 1 ==> acts asking replying answer K f R W (Mach u z c (q + 8) h nf vf) P" { assumption }
+    have out "!u z c. (!i. ~(i = 8) ==> ~(i = 9) ==> u i = w i) ==> w 8 < u 8 ==> u 8 <= last + 1 ==> stops h (w 8) (u 8) ==> acts asking replying answer K f R W (Mach u z c (q + 8) h nf vf) P" { assumption }
     apply s_byte "q + 4" { assumption } { arith } { arith } { arith } { assumption } { assumption }
     obtain "?u:num -> num. u = UPDATE (UPDATE w 8 (w 8 + 1)) 9 (h (w 8))" { exists "UPDATE (UPDATE w 8 (w 8 + 1)) 9 (h (w 8))"; rewrite [reflexive] }
     have made "u = UPDATE (UPDATE w 8 (w 8 + 1)) 9 (h (w 8))" { assumption }
@@ -457,14 +476,14 @@ proof
     have rest "!i. ~(i = 8) ==> ~(i = 9) ==> u i = w i" { intro; simp [made, UPDATE_def]; ifs >> { absurd | rewrite [reflexive] } }
     rewrite [same]
     apply s_cbnz "q + 8" "q" "9" "18446744073709551612" { assumption } { arith } { arith } { arith } { unfold [WADD_def]; apply arith_mod "q + 4 + 18446744073709551612" "WORD" "1" "q" >> arith } { rewrite [u9]; arith }
-    { intro; apply out >> { assumption | arith } }
+    { intro; have z9 "h (w 8) = 0" { have g "u 9 = 0" { assumption }; unfold_at g [u9]; assumption }; apply out >> { assumption | arith | { rewrite [u8]; apply stops_here; assumption } } }
     intro; have z0 "h last = 0" { assumption }; have le "last = w 8" { arith }; unfold_at z0 [le]; have z9 "u 9 = 0" { rewrite [u9]; assumption }; absurd }
   intro
     have big "WORD = 18446744073709551616" { simp [WORD_def] }
     have range "!x. w 8 <= x ==> x <= last ==> R x /\ h x < 256" { assumption }
     have first "R (w 8) /\ h (w 8) < 256" { apply range >> arith }
     cases first
-    have out "!u z c. (!i. ~(i = 8) ==> ~(i = 9) ==> u i = w i) ==> w 8 < u 8 ==> u 8 <= last + 1 ==> acts asking replying answer K f R W (Mach u z c (q + 8) h nf vf) P" { assumption }
+    have out "!u z c. (!i. ~(i = 8) ==> ~(i = 9) ==> u i = w i) ==> w 8 < u 8 ==> u 8 <= last + 1 ==> stops h (w 8) (u 8) ==> acts asking replying answer K f R W (Mach u z c (q + 8) h nf vf) P" { assumption }
     apply s_byte "q + 4" { assumption } { arith } { arith } { arith } { assumption } { assumption }
     obtain "?u:num -> num. u = UPDATE (UPDATE w 8 (w 8 + 1)) 9 (h (w 8))" { exists "UPDATE (UPDATE w 8 (w 8 + 1)) 9 (h (w 8))"; rewrite [reflexive] }
     have made "u = UPDATE (UPDATE w 8 (w 8 + 1)) 9 (h (w 8))" { assumption }
@@ -474,11 +493,12 @@ proof
     have rest "!i. ~(i = 8) ==> ~(i = 9) ==> u i = w i" { intro; simp [made, UPDATE_def]; ifs >> { absurd | rewrite [reflexive] } }
     rewrite [same]
     apply s_cbnz "q + 8" "q" "9" "18446744073709551612" { assumption } { arith } { arith } { arith } { unfold [WADD_def]; apply arith_mod "q + 4 + 18446744073709551612" "WORD" "1" "q" >> arith } { rewrite [u9]; arith }
-    { intro; apply out >> { assumption | arith } }
+    { intro; have z9 "h (w 8) = 0" { have g "u 9 = 0" { assumption }; unfold_at g [u9]; assumption }; apply out >> { assumption | arith | { rewrite [u8]; apply stops_here; assumption } } }
   intro
+  have nz "~(h (w 8) = 0)" { have g "~(u 9 = 0)" { assumption }; unfold_at g [u9]; assumption }
   apply h1 "f" "R" "W" "q" "last" { assumption } { assumption } { assumption } { assumption } { assumption } { arith } { intro; apply range >> arith }
   intro; apply out
-  { intro; have a1 "u' i = u i" { apply h14 >> assumption }; rewrite [a1]; apply rest >> assumption } { arith } { arith }
+  { intro; have a1 "u' i = u i" { apply h14 >> assumption }; rewrite [a1]; apply rest >> assumption } { arith } { arith } { apply stops_later { have g "stops h (u 8) (u' 8)" { assumption }; unfold_at g [u8]; assumption } { assumption } }
 qed
 
 theorem stage_link: !d v room room_size k r h w m. d = 30 ==> k <= 4 ==> stage room room_size k r h w m ==> stage room room_size k r h (UPDATE w d v) m
@@ -488,8 +508,8 @@ proof
   have o19 "UPDATE w d v 19 = w 19" { apply off; arith }
   have o20 "UPDATE w d v 20 = w 20" { apply off; arith }
   have o31 "UPDATE w d v 31 = w 31" { apply off; arith }
-  have o47 "UPDATE w d v 47 = w 47" { apply off; arith }
-  rewrite [o19, o20, o31, o47]
+  have o49 "UPDATE w d v 49 = w 49" { apply off; arith }
+  rewrite [o19, o20, o31, o49]
   conjs >> { assumption | { intro; have o "UPDATE w d v i = w i" { apply off; arith }; rewrite [o]; apply h7 >> assumption } | { intro; have o "UPDATE w d v i = w i" { apply off; arith }; rewrite [o]; apply h8 >> assumption } |
     { intro; have o "UPDATE w d v (21 + i) = w (21 + i)" { apply off; arith }; rewrite [o]; apply h9; assumption } }
 qed
@@ -510,7 +530,7 @@ qed
 
 define seated (room:num -> num) room_size n p (r:num -> num) (h:num -> num) (u:num -> num) (m:num -> num) =
   (u 30 = p + 296 /\ u 2 = room 0 /\ u 3 = 1606419712 /\ u 4 = room 1 /\ u 5 = 67108864 /\ u 6 = room 2 /\ u 7 = 16777216 /\ u 8 = room 3 /\ u 9 = 5768192 /\
-    (u 0 = 0 /\ u 1 = 0 \/ r 31 <= u 0 /\ u 0 + u 1 <= r 31 + n) /\ stage room room_size 4 r h u m);
+    spanned n r h (u 0) (u 1) /\ stage room room_size 4 r h u m);
 
 theorem inserted_1: !l n v. l < 65536 ==> n < 65536 ==> l + 65536 * n = v ==> MOD (ains (MOD l WORD) 16 16 n) WORD = v
 proof
@@ -544,7 +564,7 @@ proof
 qed
 
 theorem loads: !p room room_size n r h f R W K P w z c m nf vf. f (p + 244) = Mov 2 21 ==> f (p + 248) = Movz 3 1280 ==> f (p + 252) = Ext (Movw 1 3 3 1 24512) ==> f (p + 256) = Mov 4 22 ==> f (p + 260) = Movz 5 0 ==> f (p + 264) = Ext (Movw 1 3 5 1 1024) ==> f (p + 268) = Mov 6 23 ==> f (p + 272) = Movz 7 0 ==> f (p + 276) = Ext (Movw 1 3 7 1 256) ==> f (p + 280) = Mov 8 24 ==> f (p + 284) = Movz 9 1024 ==> f (p + 288) = Ext (Movw 1 3 9 1 88) ==> f (p + 292) = Ext (Bl 588) ==> p + 880 < WORD ==>
-  (w 0 = 0 /\ w 1 = 0 \/ r 31 <= w 0 /\ w 0 + w 1 <= r 31 + n) ==> stage room room_size 4 r h w m ==>
+  spanned n r h (w 0) (w 1) ==> stage room room_size 4 r h w m ==>
   (!u z c m nf vf. seated room room_size n p r h u m ==> P (Mach u z c (p + 880) m nf vf)) ==>
   acts calls_allowed (system_answers room room_size) linux_answer K f R W (Mach w z c (p + 244) m nf vf) P
 proof
@@ -586,14 +606,14 @@ theorem stage_off: !room room_size k r h w m u. stage room room_size k r h w m =
 proof
   intro; unfold_at h1 [stage_def]; unfold [stage_def]
   have off "!i. 19 <= i ==> u i = w i" { assumption }
-  have b41 "!i. 41 <= i ==> i <= 46 ==> w i = r i" { assumption }
-  have b50 "!i. 50 <= i ==> i <= 53 ==> w i = r i" { assumption }
+  have b41 "!i. 41 <= i ==> i <= 48 ==> w i = r i" { assumption }
+  have b50 "!i. 50 <= i ==> i <= 55 ==> w i = r i" { assumption }
   have br "!i. i < k ==> w (21 + i) = room i /\ room_size i = sized i" { assumption }
   have o19 "u 19 = w 19" { apply off; arith }
   have o20 "u 20 = w 20" { apply off; arith }
   have o31 "u 31 = w 31" { apply off; arith }
-  have o47 "u 47 = w 47" { apply off; arith }
-  rewrite [o19, o20, o31, o47]
+  have o49 "u 49 = w 49" { apply off; arith }
+  rewrite [o19, o20, o31, o49]
   conjs { assumption } { assumption } { assumption } { assumption }
   { intro; have o "u i = w i" { apply off; arith }; rewrite [o]; apply b41 >> assumption }
   { intro; have o "u i = w i" { apply off; arith }; rewrite [o]; apply b50 >> assumption }
@@ -618,13 +638,13 @@ qed
 theorem args: !p room room_size n r h f R W K P w z c m nf vf. f (p + 204) = Movz 0 0 ==> f (p + 208) = Movz 1 0 ==> f (p + 212) = Cbz 19 32 ==> f (p + 216) = Ext (Ldst 3 1 0 20 0 0) ==> f (p + 220) = Subi 8 19 1 ==> f (p + 224) = Ldrq 8 20 8 ==> f (p + 228) = Ext (Ldst 0 1 9 8 2 1) ==> f (p + 232) = Ext (Cbr 0 1 9 18446744073709551612) ==> f (p + 236) = Sub 1 8 0 ==> f (p + 240) = Ext (Tbr 1 1 63 112) ==> p + 880 < WORD ==>
   arguments_right r h n ==> buffer (r 31) n h ==> permits R (r 31) n ==> (!i. i < 4 ==> separate (room i) (room_size i) (r 31) n) ==>
   stage room room_size 4 r h w m ==>
-  (!w z c nf vf. (w 0 = 0 /\ w 1 = 0 \/ r 31 <= w 0 /\ w 0 + w 1 <= r 31 + n) ==> stage room room_size 4 r h w m ==> acts calls_allowed (system_answers room room_size) linux_answer K f R W (Mach w z c (p + 244) m nf vf) P) ==>
+  (!w z c nf vf. spanned n r h (w 0) (w 1) ==> stage room room_size 4 r h w m ==> acts calls_allowed (system_answers room room_size) linux_answer K f R W (Mach w z c (p + 244) m nf vf) P) ==>
   (!w z c nf vf. stage room room_size 4 r h w m ==> acts calls_allowed (system_answers room room_size) linux_answer K f R W (Mach w z c (p + 352) m nf vf) P) ==>
   acts calls_allowed (system_answers room room_size) linux_answer K f R W (Mach w z c (p + 204) m nf vf) P
 proof
   intro
   have st "stage room room_size 4 r h w m" { assumption }
-  have good "!w z c nf vf. (w 0 = 0 /\ w 1 = 0 \/ r 31 <= w 0 /\ w 0 + w 1 <= r 31 + n) ==> stage room room_size 4 r h w m ==> acts calls_allowed (system_answers room room_size) linux_answer K f R W (Mach w z c (p + 244) m nf vf) P" { assumption }
+  have good "!w z c nf vf. spanned n r h (w 0) (w 1) ==> stage room room_size 4 r h w m ==> acts calls_allowed (system_answers room room_size) linux_answer K f R W (Mach w z c (p + 244) m nf vf) P" { assumption }
   have bad "!w z c nf vf. stage room room_size 4 r h w m ==> acts calls_allowed (system_answers room room_size) linux_answer K f R W (Mach w z c (p + 352) m nf vf) P" { assumption }
   have apart "!i. i < 4 ==> separate (room i) (room_size i) (r 31) n" { assumption }
   have may "permits R (r 31) n" { assumption }
@@ -656,7 +676,7 @@ proof
   have su "stage room room_size 4 r h u m" { rewrite [made]; repeat { apply stage_put { arith } }; assumption }
   rewrite [same]
   apply s_cbz "p + 216" "p + 244" "19" "32" { assumption } { arith } { arith } { arith } { arith }
-  { intro; apply good { left; split >> assumption } { assumption } }
+  { intro; apply good { unfold [spanned_def]; split { left; split >> assumption } { intro; have no "F" { arith }; absurd } } { assumption } }
   intro
   have some "~(load 8 h (r 31) = 0)" { arith }
   obtain "?g. g = DIFF (load 8 h (r 31)) 1" { exists "DIFF (load 8 h (r 31)) 1"; rewrite [reflexive] }
@@ -719,7 +739,15 @@ proof
   { have dv "WSUB (u' 8) a = DIFF (u' 8) a" { apply wsub_small { diffs; arith } { arith } }
     have y2 "y 1 = DIFF (u' 8) a" { rewrite [y1, dv, reflexive] }
     apply s_top "p + 244" { assumption } { arith } { arith } { arith } { rewrite [y2]; diffs; arith }
-    { intro; apply good { right; rewrite [y0, y2]; split { assumption } { diffs; arith } } { assumption } }
+    { intro; apply good
+      { rewrite [y0, y2]; unfold [spanned_def]; split { right; split { assumption } { diffs; arith } }
+        intro; unfold [taken_def]; split { arith }
+        have ends "stops m (v 8) (u' 8)" { assumption }; unfold_at ends [v8, stops_def]
+        have place "r 31 + 8 * load 8 h (r 31) = r 31 + 8 + 8 * g" { rewrite [gl]; arith }
+        have z8 "u' 8 = z + 1" { assumption }
+        have hz "h z = 0" { have mz "m z = 0" { assumption }; have se "m z = h z" { apply seen >> arith }; unfold_at mz [se]; assumption }
+        rewrite [place, bn]; exists "z"; conjs >> { assumption | { diffs; arith } | { intro; have full "!x. b <= x ==> x < z ==> ~(m x = 0)" { assumption }; have nx "~(m x = 0)" { apply full >> assumption }; have se "m x = h x" { apply seen >> arith }; unfold_at nx [se]; absurd } } }
+      { assumption } }
     intro; have no "F" { have y3 "9223372036854775808 <= y 1" { assumption }; unfold_at y3 [y2]; diffs; arith }; absurd }
   have dw "WSUB (u' 8) a = u' 8 + DIFF WORD a" { apply wrapped { arith } { arith } { rewrite [reflexive] } }
   have y2 "y 1 = u' 8 + DIFF WORD a" { rewrite [y1, dw, reflexive] }
@@ -731,7 +759,7 @@ qed
 theorem begins: !p hi room room_size n r h f R W K P z c nf vf.
   f p = Ldrx 19 0 ==> f (p + 4) = Spadd 20 8 ==> f (p + 8) = Movz 0 0 ==> f (p + 12) = Movz 1 5120 ==> f (p + 16) = Ext (Movw 1 3 1 1 32512) ==> f (p + 20) = Ext (Movw 1 3 1 2 1) ==> f (p + 24) = Movz 2 3 ==> f (p + 28) = Ext (Movw 1 0 4 0 0) ==> f (p + 32) = Movz 5 0 ==> f (p + 36) = Movz 3 16418 ==> f (p + 40) = Movz 8 222 ==> f (p + 48) = Ext (AddI 1 0 1 31 0 4095) ==> f (p + 52) = Bhs 252 ==> f (p + 56) = Mov 21 0 ==> f (p + 60) = Movz 0 0 ==> f (p + 64) = Movz 1 0 ==> f (p + 68) = Ext (Movw 1 3 1 1 1024) ==> f (p + 72) = Movz 2 3 ==> f (p + 76) = Ext (Movw 1 0 4 0 0) ==> f (p + 80) = Movz 5 0 ==> f (p + 84) = Movz 3 16418 ==> f (p + 88) = Movz 8 222 ==> f (p + 96) = Ext (AddI 1 0 1 31 0 4095) ==> f (p + 100) = Bhs 216 ==> f (p + 104) = Mov 22 0 ==> f (p + 108) = Movz 0 0 ==> f (p + 112) = Movz 1 0 ==> f (p + 116) = Ext (Movw 1 3 1 1 256) ==> f (p + 120) = Movz 2 3 ==> f (p + 124) = Ext (Movw 1 0 4 0 0) ==> f (p + 128) = Movz 5 0 ==> f (p + 132) = Movz 3 16418 ==> f (p + 136) = Movz 8 222 ==> f (p + 144) = Ext (AddI 1 0 1 31 0 4095) ==> f (p + 148) = Bhs 180 ==> f (p + 152) = Mov 23 0 ==> f (p + 156) = Movz 0 0 ==> f (p + 160) = Movz 1 4096 ==> f (p + 164) = Ext (Movw 1 3 1 1 352) ==> f (p + 168) = Movz 2 3 ==> f (p + 172) = Ext (Movw 1 0 4 0 0) ==> f (p + 176) = Movz 5 0 ==> f (p + 180) = Movz 3 16418 ==> f (p + 184) = Movz 8 222 ==> f (p + 192) = Ext (AddI 1 0 1 31 0 4095) ==> f (p + 196) = Bhs 144 ==> f (p + 200) = Mov 24 0 ==> f (p + 204) = Movz 0 0 ==> f (p + 208) = Movz 1 0 ==> f (p + 212) = Cbz 19 32 ==> f (p + 216) = Ext (Ldst 3 1 0 20 0 0) ==> f (p + 220) = Subi 8 19 1 ==> f (p + 224) = Ldrq 8 20 8 ==> f (p + 228) = Ext (Ldst 0 1 9 8 2 1) ==> f (p + 232) = Ext (Cbr 0 1 9 18446744073709551612) ==> f (p + 236) = Sub 1 8 0 ==> f (p + 240) = Ext (Tbr 1 1 63 112) ==> f (p + 244) = Mov 2 21 ==> f (p + 248) = Movz 3 1280 ==> f (p + 252) = Ext (Movw 1 3 3 1 24512) ==> f (p + 256) = Mov 4 22 ==> f (p + 260) = Movz 5 0 ==> f (p + 264) = Ext (Movw 1 3 5 1 1024) ==> f (p + 268) = Mov 6 23 ==> f (p + 272) = Movz 7 0 ==> f (p + 276) = Ext (Movw 1 3 7 1 256) ==> f (p + 280) = Mov 8 24 ==> f (p + 284) = Movz 9 1024 ==> f (p + 288) = Ext (Movw 1 3 9 1 88) ==> f (p + 292) = Ext (Bl 588) ==> f (p + 296) = Movz 8 94 ==> f (p + 304) = Adr 1 80 ==> f (p + 308) = Movz 2 112 ==> f (p + 312) = Branch 52 ==> f (p + 316) = Adr 1 180 ==> f (p + 320) = Movz 2 116 ==> f (p + 324) = Branch 40 ==> f (p + 328) = Adr 1 284 ==> f (p + 332) = Movz 2 114 ==> f (p + 336) = Branch 28 ==> f (p + 340) = Ext (Pcrel 0 1 386) ==> f (p + 344) = Movz 2 116 ==> f (p + 348) = Branch 16 ==> f (p + 352) = Ext (Pcrel 0 1 490) ==> f (p + 356) = Movz 2 34 ==> f (p + 360) = Branch 4 ==> f (p + 364) = Movz 0 2 ==> f (p + 368) = Movz 8 64 ==> f (p + 376) = Movz 0 125 ==> f (p + 380) = Branch 18446744073709551532 ==> K (p + 44) ==> K (p + 92) ==> K (p + 140) ==> K (p + 188) ==> K (p + 372) ==>
   rings 0 h (p + 300) ==> p + 880 <= hi ==> hi < WORD ==> untouched W p hi ==> (!x. p <= x ==> x < hi ==> R x) ==> (!x. p <= x ==> x < p + 880 ==> h x < 256) ==>
-  (!i. i < 4 ==> permits W (room i) (room_size i)) ==> files r h ==> r 47 = 0 ==> MOD (r 31) 16 = 0 ==>
+  (!i. i < 4 ==> permits W (room i) (room_size i)) ==> files r h ==> r 49 = 0 ==> MOD (r 31) 16 = 0 ==>
   arguments_right r h n ==> buffer (r 31) n h ==> permits R (r 31) n ==> (!i. i < 4 ==> separate (room i) (room_size i) (r 31) n) ==>
   (!u z c m nf vf. seated room room_size n p r h u m ==> P (Mach u z c (p + 880) m nf vf)) ==>
   (!u z c m nf vf. rings 0 m (p + 300) ==> u 8 = 94 ==> u 0 = 125 ==> P (Mach u z c (p + 300) m nf vf)) ==>
@@ -856,7 +884,7 @@ define start_code = (Cons (Ldrx 19 0) (Cons (Spadd 20 8) (Cons (Movz 0 0) (Cons 
 theorem start_decodes: !rest mem p. aligned p /\ loaded (start_code_bytes rest) mem p ==> installed start_code (fetch mem) p
 proof
   intro1; unfold [start_code_bytes_def, start_code_def]
-  repeat { apply load_word { compute [decode_def, reg_def, sext_def, word_def] } }
+  repeat { apply load_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] } }
   intro; unfold [installed_def]; simp
 qed
 

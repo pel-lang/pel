@@ -54,14 +54,16 @@ fn read_all(file: usize, room: &mut [u8]) -> (usize, error) with io
         result.0 > 0 ==> io.got <= io.input.len(),
         forall j in 0..result.0: room[j] == io.input[old(io.got) + j],
         result.1 == 0 && result.0 < room.len() ==> io.ended == 1,
-        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1)
+        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1), io.named == old(io.named),
+        file < 4294967296 && old(io.reader) == file + 1 && result.1 == 0 && result.0 < room.len() ==> io.reader == file + 1 + READER_DONE
 {
     let mut at = 0;
     while at < room.len()
         invariant at <= room.len(), io.got == old(io.got) + at,
             at > 0 ==> io.got <= io.input.len(),
             forall j in 0..at: room[j] == io.input[old(io.got) + j],
-            io.sent == old(io.sent), io.faults == old(io.faults)
+            io.sent == old(io.sent), io.faults == old(io.faults), io.named == old(io.named),
+            file < 4294967296 && old(io.reader) == file + 1 ==> io.reader == file + 1
     {
         let (got, error) = read(file, room[at..room.len()]);
         if error == 0 {
@@ -76,6 +78,8 @@ fn read_all(file: usize, room: &mut [u8]) -> (usize, error) with io
     return (at, 0);
 }
 
+spec fn reading(reader: usize, file: usize) -> bool { file < 4294967296 && (reader == file + 1 || reader == file + 1 + READER_DONE) }
+
 fn read_some(file: usize, room: &mut [u8]) -> (usize, error) with io
     ensures result.0 <= room.len(), result.1 != 0 ==> result.0 == 0,
         io.got == old(io.got) + result.0,
@@ -83,10 +87,13 @@ fn read_some(file: usize, room: &mut [u8]) -> (usize, error) with io
         forall j in 0..result.0: room[j] == io.input[old(io.got) + j],
         forall j in result.0..room.len(): result.1 == 0 ==> room[j] == old(room[j]),
         result.0 == 0 && result.1 == 0 && room.len() > 0 ==> io.ended == 1,
-        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1)
+        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1), io.named == old(io.named),
+        reading(old(io.reader), file) == true && result.1 == 0 && result.0 > 0 ==> io.reader == file + 1,
+        reading(old(io.reader), file) == true && result.1 == 0 && result.0 == 0 && room.len() > 0 ==> io.reader == file + 1 + READER_DONE
 {
     loop
-        invariant io.got == old(io.got), io.sent == old(io.sent), io.faults == old(io.faults),
+        invariant io.got == old(io.got), io.sent == old(io.sent), io.faults == old(io.faults), io.named == old(io.named),
+            reading(old(io.reader), file) == true ==> io.reader == old(io.reader),
             forall j in 0..room.len(): room[j] == old(room[j])
     {
         let (got, error) = read(file, room);
@@ -105,7 +112,7 @@ fn write_all(file: usize, text: &[u8]) -> error with io
         old(io.sent) < io.sent ==> io.sent <= io.output.len(),
         forall j in 0..text.len(): old(io.sent) + j < io.sent ==>
             io.output[old(io.sent) + j] == text[j],
-        io.faults == failed(old(io.faults), result)
+        io.faults == failed(old(io.faults), result), io.named == old(io.named), io.reader == old(io.reader)
 {
     let mut at = 0;
     while at < text.len()
@@ -114,7 +121,7 @@ fn write_all(file: usize, text: &[u8]) -> error with io
             file != OUTPUT ==> io.sent == old(io.sent),
             old(io.sent) < io.sent ==> io.sent <= io.output.len(),
             forall j in 0..at: file == OUTPUT ==> io.output[old(io.sent) + j] == text[j],
-            io.faults == old(io.faults)
+            io.faults == old(io.faults), io.named == old(io.named), io.reader == old(io.reader)
     {
         let (sent, error) = write(file, text[at..text.len()]);
         if error == 0 {

@@ -152,7 +152,7 @@ impl Parser<'_> {
         search::guard(line, &mut test, &mut self.pending)?;
         self.pending.push(Line(line, start));
         if matches!(test, Guard::Test(..)) {
-            self.pending.push(Line(line, Stmt::Level));
+            self.pending.push(Line(line, Stmt::Level(true)));
         }
         let set = vec![Line(line, Stmt::Set(name.clone(), truth(1)))];
         self.pending
@@ -185,6 +185,9 @@ impl Parser<'_> {
     }
 
     pub(super) fn passed(&mut self, name: &str) -> Result<Vec<Expr>, String> {
+        if form(&self.functions, name).is_none() && self.proved(name).is_none() {
+            self.equality.outside();
+        }
         self.expect("(")?;
         let mut args = Vec::new();
         while !self.eat(")") {

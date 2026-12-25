@@ -4,6 +4,8 @@ mod evaluate;
 pub mod evidence;
 pub mod flow;
 pub mod fold;
+#[path = "../../prover/src/heap.rs"]
+pub mod heap;
 pub mod model;
 pub mod module;
 pub mod narrow;
@@ -21,6 +23,19 @@ pub fn declaration(src: &str) -> Result<model::Declaration, String> {
         return Err("an interface returns one value".into());
     }
     model::declare(&function)
+}
+
+pub fn page(contract: &str, source: Option<&str>) -> Result<(String, Option<String>), String> {
+    let function = parse::declaration(contract)?;
+    if function.effects {
+        return Err("a contract file cannot say what a program does with 'io' yet: give the recipient the source, 'pel verify' takes it as the claim".into());
+    }
+    function.signature.exported(false)?;
+    let made = source.map(contract::page::Made::of).transpose()?;
+    if made.as_ref().is_some_and(|made| made.pair == function.others.is_empty()) {
+        return Err("the source and the contract have different numbers of results".into());
+    }
+    contract::page::Page::of(&function)?.write(made.as_ref())
 }
 
 pub use flow::Goal;
@@ -46,6 +61,7 @@ pub const OPEN: &str = "no proof is available yet for system calls with a stack 
 
 pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     let function = parse::parse(src)?;
+    heap::at(function.line);
     let narrow = narrow::Narrow::of(&function)?;
     let stacked = stacked::Stacked::of(&function);
     let drafted = matches!(goal, Goal::Image | Goal::Scalar | Goal::Checked);
@@ -75,6 +91,7 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     let places = parse::place::Places::of(src);
     unit.origins = places.table(&unit.origins, '\t', 1);
     unit.reasons = places.table(&unit.reasons, '\u{1f}', 1);
+    unit.facts = places.table(&unit.facts, '\t', 0);
     unit.found = places.table(&unit.found, '\t', 0);
     Ok(Route::Graph(Box::new(unit)))
 }

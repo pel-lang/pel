@@ -33,7 +33,7 @@ RULES = {
     "compute_not_t": "",
     "compute_not_f": "",
 }
-EQUATIONS = {"decode_def": "w", "reg_def": "ni", "sext_def": "uhn", "word_def": "abcd"}
+EQUATIONS = {"understood_def": "w", "names18_def": "w", "names18_in_def": ("w", "kind"), "names18_at_def": "wk", "decode_def": "w", "reg_def": "ni", "sext_def": "uhn", "word_def": "abcd"}
 
 
 def constants(t):
@@ -68,7 +68,7 @@ class Compute:
             c
             for f in codes
             for c in constants(f.right)
-            if c[1] not in {"decode", "reg", "sext", "word", "COND"}
+            if c[1] not in {"understood", "decode", "reg", "sext", "word", "COND"}
             and result(c[2]) not in (BOOL, NUM)
         }
         self.ctors = [trace.term(x) for x in sorted(constructors)]
@@ -88,7 +88,7 @@ class Compute:
 
     def decode(self, data, instruction):
         word = atom("word", NUM, *map(number, data))
-        return self.prove(atom("decode", INSTR, word), instruction)
+        return self.prove(atom("understood", INSTR, word), instruction)
 
     def test(self, relation, x, y):
         return self.t.eliminate(self.prove(atom(relation, BOOL, x, y)))

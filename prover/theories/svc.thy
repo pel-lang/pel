@@ -9,7 +9,7 @@ theorem svc_fetch: !h p. svc h p ==> fetch h p = Undefined
 proof
   intro; unfold_at h1 [svc_def]
   have a "aligned p" { assumption }
-  unfold [fetch_def]; simp [a, h2, svc_stops]
+  unfold [fetch_def]; simp [a, h2, understood_def, svc_stops]
 qed
 
 theorem svc_stuck: !R W r z c p h nf vf. svc h p ==> dstep (Mach r z c p h nf vf) R W = Mach r z c p h nf vf

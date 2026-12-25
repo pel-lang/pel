@@ -64,8 +64,8 @@ substitutions and the expansion of arithmetic. `trace_begin` comes first and
 clears the memory that the guarantees rest on.
 
 - An earlier version of `trace_check` was proved as one linked image. The
-  present version, with the stronger contract below, is not proved yet.
-  `python3 -IB core/tests/whole.py` tries this proof and those of `trace_read`
+  present version, with the stronger contract below, is proved as a part of `holrecords`,
+  not alone. `python3 -IB core/tests/whole.py` tries the proof alone and those of `trace_read`
   and `trace_names`. It needs about 3 GB of memory.
 - `test_checker_helpers_*` checks each function alone, in six parts, with stubs
   in place of the functions that change memory. A caller's proof uses only the
@@ -310,9 +310,8 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
   the contracts of the functions that it calls or together with them. A test compares the list of
   functions that are assumed with the list of those that are proved. For the functions from
   `read_text` up to `holrecords` Go and Python accept the proofs
-  (`test_the_claim_of_records`). There is no proof of the whole linked image yet. Until
-  then the command is trusted like the Go and the Python receiver, which are not proved
-  either. `holcheck` stays the default, and the proved kernel is the same in both.
+  (`test_the_claim_of_records`). A whole linked image was proved too, but an earlier one, see
+  [below](#what-you-still-have-to-believe). `holcheck` stays the default, and the proved kernel is the same in both.
 - `trace_forget`, which drops terms, moves the rest and moves all tables that point
   to them, is proved with everything that it calls (`test_forgetting`). If it
   succeeds, the store is sound again: every kept term, type and definition still
@@ -417,17 +416,24 @@ the JSON reader 36 minutes, with up to 2.7 GB of memory.
 
 ## What you still have to believe
 
-The goal is one theorem about the file that Linux runs: **if the process ends with status 0, then for
-every `theorem` and `lemma` line that it read after the first 17,008 bytes, the statement that this line writes down is
-provable by the rules in [rules.thy](../../prover/theories/provable/rules.thy).**
+**The image that Pel builds today has no accepted joined proof yet.** An earlier one has, for a page without the files
+and the hash: see [the table](#which-image-is-proved). This section describes the page of today, that is, what is to be proved.
 
-A stranger reads three files for it, about 420 lines:
+The page makes one statement about the file that Linux runs: **if the process ends with status 0, then for
+every `theorem` and `lemma` line that it read after the first 17,008 bytes, the statement that this line writes down is
+provable by the rules in [rules.thy](../../prover/theories/provable/rules.thy).** Those first bytes are the
+logic that comes with Pel: the page gives their SHA-256. For a command line
+`holrecords --logic FILE FILE...` it says besides: **these files were opened, in this order, and each was read to its end.**
+
+A stranger reads four files for it, about 490 lines:
 
 - [rules.thy](../../prover/theories/provable/rules.thy): the logic.
 - [text.thy](../../prover/theories/provable/text.thy): which statement a line writes down, in 19 rules.
+- [sha256.thy](../../core/examples/checker/sha256.thy): SHA-256, and the hash of
+  [logic.trace](../../core/examples/checker/logic.trace).
 - [process.thy](../../core/examples/checker/process.thy): the promise about the process.
 
-`process.thy` has five parts:
+`process.thy` has six parts:
 
 - **Calls.** The program makes only the calls `read`, `write`, `openat`, `close` and `mmap` (`calls_allowed`)
   before it ends itself with `exit_group`.
@@ -435,10 +441,15 @@ A stranger reads three files for it, about 420 lines:
   and full of zeros, or it fails.
 - **Start.** What Linux puts on the stack: the number of arguments, their places, and the arguments, with a zero at
   the end (`well_started`). The 4,096 bytes below may be used.
+- **Files.** A track of the file that is being read (`file_open`). An `openat` that succeeds must name the next file, and no
+  other may be open. `close` must come after a `read` that returned 0. Any other order, or an error, loses the track, and
+  it never comes back (`opened_next`, `open_after_read`, `close_answer`).
 - **Promise.** When the process ends by itself, it does so by `exit_group`, and with status 0 the lines hold
-  (`ends_well`). If a signal ends it, the status is not 0.
+  (`ends_well`), and the first 17,008 bytes have the hash of `logic.trace`.
+  If the names are the arguments behind `--logic` (`names_are_arguments`), then all of them were opened
+  and no file is open any more. If a signal ends it, the status is not 0.
   Between two calls it always comes to an end. That it does not make calls forever is not promised.
-- **Not empty.** Such a start exists, and so does an answer to each call.
+- **Not empty.** Such a start exists, with the command line `p --logic a`, and so does an answer to each call.
 
 For the theorem, the tool writes the 880 bytes in front of the image behind these definitions, and the last line
 `policy image = process (start image)`. It takes the bytes from the file.
@@ -448,30 +459,45 @@ The numbers in it are places in the machine:
 | Number | Meaning |
 | --- | --- |
 | 0, 8, 31 | registers: the result, the number of the system call, the end of the stack |
-| 41 to 53 | no real registers. The model counts there what was read and written and how many rooms there are, and where the input and output are |
+| 41 to 55 | no real registers. The model counts there what was read and written, how many bytes of names were opened, which file is read and how many rooms there are, and where the input, the output and the names are |
+| 8,589,934,592 | added to the number of the open file after a `read` that returned 0 |
+| 4,294,967,297 | no file has this number: the track is lost |
 | 56, 57, 63, 64, 94, 222 | the numbers of the system calls in Linux |
 | 16,418 and 3 | what `mmap` is asked for: memory of its own that can be read and written |
 | 524,288 | how a file is opened: only for reading, and closed for other programs. No file is opened for writing |
 | 18,446,744,073,709,551,516 | -100: names of files start in the current folder |
 | 18,446,744,073,709,551,615 | -1: `mmap` gets no file |
 
-The first 17,008 bytes are `logic.trace`. The contract of `holrecords` says this, the page does
-not: the definitions in these bytes are read as text like all others.
+`sha256.thy` says that message words, states and a chain exist that follow the standard step by step. Each step
+fixes the next value, so there is only one such hash. A test compares the constants with the roots of the primes and the
+eight words with the file (`test_the_hash_on_the_page`). `shasum -a 256 core/examples/checker/logic.trace` shows the same hash.
+Other texts with this hash exist, but nobody knows how to find one. The definitions in these bytes are read as text like all others.
 
 **macOS has a smaller promise**, [policy.thy](../../core/examples/checker/policy.thy). There the
 library of the system ends the process, so the page speaks about the result of the function `holrecords`
-and says how it must be called. The file for macOS is linked by the system's own tools.
+and says how it must be called: with the arguments one after the other, each with a zero at the end. It
+says the same about the files that were opened and read, and about the hash. The file for macOS is linked by the system's own tools, and the
+code that gives the arguments and the memory to the function is not proved.
 
-**The theorem is not finished.** Proved are both pages from the contract of `holrecords`, for every image with this
-contract (`test_the_process_follows_from_the_contract` and `test_the_page_follows_from_the_contract`). For
-Linux this includes the 880 bytes in front of the image, from the first instruction of the process
-([start.thy](../../core/examples/checker/process/start.thy)). For
-the step before, from the whole image for Linux to this contract, Go and Python accept the proof. Open is the one run
-that has both and is read by all three checkers. It takes the bytes from the file that `program.py` writes:
+### Which image is proved
+
+| System | SHA-256 of the image | Page | Joined proof |
+| --- | --- | --- | --- |
+| Linux | `4de934e795500cdd6bc74b8ba8e5da3232b9597e33f329888632d354b7e71076` | earlier, without the files and the hash | accepted by Go, Python and `holrecords` |
+| macOS | `cdc8d6a688448a3c975be6888025d8c688b13dd1f8653daf666072da37b832f4` | earlier, without the files and the hash | accepted by Go, Python and `holrecords` |
+| Linux and macOS | what Pel builds today | the one described here | none yet |
+
+A theorem is about these bytes and no others. A changed program or compiler can give another image, and that one has
+no theorem until the proof has run for it:
 `python3 core/tests/whole.py holrecords --system linux --page --python --records`.
 
+The run takes the bytes from the file that `program.py` wrote and proves the page for them, from the first instruction
+to the exit ([start.thy](../../core/examples/checker/process/start.thy)). For macOS it does the same with the function.
+The two accepted proofs have 56 files and 8.1 GB each. On a busy
+Linux server with 64 cores Go took 260 s, `holrecords` 27 minutes and Python 87 minutes.
+
 The checker's store, its tables and the contracts of its functions are not part of the page,
-so nobody has to read them for it. With the finished theorem, these nine things remain:
+so nobody has to read them for it. These nine things remain:
 
 1. **One other checker works:** the one in Go, the one in Python or an earlier `holrecords`.
    A checker cannot be the only witness for itself.
@@ -495,10 +521,13 @@ so nobody has to read them for it. With the finished theorem, these nine things 
    One point goes beyond the manual of Linux: `read` changes only the bytes that it reports, after an error none.
 6. **The file that runs is the one in the theorem,** and Linux loads it as its header says: all of it
    in one piece, to be read and run but not written, starting at byte 4,096.
-7. **The bytes that were read are the files that you named,** each of them once. The page does not say
-   which files were opened, nor how much was read. A program that reads nothing and ends with 0 also
-   meets it. That `holrecords` reads at least `logic.trace` is in its contract, not on this page. If a
-   file changes while it is read, the theorem is about the bytes that `read` returned.
+7. **The names mean the files that you think of.** The page says that each argument was opened with exactly its
+   letters, and that the bytes of which the theorem speaks are what `read` returned for these files, one file after the
+   other. Which file has this name is a matter of the system. If a file changes while it is read, the theorem is about
+   the bytes that `read` returned. With `--hide` or `--digest` on the command line the page says nothing about
+   the files. That the first 17,008 bytes are `logic.trace` rests on their SHA-256. Wrong programs are
+   in [unopened.thy](../../core/tests/unopened.thy): one that opens another name, closes a file too early or leaves
+   one out does not meet the page.
 8. **You look at the right line.** For a file without a `theorem` line the theorem says nothing. It
    says nothing about the printed text either.
 9. **Each constant in a statement has a type that it can have,** and each type has the right number of

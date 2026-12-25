@@ -1,5 +1,7 @@
 use system;
 use files;
+use named;
+use asked;
 use terms;
 use trace;
 use replay;
@@ -19,7 +21,7 @@ use parts;
 
 fn show_first(path: &[u8], m: &[u32], out: &mut [u8]) -> usize with io
     requires m.len() > STATE + TABLE + 1, LINE <= out.len()
-    ensures io.got == old(io.got), io.ended == old(io.ended)
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
 {
     let e1 = write_all(OUTPUT, path);
     if e1 != 0 { return FAILED; }
@@ -38,7 +40,7 @@ fn first_tables(m: &mut [u32], told: &mut [u32], path: &[u8], out: &mut [u8], co
         forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true,
         forall x in 0..LOGIC_END: sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true, forall sign in 0..1048576: backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], LOGIC_END, sign) == true
     ensures forall x in 0..LOGIC_END: result == true ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, LOGIC_END) == true, forall sign in 0..1048576: result == true ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], LOGIC_END, sign) == true,
-        io.got == old(io.got), io.ended == old(io.ended), m[STATE + FILE] == old(m[STATE + FILE]), result == true ==> m[0] == count + 1,
+        io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader), m[STATE + FILE] == old(m[STATE + FILE]), result == true ==> m[0] == count + 1,
         result == true ==> m[STATE + NODES] < NONE,
         result == true ==> m[STATE + NODES] * 8 <= MEMO - STORE,
         result == true ==> m[STATE + SP] <= ROOM,
@@ -103,7 +105,7 @@ fn first_names(m: &[u32], text: &[u8], n: usize) -> bool with io
         forall k in 0..n: told(m[STORE..MEMO], m[STATE + NODES], 1, m[STATE..STATE + LOG], m[STATE + LOG..STATE + BOOK], m[STATE + BOOK..STATE + WORDS], m[STATE + TABLE..m.len()], m[STATE + WORDS..STATE + TABLE], k) == true,
         forall k in 0..n: line_named(text, m[STATE + WORDS..STATE + TABLE], m[STATE + TABLE..m.len()], k, drawn(m[STATE + TABLE..m.len()], slot(m[STATE + TABLE..m.len()], k)) / 64) == true,
         forall sign in 0..1048576: backing(m[STATE + BOOK..STATE + WORDS], m[STATE + TABLE..m.len()], io.input, m[STATE + WORDS..STATE + TABLE], 10, n, sign) == true
-    ensures io.got == old(io.got), io.ended == old(io.ended), forall x in 0..text.len(): result == true ==> sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true, forall sign in 0..1048576: result == true ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], text.len(), sign) == true,
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader), forall x in 0..text.len(): result == true ==> sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true, forall sign in 0..1048576: result == true ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], text.len(), sign) == true,
         result == true ==> topped(io.input, 0) == true
 {
     if text.len() < 10 { return false; }
@@ -170,7 +172,7 @@ fn first_text(m: &mut [u32], text: &[u8], out: &mut [u8]) -> (usize, usize) with
         forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + FILE] == 0,
         text.len() <= LOGIC_END, text.len() <= io.input.len(), forall i in 0..text.len(): io.input[i] == text[i],
         forall i in STATE + BOOK..STATE + WORDS: m[i] == 0
-    ensures io.got == old(io.got), io.ended == old(io.ended), forall x in 0..text.len(): result.0 == 0 ==> sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true, forall sign in 0..1048576: result.0 == 0 ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], text.len(), sign) == true,
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader), forall x in 0..text.len(): result.0 == 0 ==> sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true, forall sign in 0..1048576: result.0 == 0 ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], text.len(), sign) == true,
         result.0 == 0 ==> m[STATE + NODES] < NONE,
         result.0 == 0 ==> m[STATE + NODES] * 8 <= MEMO - STORE,
         result.0 == 0 ==> m[STATE + SP] <= ROOM,
@@ -210,7 +212,8 @@ fn check_first(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told
         forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + FILE] == 0,
         io.got == 0,
         forall i in STATE + BOOK..STATE + WORDS: m[i] == 0
-    ensures forall x in 0..LOGIC_END: result.0 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, LOGIC_END) == true, forall sign in 0..1048576: result.0 == ACCEPTED ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], LOGIC_END, sign) == true,
+    ensures result.0 == ACCEPTED ==> io.named == old(io.named) + path.len(), result.0 == ACCEPTED && old(io.reader) == 0 && names_missed(io.names, old(io.named), path, path.len()) == 0 && zeros_inside(path, path.len()) == 0 ==> io.reader == 0,
+        forall x in 0..LOGIC_END: result.0 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, LOGIC_END) == true, forall sign in 0..1048576: result.0 == ACCEPTED ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], LOGIC_END, sign) == true,
         result.0 <= FAILED, result.0 == ACCEPTED ==> result.1 == LOGIC_END && io.got == old(io.got) + result.1 && m[0] == old(m[0]) + 1 && m[STATE + FILE] == 1 && io.got <= io.input.len() && last_byte(io.input, io.got) == 10,
         result.0 == ACCEPTED ==> m[STATE + NODES] < NONE,
         result.0 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
@@ -235,8 +238,9 @@ fn check_first(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told
     let name = path.len() - 1;
     let count = m[0];
     snapshot o = m;
-    let (size, error) = load(path, text);
-    if error != 0 { let e = refuse(path[0..name], out, text[0..0], 0, error); return (FAILED, 0); }
+    let (size, error) = load_wanted(path, text);
+    if error == TOO_LARGE { let e = refuse(path[0..name], out, text[0..0], 0, LARGE); return (FAILED, 0); }
+    if error != 0 { let e = refuse(path[0..name], out, text[0..0], 0, UNREAD); return (FAILED, 0); }
     same_store(o, m);
     forall y in 0..NAMED_ROOM: typed_even(o[STATE + BOOK..STATE + WORDS], m[STATE + BOOK..STATE + WORDS], y);
     if size != LOGIC_END { let e = refuse(path[0..name], out, text[0..0], 0, NOT_LOGIC); return (FAILED, 0); }
@@ -260,7 +264,8 @@ fn check_next(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told:
         forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, all_grounded(m[STORE..MEMO], m[STATE + NODES]) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
         forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, m[STATE + FILE] >= 1, io.got == begun, io.got <= io.input.len(), fresh_line(io.input, begun) == true,
         LOGIC_END <= begun, forall x in 0..begun: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true, forall sign in 0..1048576: backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], begun, sign) == true
-    ensures result.0 <= FAILED, result.0 == ACCEPTED ==> topped(io.input, begun) == true, result.0 == ACCEPTED ==> io.ended == 1 && io.got == result.1 && io.got <= io.input.len() && begun <= result.1 && m[0] == old(m[0]) + 1,
+    ensures result.0 == ACCEPTED ==> io.named == old(io.named) + path.len(), result.0 == ACCEPTED && old(io.reader) == 0 && names_missed(io.names, old(io.named), path, path.len()) == 0 && zeros_inside(path, path.len()) == 0 ==> io.reader == 0,
+        result.0 <= FAILED, result.0 == ACCEPTED ==> topped(io.input, begun) == true, result.0 == ACCEPTED ==> io.ended == 1 && io.got == result.1 && io.got <= io.input.len() && begun <= result.1 && m[0] == old(m[0]) + 1,
         result.0 == ACCEPTED ==> m[STATE + NODES] < NONE,
         result.0 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
         result.0 == ACCEPTED ==> m[STATE + SP] <= ROOM,
@@ -282,7 +287,7 @@ fn check_next(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told:
     let name = path.len() - 1;
     snapshot o = m;
     snapshot v = told;
-    let (file, missing) = open_input(path);
+    let (file, missing) = open_wanted(path);
     if missing != 0 { let e = refuse(path[0..name], out, text[0..0], 0, UNREAD); return (FAILED, 0); }
     let keys = sha_keys(m[SUM..HEAD]);
     let fresh = wipe(told, 0, NAMED_ROOM);
@@ -305,7 +310,7 @@ fn between(m: &mut [u32], told: &[u32], first: usize, upto: usize, mark: usize) 
         forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, all_grounded(m[STORE..MEMO], m[STATE + NODES]) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
         forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, forall y in 0..NAMED_ROOM: proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true,
         forall x in 0..upto: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, mark) == true, forall sign in 0..1048576: backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], upto, sign) == true
-    ensures io.got == old(io.got), io.ended == old(io.ended), forall x in 0..upto: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, mark) == true, forall sign in 0..1048576: backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], upto, sign) == true,
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader), forall x in 0..upto: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, mark) == true, forall sign in 0..1048576: backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], upto, sign) == true,
         m[0] == old(m[0]), m[STATE + FILE] == old(m[STATE + FILE]),
         m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
         forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
@@ -334,10 +339,11 @@ lemma typed_none(b: &[u32], x: usize)
 {}
 
 fn start_with(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32], one: usize, two: usize) -> (usize, usize, usize, usize) with io
-    requires one < args.len(), file_at(args, one, two) == true, files_named(args, one) == 0, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, LINE <= out.len(), one <= two, two <= args.len(), two < args.len() ==> args[two] == 0, args.len() < NONE, io.got == 0,
+    requires io.named == 0, io.reader == 0, one < args.len(), file_at(args, one, two) == true, files_named(args, one) == 0, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, LINE <= out.len(), one <= two, two <= args.len(), two < args.len() ==> args[two] == 0, args.len() < NONE, io.got == 0,
         m[0] == 0, m[STATE + NODES] == 0, m[STATE + SP] == 0, m[STATE + AGE] == 0, m[STATE + WORDS] == 0, m[STATE + FILE] == 0,
         forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true, forall i in STATE + BOOK..STATE + WORDS: m[i] == 0
-    ensures forall x in 0..result.3: result.2 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, result.3) == true, forall sign in 0..1048576: result.2 == ACCEPTED ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], result.3, sign) == true,
+    ensures result.2 == ACCEPTED && names_asked(io.names, args, args.len()) != UNASKED ==> io.reader == 0 && io.named == names_asked(io.names, args, result.0),
+        forall x in 0..result.3: result.2 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, result.3) == true, forall sign in 0..1048576: result.2 == ACCEPTED ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], result.3, sign) == true,
         result.0 <= result.1, result.1 <= args.len(), result.1 < args.len() ==> args[result.1] == 0, result.2 <= FAILED, result.2 == ACCEPTED ==> result.3 == LOGIC_END && io.got == result.3 && last_byte(io.input, io.got) == 10 && io.got <= io.input.len() && m[0] < NONE && m[STATE + FILE] >= 1,
         result.2 == ACCEPTED ==> m[STATE + NODES] < NONE,
         result.2 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
@@ -365,6 +371,10 @@ fn start_with(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told:
     if x >= args.len() || y >= args.len() { let e = usage(out); return (args.len(), args.len(), FAILED, 0); }
     aged_on(o[MEMO..STATE], m[MEMO..STATE], 1, 1);
     forall i in 0..NAMED_ROOM: typed_none(m[STATE + BOOK..STATE + WORDS], i);
+    asked_still(io.names, args, 0, one);
+    word_zero(args);
+    counted_open(args, y, 0);
+    asked_next(io.names, args, one, x, y);
     let (r, size) = check_first(args[x..y + 1], m, text, out, told);
     if r != ACCEPTED { return (args.len(), args.len(), r, 0); }
     let z = between(m, told, 1, size, size);
@@ -381,7 +391,8 @@ fn check_on(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &
         forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, all_grounded(m[STORE..MEMO], m[STATE + NODES]) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
         forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, m[STATE + FILE] >= 1, io.got == begun, io.got <= io.input.len(), fresh_line(io.input, begun) == true,
         LOGIC_END <= begun, forall x in 0..begun: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true, forall sign in 0..1048576: backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], begun, sign) == true
-    ensures result.0 == ACCEPTED ==> shown_files(io.input, m[0], result.1) == true, result.0 == ACCEPTED ==> io.ended == 1 && begun < result.1, forall x in 0..result.1: result.0 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true, forall sign in 0..1048576: result.0 == ACCEPTED ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], result.1, sign) == true,
+    ensures result.0 == ACCEPTED ==> io.named == old(io.named) + path.len(), result.0 == ACCEPTED && old(io.reader) == 0 && names_missed(io.names, old(io.named), path, path.len()) == 0 && zeros_inside(path, path.len()) == 0 ==> io.reader == 0,
+        result.0 == ACCEPTED ==> shown_files(io.input, m[0], result.1) == true, result.0 == ACCEPTED ==> io.ended == 1 && begun < result.1, forall x in 0..result.1: result.0 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true, forall sign in 0..1048576: result.0 == ACCEPTED ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], result.1, sign) == true,
         result.0 <= FAILED, result.0 == ACCEPTED ==> io.got == result.1 && last_byte(io.input, io.got) == 10 && io.got <= io.input.len() && m[STATE + FILE] >= 1 && m[0] == old(m[0]) + 1,
         result.0 == ACCEPTED ==> m[STATE + NODES] < NONE,
         result.0 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
@@ -410,13 +421,14 @@ fn check_on(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &
 }
 
 fn one_file(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32], held: &mut [u32], from: usize, end: usize, begun: usize) -> (usize, usize, usize, usize) with io
-    requires shown_files(io.input, m[0], begun) == true, from < args.len(), file_at(args, from, end) == true, m[0] == files_named(args, from), m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, held.len() == HELD, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE, from <= end, end <= args.len(), end < args.len() ==> args[end] == 0, args.len() < NONE, m[0] < NONE,
+    requires names_asked(io.names, args, args.len()) != UNASKED ==> io.reader == 0 && io.named == names_asked(io.names, args, from), shown_files(io.input, m[0], begun) == true, from < args.len(), file_at(args, from, end) == true, m[0] == files_named(args, from), m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, held.len() == HELD, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE, from <= end, end <= args.len(), end < args.len() ==> args[end] == 0, args.len() < NONE, m[0] < NONE,
         m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
         forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
         forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, all_grounded(m[STORE..MEMO], m[STATE + NODES]) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
         forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, forall y in 0..NAMED_ROOM: proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true, m[STATE + FILE] >= 1, io.got == begun, io.got <= io.input.len(), last_byte(io.input, begun) == 10,
         LOGIC_END <= begun, forall x in 0..begun: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true, forall sign in 0..1048576: backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], begun, sign) == true
-    ensures result.2 == ACCEPTED ==> shown_files(io.input, m[0], result.3) == true, result.2 == ACCEPTED ==> io.ended == 1 && begun < result.3 && m[0] == old(m[0]) + 1, forall x in 0..result.3: result.2 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true, forall sign in 0..1048576: result.2 == ACCEPTED ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], result.3, sign) == true,
+    ensures result.2 == ACCEPTED && names_asked(io.names, args, args.len()) != UNASKED ==> io.reader == 0 && io.named == names_asked(io.names, args, result.0),
+        result.2 == ACCEPTED ==> shown_files(io.input, m[0], result.3) == true, result.2 == ACCEPTED ==> io.ended == 1 && begun < result.3 && m[0] == old(m[0]) + 1, forall x in 0..result.3: result.2 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true, forall sign in 0..1048576: result.2 == ACCEPTED ==> backed(m[STATE + BOOK..STATE + TABLE], io.input, m[STATE + WORDS..STATE + TABLE], result.3, sign) == true,
         result.0 <= result.1, result.1 <= args.len(), result.1 < args.len() ==> args[result.1] == 0, result.2 <= FAILED, result.2 == ACCEPTED ==> io.got == result.3 && last_byte(io.input, io.got) == 10 && io.got <= io.input.len() && m[0] < NONE && m[STATE + FILE] >= 1 && result.0 > from,
         result.2 == ACCEPTED ==> m[STATE + NODES] < NONE,
         result.2 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
@@ -444,8 +456,13 @@ fn one_file(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &
     same_rest(o, m, told);
     forall x in 0..begun: same_answer(o, m, told, io.input, x, begun);
     forall sign in 0..1048576: same_backed(o, m, io.input, begun, sign);
+    counted_open(args, y, files_named(args, from));
+    asked_next(io.names, args, from, x, y);
+    let count = m[0];
+    assert count == files_named(args, from);
     let (r, got) = check_on(args[x..y + 1], m, text, out, told, held, begun);
     if r != ACCEPTED { return (args.len(), args.len(), r, 0); }
+    assert m[0] == count + 1;
     counted_open(args, y, files_named(args, from));
     let (g, k) = word_after(args, y);
     file_is(args, g, k);
@@ -463,12 +480,13 @@ fn one_file(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &
 
 pub fn holrecords(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32]) -> usize with io
     stack 4096
-    requires told.len() == NAMED_ROOM + HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE, io.got == 0
+    requires told.len() == NAMED_ROOM + HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE, io.got == 0, io.named == 0, io.reader == 0
     ensures result <= FAILED,
         result == ACCEPTED ==> m[0] == files_named(args, args.len()),
         result == ACCEPTED ==> LOGIC_END <= io.got && io.got <= io.input.len(), result == ACCEPTED ==> is_logic(io.input[0..LOGIC_END]) == true,
         result == ACCEPTED && m[0] > 1 ==> io.ended == 1,
-        result == ACCEPTED ==> shown_files(io.input, m[0], io.got) == true
+        result == ACCEPTED ==> shown_files(io.input, m[0], io.got) == true,
+        result == ACCEPTED && names_asked(io.names, args, args.len()) != UNASKED ==> io.reader == 0 && io.named == names_asked(io.names, args, args.len())
 {
     if args.len() >= NONE { let e = usage(out); return FAILED; }
     let (one, two) = first_file(args, m);
@@ -481,7 +499,8 @@ pub fn holrecords(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], t
     let mut got = size;
     let mut mark = size;
     while from < args.len()
-        invariant from < args.len() ==> file_at(args, from, end) == true, m[0] == files_named(args, from), LOGIC_END <= got, is_logic(io.input[0..LOGIC_END]) == true,
+        invariant names_asked(io.names, args, args.len()) != UNASKED ==> io.reader == 0 && io.named == names_asked(io.names, args, from),
+            from < args.len() ==> file_at(args, from, end) == true, m[0] == files_named(args, from), LOGIC_END <= got, is_logic(io.input[0..LOGIC_END]) == true,
             told.len() == NAMED_ROOM + HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE, args.len() < NONE,
             from <= end, end <= args.len(), end < args.len() ==> args[end] == 0, m[0] < NONE, m[STATE + FILE] >= 1,
             m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,

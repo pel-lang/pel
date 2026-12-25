@@ -61,6 +61,7 @@ def compile_example(name, output, leaf, *callers):
             output=output / (name + "-export"),
             interface=contract.read_bytes(),
             callers=[(examples / c / "main.pel").read_bytes() for c in callers],
+            callee=True,
         )
     dest = output / name
     dest.mkdir()
@@ -74,7 +75,7 @@ class Submission(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temporary.cleanup)
         work = Path(temporary.name)
-        cls.profile = claim(SOURCE / "double.peli", work / "claim")
+        cls.profile = claim(SOURCE / "double.peli", work / "claim", "--callee")
         cls.build = compile_example("compiled", work, "submit/double")
         support = cls.library = work / "library"
         subprocess.run([*PY, SOURCE / "prepare.py", support, "--bin", BIN], check=True)
@@ -86,6 +87,7 @@ class Submission(unittest.TestCase):
             (ROOT / "hol/check.py", "hol/check.py"),
             (CORE / "check/submission.py", "core/check/submission.py"),
             (CORE / "check/linked.py", "core/check/linked.py"),
+            (CORE / "check/still.py", "core/check/still.py"),
         ):
             dest = cls.bare / path
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -335,6 +337,42 @@ class Submission(unittest.TestCase):
         )
         self.verify(profile, pin, switched)
 
+    def test_code_that_a_signal_breaks(self):
+        for command in (self.go, self.py):
+            done = self.run_bare(*command, "--still", "--verify", self.profile, self.pin, self.raw)
+            self.assertTrue(json.loads(done.stdout)["Accepted"])
+        moved = "moves the stack pointer"
+        named = "names the register x18"
+        words = (
+            (0x911003FF, moved), (0xD10043FF, moved), (0x9100001F, moved), (0x927CEC1F, moved),
+            (0x8B2163FF, moved), (0xA9BF7BFD, moved), (0xA8C17BFD, moved), (0xF81F0FE0, moved),
+            (0xF84107E0, moved), (0x4C9F7BE0, moved), (0xAA1203F1, named), (0xAA0003F2, named),
+            (0xD2800012, named), (0xF9400240, named), (0xF8726820, named), (0xA9404801, named),
+            (0x9E670240, named), (0x9E660012, named), (0x4E183C12, named), (0x4C402A40, named),
+            (0x9B004812, named), (0xD61F0240, named), (0xB4000012, named),
+            (0xF90003E0, None), (0x910003E9, None), (0xF100481F, None), (0x9E660240, None),
+            (0x4E183E40, None), (0x4E1F0640, None), (0x4E010E40, named), (0xFA5218E4, None), (0xEB12027F, named), (0x3DC00012, None),
+        )
+        package = self.work / "still"
+        package.mkdir()
+        shutil.copyfile(self.raw / "000.holproof", package / "000.holproof")
+        for command in (self.go, self.py):
+            worker = self.worker(command, "--still", "--serve", self.profile, self.pin)
+            self.addCleanup(self.stop, worker)
+            worker.stdout.readline()
+            for word, reason in words:
+                (package / "body.bin").write_bytes(bytes.fromhex("1f2003d5") + word.to_bytes(4, "little"))
+                request = dict(Package=str(package), Image=sha(package / "body.bin"), Evidence="0" * 64)
+                worker.stdin.write(json.dumps(request) + "\n")
+                worker.stdin.flush()
+                error = json.loads(worker.stdout.readline())["Error"]
+                with self.subTest(word=hex(word), command=command[-1]):
+                    self.assertTrue(error)
+                    if reason:
+                        self.assertEqual(error, "the word at byte 4 " + reason)
+                    else:
+                        self.assertNotIn("the word at", error)
+
     def test_stack_contracts(self):
         self.stack_contracts("depth", "tree", "reverse", "ledger", less=("depth",))
 
@@ -411,7 +449,8 @@ class Submission(unittest.TestCase):
                 shown = self.run_bare(*self.go, "--identify", law).stdout
                 pin = json.loads(shown)["Claim"]
                 with self.subTest(name=name, stack=stack):
-                    failure = None if stack == f"stack {bound}" else "hypotheses"
+                    same = stack == f"stack {bound}" or (not stack and bound == 4096)
+                    failure = None if same else "hypotheses"
                     self.verify(law, pin, kept[name], failure=failure)
 
     def test_vector_scan(self):
@@ -983,7 +1022,9 @@ pub {head} with io {law}
     def test_reverse_substitution(self):
         transfer = self.library / "reverse"
         leaf = claim(
-            CORE / "examples/copy_bytes/interface.peli", self.work / "transfer"
+            CORE / "examples/copy_bytes/interface.peli",
+            self.work / "transfer",
+            "--callee",
         )
         leaf_pin = json.loads(self.run_bare(*self.go, "--identify", leaf).stdout)[
             "Claim"

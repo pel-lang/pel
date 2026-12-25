@@ -4,7 +4,7 @@
 #include <string.h>
 
 #define EACH(f) f(given) f(answer) f(call) f(inlined) f(result) f(asserted) f(entered) f(turned) \
-  f(counted) f(shown) f(proved) f(shorter) f(deep) f(viewed) f(narrow) f(flag) f(kind) f(all) f(named) f(ruled) f(signs) f(roomy) \
+  f(counted) f(shown) f(proved) f(shorter) f(deep) f(viewed) f(narrow) f(filled) f(flag) f(kind) f(all) f(named) f(ruled) f(signs) f(roomy) \
   f(sums) f(equal) f(apart) f(either) f(hidden) f(left) \
   f(emptied)
 #define DECLARE(name) uint64_t name(uint8_t *, uint64_t, uint64_t, uint64_t);

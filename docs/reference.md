@@ -10,7 +10,7 @@ first, then the [tutorial](tutorial.md).
 - Contracts: [clauses](#contracts) · [specification functions and lemmas](#specification-functions) ·
   [predicates given by rules](#predicates-given-by-rules) ·
   [the length of a slice](#the-length-of-a-slice) ·
-  [ghost parameters](#parameters-for-contracts-only) · [stack](#stack-frames) ·
+  [ghost parameters](#parameters-for-contracts-only) · [stack](#stack-frames) · [contract files](#contract-files) ·
   [the words of a claim](#the-words-of-a-claim)
 - Programs: [system calls](#system-calls) · [their contracts](#the-calls-and-their-contracts) ·
   [the library](#the-library) · [what is assumed](#what-is-assumed-about-the-system)
@@ -398,25 +398,36 @@ while n - i >= 4 {
 | Operation | Meaning |
 | --- | --- |
 | `u32x4::splat(x)` | `x` in every lane |
+| `u8x16::join(a, b)` | the 8 bytes of the number `a`, then those of `b`, lowest byte first; for every type |
 | `s.read_u32x4(i)`, `s.write_u32x4(i, v)` | 16 bytes from element `i` on, at any alignment; also on byte slices |
 | `v[k]` | one lane as a number, `k` is a constant |
 | `wrapping_add`, `wrapping_sub`, `wrapping_mul` | lane by lane, modulo the size of a lane |
 | `&`, `\|`, `^`, `v << k`, `v >> k` | lane by lane, `k` is a constant |
 | `min`, `max` | lane by lane |
 | `eq`, `lt`, `le`, `gt`, `ge` | a mask: all bits of a lane are 1 where it is true, else 0 |
+| `a.evens(b)`, `a.odds(b)` | the lanes 0, 2, 4 .. or 1, 3, 5 .. of `a`, then those of `b` |
+| `a.zip_low(b)`, `a.zip_high(b)` | `a[0]`, `b[0]`, `a[1]`, `b[1]` .. from the lower or the upper half of both |
+| `v as u8x16` | the same 16 bytes as lanes of another size, for every type |
 | `mask.select(a, b)` | bits of `a` where the mask is 1, else of `b` |
 | `v.sum()`, `v.largest()` | the exact sum and the largest of all lanes, as a number |
+| `v.sum_signed()` | the exact sum of the lanes of a `u32x4`, each taken as an `i32`, as an `i64` |
+| `v.first()` | the index of the first lane that is not 0, or the number of lanes if all are 0 |
 
 The second operand can be a number, then every lane uses it. `u64x2` has no
 `wrapping_mul`, `min`, `max`, `sum` and `largest`, because the processor has none. A
 multiplication followed by an addition becomes one instruction.
 
-- **Only sums of `u32x4` have a proof.** A function whose vectors are only read, added
-  with `wrapping_add` and written, all `u32x4` and within one turn of a loop, is proved
-  like the same loop on four elements. `compile` accepts every other use of vectors too,
-  but every command that would claim a proof stops with "no proof is available yet for
-  vectors", also if only a helper uses them. Without a proof nobody has checked that a
-  read stays inside its slice.
+- **Most uses of vectors have a proof.** Proved for all lane sizes: reads and writes,
+  `splat`, `join`, `v[k]`, `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `&`, `|`, `^`,
+  shifts, comparisons, `min`, `max`, `select`, `sum` and `first`, also in loops that end
+  early. Without a proof are `largest` and loops that exchange vectors from turn to turn.
+  `compile` accepts these too, but every command that would claim a proof stops with "no
+  proof is available yet for vectors", also if only a helper uses them. Without a proof
+  nobody has checked that a read stays inside its slice.
+- A proof about a loop with vectors is not always found. An invariant or an `assert` can
+  name a lane, also with an index that `forall` counts:
+  `invariant forall c in 0..4: w[c] == total(s, c, i) % 4294967296`. That is how a sum that
+  stays in a vector from turn to turn gets a meaning.
 - A specification cannot use vectors. State it about elements.
 - Only an `inline fn` can take or return vectors. A struct can hold them.
 - At most 24 vectors can be alive at once. The compiler reports an error instead of
@@ -452,6 +463,19 @@ the contract, and tries again:
 `pel check FILE --found` prints what it found and the proof needs, in the form in which you could write
 it. Only the prover decides whether it holds, as for your own invariants, and both work together. Write
 the invariant yourself if it says more than the contract, such as `sent <= used`.
+
+A write to one slice does not change what a `spec fn` says about another part of it, or about another
+slice. The compiler takes from the definition which elements it reads, states that as a lemma, proves
+it by induction and uses it where a proof needs it, so you do not write such a lemma. For
+`means(p, n, s)` that reads `s` up to `size(p, n)`, `--found` prints:
+
+```
+line 34, means: found lemma means_keeps_s: requires forall j in 0..m: s[j] == s2[j]
+    ensures size(p, n) <= m ==> means(p, n, s) == means(p, n, s2)
+```
+
+This works for definitions that count down to 0 over slices of `u8`. You write the lemma yourself if
+the last element that is read cannot be named with the arguments of the definition.
 
 The search has a limit that does not depend on the speed of the computer. A refusal says if it
 stopped there. `--find 10` looks ten times as long, and `--find 0` does not look at all.
@@ -505,6 +529,9 @@ while i < src.len()
 `pub fn` is a function for others: a program, or a function of a library. `pel check` proves each one.
 `fn` is a private helper. A function can call any other by name, but two functions cannot call each
 other in turn. Every function has a result.
+
+Under each function `pel check` names the helpers that it checked with it. A private function that no
+public function calls is not checked, and a note names it. `pel check FILE FUNCTION` checks it alone.
 
 A function can return several values. A contract names them `result.0`,
 `result.1` and so on. A call binds all of them at once, and `_` skips one.
@@ -623,11 +650,12 @@ fn copy(to: &mut [u8], from: &[u8]) -> usize
 | --- | --- |
 | `requires A, B` | what the caller promises; a caller in Pel must prove it |
 | `ensures A, B` | what holds at every `return` |
+| `releases out[a..b]` | these elements [may hold anything](#released-elements) after the return |
 | `result`, `result.0`, `result.1` | the result, or one of several |
 | `old(x)` | the value at entry, also `old(s[j])` |
 | `forall j in a..b: C` | `C` for each `j` from `a` up to `b - 1`; true for an empty range |
 | `A ==> B` | if `A` then `B` |
-| `a == b` for slices | same length and same elements; the proof does not go from there to single elements by itself |
+| `a == b` for slices of bytes | same length and same bytes, also for parts such as `s[p..p + key.len()] == key`. The bounds of a part are not checked in a contract; write `5 <= s.len()` beside `s[0..5] == k` |
 | `s.find(x)` | the first place of `x`, or `s.len()`; not inside a `spec fn` |
 | `stack N` | up to `N` bytes of [stack](#stack-frames) |
 | `decreases E` | a number that gets smaller in each call of a recursive private function |
@@ -660,6 +688,35 @@ even that the call is safe.**
   `&[u8]` and `r 1 * 8 < 9223372036854775808` for a `&[u64]`. A policy written by hand must have the
   condition too. Without it the policy asks for more than the claim says, and no proof of it is
   possible.
+
+### Released elements
+
+```rust
+pub fn copy_until(out: &mut [u8], s: &[u8], x: u8) -> usize
+    requires out.len() >= s.len()
+    ensures result <= s.len(), forall i in 0..result: out[i] == s[i]
+    releases out[result..s.len()]
+```
+
+After the return, the elements in `releases` may hold anything. The caller must write them before
+it uses them. The compiler may write there although your code does not, for example a block of 16
+bytes before it knows where the loop stops. A condition can stand in front:
+`releases result == FAILED ==> out[0..out.len()]`. The clause stands behind `ensures`, takes parts
+of `&mut` slices of numbers, and must not name an element that `ensures` speaks about.
+
+**Secrets.** A released element can show data that the function has read, also data that your code
+never copies. If the function reads secrets, leave the clause out, also in every helper that it
+calls. A `cleared` function cannot have the clause.
+
+**Without the clause.** If a contract says nothing about an element, the compiled code leaves in it
+what your code leaves in it. This is a promise of the compiler and it is tested; it is not part of
+the theorem. To have it proved, say it in `ensures`. `pel check` names such elements under
+"Not said" if it can.
+
+The promise ends at two places. A helper with the clause may leave anything in its released
+elements, and they can be elements of the function that calls it. `pel check` then says of each
+element that the contract does not name that it may hold anything. And whoever has only a contract
+file does not see the code, so nothing is promised about such elements; `pel verify` says so.
 
 ### Preconditions
 
@@ -904,8 +961,8 @@ Without this clause the image uses no stack.
 The bound is part of the public contract. The caller must provide an aligned
 stack pointer and `N` readable and writable bytes below it that do not
 overlap any slice. The image may leave any values in those bytes. The contract
-covers all other memory as before. A declaration states the same bound as its
-implementation.
+covers all other memory as before. A [contract file](#contract-files) may allow more
+than its implementation uses.
 
 ```
 fn walk(t: &[u32], at: usize, left: usize) -> usize
@@ -953,18 +1010,114 @@ say which texts are valid. A native test compares its answers with
 functions. Its contract gives the exact answer: every type variable of one
 term occurs in another. It follows at most 200 levels.
 
+## Contract files
+
+A contract file (`.peli`) is the page that somebody keeps who gets the code: the head of
+one function, ended by `;`, and the `spec fn`, `const`, `enum`, `struct` and `layout` that it
+names. `pel check FILE FUNCTION --write-contract NAME.peli` writes one out of a source.
+`pel check FILE FUNCTION --contract NAME.peli` proves a function against one.
+
+```
+const LETTERS: [u8; 4] = b"abcd";
+
+fn letter(n: usize) -> usize
+    requires n < 4
+    ensures result == LETTERS[n];
+```
+
+- The page speaks to the caller. It says nothing about how the code does its work, so each
+  code that keeps it is accepted: with a table or without, with vectors, helpers or stack.
+- **Stack.** Without a word about it, the caller provides 4096 bytes below an aligned
+  stack pointer, and the code may use them. Code that needs more is refused until the page
+  says `stack N`. Code that needs less, or none, is always accepted. What the code leaves in
+  these bytes is not said, so secrets may stay there. `stack 0` means that the code has no
+  right to any byte below the stack pointer.
+- **Signals.** The contract also holds if signal handlers run on the same stack
+  [during the call](#what-the-system-may-change-during-a-call). `pel verify` takes a package of
+  [other tools](../core/check/README.md) only with `stack 0`.
+- The caller must be able to read the machine code itself, because its tables lie there.
+- At most two results. A constant must not have the name of a parameter or of the result.
+- The name of the function and the names of the parameters do not matter. The order of the
+  clauses and the text of each `spec fn` do.
+- `pel verify` also takes a proof that [other tools](../core/check/README.md) wrote, for machine
+  code of any compiler.
+- Not possible yet: `with io`, `together`, `cleared`.
+- A caller that is [proved apart](../core/README.md#calling-another-function) accepts only
+  code without stack and tables, unless its contract names the exact bound.
+
+### What the system may change during a call
+
+Between two instructions the system may run other code, such as a signal handler or another
+process. The claim takes these things as fixed:
+
+| | macOS | Linux |
+| --- | --- | --- |
+| flags, `x16`, `x17`, `v7`, `v31`, `FPCR` | fixed, tested | fixed, tested |
+| the other registers without `x18` | trusted, not tested | trusted, not tested |
+| `x18` | **changes at any time**, tested, so no proof can use it | fixed, tested |
+| memory below the stack pointer | a handler changes it from 136 bytes below on, tested | from 8 bytes below on, tested |
+
+The tests ran on an M4 Pro and on Linux 7.0, with more than 11,000 signals and a handler that
+changes these registers itself. They show what happened there, they are no proof.
+
+In the model an instruction that names `x18` has no meaning, so code that uses it has no proof.
+Two other things go wrong when a handler runs on the same stack:
+
+- Code that moves the stack pointer above its start value, or into a slice, for a while: a
+  signal handler then writes over memory of the caller or over the slice.
+- Code that reads bytes below the stack pointer, or moves it down again to read what it left
+  there: a handler may have changed them.
+
+**So the claim covers signals.** It does for every contract file, and for every function with a
+`stack` clause. Its word is `covered`, with the `N` of `stack N`, 4096 without a clause in a
+contract file, and 0 for `stack 0`:
+
+- Before each instruction all bytes from any address `lo` up to the stack pointer of that moment
+  may get new values. The values are chosen before the call.
+- The stack pointer is never above its first value and never more than `N` bytes below it.
+- The caller gives the code no right to bytes from `lo` up to the `N` bytes. So no slice lies
+  there. `lo` is at least `N` bytes below the first stack pointer.
+- Whatever the values are, the code comes to its return address, and the contract holds there.
+- Memory between `lo` and the first stack pointer is left out of the result, because a handler
+  may have written there last.
+
+This contains the call without any handler: the theorem `covered_quiet` in
+[calm.thy](../core/proof/calm.thy) says so.
+
+It takes the fixed things in the table above as given. Three kinds of functions do not have this
+claim yet, and `pel` names it under *Not said*: `cleared`, `with io` and threads. What `cleared`
+promises cannot hold for the bytes of a handler. A function without a `stack` clause that is
+proved without a contract file does not have it either: its code uses no stack, but its claim
+does not speak of signals.
+
+With `stack 0` no word of the code may be an instruction that moves the stack pointer. The proof
+needs it, and `pel verify` says so before it reads the proof. In a package of other tools it also
+refuses each word that names `x18`. Both look at tables too, where such a word does no harm. A
+table of random numbers often has one: then leave `stack 0` out. The checkers have the option
+`--still` for it.
+
+Besides that:
+
+- The caller promises that no handler and no thread changes the slices, the code or the right
+  to use them during the call.
+- No handler changes the registers that the system saved for the interrupted code (`ucontext`).
+- *It always returns* means: if each handler returns. One that calls `longjmp` or ends the
+  process stops the call.
+- A handler on the same stack needs its own room below the bytes of the contract.
+
 ## Clearing what a call leaves behind
 
 A function that works with a key leaves copies behind: in registers, and in the
-part of the stack that it used. With `cleared` after the stack bound, the code sets
-all of them to zero before it returns:
+part of the stack that it used. With `cleared` after the stack bound, the code writes
+zeros to all of them before it returns:
 
 ```
 pub fn hmac_sha256(out: &mut [u8], key: &[u8], text: &[u8]) -> Hkdf
     stack 896 cleared
 ```
 
-This is a sentence of the public contract, and the proof covers it. At the return,
+This is a sentence of the public contract, and the proof covers it. At the return, if no
+signal handler ran on this stack,
 
 - every register that a call may change is zero, except the results: `x0` to `x15`,
   and `v0` to `v7` and `v16` to `v31` in full width,
@@ -979,8 +1132,9 @@ The sentence does not cover
 - what the caller holds: the slices, the results, its own copies of the arguments,
   and argument words on its own stack,
 - copies that the kernel makes, for example when it switches to another thread or
-  writes a core dump. A signal handler writes a copy of the registers below the
-  stack pointer, possibly deeper than `N` bytes,
+  writes a core dump,
+- signals. A handler writes a copy of the registers below the stack pointer, possibly
+  deeper than `N` bytes, and also after the zeros were written,
 - the time before the return,
 - caches and other traces inside the processor, and the register FPSR. The compiler
   emits no instruction that writes to FPSR.
@@ -1027,6 +1181,8 @@ contract, it says that there is nothing to keep; the proof then shows only that 
 - A piece that is not listed may still be superfluous: a trial that takes much longer than the
   proof itself counts as failed.
 - A line that the proof does not need can still help a reader. And without it a later proof can take longer.
+- It can also help you find a mistake. If a function breaks and the contract of its helper is gone, the first
+  message may name the helper, although the helper is right.
 
 ## The words of a claim
 
@@ -1119,6 +1275,7 @@ is 0.
 | Call | Value | Its contract also says |
 | --- | --- | --- |
 | `open_read(path)`, `open_write(path)`, `create(path)` | descriptor below 2^32 | the path ends with a zero byte; `open_write` does not create, `create` needs a new name |
+| `open_named(path)` | the same as `open_read`, and `io` notes the name | see [which files were read](#which-files-were-read) |
 | `read(file, buf)` | bytes read, at most `buf.len()` | the bytes behind them stay; 0 without an error is the end if `buf` has room |
 | `write(file, buf)` | bytes written, at most `buf.len()` | |
 | `read_at(file, buf, at)`, `write_at(file, buf, at)` | the same, at place `at` | |
@@ -1234,7 +1391,49 @@ fn read_all(file: usize, room: &mut [u8]) -> (usize, error) with io
   is empty unless the whole input was read.
 
 Interrupted calls are repeated and are not failures. The contract does not say
-which file was read: contracts cannot name the path of an open call yet.
+which file was read. The next section shows how a contract can say it.
+
+### Which files were read
+
+A second part of the history says which files a program opened and whether it read them to the end:
+
+```pel
+system io {
+    names: [u8], named: usize, reader: usize,
+}
+```
+
+- `io.names` is what the caller wishes: the names of the files, each with its zero byte, one after the
+  other. No call changes it.
+- `io.named` counts the bytes of the names that were opened with `open_named`.
+- `io.reader` is 0 if no file is being read, `file + 1` while `file` is read, and `file + 1 + READER_DONE` after a
+  `read` found its end. `close` then makes it 0 again.
+- In every other case `io.reader` becomes `READER_LOST`, and nothing leads back: another name than the
+  wished one, a file opened before the last one was read to its end and closed, a `read` from another file, a `read` that
+  failed, `file_size` on this file, because it moves to the end, or `close` before the end.
+
+So a contract can say: if the result is 0 and the wish is the arguments, then all of them were opened in this order, each
+was read to its end, and `io.input` holds these bytes and no others. [cat](../core/examples/cat.pel) does:
+
+```pel
+    ensures result == 0 && names_missed(io.names, 0, args[after_name(args, args.len())..args.len()], args.len() - after_name(args, args.len())) == 0
+            ==> io.reader == 0 && io.named == args.len() - after_name(args, args.len()),
+```
+
+`names_missed` is 0 if the names are the wished ones, and `after_name` is the place behind the name of the program.
+The first line is a condition only on the wish. It does not limit what the kernel answers.
+
+[named.pel](../core/lib/named.pel) has the loops and lemmas for it: `open_wanted`, `close_wanted`, `load_wanted`,
+`name_end` and `name_wanted`. `read_all`, `read_some` and `write_all` of `files` keep `io.reader` right.
+
+A program has this part of the history only if the contract of its public function names one of the
+three. Otherwise each clause, `assert` and call of a lemma that names one is left out, and its proof does not change.
+This also holds for your own invariants and `assert` lines: without the names in the contract Pel does not check them and does
+not say so. Any other statement that names one, such as a call with a ghost argument, is refused.
+
+Not said: which file the kernel finds under a name, whether somebody changes it meanwhile (the program itself can:
+after `open_named` a `create` with the same name empties the file, and the next `read` finds its end), and where in `io.input`
+one file ends and the next begins. `read_at` and `receive` bring in bytes that `io` does not count.
 
 ### Loops, files and commands
 
@@ -1341,7 +1540,7 @@ These points are assumed, not proven:
 
 ## The library
 
-Three small files in [core/lib](../core/lib). Each function has a contract, and the proof of your
+Four small files in [core/lib](../core/lib). Each function has a contract, and the proof of your
 program proves them again together with it.
 
 | `use files;` | |
@@ -1355,16 +1554,55 @@ program proves them again together with it.
 | `open_input(path)`, `open_both(path)` | `(file, error)` for reading, or reading and writing |
 | `cut_file`, `sync_file`, `sync_bytes`, `sync_folder` | `error`, repeated if interrupted |
 
+| `use named;` | for programs that say [which files they read](#which-files-were-read) |
+| --- | --- |
+| `open_wanted(path)`, `close_wanted(file)` | `(file, error)` and `error`: open the next wished file, and close it after its end |
+| `load_wanted(path, room)` | `(size, error)`: opens the next wished file, reads all of it and closes it; `TOO_LARGE` if `room` cannot hold it |
+| `first_name(args)`, `name_end(args, from)` | the place behind the name of the program, and the zero byte of the name that begins at `from` |
+| `after_name(args, n)` | for contracts: the place behind the first name |
+
 | `use numbers;` | |
 | --- | --- |
 | `read_number(s)` | `(size, value, fits)`: the digits at the start of `s`, their value, and `false` if it is above 2^64 - 1 |
-| `put_number(out, at, n)` | writes `n` in decimal, needs 20 bytes of room, gives the place behind it |
-| `value_of(s, n)`, `digit(c)` | for contracts: the number that the first `n` bytes write; whether `c` is a digit |
+| `put_number(out, at, n)` | writes `n` in decimal, needs 20 bytes of room, gives the place behind it, `at + digits(n)` |
+| `decimal(s, n)`, `digits(n)` | for contracts: `s` is the decimal text of `n`, without zeros before it; how long this text is |
+| `value_of(s, n)`, `numeric(s, n)`, `digit(c)` | for contracts: the number that the first `n` bytes write; whether they are all digits; whether `c` is one |
+
+| `use args;` | |
+| --- | --- |
+| `arguments(args)` | how many arguments there are, with the name of the program |
+| `number_argument(args, k)` | `(value, good)`: argument `k` as a number, and `false` if it is missing, no number or above 2^64 - 1 |
+| `argument_is_number(args, k)`, `argument_value(args, k)` | for contracts: whether `good` is `true`, and the value |
+
+A program that prints two numbers can say so without a lemma:
+
+```
+use files;
+use numbers;
+use system;
+
+spec fn printed(s: &[u8], n: usize, a: usize, b: usize) -> bool {
+    n <= s.len() && n == digits(a) + digits(b) + 2
+        && decimal(s[0..digits(a)], a) && s[digits(a)] == b' '
+        && decimal(s[digits(a) + 1..n - 1], b) && s[n - 1] == b'\n'
+}
+
+fn report(room: &mut [u8], a: usize, b: usize) -> error with io
+    requires room.len() == 4096, io.sent == 0
+    ensures result == 0 ==> printed(io.output, io.sent, a, b) == true
+{
+    let gap = put_number(room, 0, a);
+    room[gap] = b' ';
+    let end = put_number(room, gap + 1, b);
+    room[end] = b'\n';
+    return write_all(OUTPUT, room[0..end + 1]);
+}
+```
 
 | `use bytes;` | |
 | --- | --- |
 | `copy(to, from)`, `fill(to, value)` | the number of bytes written; 45 and 60 GB/s for long slices (M4 Pro), about half of `memcpy` and `memset` |
-| `same(a, b)`, `starts_with(s, head)` | `bool` |
+| `same(a, b)`, `starts_with(s, head)` | `bool`: whether `a == b`, and whether `s` begins with `head`. In code, `==` does not compare slices |
 | `find(s, value)` | the first place, or `s.len()` |
 
 ## Limits
@@ -1374,6 +1612,7 @@ program proves them again together with it.
 | words that a public function takes: a number is one, a slice two, a struct one for each field | 20 |
 | words that it returns | 2 |
 | words that a `spec fn` or lemma takes | 12 |
+| ways through the `if`s of one lemma | 4096; put some of them into a lemma of their own |
 | buffers of a program, beside the command line | 5 |
 | vectors alive at once | 24 |
 | arrays of one function | 4080 bytes |
@@ -1447,6 +1686,33 @@ limit of a variable.
 ## Speed
 
 These tools change the code and not the contract. Use them where a measurement shows a need.
+
+### Loops in blocks
+
+The compiler turns a loop over slices into vector code when it can show what this needs, mostly from
+your contract. `--facts` tells for each loop what was used, or why the loop goes one by one:
+
+```sh
+pel build --library largest.pel --facts
+```
+
+| Fact | What it says |
+|---|---|
+| `readable` | the slice can be read to the end of the loop |
+| `writable` | the slice can be written to the end of the loop |
+| `order` | the loop starts before its end |
+| `range` | a value fits into an element |
+| `released` | `releases` allows any value there |
+
+`--without readable` makes the program without the use of a fact, so you can measure what the fact
+is worth. `--without vectors` leaves every loop and every `if` as you wrote it. `pel check` takes the
+option too.
+
+Only kinds of loops that have a proof are used. If the proof of one function still fails, `pel check`
+proves the function with code that follows the source line by line, and says so. `pel check` and `pel build` print the
+SHA-256 of the machine code. `pel build` compares it with the last check of the same source with the
+same tools on this computer, and says `not the image that was checked` if it differs. That is a note
+to help you, not a proof: for a proof, use `pel verify`.
 
 ### A choice without a branch
 

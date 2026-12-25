@@ -35,7 +35,7 @@ impl Writer<'_> {
     }
 
     pub(super) fn lowered(&self, k: usize) -> bool {
-        self.tall && self.code.frame > 0 && k != self.flow.order[0]
+        self.tall && self.code.frame > 0 && (self.sunk() || k != self.flow.order[0])
     }
 
     pub(super) fn base(&self) -> String {
@@ -145,6 +145,7 @@ impl Writer<'_> {
     pub(super) fn opened(&self) -> String {
         match self.private {
             Some(tag) if self.arrays => format!("hold{tag}_def"),
+            Some(tag) if self.sunk() => format!("hold{tag}_def, need{tag}_def"),
             Some(tag) => format!("need{tag}_def"),
             None => self.unlocked().into(),
         }
@@ -190,9 +191,10 @@ impl Writer<'_> {
             return self.raw_grounds();
         }
         let (rest, base, frame, cells) = (self.rest(), self.base(), self.frame(), self.cells());
+        let own = self.guarded_room();
         vec![
-            format!("have beneath \"roomy H R W {base} {rest}\" {{ assumption }}"),
-            format!("have nested \"roomy H R W {base} {rest}\" {{ assumption }}; unfold_at nested [roomy_def]"),
+            format!("have beneath \"roomy {own} {base} {rest}\" {{ assumption }}"),
+            format!("have nested \"roomy {own} {base} {rest}\" {{ assumption }}; unfold_at nested [roomy_def]"),
             format!("have even \"MOD {base} 16 = 0\" {{ assumption }}"),
             format!("have cellar \"usable H R W {base} {cells}\" {{ assumption }}"),
             format!("have joint \"{base} + {frame} = r 31\" {{ assumption }}"),
@@ -218,20 +220,31 @@ impl Writer<'_> {
 
     pub(super) fn raw_grounds(&self) -> Vec<String> {
         let (depth, rest, base, frame) = (self.depth(), self.rest(), self.base(), self.frame());
+        let own = self.guarded_room();
+        let quoted = own
+            .split(' ')
+            .map(|x| format!("\"{x}\" "))
+            .collect::<String>();
         let mut out = vec![format!(
-            "have tract \"roomy H R W (r 31) {depth}\" {{ assumption }}"
+            "have tract \"roomy {own} (r 31) {depth}\" {{ assumption }}"
         )];
         if frame > 0 {
-            out.push(format!("have halves \"roomy H R W {base} {rest} /\\ usable H R W {base} {frame} /\\ {base} + {frame} = r 31\" {{ apply roomy_part \"H\" \"R\" \"W\" \"r 31\" \"{depth}\" \"{frame}\" >> {{ assumption | arith | simp }} }}"));
+            out.push(format!("have halves \"roomy {own} {base} {rest} /\\ usable {own} {base} {frame} /\\ {base} + {frame} = r 31\" {{ apply roomy_part {quoted}\"r 31\" \"{depth}\" \"{frame}\" >> {{ assumption | arith | simp }} }}"));
             out.push("cases halves".into());
             out.push(format!(
-                "have beneath \"roomy H R W {base} {rest}\" {{ assumption }}"
+                "have beneath \"roomy {own} {base} {rest}\" {{ assumption }}"
             ));
-            out.push("have nested \"roomy H R W BASE REST\" { assumption }; unfold_at nested [roomy_def]".replace("BASE", &base).replace("REST", &rest));
+            out.push(
+                "have nested \"roomy OWN BASE REST\" { assumption }; unfold_at nested [roomy_def]"
+                    .replace("OWN", own)
+                    .replace("BASE", &base)
+                    .replace("REST", &rest),
+            );
             out.push(format!("have even \"MOD {base} 16 = 0\" {{ assumption }}"));
         }
         out.push(
-            "have reach \"roomy H R W (r 31) DEPTH\" { assumption }; unfold_at reach [roomy_def]"
+            "have reach \"roomy OWN (r 31) DEPTH\" { assumption }; unfold_at reach [roomy_def]"
+                .replace("OWN", own)
                 .replace("DEPTH", &depth),
         );
         out.push("have peak \"r 31 < WORD\" { assumption }".into());
@@ -291,6 +304,9 @@ impl Writer<'_> {
     }
 
     pub(super) fn shift(&mut self, m: &mut Simulation, i: usize, at: usize, op: Insn, n: u16) {
+        if self.quiet() {
+            return self.rise(m, i, at, n);
+        }
         let base = self.base();
         let value = match op {
             Insn::Lower(_) => {
@@ -395,7 +411,14 @@ impl Writer<'_> {
         if !self.top {
             needs.push("r 30 < WORD".into());
         }
-        needs.push(format!("roomy H R W (r 31) {}", self.depth()));
+        needs.push(format!(
+            "roomy {} (r 31) {}",
+            self.guarded_room(),
+            self.depth()
+        ));
+        if self.quiet() {
+            needs.push("houses Z H".into());
+        }
         needs.push("tame H G".into());
         for b in self.outer.signature.placed() {
             let len = self.outer.signature.room(b.region);
@@ -412,6 +435,8 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             self.offered().join(" /\\ "),
         )
         .unwrap();
+        self.level(tag, ends);
+        self.inner_hold(tag);
     }
 
     fn offered(&self) -> Vec<String> {

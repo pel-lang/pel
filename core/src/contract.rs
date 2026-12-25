@@ -1,6 +1,7 @@
 mod interval;
 mod laws;
 mod memory;
+pub(crate) mod page;
 mod relations;
 mod search;
 mod told;

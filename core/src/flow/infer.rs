@@ -273,6 +273,22 @@ impl Flow {
     }
 
     pub(super) fn infer(&mut self) {
+        let session = super::cache::session();
+        let key = session.map(|s| s.arithmetic(self));
+        self.memory.get_mut().forget();
+        let mut count = 0;
+        if let Some((session, key)) = session.zip(key.as_ref()) {
+            count = self.memory.get_mut().remember(session.answers(key));
+        }
+        self.weigh();
+        let memory = self.memory.get_mut();
+        memory.forget();
+        if let Some((session, key)) = session.zip(key).filter(|_| memory.count() > count) {
+            session.keep(key, memory.answers());
+        }
+    }
+
+    fn weigh(&mut self) {
         let known = self.intervals();
         let heaps = self.heaps();
         let max = self.constant(u64::MAX);

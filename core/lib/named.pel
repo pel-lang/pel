@@ -1,0 +1,118 @@
+use system;
+use files;
+
+const TOO_LARGE: usize = 4096;
+
+fn open_wanted(path: &[u8]) -> (usize, error) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.0 < 4294967296, io.got == old(io.got), io.sent == old(io.sent),
+        result.1 == 0 ==> io.named == old(io.named) + path.len(),
+        result.1 == 0 && old(io.reader) == 0 && names_missed(io.names, old(io.named), path, path.len()) == 0
+            && zeros_inside(path, path.len()) == 0 ==> io.reader == result.0 + 1
+{
+    loop
+        invariant io.named == old(io.named), io.reader == old(io.reader), io.got == old(io.got), io.sent == old(io.sent)
+    {
+        let (file, error) = open_named(path);
+        if error != INTERRUPTED {
+            return (file, error);
+        }
+    }
+}
+
+fn close_wanted(file: usize) -> error with io
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent), io.named == old(io.named), file < 4294967296 && old(io.reader) == file + 1 + READER_DONE ==> io.reader == 0
+{
+    let (_, error) = close(file);
+    return error;
+}
+
+spec fn after_name(args: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if after_name(args, n - 1) != 0 { after_name(args, n - 1) } else if args[n - 1] == 0 { n } else { 0 }
+}
+
+lemma one_inside(args: &[u8], from: usize, end: usize, n: usize)
+    requires end < args.len(), from <= end, n <= end + 1 - from, forall j in from..end: args[j] != 0
+    ensures zeros_inside(args[from..end + 1], n) == 0
+{
+    induction n;
+}
+
+lemma byte_wanted(names: &[u8], args: &[u8], from: usize, n: usize, k: usize)
+    requires from + n <= args.len(), names_missed(names, 0, args[from..args.len()], n) == 0, k < n
+    ensures k < names.len() && names[k] == args[from + k]
+{
+    induction n;
+}
+
+lemma part_wanted(names: &[u8], args: &[u8], from: usize, at: usize, end: usize, n: usize, all: usize)
+    requires from <= at, at <= end, end <= from + all, from + all <= args.len(), n <= end - at,
+        names_missed(names, 0, args[from..args.len()], all) == 0
+    ensures names_missed(names, at - from, args[at..end], n) == 0
+{
+    induction n;
+    if n > 0 { byte_wanted(names, args, from, all, at + n - 1 - from); }
+}
+
+lemma name_wanted(names: &[u8], args: &[u8], from: usize, at: usize, end: usize)
+    requires from <= at, at <= end, end <= args.len()
+    ensures names_missed(names, 0, args[from..args.len()], args.len() - from) == 0 ==> names_missed(names, at - from, args[at..end], end - at) == 0
+{
+    if names_missed(names, 0, args[from..args.len()], args.len() - from) == 0 { part_wanted(names, args, from, at, end, end - at, args.len() - from); }
+}
+
+fn name_end(args: &[u8], from: usize) -> usize
+    requires from < args.len(), args[args.len() - 1] == 0
+    ensures from <= result, result < args.len(), args[result] == 0, zeros_inside(args[from..result + 1], result + 1 - from) == 0
+{
+    let mut i = from;
+    while i + 1 < args.len() && args[i] != 0
+        invariant from <= i, i < args.len(), forall j in from..i: args[j] != 0
+    {
+        i = i + 1;
+    }
+    one_inside(args, from, i, i + 1 - from);
+    return i;
+}
+
+fn first_name(args: &[u8]) -> usize
+    ensures result == after_name(args, args.len()), result <= args.len()
+{
+    let mut i = 0;
+    while i < args.len()
+        invariant i <= args.len(), after_name(args, i) == 0
+    {
+        i = i + 1;
+        if args[i - 1] == 0 {
+            name_kept(args, i, args.len());
+            return i;
+        }
+    }
+    return 0;
+}
+
+lemma name_kept(args: &[u8], i: usize, n: usize)
+    requires i <= n, n <= args.len(), after_name(args, i) == i, 0 < i
+    ensures after_name(args, n) == i
+{
+    induction n;
+}
+
+fn load_wanted(path: &[u8], room: &mut [u8]) -> (usize, error) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.0 <= room.len(), result.1 == 0 ==> io.got == old(io.got) + result.0, result.1 == 0 && result.0 > 0 ==> io.got <= io.input.len(),
+        forall j in 0..result.0: result.1 == 0 ==> room[j] == io.input[old(io.got) + j], result.1 == 0 ==> io.ended == 1,
+        result.1 == 0 ==> result.0 < room.len(),
+        result.1 == 0 ==> io.named == old(io.named) + path.len(),
+        result.1 == 0 && old(io.reader) == 0 && names_missed(io.names, old(io.named), path, path.len()) == 0
+            && zeros_inside(path, path.len()) == 0 ==> io.reader == 0
+{
+    let (file, missing) = open_wanted(path);
+    if missing != 0 { return (0, missing); }
+    let (size, failed) = read_all(file, room);
+    let open = close_wanted(file);
+    if failed != 0 { return (0, failed); }
+    if open != 0 { return (0, open); }
+    if size >= room.len() { return (0, TOO_LARGE); }
+    return (size, 0);
+}

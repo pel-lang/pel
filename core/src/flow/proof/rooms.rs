@@ -87,6 +87,9 @@ impl Writer<'_> {
         let op = segment.code[(at - segment.offset) / 4];
         let text = self.picked(j);
         self.line(format!("{text}\n  unfold_at mine [part{j}_def]"));
+        if self.quiet() {
+            self.settled(0, &place(at), &op.term());
+        }
         match op {
             Insn::Jump(d) => {
                 self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));

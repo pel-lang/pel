@@ -8,6 +8,7 @@ pub(super) struct Part {
     pub(super) code: emit::Code,
     pub(super) system: Option<crate::parse::System>,
     pub(super) spent: bool,
+    pub(super) calm: bool,
 }
 
 impl Part {
@@ -27,9 +28,6 @@ impl Part {
         flow.places = BTreeMap::new();
         flow.spots = BTreeMap::new();
         flow.joints = BTreeMap::new();
-        flow.quads = BTreeMap::new();
-        flow.whole = BTreeMap::new();
-        flow.plain = false;
         self.law.library = crate::model::Library::default();
     }
 }
@@ -47,25 +45,74 @@ pub enum Goal {
 
 const EXCEEDED: &str = "bytes of stack, but the bound is";
 
+const BRIEF: usize = 50_000_000;
+
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
     let memo = &cache::Memo::default();
-    let mut found = attempted(src, goal, None, memo)?;
+    if !matches!(goal, Goal::Proof | Goal::Apart) {
+        return attempted(src, goal, (None, None), memo);
+    }
+    let brief = Some(BRIEF);
+    let first = attempted(src, goal, (None, brief), memo)?;
+    if first.lacking.is_empty() {
+        return Ok(first);
+    }
+    suspect(src, &first, None);
     let effort = crate::switch::number("PEL_FIND");
-    let whole = matches!(goal, Goal::Proof | Goal::Apart);
-    if effort == 0 || found.lacking.is_empty() || !whole {
+    let mut asked = grow::Asked::new(&first, effort);
+    let same = |next: &Unit| next.image == first.image;
+    let closer = |next: &Unit| same(next) && next.lacking.len() < first.lacking.len();
+    let near = attempted(src, goal, (Some(&asked), brief), memo);
+    let near = near.ok().filter(closer);
+    let left = near.as_ref().map(|next| next.lacking.len());
+    if let Some(next) = near.filter(|_| left == Some(0)) {
+        return Ok(next);
+    }
+    suspect(src, &first, asked.hopeless());
+    let long = left.map(|_| attempted(src, goal, (Some(&asked), None), memo));
+    let long = long.and_then(Result::ok).filter(same);
+    if let Some(mut found) = long {
+        found.reasons = asked.noted(&found.reasons);
         return Ok(found);
     }
-    let asked = grow::Asked::new(&found.lacking, effort);
-    if let Ok(next) = attempted(src, goal, Some(&asked), memo) {
+    let mut found = attempted(src, goal, (None, None), memo)?;
+    if found.lacking.is_empty() {
+        return Ok(found);
+    }
+    if found.lacking != first.lacking {
+        asked = grow::Asked::new(&found, effort);
+    }
+    asked.vain = true;
+    if let Ok(next) = attempted(src, goal, (Some(&asked), None), memo) {
         if next.lacking.len() < found.lacking.len() && next.image == found.image {
-            return Ok(next);
+            found = next;
         }
     }
     found.reasons = asked.noted(&found.reasons);
     Ok(found)
 }
 
-type Asked<'a> = Option<&'a grow::Asked>;
+fn suspect(src: &str, found: &Unit, hard: Option<usize>) {
+    let first = found.lacking.iter().find(|(n, _)| hard == Some(*n));
+    let row = first.or(found.lacking.first());
+    if let Some((n, text)) = row.filter(|_| crate::switch::early()) {
+        announce(src, &found.origins, *n, text);
+    }
+}
+
+pub(super) fn announce(src: &str, origins: &str, goal: usize, text: &str) {
+    let own = format!("{goal}\t");
+    let Some(origin) = origins.lines().find(|r| r.starts_with(&own)) else {
+        return;
+    };
+    let cells = origin.split('\t').collect::<Vec<_>>();
+    let places = crate::parse::place::Places::of(src);
+    let line = cells[1].parse().map(|n| places.line(n));
+    let line = line.map_or_else(|_| cells[1].to_string(), |n| n.to_string());
+    eprintln!("\u{1d}{line}\t{}\t{}", cells[2], places.told(text));
+}
+
+type Asked<'a> = (Option<&'a grow::Asked>, Option<usize>);
 
 fn attempted(src: &str, goal: Goal, grown: Asked, memo: &cache::Memo) -> Result<Unit, String> {
     let (mut typed, mut limit) = (BTreeSet::new(), usize::MAX);
@@ -94,12 +141,16 @@ fn compact(
     grown: Asked,
     memo: &cache::Memo,
 ) -> Result<Unit, String> {
+    let bare = std::cell::RefCell::default();
+    let (grown, purse) = grown;
     let probe = proof::Probe {
         typed,
         limit,
         grown,
+        purse: purse.unwrap_or(usize::MAX),
         memo,
         src,
+        bare: &bare,
     };
     match settle(src, goal, true, &probe) {
         Err(e) if e.contains(EXCEEDED) => {
@@ -114,7 +165,13 @@ fn compact(
 }
 
 fn settle(src: &str, goal: Goal, deep: bool, probe: &proof::Probe) -> Result<Unit, String> {
-    let plan = |tight| arrange(src, goal, (tight, deep), probe);
+    let plan = |tight| loop {
+        let before = probe.bare.borrow().len();
+        let made = arrange(src, goal, (tight, deep), probe);
+        if made.is_ok() || probe.bare.borrow().len() == before {
+            return made;
+        }
+    };
     match plan(false) {
         Err(e) if e.contains(emit::PRESSURE) => plan(true).map_err(|again| {
             if again.contains(emit::PRESSURE) {
@@ -174,11 +231,22 @@ fn arrange(
     (tight, deep): (bool, bool),
     probe: &proof::Probe,
 ) -> Result<Unit, String> {
-    let mut function = crate::parse::parse(src)?;
+    arranged(crate::parse::parse(src)?, goal, (tight, deep), probe)
+}
+
+pub(super) fn arranged(
+    mut function: crate::parse::Function,
+    goal: Goal,
+    (tight, deep): (bool, bool),
+    probe: &proof::Probe,
+) -> Result<Unit, String> {
+    let src = probe.src;
     let drafted = matches!(
         goal,
         Goal::Image | Goal::Scalar | Goal::Checked | Goal::Needed
     );
+    let own = &function.signature;
+    let shaded = own.buffers.iter().any(|b| b.shade()) || own.scalars.iter().any(|s| s.shade());
     let skipped = match drafted {
         true => function.lit(),
         false => Vec::new(),
@@ -197,16 +265,26 @@ fn arrange(
         true => 0,
         false => bare.stacked(),
     };
-    inline::expand(&mut function)?;
+    let mut facts = inline::expand(&mut function)?;
     prefix::expand(&mut function);
     if function.helpers.iter().all(|f| f.system.is_none()) && function.signature.words.is_empty() {
         function.effects = false;
         function.helpers.iter_mut().for_each(|f| f.effects = false);
     }
     let grown = match probe.grown {
-        Some(asked) => asked.put(&mut function)?,
+        Some(asked) => asked.put(&mut function, probe)?,
         None => String::new(),
     };
+    if even::wanted() {
+        for f in &mut function.helpers {
+            let often = even::tiny(f);
+            even::soften(&even::Narrow::of(f), &mut f.body, often);
+        }
+        even::soften(&even::Narrow::of(&function), &mut function.body, false);
+        for f in function.helpers.iter().chain([&function]) {
+            even::told(&f.body, &mut facts);
+        }
+    }
     if !probe.typed.is_empty() {
         let helpers = function.helpers.iter_mut().map(|f| &mut f.lemmas);
         for lemmas in helpers.chain([&mut function.lemmas]) {
@@ -239,6 +317,8 @@ fn arrange(
     let mut parts = Vec::<Part>::new();
     let mut chains = Vec::<BTreeSet<usize>>::new();
     let mut stage = build::Stage::default();
+    let mut woven = BTreeSet::new();
+    let mut opened = Vec::<turn::Summary>::new();
     let all = function.helpers.iter().chain([&function]);
     for (index, part) in all.enumerate() {
         let private = index < function.helpers.len();
@@ -274,6 +354,7 @@ fn arrange(
             let flow = build::contract(part, true)?;
             let code = system::code(system);
             chains.push(BTreeSet::new());
+            opened.push(None);
             parts.push(Part {
                 flow,
                 law,
@@ -281,6 +362,7 @@ fn arrange(
                 code,
                 system: Some(system.clone()),
                 spent: true,
+                calm: false,
             });
             continue;
         }
@@ -295,16 +377,14 @@ fn arrange(
             brief,
             &mut stage,
         )?;
-        flow.plain = flow.modelled();
-        if !drafted && flow.laned() && !flow.plain {
-            return Err(format!(
-                "line {}: {}: {}",
-                part.line,
-                part.name,
-                crate::VECTORS
-            ));
-        }
         flow.strips = strips(part, &function.helpers);
+        flow.shaded = shaded;
+        opened.push(
+            match blocks::wanted() && !part.effects && part.team.is_none() && flow.sums_up() {
+                true => flow.clone().summary(8, &opened),
+                false => None,
+            },
+        );
         let used = flow.passes(flow.order[0], None);
         flow.infer();
         if let Some(team) = &part.team {
@@ -327,6 +407,7 @@ fn arrange(
                 code,
                 system: None,
                 spent: used,
+                calm: false,
             });
             if let Some(part) = parts.last_mut().filter(|_| drafted) {
                 part.release();
@@ -336,7 +417,9 @@ fn arrange(
         let tall = function.signature.stack.is_some();
         if checked {
             for lemma in &part.lemmas {
-                rows.unchecked(lemma.line, "lemma");
+                if lemma.line > 0 {
+                    rows.unchecked(lemma.line, "lemma");
+                }
             }
             for &k in &flow.order {
                 let End::Call(i, _, to) = flow.blocks[k].end else {
@@ -356,7 +439,32 @@ fn arrange(
             let gaps = armed.left.iter().enumerate();
             let gaps = gaps.map(|(i, left)| flow.lacking(left, i < armed.entry));
             left.push((part.name.clone(), gaps.collect()));
+        } else if !part.effects && blocks::wanted() && flow.loops() {
+            let bare = probe.bare.borrow().contains(&part.name);
+            let mut with = flow.clone();
+            with.single = probe.grown.map_or_else(BTreeMap::new, |g| g.single.clone());
+            let made = !bare && with.weave(&opened);
+            let mut told = std::mem::take(&mut with.licences);
+            if made {
+                flow = with;
+            }
+            if bare {
+                let line = part.line;
+                told.push(format!("{line}\tone by one\tthe registers are needed by '{}' and the functions around it\n", part.name));
+            }
+            if made {
+                woven.insert(index);
+                flow.infer();
+            } else if open(part) && flow.accelerate() {
+                let more = std::mem::take(&mut flow.licences);
+                let line = |row: &String| row.split('\t').next().map(str::to_string);
+                told.retain(|row| !more.iter().any(|other| line(other) == line(row)));
+                told.extend(more);
+                flow.infer();
+            }
+            facts.extend(told);
         } else if !part.effects && open(part) && flow.accelerate() {
+            facts.extend(std::mem::take(&mut flow.licences));
             flow.infer();
         }
         let calls = flow.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
@@ -387,16 +495,15 @@ fn arrange(
             }
             false => proof::gap(src, part.line, format!("{}: {e}", part.name)),
         };
-        let mut code = found.map_err(named)?;
-        let mut held = code.segments.values().flat_map(|s| s.entry.keys());
-        if !drafted && held.any(|x| flow.wide.contains(x)) {
-            return Err(format!(
-                "line {}: {}: {}",
-                part.line,
-                part.name,
-                crate::VECTORS
-            ));
+        if found.as_ref().is_err_and(|e| emit::crowded(e)) {
+            let taken = |&&i: &&usize| parts.get(i).map_or(usize::MAX, |p| p.code.places().len());
+            let near = woven.iter().filter(|&&i| i == index || below.contains(&i));
+            if let Some(&i) = near.max_by_key(taken) {
+                let name = parts.get(i).map_or(&part.name, |p| &p.law.name);
+                probe.bare.borrow_mut().insert(name.clone());
+            }
         }
+        let mut code = found.map_err(named)?;
         let depths = codes.iter().map(|c| c.depth).collect::<Vec<_>>();
         let above = wipe::room(&part.signature);
         code.depth = flow
@@ -424,6 +531,7 @@ fn arrange(
             code,
             system: None,
             spent: used,
+            calm: false,
         });
         if let Some(part) = parts.last_mut().filter(|_| drafted && private) {
             part.release();
@@ -448,6 +556,7 @@ fn arrange(
             unit.checks = rows.text(&places);
             unit.left = left::report(&left, early.tests, &places);
         }
+        unit.facts = facts;
         return Ok(unit);
     }
     proof::crew::check(&parts)?;
@@ -461,7 +570,10 @@ fn arrange(
     }
     let solve = (goal != Goal::Outline, goal == Goal::Apart);
     let mut unit = proof::unit(&mut parts, &data, &function, words, solve, probe)?;
-    unit.found = grown;
+    let texts = unit.files.iter().map(|f| f.text.as_str());
+    let texts = texts.chain([unit.candidate.as_str()]).collect::<Vec<_>>();
+    unit.found = grown + &super::keep::told(&function, &texts);
+    unit.facts = facts;
     Ok(unit)
 }
 
@@ -564,7 +676,10 @@ pub(crate) fn scans(src: &str) -> bool {
     )
     .is_ok_and(|mut flow| {
         flow.infer();
-        flow.accelerate()
+        let every = function.ensures.iter().any(|(_, c)| c.plain().is_none());
+        let mut loops = flow.blocks.iter().filter(|b| b.rank.is_some());
+        let silent = every && loops.any(|b| b.stated.is_empty());
+        !silent && blocks::wanted() && flow.weave(&[]) || flow.accelerate()
     })
 }
 
@@ -591,6 +706,7 @@ pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model:
         functions: flow
             .specs
             .iter()
+            .filter(|d| !d.equates() && !d.locates())
             .map(|d| (d.name.clone(), d.formals().join(" ")))
             .collect(),
         clauses: claims

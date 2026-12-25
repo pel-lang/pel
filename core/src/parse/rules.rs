@@ -83,6 +83,7 @@ impl Parser<'_> {
                 induction: None,
                 steps: Vec::new(),
                 rule: Some((index, out.len())),
+                keeps: None,
                 line,
             }));
         }

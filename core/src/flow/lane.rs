@@ -1,18 +1,18 @@
 use super::act::Act;
 use super::build::{Builder, Cursor};
 use super::spec::Tag;
-use super::{Fact, Flow, Item, Node, Term, Whole};
+use super::{Fact, Flow, Item, Node, Region, Term};
 use crate::arm::{Trio, Vector};
-use crate::model::{Cmp, Reason, Region, Size, Width};
+use crate::model::{Cmp, Reason, Size, Width};
 use crate::parse::{Expr, Function, Lane, Op};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Make {
-    Reach,
-    Read(u16),
+    Read(Step),
     Three(Trio, Size),
     By(Trio, u8),
     Plain(Act, Size),
+    Take(u8, Size),
 }
 
 pub(super) struct Form {
@@ -35,8 +35,29 @@ impl Act {
             Self::Or => Trio::Or,
             Self::Xor => Trio::Xor,
             Self::Select => Trio::Pick,
+            Self::Even => Trio::Even,
+            Self::Odd => Trio::Odd,
+            Self::ZipLow => Trio::ZipLow,
+            Self::ZipHigh => Trio::ZipHigh,
             _ => return None,
         })
+    }
+}
+
+pub(super) type Place = (Term, Step);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Fixed(u16),
+    Far(Term),
+}
+
+impl Step {
+    pub fn reads(self, at: Term) -> Vec<Term> {
+        match self {
+            Self::Fixed(_) => vec![at],
+            Self::Far(index) => vec![at, index],
+        }
     }
 }
 
@@ -44,15 +65,16 @@ impl Make {
     pub fn code(self, d: u16, reads: &[u16]) -> Vector {
         let last = reads.len() - 1;
         match self {
-            Self::Reach => Vector::Reach(d, reads[0], reads[1]),
-            Self::Read(off) => Vector::Read(d, reads[0], off),
+            Self::Read(Step::Fixed(off)) => Vector::Read(d, reads[0], off),
+            Self::Read(Step::Far(_)) => Vector::Reach(d, reads[0], reads[1]),
             Self::Three(op, size) => Vector::Three(op, size, d, reads[last - 1], reads[last]),
             Self::By(op, i) => Vector::By(op, d, reads[last - 1], reads[last], i),
+            Self::Take(k, size) => Vector::Take(size, d, reads[0], k),
             Self::Plain(act, size) => match act {
                 Act::Left(k) => Vector::Left(size, d, reads[0], k),
                 Act::Right(k) => Vector::Right(size, d, reads[0], k),
-                Act::Take(k) => Vector::Take(size, d, reads[0], k),
                 Act::Sum => Vector::Sum(size, d, reads[0]),
+                Act::SumSigned => Vector::SumSigned(size, d, reads[0]),
                 Act::Largest => Vector::Largest(size, d, reads[0]),
                 _ => Vector::Spread(size, d, reads[0]),
             },
@@ -77,21 +99,13 @@ pub(super) fn passes(f: &Function) -> Result<(), String> {
 }
 
 impl Flow {
-    pub(super) fn laned(&self) -> bool {
-        !self.wide.is_empty() || self.nodes.iter().any(|n| matches!(n, Node::Lane(..)))
-    }
-
     pub(super) fn form(&self, x: Term) -> Option<Form> {
         let form = |reads: Vec<Term>, make| Some(Form { reads, make });
         let (act, size, all) = match self.node(x) {
             Node::Lane(act, size, all) => (act, size, all),
-            Node::Load(_, region, index, Size::Quad) if self.plain => {
-                let base = self.ids[&Node::Arg(region.0)];
-                return form(vec![base, index], Make::Reach);
-            }
             Node::Load(.., Size::Quad) => {
-                let (at, off) = self.places[&x];
-                return form(vec![at], Make::Read(off));
+                let (at, step) = self.places[&x];
+                return form(step.reads(at), Make::Read(step));
             }
             _ => return None,
         };
@@ -103,7 +117,9 @@ impl Flow {
         let single = |x: Term| match self.node(x) {
             Node::Lane(Act::Spread, Size::Word, [x, ..]) if size == Size::Word => {
                 match self.node(x) {
-                    Node::Lane(Act::Take(i), Size::Word, [from, ..]) => Some((from, i)),
+                    Node::Lane(Act::At, Size::Word, [from, i, _]) => {
+                        Some((from, self.number(i)? as u8))
+                    }
                     _ => None,
                 }
             }
@@ -126,9 +142,18 @@ impl Flow {
         }
         let make = match act.trio() {
             Some(op) => Make::Three(op, size),
+            None if act == Act::At => Make::Take(self.number(b)? as u8, size),
             None => Make::Plain(act, size),
         };
-        form(all[..act.arity()].to_vec(), make)
+        if act == Act::First {
+            let bits = self.ids.get(&Node::Lane(Act::Bits, size, all));
+            return form(vec![bits.copied().unwrap_or(a)], make);
+        }
+        let count = match act {
+            Act::Join if self.number(b) == Some(0) => 1,
+            _ => act.arity(),
+        };
+        form(all[..count].to_vec(), make)
     }
 
     fn apart(&mut self, x: Term) -> (Option<Term>, u64) {
@@ -162,20 +187,14 @@ impl Flow {
         }
     }
 
-    pub(super) fn modelled(&self) -> bool {
-        let known = |x: &Term| {
-            matches!(
-                self.node(*x),
-                Node::Load(.., Size::Quad) | Node::Lane(Act::Add, Size::Word, _)
-            )
-        };
-        let sum = |n: &Node| matches!(n, Node::Lane(..));
-        let store = |n: &Node| matches!(n, Node::Store(.., Size::Quad));
-        self.wide
-            .iter()
-            .all(|x| known(x) && self.quads.contains_key(x))
-            && self.nodes.iter().any(sum)
-            && !self.nodes.iter().any(store)
+    pub(super) fn mask_of(&self, x: Term) -> bool {
+        match self.node(x) {
+            Node::Lane(Act::Equal | Act::Above | Act::Least, ..) => true,
+            Node::Lane(Act::And | Act::Or | Act::Xor, _, [a, b, _]) => {
+                self.mask_of(a) && self.mask_of(b)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn settle_places(&mut self) {
@@ -186,14 +205,9 @@ impl Flow {
         for region in regions.collect::<Vec<_>>() {
             self.term(Node::Arg(region.0));
         }
-        if self.plain {
-            return;
-        }
+        let mut found = Vec::new();
         for k in 0..self.nodes.len() {
             let (region, index) = match self.nodes[k] {
-                Node::Store(_, region, ..) if self.whole.contains_key(&Term(k)) => {
-                    (region, self.whole[&Term(k)].index)
-                }
                 Node::Load(_, region, index, Size::Quad) => (region, index),
                 Node::Store(_, region, index, _, Size::Quad) => (region, index),
                 _ => continue,
@@ -202,6 +216,15 @@ impl Flow {
                 (rest, off) if off % 16 == 0 && off < 65536 => (rest, off as u16),
                 _ => (Some(index), 0),
             };
+            found.push((Term(k), region, index, off));
+        }
+        for &(x, region, index, off) in &found {
+            let own =
+                |&&(_, r, i, _): &&(Term, Region, Option<Term>, u16)| i == index && r == region;
+            let plain = found.iter().filter(own).all(|f| f.3 == 0);
+            let others = found
+                .iter()
+                .any(|f| f.2 == index && f.1 != region && f.3 == 0);
             let base = self.term(Node::Arg(region.0));
             let at = match index {
                 None => base,
@@ -213,12 +236,16 @@ impl Flow {
                         },
                         _ => (index, 0),
                     };
+                    if plain && (by == 0 || others) {
+                        self.places.insert(x, (base, Step::Far(index)));
+                        continue;
+                    }
                     let at = self.term(Node::Add(base, index));
                     self.spots.insert(at, (base, step, by));
                     at
                 }
             };
-            self.places.insert(Term(k), (at, off));
+            self.places.insert(x, (at, Step::Fixed(off)));
         }
     }
 }
@@ -229,78 +256,6 @@ impl Builder<'_> {
             Some(Width::Vector(size)) => Some(size),
             _ => None,
         }
-    }
-
-    fn beside(&mut self, region: Region, place: Term, j: u64) -> Term {
-        let unit = self.flow.unit(region);
-        let step = self.flow.constant(4 / unit.stride * j);
-        let at = match j {
-            0 => place,
-            _ => self.flow.term(Node::Add(place, step)),
-        };
-        self.flow.spot(at, unit, 0)
-    }
-
-    fn small(&mut self, block: usize, x: Term) {
-        let most = self.flow.constant(u64::from(u32::MAX));
-        let items = &mut self.flow.blocks[block].items;
-        if !items
-            .iter()
-            .any(|i| matches!(i, Item::Typed(y, _) if *y == x))
-        {
-            items.push(Item::Typed(x, Fact(x, Cmp::Le, most)));
-        }
-    }
-
-    pub(super) fn parted(&mut self, block: usize, x: Term, place: Term) {
-        let Node::Load(memory, region, ..) = self.flow.node(x) else {
-            return;
-        };
-        let all = [0, 1, 2, 3].map(|j| {
-            let at = self.beside(region, place, j);
-            self.flow.term(Node::Load(memory, region, at, Size::Word))
-        });
-        all.iter().for_each(|&x| self.small(block, x));
-        self.flow.quads.insert(x, all);
-    }
-
-    pub(super) fn whole(
-        &mut self,
-        before: Term,
-        region: Region,
-        place: Term,
-        index: Term,
-        value: Term,
-        all: [Term; 4],
-    ) -> Term {
-        let mut memory = before;
-        for (j, x) in (0..).zip(all) {
-            let at = self.beside(region, place, j);
-            memory = self
-                .flow
-                .term(Node::Store(memory, region, at, x, Size::Word));
-        }
-        let base = self.flow.term(Node::Arg(region.0));
-        let whole = Whole { base, index, value };
-        self.flow.whole.insert(memory, whole);
-        memory
-    }
-
-    fn summed(&mut self, s: &Cursor, x: Term, a: Term, b: Term) -> Result<(), String> {
-        let (Some(&a), Some(&b)) = (self.flow.quads.get(&a), self.flow.quads.get(&b)) else {
-            return Ok(());
-        };
-        let room = self.flow.constant(1 << 32);
-        let mut all = a;
-        for (j, own) in all.iter_mut().enumerate() {
-            let (sum, _) = self.binary(s, Op::Add, a[j], b[j])?;
-            *own = self.flow.term(Node::Mod(sum, room));
-            let most = self.flow.constant(u64::from(u32::MAX));
-            let items = &mut self.flow.blocks[s.block].items;
-            items.push(Item::Typed(*own, Fact(*own, Cmp::Le, most)));
-        }
-        self.flow.quads.insert(x, all);
-        Ok(())
     }
 
     pub(super) fn made(&mut self, block: usize, x: Term) {
@@ -345,7 +300,8 @@ impl Builder<'_> {
         let index = self.flow.number(index).filter(|&i| i < 16 / size.bytes());
         let index = index.ok_or("a lane needs a constant index below the number of lanes")?;
         let x = s.names[name].term;
-        Ok(self.act(s, Act::Take(index as u8), size, &[x]))
+        let index = self.flow.constant(index);
+        Ok(self.act(s, Act::At, size, &[x, index]))
     }
 
     fn both(
@@ -397,11 +353,7 @@ impl Builder<'_> {
         if act == Act::Mul && size == Size::Double {
             return Err("the processor has no multiplication for lanes of 64 bits".into());
         }
-        let made = self.act(s, act, size, &[a, b]);
-        if (act, size) == (Act::Add, Size::Word) {
-            self.summed(s, made.0, a, b)?;
-        }
-        Ok(made)
+        Ok(self.act(s, act, size, &[a, b]))
     }
 
     pub(super) fn laned(
@@ -419,6 +371,18 @@ impl Builder<'_> {
                 return Err("expected a number".into());
             };
             let x = self.spread(s, size, x);
+            return Ok((x, Some(Width::Vector(size))));
+        }
+        if let Lane::Join(size) = op {
+            let [(a, None), (b, None)] = given[..] else {
+                return Err("expected two numbers".into());
+            };
+            return Ok(self.act(s, Act::Join, size, &[a, b]));
+        }
+        if let Lane::View(size) = op {
+            let (x, Some(Width::Vector(_))) = given[0] else {
+                return Err("only a vector can be seen as another vector".into());
+            };
             return Ok((x, Some(Width::Vector(size))));
         }
         let small = |size: Size| match size {
@@ -441,6 +405,21 @@ impl Builder<'_> {
                 };
                 return Ok(self.act(s, act, own, &[given[0].0]));
             }
+            Lane::SumSigned => {
+                if own != Size::Word {
+                    return Err("'sum_signed' needs lanes of 32 bits".into());
+                }
+                return Ok(self.act(s, Act::SumSigned, own, &[given[0].0]));
+            }
+            Lane::First => {
+                let mut x = given[0].0;
+                if !self.flow.mask_of(x) {
+                    let zero = self.flow.constant(0);
+                    let zero = self.act(s, Act::Spread, own, &[zero]).0;
+                    x = self.act(s, Act::Above, own, &[x, zero]).0;
+                }
+                return Ok(self.act(s, Act::First, own, &[x]));
+            }
             Lane::Select => {
                 let (size, a, b) = self.both(s, given[1], given[2])?;
                 if given[0].1 != Some(Width::Vector(size)) {
@@ -453,6 +432,10 @@ impl Builder<'_> {
                 (if op == Lane::Min { Act::Min } else { Act::Max }, false)
             }
             Lane::Equal => (Act::Equal, false),
+            Lane::Even => (Act::Even, false),
+            Lane::Odd => (Act::Odd, false),
+            Lane::ZipLow => (Act::ZipLow, false),
+            Lane::ZipHigh => (Act::ZipHigh, false),
             Lane::Above => (Act::Above, false),
             Lane::Least => (Act::Least, false),
             Lane::Less => (Act::Above, true),

@@ -1,4 +1,5 @@
-mod act;
+pub(crate) mod act;
+mod blocks;
 mod build;
 mod bytes;
 pub mod cache;
@@ -8,9 +9,12 @@ mod closed;
 pub(crate) mod data;
 mod drive;
 mod emit;
+mod even;
+pub mod facts;
 mod grow;
 mod infer;
 mod inline;
+mod keep;
 mod lane;
 mod least;
 mod left;
@@ -18,17 +22,21 @@ mod linear;
 mod merge;
 mod prefix;
 mod proof;
+mod release;
 mod ring;
+mod rounds;
 pub(crate) mod sample;
 mod scan;
 mod sieve;
-mod signed;
+pub(crate) mod signed;
 mod solve;
 mod span;
 mod spec;
 mod system;
 mod tell;
 mod together;
+mod turn;
+mod why;
 mod wipe;
 
 use crate::arm::{cell, input};
@@ -42,6 +50,7 @@ use build::build;
 use drive::Part;
 pub use drive::{compile, fits, sizes, Goal};
 pub(crate) use drive::{library, scans};
+pub use proof::workers;
 pub(crate) use proof::{File, SPILL};
 pub use spec::{Actual, Definition, Proved};
 
@@ -53,13 +62,6 @@ enum Slot {
     After,
     Answer(usize),
 }
-#[derive(Clone, Copy, Debug)]
-struct Whole {
-    base: Term,
-    index: Term,
-    value: Term,
-}
-
 type Names<'a> = &'a dyn Fn(Slot) -> String;
 
 fn plain(slot: Slot) -> String {
@@ -252,6 +254,7 @@ struct Block {
     rank: Option<(Term, Term)>,
     endless: bool,
     level: bool,
+    soft: bool,
     state: Vec<Term>,
     tanks: Vec<(usize, usize)>,
     memory: Option<Term>,
@@ -312,6 +315,7 @@ pub struct Flow {
     fixed: BTreeMap<usize, u64>,
     specs: Vec<Arc<Definition>>,
     lemmas: Vec<Arc<Proved>>,
+    keeping: bool,
     carry: BTreeSet<Term>,
     idle: BTreeSet<usize>,
     memory: std::cell::RefCell<linear::Memory>,
@@ -321,25 +325,36 @@ pub struct Flow {
     labels: BTreeMap<usize, String>,
     ensures: Vec<Claim>,
     asked: Vec<Claim>,
+    freed: Vec<(usize, Claim)>,
     found: BTreeMap<usize, Vec<Claim>>,
     answers: usize,
     words: usize,
     rich: bool,
     classes: Vec<scan::Class>,
     glides: BTreeMap<usize, scan::Glide>,
+    licences: Vec<String>,
+    single: BTreeMap<usize, String>,
+    clean: BTreeSet<usize>,
     measure: Option<Term>,
     swaps: Vec<(Fact, Fact)>,
     checks: BTreeMap<Term, checks::Check>,
     sources: sieve::Sources,
     titles: tell::Titles,
     wide: BTreeSet<Term>,
-    places: BTreeMap<Term, (Term, u16)>,
+    places: BTreeMap<Term, lane::Place>,
     spots: BTreeMap<Term, (Term, Term, u8)>,
     joints: BTreeMap<Term, merge::Joint>,
-    quads: BTreeMap<Term, [Term; 4]>,
-    whole: BTreeMap<Term, Whole>,
-    plain: bool,
+    shaded: bool,
+    lanes: bool,
     strips: Vec<Strip>,
+    halt: Option<rounds::Halt>,
+}
+
+struct Mark {
+    terms: usize,
+    lists: usize,
+    memory: linear::Memory,
+    work: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -389,6 +404,7 @@ pub struct Unit {
     pub found: String,
     pub checks: String,
     pub left: String,
+    pub facts: String,
 }
 
 impl Flow {
@@ -403,7 +419,27 @@ impl Flow {
         }
     }
 
+    fn mark(&mut self) -> Mark {
+        Mark {
+            terms: self.nodes.len(),
+            lists: self.lists.len(),
+            memory: self.memory.take(),
+            work: self.work.get(),
+        }
+    }
+
+    fn forget(&mut self, mark: Mark) {
+        for node in self.nodes.drain(mark.terms..) {
+            self.ids.remove(&node);
+        }
+        self.free.truncate(mark.terms);
+        self.lists.truncate(mark.lists);
+        self.memory.replace(mark.memory);
+        self.work.set(mark.work);
+    }
+
     fn term(&mut self, node: Node) -> Term {
+        self.lanes |= matches!(node, Node::Lane(..));
         let folded = match node {
             Node::Add(a, b) => self
                 .number(a)
@@ -1018,6 +1054,24 @@ impl Flow {
                 let under = format!("{{ {{ apply mod_under; arith }} | {{ {proof} }} }}");
                 add(guard, Fact(x, Cmp::Lt, b), under);
                 add(guard, Fact(a, Cmp::Eq, sum), proof);
+                if let Some((left, right)) = self.shorter(a, b) {
+                    let [l, r, m] = [left, right, b].map(|x| show(self, x));
+                    let proof = |rule: &str, first: &str, second: &str| {
+                        format!("have one \"{first}\" {{ {CLOSE} }}; have two \"{second} < {m}\" {{ {CLOSE} }}; note round {rule} \"{m}\" \"{l}\" \"{r}\"; {{ {CLOSE} }}")
+                    };
+                    let whole = self.term(Node::Add(x, right));
+                    let over = self.term(Node::Add(left, b));
+                    add(
+                        Some(Fact(left, Cmp::Lt, right)),
+                        Fact(whole, Cmp::Eq, over),
+                        proof("minus_short", &format!("{l} < {r}"), &r),
+                    );
+                    add(
+                        Some(Fact(right, Cmp::Le, left)),
+                        Fact(whole, Cmp::Eq, left),
+                        proof("minus_level", &format!("{r} <= {l}"), &l),
+                    );
+                }
             }
             Node::Scan(..) => {
                 let lanes = self.constant(scan::LANES);
@@ -1039,7 +1093,7 @@ impl Flow {
                     let moved = self.term(Node::Mul(a, raised));
                     let bottom = self.constant(1 << 63);
                     let whole = show(self, moved);
-                    let proof = format!("have some \"0 < {inner}\" {POSITIVE}; have small \"{inner} < 18446744073709551616\" {{ arith }}; note bounds zeros_cover \"{inner}\"; have both \"{whole} < 18446744073709551616 /\\ 9223372036854775808 <= {whole}\" {{ apply bounds >> assumption }}; arith");
+                    let proof = format!("have some \"0 < {inner}\" {POSITIVE}; have small \"{inner} < 18446744073709551616\" {{ arith | {{ diffs; arith }} }}; note bounds zeros_cover \"{inner}\"; have both \"{whole} < 18446744073709551616 /\\ 9223372036854775808 <= {whole}\" {{ apply bounds >> assumption }}; arith");
                     for fact in [Fact(moved, Cmp::Le, max), Fact(bottom, Cmp::Le, moved)] {
                         add(Some(Fact(zero, Cmp::Lt, a)), fact, proof.clone());
                     }
@@ -1224,13 +1278,40 @@ impl Flow {
         (whole && fits).then_some((a, exponent(step)?))
     }
 
+    fn laned(&self) -> bool {
+        self.lanes || !self.wide.is_empty()
+    }
+
     fn bitwise(&self) -> bool {
-        self.nodes.iter().any(|n| {
+        let act = |n: &Node| {
             matches!(
                 n,
-                Node::Div(..) | Node::Mod(..) | Node::Bits(..) | Node::Wrap(_) | Node::Pow2(_)
+                Node::Lane(act, ..) if act.reckons()
             )
-        })
+        };
+        self.nodes.iter().any(act) || {
+            self.nodes.iter().any(|n| {
+                matches!(
+                    n,
+                    Node::Div(..) | Node::Mod(..) | Node::Bits(..) | Node::Wrap(_) | Node::Pow2(_)
+                )
+            })
+        }
+    }
+
+    fn shorter(&self, x: Term, size: Term) -> Option<(Term, Term)> {
+        let Node::Bits(Logic::Minus, a, b) = self.node(x) else {
+            return None;
+        };
+        let m = self.number(size)?;
+        let near = |x: Term| match self.node(x) {
+            Node::Num(n) => n < m,
+            Node::Load(_, _, _, own) | Node::Lane(act::Act::At, own, _) => {
+                own.limit() <= u128::from(m)
+            }
+            _ => false,
+        };
+        (near(a) && near(b) && [1 << 8, 1 << 16, 1 << 32].contains(&m)).then_some((a, b))
     }
 
     fn home(&self, x: Term) -> Option<(Term, u64, &'static str)> {
@@ -1259,6 +1340,13 @@ impl Flow {
     }
 
     fn worded(&self) -> bool {
+        if self
+            .nodes
+            .iter()
+            .any(|n| matches!(n, Node::Lane(act::Act::Sub, ..)))
+        {
+            return true;
+        }
         self.nodes.iter().any(|n| match n {
             Node::Bits(op, ..) => !op.joins() && !matches!(op, Logic::Leading | Logic::Trailing),
             Node::Sub(a, _) => self.turned && self.number(*a) == Some(u64::MAX),

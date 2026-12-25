@@ -187,8 +187,16 @@ impl Parser<'_> {
         {
             return Err(format!("reserved or repeated binding '{name}'"));
         }
+        self.apart(name)?;
         self.types.push((name.into(), shape));
         Ok(())
+    }
+
+    pub(super) fn apart(&self, name: &str) -> Result<(), String> {
+        match self.constants.iter().any(|c| c.0 == name) {
+            true => Err(format!("'{name}' is a constant, choose another name")),
+            false => Ok(()),
+        }
     }
 
     pub(super) fn typed(&self, name: &str) -> Option<Shape> {
@@ -237,11 +245,21 @@ impl Parser<'_> {
             let own = &self.records[k];
             let field = own.fields.iter().find(|f| f.name == name);
             let field = field.ok_or_else(|| format!("'{}' has no field '{name}'", own.name))?;
+            let lanes = own.leaves[field.leaves.clone()].first();
+            let lanes = lanes.is_some_and(|leaf| matches!(leaf.width, Width::Vector(_)));
             let mut found = all.drain(field.leaves.clone());
             value = match field.shape {
                 Shape::Record(inner) => Expr::Record(inner, found.collect()),
                 _ => found.next().ok_or("missing field")?,
             };
+            if let (true, Expr::Name(name)) = (lanes, &value) {
+                let name = name.clone();
+                if self.eat("[") {
+                    let index = self.expr(1)?;
+                    self.expect("]")?;
+                    return Ok(Expr::At(name, Box::new(index), Part::Element));
+                }
+            }
         }
         Ok(value)
     }

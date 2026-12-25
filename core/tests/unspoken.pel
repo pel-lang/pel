@@ -1,0 +1,37 @@
+pub fn copy_free(out: &mut [u8], s: &[u8], x: u8) -> usize
+    requires out.len() >= s.len()
+    ensures result <= s.len(), forall j in 0..result: out[j] == s[j]
+    releases out[result..s.len()]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == s[j]
+    {
+        if s[i] == x { return i; }
+        out[i] = s[i];
+    }
+    return s.len();
+}
+
+pub fn copy_still(out: &mut [u8], s: &[u8], x: u8) -> usize
+    requires out.len() >= s.len()
+    ensures result <= s.len(), forall j in 0..result: out[j] == s[j]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == s[j]
+    {
+        if s[i] == x { return i; }
+        out[i] = s[i];
+    }
+    return s.len();
+}
+
+pub fn halves(out: &mut [u16], s: &[u16], x: u16) -> usize
+    requires out.len() >= s.len()
+    ensures result <= s.len()
+{
+    for i in 0..s.len() {
+        if s[i] > x { return i; }
+        out[i] = s[i];
+    }
+    return s.len();
+}

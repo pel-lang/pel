@@ -177,8 +177,7 @@ impl Block {
         let list = flow.list(vec![Actual::Scalar(at)]);
         let call = flow.term(Node::Spec(k, list));
         let goal = Fact(call, Cmp::Eq, flow.constant(value)).into();
-        Solver::fully(&flow, &Known::default(), &[], &goal)
-            .filter(|found| found != super::solve::STOPPED)
+        Solver::first(&flow, &Known::default(), &[], &goal, None).filter(super::solve::told)
     }
 
     fn rows(&self, k: usize, flow: &Flow) -> String {
@@ -390,8 +389,12 @@ impl Data {
         )
     }
 
-    pub fn finish(&self, law: &crate::model::Declaration, n: usize) -> String {
+    pub fn finish(&self, law: &crate::model::Declaration, n: usize, calm: Option<usize>) -> String {
         let steps = self.views(law, n);
+        if let (Some(answers), Some(bound)) = (calm, law.signature.stack) {
+            let met = "apply implements { apply install_image >> assumption } { assumption }\n      unfold [granted_def]; conjs >> { assumption | arith | simp | { intro; close } }";
+            return super::proof::calm::exact(n, answers, bound, &steps, met);
+        }
         format!(
             r#"
 theorem exact_image: request body

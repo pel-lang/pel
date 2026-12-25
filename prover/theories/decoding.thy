@@ -3320,5 +3320,11 @@ proof
   simp [reg_def, v0, v1, v2, js]
 qed
 
-theorem dec_by: !w x. w = encode x /\ decode (encode x) = x ==> decode w = x
-proof intro; rewrite [h1]; assumption qed
+theorem understood_is: !w x. (names18 w <=> F) ==> decode w = x ==> understood w = x
+proof intro; unfold [understood_def]; rewrite [h1, cond_false]; assumption qed
+
+theorem understood_none: !w. decode w = Undefined ==> understood w = Undefined
+proof intro; unfold [understood_def]; by_cases "names18 w" >> simp [h1, h2] qed
+
+theorem dec_by: !w x. w = encode x ==> (names18 (encode x) <=> F) ==> decode (encode x) = x ==> understood w = x
+proof intro; rewrite [h1]; apply understood_is >> assumption qed

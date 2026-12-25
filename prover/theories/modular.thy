@@ -82,7 +82,7 @@ qed
 
 theorem tame_fetch: !h p. tame (fetch h p)
 proof
-  intro; unfold [fetch_def]; apply tame_if { apply tame_decode } { simp }
+  intro; unfold [fetch_def]; unfold [understood_def]; apply tame_if { apply tame_if { simp } { apply tame_decode } } { simp }
 qed
 
 theorem tame_within: !lo hi f. (!p. tame (f p)) ==> !p. tame (within lo hi f p)

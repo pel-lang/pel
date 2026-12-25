@@ -1,7 +1,7 @@
 use super::history::past;
 use super::record::{self, Form, Shape};
-use super::{Claim, Expr, Guard, Parser};
-use crate::model::{Cmp, Unit, Width};
+use super::{Claim, Condition, Expr, Guard, Parser};
+use crate::model::{Access, Cmp, Signature, Unit, Width};
 use std::sync::Arc;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -57,6 +57,7 @@ pub struct Lemma {
     pub induction: Option<String>,
     pub steps: Vec<Step>,
     pub rule: Option<(usize, usize)>,
+    pub keeps: Option<(usize, usize)>,
     pub line: usize,
 }
 
@@ -121,6 +122,7 @@ impl Parser<'_> {
             induction,
             steps,
             rule: None,
+            keeps: None,
             line,
         })
     }
@@ -191,6 +193,77 @@ impl Parser<'_> {
         Ok(out)
     }
 
+    pub(super) fn releasing(&self) -> bool {
+        let next = self
+            .tokens
+            .get(self.pos + 1)
+            .and_then(|t| t.1.chars().next());
+        let opens = next.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '('));
+        self.token() == "releases" && opens
+    }
+
+    pub(super) fn releases(
+        &mut self,
+        signature: &Signature,
+    ) -> Result<Vec<(usize, Claim)>, String> {
+        let mut out = Vec::new();
+        if !self.releasing() {
+            return Ok(out);
+        }
+        self.pos += 1;
+        loop {
+            let line = self.line();
+            let all = self.ghostly(|p| p.release(signature))?;
+            out.extend(all.into_iter().map(|c| (line, c)));
+            if !self.another() {
+                return Ok(out);
+            }
+        }
+    }
+
+    fn release(&mut self, signature: &Signature) -> Result<Vec<Claim>, String> {
+        let mut depth = 0;
+        let mut rest = self.tokens[self.pos..].iter().map(|t| t.1);
+        let guarded = rest.find(|&t| {
+            match t {
+                "(" | "[" => depth += 1,
+                ")" | "]" => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && matches!(t, "==>" | "," | "{" | ";")
+        });
+        let guards = match guarded {
+            Some("==>") => {
+                let guard = self.guard(0, 0)?;
+                self.expect("==>")?;
+                guard.clauses(false)?
+            }
+            _ => vec![Vec::new()],
+        };
+        let Expr::Slice(name, low, high) = self.expr(0)? else {
+            return Err("'releases' names a part of a slice: releases out[a..b]".into());
+        };
+        let buffer = signature.buffer(&name);
+        if !buffer.is_some_and(|b| b.access == Access::Write) {
+            return Err(format!(
+                "only a part of a `&mut` slice can be released, '{name}' is none"
+            ));
+        }
+        let turn = self.hidden();
+        let one = self.element_of(name.clone(), Expr::Name(turn.clone()));
+        if matches!(one, Expr::Record(..)) {
+            return Err(format!(
+                "'releases' takes a slice of numbers, '{name}' holds records"
+            ));
+        }
+        let each = |guards: Vec<Condition>| Claim {
+            range: Some((turn.clone(), (*low).clone(), (*high).clone())),
+            guards: guards.into_iter().map(Condition::invert).collect(),
+            goal: Condition(one.clone(), Cmp::Eq, one.clone()),
+        };
+        Ok(guards.into_iter().map(each).collect())
+    }
+
     pub(super) fn proved(&self, name: &str) -> Option<usize> {
         self.lemmas.iter().position(|l| l.name == name)
     }
@@ -254,7 +327,7 @@ impl Parser<'_> {
         self.expect("fn")?;
         let name = self.ident()?;
         if self.specs.iter().any(|s| s.name == name) {
-            return Err(format!("duplicate specification function '{name}'"));
+            return Err(self.taken(&name));
         }
         let (params, shapes) = self.parameters()?;
         self.expect("->")?;

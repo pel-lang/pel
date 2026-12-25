@@ -954,7 +954,7 @@ impl<'a> Builder<'a> {
                 | Stmt::State(_)
                 | Stmt::Invariant(_)
                 | Stmt::Per(_)
-                | Stmt::Level
+                | Stmt::Level(_)
                 | Stmt::Give(_)
                 | Stmt::Loop(_)
                 | Stmt::Inline(_)

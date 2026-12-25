@@ -156,7 +156,28 @@ pel verify proof sum.pel --program ./sum
 The first command keeps the proof in a folder. The second is for the person who gets
 your program. It checks the proof again, against the source or a contract that this
 person chose, and looks for the proved code in the program. The few instructions
-that start the program are not proved.
+that start the program are not proved. The folder holds every step of the proof: about 90 to
+180 MB for programs of this size.
+
+Each check ends with a line like `run: no switches; compiler 1a2b3c4d; stored answers used for 1
+searches and 22 proofs`. It is for reports of mistakes and for comparing times: which settings differ
+from the usual ones, from which commit the compiler was built (`unknown` without git), and how much
+Pel remembered from earlier checks.
+
+A check stops at a place that needs too much memory and names it. The limit
+for each process, with all its threads, is a quarter of the memory of the computer.
+`PEL_MEMORY_GB=8 pel check sum.pel` sets another limit.
+
+For a function without system calls, that person can keep a contract alone:
+
+```sh
+pel check largest.pel --write-contract largest.peli --out found
+pel verify found largest.peli
+```
+
+The [contract file](reference.md#contract-files) says what a caller needs and nothing about
+the code, so the same page accepts your next, faster version. With `--program FILE`,
+`pel verify` also checks that the function with this name in the program is this code.
 
 ## When a proof does not work
 

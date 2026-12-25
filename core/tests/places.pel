@@ -107,6 +107,10 @@ pub fn narrow(s: &mut [u8], a: usize, b: usize) -> usize {
     let x: u8 = a;
     return x;
 }
+pub fn filled(s: &mut [u8], a: usize, b: usize) -> usize {
+    let v = u8x16::splat(a);
+    return v[3] + v[12];
+}
 pub fn flag(s: &mut [u8], a: bool, b: usize) -> usize {
     if a { return 1; }
     return 0;

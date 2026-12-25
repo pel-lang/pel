@@ -52,6 +52,9 @@ def names(folder):
 
 
 def check(folder):
+    memory = os.environ.get("PEL_MEMORY_GB", "4")
+    if not re.fullmatch(r"\d*\.?\d+", memory) or not 0 < float(memory) < 1e6:
+        raise Unknown(f"PEL_MEMORY_GB must be a number of gigabytes above 0, not '{memory}'")
     known = names(folder) | SETTINGS
     strange = [key for key in sorted(os.environ) if key.startswith("PEL_") and key not in known]
     if strange:

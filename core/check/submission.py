@@ -156,16 +156,20 @@ def profile(k, replay, directory, predicate=None):
     )
 
 
+def beside(name):
+    path = Path(__file__).resolve().with_name(name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    made = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(made)
+    return made
+
+
 def linked_image(result, path, symbol, image, requested):
     file = Path(path).read_bytes()
     linked_hash = hashlib.sha256(file).hexdigest()
     if requested is not None and requested != linked_hash:
         raise ValueError("wrong requested executable")
-    spec = importlib.util.spec_from_file_location(
-        "linked", Path(__file__).resolve().with_name("linked.py")
-    )
-    linked = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(linked)
+    linked = beside("linked")
     result.update(
         Linked=linked_hash,
         Symbol=symbol,
@@ -173,12 +177,15 @@ def linked_image(result, path, symbol, image, requested):
     )
 
 
-def verify(k, replay, result, directory, expected, linked, item):
+def verify(k, replay, result, directory, expected, linked, item, still):
     count = package_count(directory)
     body = directory / "body.bin"
     regular(body, (1 << 20) - 1)
     image = body.read_bytes()
     k.need(0 < len(image) < 1 << 20 and len(image) % 4 == 0, "invalid executable image")
+    if still:
+        found = beside("still").objection(image)
+        k.need(not found, found)
     actual = hashlib.sha256(image).hexdigest()
     if expected:
         k.need(image == expected.read_bytes(), "wrong requested image")
@@ -229,7 +236,8 @@ def kernel():
 
 
 class Recipient:
-    def __init__(self):
+    def __init__(self, still=False):
+        self.still = still
         self.prior = ()
         self.selected = None
         self.prior_claim = None
@@ -259,7 +267,7 @@ class Recipient:
                 k.need(pin is not None, "expected a pinned claim")
                 if pin != self.prior_claim:
                     replay.prior = ()
-                verify(k, replay, result, package, expected, linked, request or {})
+                verify(k, replay, result, package, expected, linked, request or {}, self.still)
                 self.prior = tuple(replay.files[:-1])
                 self.prior_claim = pin
             elif pin is not None:
@@ -359,7 +367,10 @@ def main():
     image.add_argument("--image", type=Path)
     image.add_argument("--linked", nargs=2, metavar=("EXECUTABLE", "SYMBOL"))
     parser.add_argument("--show", action="store_true")
+    parser.add_argument("--still", action="store_true", help="refuse code that moves the stack pointer or names x18")
     args = parser.parse_args()
+    if args.still and (args.identify or args.request):
+        parser.error("--still belongs to --verify, --serve and --batch")
     if args.profile and not args.request:
         parser.error("--profile requires --request")
     if args.verify and (not args.pin or not args.package or args.show):
@@ -396,7 +407,7 @@ def main():
         print(json.dumps(obj, sort_keys=True), flush=True)
 
     def check():
-        session = Recipient()
+        session = Recipient(args.still)
         try:
             if not args.batch:
                 initial = session.check(

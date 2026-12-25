@@ -35,6 +35,39 @@ cc main.c largest.o -o main
 
 It prints `1`.
 
+## The fastest code that has a proof
+
+A contract says nothing about how the code works, so Pel can try several codes and keep the
+fastest one. The best code depends on the inputs, so you choose them. Write this to `inputs.json`:
+
+```json
+[{"xs": [3, 9, 4]},
+ {"xs": {"repeat": [3, 9, 4, 1], "times": 1000}}]
+```
+
+```sh
+pel build --library largest.pel --fastest inputs.json
+```
+
+It compiles the file in a few ways, measures all codes on this machine, and proves them from
+the fastest on. The first one whose proof the checker accepts is written to `largest.o`, with
+`largest.h`, the [contract](reference.md#contract-files) `largest.peli` and its proof `largest.proof`.
+With `--variant FILE` a function of the same name in another file, for example one with vectors
+written by hand, takes part too. It is proved against the contract of the first file. A code
+that is less than 5 % faster does not count as faster.
+
+Each input gives a value for every parameter:
+
+- A slice is a text, a list of numbers, a `file`, or a `repeat`ed one. `{"room": 4096}` is for
+  a `&mut` slice whose first contents do not matter. Other `&mut` slices get their contents
+  back before each call, and this counts as time.
+- An input that breaks `requires` is refused before anything is measured.
+- All inputs have the same weight.
+- `largest.chosen` keeps the choice. While sources and inputs stay the same, the next build uses
+  it and measures nothing. Remove it to measure again.
+- The proof does not say that the code is fast, and a wrong measurement never makes a wrong
+  answer. Do not use this for code that works with secrets: its time may depend on them.
+
 ## Rust
 
 Write this to `main.rs`:

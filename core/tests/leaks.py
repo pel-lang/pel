@@ -1,10 +1,13 @@
+import heapq
 import struct
 import sys
 
 LISTED = frozenset(
-    """add adds adc adcs adr and bfi bic ccmn ccmp clz cmn cmp csel csinc csinv csneg dup eon eor extr
-    ins ldp ldr ldrb ldrh lsl lsr madd mov movk msub mul orn orr rbit rev rev16 rev32 ror
-    sbc sbcs shl stp str strb strh sub subs tst ubfm ubfx umov umulh ushr""".split()
+    """adc adcs add adds adr and bfi bic bsl ccmn ccmp clz cmeq cmhi cmhs cmn cmp csel
+    csinc csinv csneg dup eon eor extr ins ldp ldr ldrb ldrh lsl lsr madd mla mls
+    mov movk msub mul orn orr rbit rev rev16 rev32 ror saddlv sbc sbcs shl shrn stp
+    str strb strh sub subs tst uaddlv ubfm ubfx umax umaxv umin uminv umov umulh
+    ushr uzp1 uzp2 zip1 zip2""".split()
 )
 FLAGS = frozenset(("cmp", "cmn", "tst", "ccmp", "ccmn"))
 READS = frozenset("adc adcs ccmn ccmp csel csinc csinv csneg sbc sbcs".split())
@@ -12,6 +15,37 @@ SETS = frozenset(("adcs", "adds", "sbcs", "subs"))
 WIPE = [0xD1008063, 0xAD000060, 0xD1000442, 0xB5FFFFA2]
 OPEN = [f"x{i}" for i in range(16)]
 OPEN += [f"v{i}{half}" for i in (*range(8), *range(16, 32)) for half in ("", "h")]
+
+LOGIC = {
+    0x4E201C00: "and",
+    0x4EA01C00: "orr",
+    0x6E201C00: "eor",
+    0x4E601C00: "bic",
+    0x6E601C00: "bsl",
+}
+LANES = {
+    0x4E208400: "add",
+    0x6E208400: "sub",
+    0x4E209C00: "mul",
+    0x4E209400: "mla",
+    0x6E209400: "mls",
+    0x6E208C00: "cmeq",
+    0x6E203400: "cmhi",
+    0x6E203C00: "cmhs",
+    0x6E206400: "umax",
+    0x6E206C00: "umin",
+    0x4E001800: "uzp1",
+    0x4E005800: "uzp2",
+    0x4E003800: "zip1",
+    0x4E007800: "zip2",
+}
+PARTS = {0x4F008000: "mul", 0x6F000000: "mla", 0x6F004000: "mls"}
+ACROSS = {
+    0x6E303800: "uaddlv",
+    0x4E303800: "saddlv",
+    0x6E30A800: "umaxv",
+    0x6E31A800: "uminv",
+}
 
 
 class Value:
@@ -216,19 +250,24 @@ def decode(w, at):
         half = [f"v{d}h" if lane(m) else f"v{d}"]
         return Step("ins", half, reg(n) + ([] if m & 15 == 8 else half))
     if w & 0xBFE0FC00 == 0x0E003C00:
-        return Step("umov", reg(d), [f"v{n}h" if lane(m) else f"v{n}"])
-    vectors = {
-        0x4E201C00: "and",
-        0x4EA01C00: "orr",
-        0x6E201C00: "eor",
-        0x4E601C00: "bic",
-    }
-    if w & 0xFFE0FC00 in vectors:
-        return Step(vectors[w & 0xFFE0FC00], both(d), both(n) + both(m))
-    if w & 0xFF20FC00 in (0x4E208400, 0x6E208400):
-        return Step(
-            "sub" if w >> 29 & 1 else "add", both(d), both(n) + both(m), "lanes"
-        )
+        half = [f"v{n}h" if lane(m) else f"v{n}"]
+        return Step("umov", reg(d), half, None if m & 7 == 0 else "part")
+    if w & 0xFFE0FC00 in LOGIC:
+        name = LOGIC[w & 0xFFE0FC00]
+        own = both(d) if name == "bsl" else []
+        return Step(name, both(d), both(n) + both(m) + own)
+    if w & 0xFF20FC00 in LANES:
+        name = LANES[w & 0xFF20FC00]
+        own = both(d) if name in ("mla", "mls") else []
+        return Step(name, both(d), both(n) + both(m) + own, "lanes")
+    if w & 0xFF00F400 in PARTS and w >> 22 & 3 == 2:
+        name = PARTS[w & 0xFF00F400]
+        own = both(d) if name != "mul" else []
+        return Step(name, both(d), both(n) + both(m) + own, "lanes")
+    if w & 0xFF3FFC00 in ACROSS:
+        return Step(ACROSS[w & 0xFF3FFC00], both(d), both(n), "lanes")
+    if w & 0xFF80FC00 == 0x0F008400 and w >> 19 & 15:
+        return Step("shrn", both(d), both(n))
     if w & 0xFF80FC00 in (0x4F005400, 0x6F000400) and w >> 19 & 15:
         return Step("ushr" if w >> 29 & 1 else "shl", both(d), both(n))
     raise unknown
@@ -283,29 +322,23 @@ class Check:
         for i, kind in enumerate(self.words):
             number = 0 if kind in self.parts else None
             first[f"x{i}"] = Value(False, frozenset((kind,) if kind else ()), number)
-        states, work, self.steps = {}, [(0, first, {}, ())], 0
+        states, work, self.steps, self.turns = {}, [], 0, 0
+        self.later(work, states, 0, first, {}, ())
         while work:
-            at, state, cells, calls = work.pop()
+            at, state, cells, calls = heapq.heappop(work)[2:]
+            if state is None:
+                state, cells, _ = states[at, calls]
+                states[at, calls] = state, cells, False
+                state, cells = dict(state), dict(cells)
+            fresh = True
             while at is not None:
                 self.steps += 1
                 if self.steps > 3000000:
                     raise ValueError("too many steps")
-                if at in self.joins:
-                    old = states.get((at, calls))
-                    if old is not None:
-                        state = {
-                            r: old[0].get(r, NONE).join(state.get(r, NONE))
-                            for r in old[0] | state
-                        }
-                        cells = {
-                            k: old[1]
-                            .get(k, cells.get(k))
-                            .join(cells.get(k, old[1].get(k)))
-                            for k in old[1] | cells
-                        }
-                        if (state, cells) == old:
-                            break
-                    states[at, calls] = dict(state), dict(cells)
+                if at in self.joins and not fresh:
+                    self.later(work, states, at, state, cells, calls)
+                    break
+                fresh = False
                 step = self.at(at)
                 if self.raw[at // 4 : at // 4 + 4] == WIPE:
                     self.wipe(at, state, cells)
@@ -322,15 +355,42 @@ class Check:
                     tested = [step.cond] if step.cond else step.ins
                     if any(state.get(r, NONE).secret for r in tested):
                         self.branches.add(at)
-                    work.append((step.to, dict(state), dict(cells), calls))
+                    self.later(work, states, step.to, state, cells, calls)
                     at += 4
                 else:
                     self.step(at, step, state, cells, calls)
                     at += 4
 
+    def later(self, work, states, at, state, cells, calls):
+        old, held = states.get((at, calls)), None
+        if at not in self.joins:
+            held = dict(state), dict(cells)
+        elif old is None:
+            states[at, calls] = dict(state), dict(cells), True
+        else:
+            state = {
+                r: old[0].get(r, NONE).join(state.get(r, NONE)) for r in old[0] | state
+            }
+            cells = {
+                k: old[1].get(k, cells.get(k)).join(cells.get(k, old[1].get(k)))
+                for k in old[1] | cells
+            }
+            if (state, cells) == old[:2]:
+                return
+            states[at, calls] = state, cells, True
+            if old[2]:
+                return
+        self.turns += 1
+        order = (*(back for back, _ in calls), at)
+        heapq.heappush(work, (order, self.turns, at, *(held or (None, None)), calls))
+
     def wipe(self, at, state, cells):
         turns, top = state["x2"].number, state["x3"].number
-        if not turns or top is None or any(state.get(r, NONE).secret for r in ("v0", "v0h")):
+        if (
+            not turns
+            or top is None
+            or any(state.get(r, NONE).secret for r in ("v0", "v0h"))
+        ):
             raise ValueError(f"{at:x}: unknown bounds of a loop that clears")
         low = top - 32 * turns
         for r in [r for r in state if isinstance(r, tuple) and low <= r[1] < top]:

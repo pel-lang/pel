@@ -82,7 +82,7 @@ def issue(args, out):
                 if args.caller:
                     call = ("caller", "1", policy, OUTPUT, CALLER)
                 else:
-                    call = ("interface", policy, OUTPUT)
+                    call = ("interface" if args.callee else "page", policy, OUTPUT)
                 (policy,) = compiler.render(("policy.thy",), *call)
                 predicate = "policy"
                 if args.caller:
@@ -260,6 +260,11 @@ def main():
     claim.add_argument("source", type=Path)
     claim.add_argument("output", type=Path)
     claim.add_argument("--function", help="choose one public function of the source")
+    claim.add_argument(
+        "--callee",
+        action="store_true",
+        help="for callers that are proved apart, without stack or tables",
+    )
     claim.add_argument("--bin", type=Path, default=ROOT / "target/release")
     mode = claim.add_mutually_exclusive_group()
     mode.add_argument("--prefix", action="store_true", help="select a record relation")

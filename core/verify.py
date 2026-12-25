@@ -55,7 +55,12 @@ FRAME = r"spec_\w+_(?:same|near|when|move\d+)"
 UNFIT = (
     (
         "interface",
-        r"\b(instance|same_\w+):",
+        r"\|- never_moves_sp ",
+        "a word of the machine code or of its tables would move the stack pointer, 'stack 0' does not allow that",
+    ),
+    (
+        "interface",
+        r"\b(instance|same_\w+|page_\w+):",
         "the source does not establish the selected contract",
     ),
     ("fold", "transition:", "cannot prove the fold transition"),
@@ -65,6 +70,7 @@ UNFIT = (
 DAMAGED = "the proof does not prove this contract, or it is damaged"
 INTERNAL = "internal error, please report"
 FAULT = r"cannot match types|unknown |free variables|already exists|is taken|unexpected |: expected "
+AWAY = "this looks like a gap in the prover, not like a mistake in the program; say the same in another way, for example with a 'spec fn', and please report it"
 OTHER = (
     "the given machine code does not do what the source says, or the prover has a gap"
 )
@@ -75,7 +81,7 @@ class Refused(Rejected):
 
 
 class Unplaced(Rejected):
-    pass
+    scripts = {}
 
 
 def digest(data):
@@ -145,6 +151,58 @@ def shared_cache():
     return (Path(base) if base else Path.home() / ".cache") / "pel"
 
 
+def toolchain(compiler, binaries, theories=ROOT / "prover/theories"):
+    tools = [compiler, *(binaries / n for n in ("pel-prover", "pel-receive"))]
+    texts = [*(HERE / "proof").glob("*.thy"), *Path(theories).rglob("*.thy")]
+    known = switches.names(binaries)
+    chosen = sorted(row for row in os.environ.items() if row[0] in known)
+    return identity(chosen, *(digest(p.read_bytes()) for p in (*tools, *sorted(texts))))
+
+
+def decision(cache, source, tools, without=""):
+    return cache / "images" / f"{identity(digest(source), tools, without)}.json"
+
+
+def decided(cache, source, tools, without=""):
+    if cache is None:
+        return None
+    try:
+        found = json.loads(decision(cache, source, tools, without).read_text())
+        return found if set(found) == {"image", "plain"} else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def decide(cache, source, tools, image, plain, without=""):
+    if cache is None:
+        return
+    place = decision(cache, source, tools, without)
+    with contextlib.suppress(OSError):
+        place.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=place.parent, delete=False) as f:
+            json.dump({"image": image, "plain": plain}, f)
+        os.replace(f.name, place)
+
+
+def left_out(without, plain):
+    names = sorted({*without.split(","), *(["vectors"] if plain else [])} - {""})
+    return ("--without", ",".join(names)) if names else ()
+
+
+def compiled(tool, chosen, folder, without=""):
+    source = Path(chosen).read_bytes()
+    found = decided(shared_cache(), source, toolchain(tool, tool.parent), without)
+    first = left_out(without, found and found["plain"])
+    command = [tool, *first, "compile", chosen, folder]
+    subprocess.run(command, check=True, capture_output=True)
+    image = digest((Path(folder) / "body.bin").read_bytes())
+    if found is None:
+        return f"image {image}, no check of it is known here"
+    if found["image"] != image:
+        return f"image {image}, not the image that was checked ({found['image']})"
+    return f"image {image}, the one that 'pel check' accepted here"
+
+
 def artifact(path, limit):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -160,15 +218,32 @@ def artifact(path, limit):
         raise Rejected(f"cannot read {path.name}: {e.strerror}") from e
 
 
-def invoke(*args, home=None):
+def invoke(*args, home=None, early=None):
     home = home or Path(args[0]).parent
-    p = subprocess.run(args, env=environment(home), capture_output=True)
+    kept = environment(home) | ({"PEL_EARLY": "1"} if early else {})
+    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    with tempfile.TemporaryFile() as out, subprocess.Popen(
+        args, env=kept, stdin=subprocess.DEVNULL, **pipes | {"stdout": out}
+    ) as p:
+        try:
+            said = b""
+            for line in p.stderr:
+                if early and line.startswith(b"\x1d"):
+                    early(*line[1:].decode(errors="replace").rstrip("\n").split("\t", 2))
+                else:
+                    said += line
+            p.wait()
+        except BaseException:
+            p.kill()
+            raise
+        out.seek(0)
+        told = out.read()
     if p.returncode:
         raise Rejected(
-            (p.stderr or p.stdout).decode(errors="replace").rstrip()
+            (said or told).decode(errors="replace").rstrip()
             or f"{args[0]} stopped with {p.returncode}"
         )
-    return p.stdout
+    return told
 
 
 def model_id(nodes):
@@ -188,16 +263,31 @@ def word(n):
     return struct.pack(">I", n)
 
 
+FULL = 86
+MEMORY = "PEL_MEMORY_GB sets another limit"
+
+
+def allowed():
+    if asked := os.environ.get("PEL_MEMORY_GB"):
+        return asked
+    size = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+    return f"{size / 4:.3f}".rstrip("0").rstrip(".")
+
+
 class Worker:
     def __init__(self, *args):
         self.program = Path(args[0])
+        self.args = args
+        self.start()
+
+    def start(self):
         self.process = subprocess.Popen(
-            args,
+            self.args,
             env=environment(self.program.parent),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
-        self.stopped = False
+        self.stopped = self.used = False
         self.last = None
 
     def stop(self):
@@ -235,11 +325,23 @@ class Worker:
     def prove(self, args):
         fields = [str(a).encode() for a in [len(args), *args]]
         payload = word(len(fields)) + b"".join(word(len(f)) + f for f in fields)
-        self.process.stdin.write(payload)
-        self.process.stdin.flush()
-        if self.count() != 3:
-            raise RuntimeError("invalid prover response")
-        status, out, error = [self.read(self.count()).decode() for _ in range(3)]
+        try:
+            self.process.stdin.write(payload)
+            self.process.stdin.flush()
+            if self.count() != 3:
+                raise RuntimeError("invalid prover response")
+            status, out, error = [self.read(self.count()).decode() for _ in range(3)]
+        except (RuntimeError, BrokenPipeError):
+            if self.stopped or self.process.wait() != FULL:
+                raise
+            used = self.used
+            self.process.stdin.close()
+            self.process.stdout.close()
+            self.start()
+            if used:
+                return self.prove(args)
+            raise Unplaced(f"this needs more than {allowed()} GB of memory; {MEMORY}") from None
+        self.used = True
         if status != "ok":
             raise Unplaced(error or out)
         return out
@@ -368,8 +470,10 @@ class Prover:
                     self.reused += int(found[1])
                     self.asked += int(found[2])
             p = Proof(trace, stamp(trace), key, tuple(pieces), piece)
-        except BaseException:
+        except BaseException as e:
             shutil.rmtree(folder)
+            if isinstance(e, Unplaced):
+                e.scripts = {f"{name}{i}.thy": data for i, data in enumerate(inputs)}
             raise
         with self.lock:
             self.cache[key] = p
@@ -462,6 +566,10 @@ def crew_files():
     return [(folder / f"{name}.thy").read_bytes() for name in names]
 
 
+def calm_files():
+    return [*crew_files()[:4], (HERE / "proof/calm.thy").read_bytes()]
+
+
 def theory_files(theories, model):
     for name in model:
         folder = HERE / "proof" if name == "bridge" else theories
@@ -472,11 +580,14 @@ def theory_files(theories, model):
                 *parts,
                 "modules",
                 "tables",
+                "pages",
+                "signals",
                 "blocks",
                 "reads",
                 "writes",
                 "stores",
                 "calls",
+                "equal",
                 "compare",
                 "frames",
                 "search",
@@ -492,6 +603,19 @@ def theory_files(theories, model):
 
 
 def explain(error, origins, reasons="", given=False):
+    return filled(explained(error, origins, reasons, given), error)
+
+
+def filled(found, error):
+    ended = rf"(?:this|the search) needs more than \S+ GB of memory(?: here and was stopped)?; {MEMORY}"
+    full = re.search(ended, str(error)) or re.search(ended, str(found))
+    head = re.match(r"line \d+: (cannot prove [^\n]*)?", str(found))
+    if not full or not head:
+        return found
+    return Rejected(head[0] + ("\n  " if head[1] else "") + full[0], str(error))
+
+
+def explained(error, origins, reasons, given):
     message = str(error)
     if not isinstance(error, Unplaced):
         return error
@@ -528,7 +652,36 @@ def explain(error, origins, reasons="", given=False):
                 hints += parting(line, goal, reasons)
                 more = others(number, origins, reasons)
                 return Rejected("\n".join([info, *known, *hints, *more]), message)
+    if not given and (text := stopped(message, origins, reasons, error.scripts)):
+        return Rejected(text, message)
     return Rejected(placed(message, reasons, given), message)
+
+
+def stopped(message, origins, reasons, scripts):
+    found = re.match(r"\S*/([^/\s]+\.thy): line \d+: (\w+): line (\d+): ", message)
+    if not found or re.search(FAULT, message.split("\n")[0]):
+        return None
+    file, lemma, line = found.groups()
+    steps = scripts.get(file, b"").decode().split("\n")[: int(line)]
+    rows = [row.split("\t") for row in origins.splitlines()]
+    rows = {row[0]: row[1:] for row in rows}
+    told = [row.split("\x1f") for row in reasons.split("\n")]
+    told = {row[0]: row[1] for row in told if len(row) > 1}
+    for step in reversed(steps):
+        if step.startswith("theorem "):
+            return None
+        name = re.match(r"  have (?:(raw|stated|real)|need)(\d+) ", step)
+        if name and name[1] and f"{lemma}.{name[2]}" in rows:
+            line, _, text = rows[f"{lemma}.{name[2]}"]
+            promise, needs = text.split("\x1f")
+            first = f"line {line}: the called function promises `{promise}`, but the proof cannot use it after this call"
+            if needs:
+                return f"{first}\n  it needs `{needs}` too: state that in the contract of the called function"
+            return f"{first}\n  {AWAY}"
+        if name and not name[1] and name[2] in told:
+            line, reason, _ = rows[name[2]]
+            return f"line {line}: `{told[name[2]]}` is shown ({reason.lower()}), but the proof cannot use it here\n  {AWAY}"
+    return None
 
 
 def stuck(number, origins, reasons):
@@ -761,6 +914,7 @@ class Compiler:
         self.entries = OrderedDict()
         self.lock = threading.Lock()
         self.calls = self.hits = 0
+        self.early = None
         self.relations = {
             mode: (
                 (HERE / f"proof/{mode}.thy").read_bytes(),
@@ -797,7 +951,7 @@ class Compiler:
                     command.append(path)
                 else:
                     command.append(folder if arg is OUTPUT else arg)
-            invoke(self.binary, *command, home=self.home)
+            invoke(self.binary, *command, home=self.home, early=self.early)
             result = tuple((folder / path).read_bytes() for path in outputs)
         size = sum(len(b) for b in (*args, *result) if isinstance(b, bytes))
         with self.lock:
@@ -902,6 +1056,8 @@ class Session(contextlib.ExitStack):
         self.division = "split" if apart else "prove"
         self.asked = ("frames",) if frames else ()
         self.weakened = []
+        self.plain = False
+        self.without = ""
         self.chosen = False
         self.heard = None
         self.receiver = None
@@ -937,6 +1093,7 @@ class Session(contextlib.ExitStack):
             self.assemblies = Prover(left, self.store)
             self.linker = (HERE / "proof/deliver.thy").read_bytes()
             self.compiler = Compiler(self.bin / "pel-core", self.store)
+            self.tools = toolchain(self.compiler.binary, self.bin, theories)
             self.lock = threading.Lock()
         except BaseException:
             self.close()
@@ -976,7 +1133,8 @@ class Session(contextlib.ExitStack):
         else:
             files = (*CONTRACT, *files)
             args = (self.division, image, source, OUTPUT)
-        made = self.compiler.render(files, *args, *stored)
+        first = left_out(self.without, self.plain)
+        made = self.compiler.render(files, *first, *args, *stored)
         made = dict(zip(files, made, strict=True))
         head, *reused = made.pop("search.txt").decode().splitlines() or ["0 0"]
         self.stored[0] += int(head.split()[0])
@@ -1079,15 +1237,13 @@ class Session(contextlib.ExitStack):
                     rows = [(folder / name).read_text() for name in files]
                     raise explain(e, *rows, given=self.given) from e
 
-    def declaration(self, signature, prove):
-        if prove:
-            return self.compiler.render(
-                ("policy.thy", "client.thy"), "implement", signature, OUTPUT
-            )
-        (policy,) = self.compiler.render(
-            ("policy.thy",), "interface", signature, OUTPUT
-        )
-        return policy, None
+    def declaration(self, signature, linked, source=None):
+        files = ("policy.thy",) if source is None else ("policy.thy", "client.thy")
+        if not linked:
+            extra = () if source is None else (source,)
+            return self.compiler.render(files, "page", signature, OUTPUT, *extra)
+        action = "interface" if source is None else "implement"
+        return self.compiler.render(files, action, signature, OUTPUT)
 
     def check(
         self,
@@ -1102,6 +1258,7 @@ class Session(contextlib.ExitStack):
         interface=None,
         callers=(),
         compact=False,
+        callee=False,
     ):
         policy, relation, interface = choice(policy, prefix, interface, fold)
         if compact and (
@@ -1121,6 +1278,7 @@ class Session(contextlib.ExitStack):
                 interface,
                 compact,
                 chain(interface, callers),
+                callee,
             )
 
     def select(self, text):
@@ -1131,11 +1289,12 @@ class Session(contextlib.ExitStack):
         files = (*CONTRACT, "origins.tsv")
         self.compiler.emit(folder, files, "reference", source, OUTPUT)
 
-    def refer(self, folder):
+    def refer(self, folder, page=b""):
         text = (folder / "reference.thy").read_bytes()
         self.chosen = b"\ndefine ghosts_chosen " in text
-        crew = crew_files() if b" = conforms_crew " in text else []
-        return self.reference.build("reference", self.base, [*crew, text])
+        more = crew_files() if b" = conforms_crew " in text else []
+        more = calm_files() if b" covered 1" in text + page else more
+        return self.reference.build("reference", self.base, [*more, text])
 
     def accept(
         self,
@@ -1235,6 +1394,7 @@ class Session(contextlib.ExitStack):
         fold=None,
         interface=None,
         callers=(),
+        callee=False,
     ):
         start = time.perf_counter()
         source = frozen(source)
@@ -1278,7 +1438,7 @@ class Session(contextlib.ExitStack):
             proofs.append(replace(supplied("candidate"), pieces=pieces))
             proofs.append(supplied("delivery"))
             if interface is not None:
-                policy, _ = self.declaration(interface, False)
+                policy = self.declaration(interface, callee or bool(callers))[0]
             if relation is not None:
                 policy, _ = self.compiler.relation(relation)
             if policy is not None:
@@ -1384,16 +1544,36 @@ class Session(contextlib.ExitStack):
         return hits
 
     def attempt(self, source, image, output, client, *rest):
-        self.places, self.given = "", image is not None
+        self.places, self.given, self.plain = "", image is not None, False
         try:
-            return self.twice(source, image, output, client, *rest)
+            try:
+                made = self.twice(source, image, output, client, *rest)
+            except Rejected:
+                if image is not None or not self.woven(source):
+                    raise
+                self.plain = True
+                made = self.twice(source, image, output, client, *rest)
+                self.weakened.append("the proof of the faster code failed, so the code follows the source line by line")
+            linked = rest[-1]
+            if image is None and not self.scalar and not linked:
+                kept = self.cache, source, self.tools, made["Image"], self.plain
+                decide(*kept, self.without)
+            return made
         except Unplaced as e:
             if client is None:
-                raise Rejected(placed(str(e), self.places, self.given), str(e)) from e
+                told = Rejected(placed(str(e), self.places, self.given), str(e))
+                raise filled(told, e) from e
             text = re.sub(r"^/\S*/(policy|client)0\.thy", r"the \1", str(e))
             raise Rejected(text) from e
         except Refused as e:
             raise broken(e, placed("", self.places, self.given)) from e
+
+    def woven(self, source):
+        try:
+            rows = self.compiler.render(("facts.txt",), *left_out(self.without, False), "compile", source, OUTPUT)[0].decode()
+        except Rejected:
+            return False
+        return any("\tone by one\t" not in row for row in rows.splitlines())
 
     def twice(self, *args):
         provers = (self.candidate, self.parts)
@@ -1409,7 +1589,7 @@ class Session(contextlib.ExitStack):
         return self._check(*args)
 
     def _check(
-        self, source, image, output, client, relation, interface, compact, callers
+        self, source, image, output, client, relation, interface, compact, callers, callee
     ):
         start = time.perf_counter()
         calls, hits_before = self.compiler.calls, self.compiler.hits
@@ -1422,7 +1602,7 @@ class Session(contextlib.ExitStack):
             text.write_bytes(source)
             if interface is not None:
                 (folder / "interface.peli").write_bytes(interface)
-                client = self.declaration(interface, True)
+                client = self.declaration(interface, callee or bool(callers), source)
             if relation is not None:
                 (folder / "relation.pel").write_bytes(relation[1])
                 client = self.compiler.relation(relation, source)
@@ -1433,7 +1613,7 @@ class Session(contextlib.ExitStack):
             rows = (folder / "found.tsv").read_text().splitlines()
             self.found = [tuple(row.split("\t", 2)) for row in rows]
             prepared = measure(start)
-            reference, ref_hit = self.refer(folder)
+            reference, ref_hit = self.refer(folder, client[0] if client else b"")
             common = [*self.base, reference]
             if not ref_hit:
                 replay.start(common)
@@ -1643,6 +1823,7 @@ def main():
     choose = parser.add_mutually_exclusive_group()
     choose.add_argument("--policy", type=Path)
     choose.add_argument("--interface", type=Path)
+    parser.add_argument("--callee", action="store_true", help="with --interface: for callers that are proved apart, without stack or tables")
     choose.add_argument("--prefix", type=Path, metavar="RELATION")
     choose.add_argument("--fold", type=Path, metavar="RELATION")
     parser.add_argument("--proof", type=Path)
@@ -1696,6 +1877,7 @@ def main():
                 fold=fold,
                 interface=interface,
                 callers=callers,
+                callee=args.callee,
             )
         else:
             proof = args.proof.read_bytes() if args.proof else None
@@ -1710,6 +1892,7 @@ def main():
                 fold=fold,
                 interface=interface,
                 callers=callers,
+                callee=args.callee,
             )
         if args.lemmas and extra:
             session.check(extra)

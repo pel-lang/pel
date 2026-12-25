@@ -1,4 +1,8 @@
-use pel_core::{module::Program, reference};
+use pel_core::{model, module::Program, parse};
+
+fn written(src: &str) -> model::Model {
+    model::elaborate(&parse::plain(src).unwrap()).unwrap()
+}
 
 const COMMON: &str = include_str!("../examples/common.pel");
 const EQUAL: &str = include_str!("../examples/equal/main.pel");
@@ -35,7 +39,7 @@ fn compares_embedded_keys_and_rejects_incomplete_views() {
 
 #[test]
 fn slices_are_checked_even_when_empty() {
-    let m=reference("fn suffix(a:&[u8], lo:usize, end:usize) -> bool ensures (a[lo..end] == a[lo..end]) == result { return true; }").unwrap();
+    let m = written("fn suffix(a:&[u8], lo:usize, end:usize) -> bool ensures (a[lo..end] == a[lo..end]) == result { return true; }");
     for (lo, end, valid) in [
         (0, 0, true),
         (3, 3, true),
@@ -50,7 +54,7 @@ fn slices_are_checked_even_when_empty() {
 
 #[test]
 fn snapshots_keep_their_original_bytes() {
-    let m=reference("fn edit(a:&mut [u8], v:u8) -> usize requires 2 <= a.len() ensures old(a[1..a.len()]) == a[1..a.len()] { a[0]=v; return 0; }").unwrap();
+    let m = written("fn edit(a:&mut [u8], v:u8) -> usize requires 2 <= a.len() ensures old(a[1..a.len()]) == a[1..a.len()] { a[0]=v; return 0; }");
     let mut a = [4, 5, 6];
     assert_eq!(m.evaluate(&mut a, &[7]).unwrap(), 0);
     assert_eq!(a, [7, 5, 6]);
@@ -58,10 +62,8 @@ fn snapshots_keep_their_original_bytes() {
 
 #[test]
 fn a_precondition_cannot_read_outside_the_selected_range() {
-    let m = reference(
-        "fn check(a:&[u8], n:usize) -> bool requires a[0..n] == a[0..n] { return true; }",
-    )
-    .unwrap();
+    let m =
+        written("fn check(a:&[u8], n:usize) -> bool requires a[0..n] == a[0..n] { return true; }");
     let mut memory = [7; 4];
     for n in [2, 4, u64::MAX] {
         assert!(m

@@ -1,12 +1,13 @@
 define order w =
-  if is_ldapr w then First (if DIV w 1024 = 4075504 then 8 else 4) 1 (MOD w 32) (MOD (DIV w 32) 32)
+  if names18 w then Quiet else if is_ldapr w then First (if DIV w 1024 = 4075504 then 8 else 4) 1 (MOD w 32) (MOD (DIV w 32) 32)
   else if is_stlr w then Last (if DIV w 1024 = 3287039 then 8 else 4) T (MOD w 32) (MOD (DIV w 32) 32) else Quiet;
 
-theorem order_stops: !w. order w = Quiet \/ decode w = Undefined
+theorem order_stops: !w. order w = Quiet \/ understood w = Undefined
 proof
-  intro; by_cases "is_ldapr w" { right; apply ldapr_stops; assumption }
-  by_cases "is_stlr w" { right; apply stlr_stops; assumption }
-  left; unfold [order_def]; simp [h1, h2]
+  intro; by_cases "names18 w" { left; unfold [order_def]; simp [h1] }
+  by_cases "is_ldapr w" { right; apply understood_none; apply ldapr_stops; assumption }
+  by_cases "is_stlr w" { right; apply understood_none; apply stlr_stops; assumption }
+  left; unfold [order_def]; simp [h1, h2, h3]
 qed
 
 define text_act lo hi (h:num -> num) (door:num -> act) p =

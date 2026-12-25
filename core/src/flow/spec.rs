@@ -1,8 +1,9 @@
+use super::act::Act;
 use super::carry::Carry;
 use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
 use crate::arm::word;
 use crate::contract::comparison;
-use crate::model::{Cmp, Region, Size, Unit, Width, LIT};
+use crate::model::{Cmp, Part, Region, Size, Unit, Width, LIT};
 use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec, Step};
 use crate::shade;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +36,13 @@ pub(super) struct Env {
 }
 
 impl Env {
+    fn lanes(&self, name: &str) -> Option<(Term, Size)> {
+        match self.scalars.get(name)? {
+            (x, Some(Width::Vector(size))) => Some((*x, *size)),
+            _ => None,
+        }
+    }
+
     fn unit(&self, e: &Expr) -> Unit {
         match e {
             Expr::Name(name) | Expr::Slice(name, ..) => {
@@ -54,6 +62,8 @@ fn spare(out: &mut String, name: &str, text: &str) {
     }
 }
 
+const SAME: &str = "same_bytes";
+
 pub(super) fn prune(text: &str) -> String {
     let mut parts = Vec::new();
     let mut rest = text;
@@ -67,13 +77,14 @@ pub(super) fn prune(text: &str) -> String {
     let mut out = Vec::<&str>::new();
     let mut used = BTreeSet::new();
     let every = super::cache::refused(super::cache::FRAMES) > 0;
+    let own = |w: &str| ["spec_", "lemma_", SAME].iter().any(|p| w.starts_with(p));
     for (plain, lemma) in parts.into_iter().rev() {
         let lemma = lemma
             .filter(|x| every || used.contains(x.0))
             .map_or("", |x| x.1);
         for text in [lemma, plain] {
             let word = |c: char| !c.is_ascii_alphanumeric() && c != '_';
-            used.extend(text.split(word).filter(|w| w.starts_with("spec_")));
+            used.extend(text.split(word).filter(|w| own(w)));
             out.push(text);
         }
     }
@@ -244,9 +255,34 @@ pub struct Definition {
     pub(super) line: usize,
 }
 
+impl Proved {
+    pub(super) fn locates(&self) -> bool {
+        self.name.strip_prefix("lemma_") == Some(parse::equal::RULE)
+    }
+}
+
 impl Definition {
+    pub(super) fn locates(&self) -> bool {
+        self.name.strip_prefix("spec_") == Some(parse::equal::PLACE)
+    }
+
+    pub(super) fn equates(&self) -> bool {
+        self.name == SAME
+    }
+
+    pub(super) fn opened(&self) -> String {
+        match self.equates() {
+            true => format!("{SAME}_place"),
+            false => format!("{}_def", self.name),
+        }
+    }
+
     pub(super) fn cases(&self) -> usize {
         self.base.iter().chain([&self.step]).map(Tree::count).sum()
+    }
+
+    pub(super) fn carried(&self) -> bool {
+        self.carry.near.is_some() || self.reach.is_some() && self.carry.same.is_none()
     }
 
     pub(super) fn bases(&self) -> Vec<usize> {
@@ -308,6 +344,13 @@ pub enum Reasoning {
 }
 
 impl Reasoning {
+    pub(super) fn ways(steps: &[Self]) -> usize {
+        steps.iter().fold(1, |all, step| match step {
+            Self::Case(_, a, b) => all.saturating_mul(Self::ways(a).saturating_add(Self::ways(b))),
+            _ => all,
+        })
+    }
+
     pub fn calls(&self, index: usize) -> bool {
         match self {
             Self::Call(k, ..) => *k == index,
@@ -327,6 +370,7 @@ pub struct Proved {
     pub(super) induction: Option<usize>,
     pub(super) steps: Vec<Reasoning>,
     pub(super) rule: Option<(usize, usize)>,
+    pub(super) keeps: Option<(usize, usize)>,
     pub(super) line: usize,
     pub(super) titles: Vec<String>,
 }
@@ -366,6 +410,11 @@ pub(super) fn recursive(body: &Body, name: usize) -> bool {
         Body::Let(_, e, rest) => calls(e, name) || recursive(rest, name),
         Body::If(g, a, b) => itself(g, name) || recursive(a, name) || recursive(b, name),
     }
+}
+
+enum Weight {
+    Fixed(u64),
+    Value(Term),
 }
 
 impl Flow {
@@ -462,6 +511,7 @@ impl Flow {
             induction,
             steps: Vec::new(),
             rule: lemma.rule,
+            keeps: lemma.keeps,
             line: lemma.line,
             titles,
         };
@@ -608,7 +658,10 @@ impl Flow {
         let zero = self.constant(0);
         let kinds = spec.params.iter().map(|p| p.1).collect::<Vec<_>>();
         let mut found = Definition {
-            name: format!("spec_{}", spec.name),
+            name: match spec.name == parse::equal::EQUAL {
+                true => SAME.into(),
+                false => format!("spec_{}", spec.name),
+            },
             kinds,
             result: spec.result,
             words,
@@ -1018,7 +1071,11 @@ impl Flow {
         let step = self.narrow(k, &def.step)?;
         let Some(d) = def.descent else {
             let all = every(&def.binders());
-            return Some(format!("theorem {name}_bit: {all}{name} {} <= 1\nproof intro; rewrite [{name}_def]; {step} qed\n", formals.join(" ")));
+            return Some(format!(
+                "theorem {name}_bit: {all}{name} {} <= 1\nproof intro; rewrite [{}]; {step} qed\n",
+                formals.join(" "),
+                def.opened()
+            ));
         };
         let base = self.narrow(k, def.base.as_ref()?)?;
         let binders = def.order().into_iter().filter(|w| *w != d);
@@ -1107,8 +1164,9 @@ impl Flow {
             steps = steps.replace(&format!("apply agree{w}; arith"), &format!("{{ {near} }}"));
         }
         let Some(d) = def.descent else {
+            let opened = def.opened();
             return Some(format!(
-                "theorem {name}_same: !{binders}. {}{} = {}\nproof intro; {body}unfold [{name}_def]{steps} qed\n",
+                "theorem {name}_same: !{binders}. {}{} = {}\nproof intro; {body}unfold [{opened}]{steps} qed\n",
                 given(None),
                 call(own),
                 call(other)
@@ -1343,6 +1401,11 @@ impl Flow {
             Expr::Old(inner) => {
                 let env = self.earlier(env);
                 return self.translate(&env, inner);
+            }
+            Expr::At(name, index, Part::Element) if env.lanes(name).is_some() => {
+                let (x, size) = env.lanes(name).expect("a vector");
+                let index = self.natural(env, index)?;
+                Node::Lane(Act::At, size, [x, index, self.constant(0)])
             }
             Expr::At(name, index, part) => {
                 let (memory, region, start, _) = self.view(env, &Expr::Name(name.clone()))?;
@@ -1605,13 +1668,23 @@ impl Flow {
             }
             out
         };
-        let all = self.specs.iter();
-        all.map(|def| (def.name.clone(), text(def))).collect()
+        let kept = |k: usize| {
+            let own = self.lemmas.iter().filter(|_| self.keeping);
+            let own = own.filter(move |l| l.keeps.is_some_and(|w| w.0 == k));
+            own.map(|l| {
+                let end = self.announce(&l.ensures[0], &super::plain);
+                format!("\nkeeps {:?} {} {end}", l.keeps, l.name)
+            })
+        };
+        let all = self.specs.iter().enumerate();
+        all.map(|(k, def)| (def.name.clone(), text(def) + &kept(k).collect::<String>()))
+            .collect()
     }
 
     pub(super) fn library(&self) -> String {
         let mut out = String::new();
-        for def in &self.specs {
+        let own = |def: &&Arc<Definition>| !def.equates() && !def.locates();
+        for def in self.specs.iter().filter(own) {
             let name = &def.name;
             if def.least() {
                 out.push_str(&self.meant(def));
@@ -1708,7 +1781,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
         )
     }
 
-    pub(super) fn rules(&self) -> String {
+    pub(super) fn rules(&self, laned: bool) -> String {
         let mut out = String::new();
         for (k, def) in self.specs.iter().enumerate() {
             if def.least() {
@@ -1717,9 +1790,11 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             }
             let name = &def.name;
             let formals = def.formals().join(" ");
-            out.push_str(&self.recursion(k, ""));
+            if !def.locates() {
+                out.push_str(&self.recursion(k, ""));
+            }
             for (kind, tree) in [("zero", def.base.as_ref()), ("next", Some(&def.step))] {
-                let Some(tree) = tree else {
+                let Some(tree) = tree.filter(|_| !def.locates()) else {
                     continue;
                 };
                 let (vars, call) = match def.descent {
@@ -1737,7 +1812,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                 let open = if def.descent.is_some() {
                     format!("rewrite [{name}_unfold]")
                 } else {
-                    format!("unfold [{name}_def]")
+                    format!("unfold [{}]", def.opened())
                 };
                 if tree.count() > super::closed::LARGE {
                     let walk = Walk {
@@ -1761,6 +1836,14 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                         );
                     }
                     continue;
+                }
+                let counted = (laned && self.counts(def, tree)).then(|| self.weight(tree));
+                if let Some((text, tests)) = counted.flatten() {
+                    let cases = self.branches(tree, &tests, &mut Vec::new());
+                    spare(&mut out, &format!("{name}_{kind}_sum"), &format!(
+                        "theorem {name}_{kind}_sum: {}{call} = {text}\nproof intro; {open}; {cases} qed\n",
+                        every(&vars)
+                    ));
                 }
                 let paths = tree.paths();
                 for (i, (guards, leaf)) in paths.iter().enumerate() {
@@ -1806,6 +1889,137 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             out.push_str(&self.bit(k).unwrap_or_default());
         }
         out
+    }
+
+    fn more(&self, x: Term, low: Term) -> Option<Weight> {
+        if let Node::Add(a, b) = self.node(x) {
+            if a == low && self.number(b).is_none() {
+                return Some(Weight::Value(b));
+            }
+        }
+        let parts = |x: Term| match self.node(x) {
+            Node::Num(n) => (None, n),
+            Node::Add(a, b) => match self.number(b) {
+                Some(n) => (Some(a), n),
+                None => (Some(x), 0),
+            },
+            _ => (Some(x), 0),
+        };
+        let ((a, m), (b, n)) = (parts(x), parts(low));
+        (a == b && m > n).then(|| Weight::Fixed(m - n))
+    }
+
+    fn weights(&self, tree: &Tree) -> Option<(Term, Weight, Vec<Fact>)> {
+        let paths = tree.paths();
+        if !(2..=4).contains(&paths.len()) {
+            return None;
+        }
+        (0..paths.len()).find_map(|at| {
+            let mut others = paths.iter().enumerate().filter(|(i, _)| *i != at);
+            let low = others.next()?.1 .1;
+            if !others.all(|(_, path)| path.1 == low) {
+                return None;
+            }
+            let (guards, leaf) = &paths[at];
+            let step = self.more(*leaf, low)?;
+            let tests = guards.iter().map(|&(f, side)| match side {
+                true => f,
+                false => f.invert(),
+            });
+            Some((low, step, tests.collect()))
+        })
+    }
+
+    pub(super) fn adds(&self, def: &Definition, tree: &Tree) -> bool {
+        self.laned() && self.counts(def, tree)
+    }
+
+    fn counts(&self, def: &Definition, tree: &Tree) -> bool {
+        tree.count() == 2 || def.descent.is_some() && def.result != Width::Bool
+    }
+
+    fn weight(&self, tree: &Tree) -> Option<(String, Vec<Fact>)> {
+        let (low, step, tests) = self.weights(tree)?;
+        let bits = tests
+            .iter()
+            .map(|&f| format!("(if {} then 1 else 0)", self.state(f, &super::plain)));
+        let bits = bits.reduce(|a, b| format!("({a} * {b})"))?;
+        let part = match step {
+            Weight::Fixed(1) => bits,
+            Weight::Fixed(n) => format!("({bits} * {n})"),
+            Weight::Value(x) => format!("({bits} * {})", self.show(x, &super::plain)),
+        };
+        let text = match self.number(low) {
+            Some(0) => part,
+            _ => format!("({} + {part})", self.show(low, &super::plain)),
+        };
+        Some((text, tests))
+    }
+
+    fn branches(&self, tree: &Tree, tests: &[Fact], known: &mut Vec<(Fact, bool)>) -> String {
+        if let Tree::Test(fact, yes, no) = tree {
+            let mut out = format!("cases \"{}\"", self.state(*fact, &super::plain));
+            for (side, tree) in [(true, yes), (false, no)] {
+                known.push((*fact, side));
+                out.push_str(&format!(" {{ {} }}", self.branches(tree, tests, known)));
+                known.pop();
+            }
+            return out;
+        }
+        let mut lines = String::new();
+        let mut names = (1..=known.len())
+            .map(|i| format!("h{i}"))
+            .collect::<Vec<_>>();
+        let given = names.join(", ");
+        for (i, &test) in tests.iter().enumerate() {
+            let found = known.iter().find_map(|&(f, side)| match test {
+                _ if test == f => Some(side),
+                _ if test == f.invert() => Some(!side),
+                _ => None,
+            });
+            let Some(found) = found else {
+                continue;
+            };
+            let text = self.state(test, &super::plain);
+            let (value, not) = if found { ("T", "") } else { ("F", "~") };
+            lines.push_str(&format!("have own{i} \"({text}) = {value}\" {{ simp | {{ have t \"{not}({text})\" {{ arith }}; simp [t] }} }}; "));
+            names.push(format!("own{i}"));
+        }
+        let all = names.join(", ");
+        let own = match names.split_off(known.len()) {
+            own if own.is_empty() => given.clone(),
+            own => own.join(", "),
+        };
+        format!("{{ {lines}simp [{all}] >> arith | {lines}simp [{all}] | simp [{given}] >> arith | simp [{given}] | {lines}simp [{own}] >> arith | {lines}simp [{own}] }}")
+    }
+
+    pub(super) fn decided(&mut self, Fact(a, op, b): Fact) -> Term {
+        self.term(match op {
+            Cmp::Ge => Node::Decide(b, Cmp::Le, a),
+            Cmp::Gt => Node::Decide(b, Cmp::Lt, a),
+            _ => Node::Decide(a, op, b),
+        })
+    }
+
+    pub(super) fn folded(&mut self, tree: &Tree) -> Option<Term> {
+        let (low, step, tests) = self.weights(tree)?;
+        let mut bits = None;
+        for test in tests {
+            let test = self.decided(test);
+            bits = Some(match bits {
+                Some(bits) => self.term(Node::Mul(bits, test)),
+                None => test,
+            });
+        }
+        let step = match step {
+            Weight::Fixed(n) => self.constant(n),
+            Weight::Value(x) => x,
+        };
+        let part = self.term(Node::Mul(bits?, step));
+        Some(match self.number(low) {
+            Some(0) => part,
+            _ => self.term(Node::Add(low, part)),
+        })
     }
 
     pub(super) fn side(&self, f: Fact, side: bool, names: Names) -> String {

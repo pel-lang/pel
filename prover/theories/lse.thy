@@ -29,21 +29,21 @@ qed
 theorem lse_prefix_decode: !h p. aligned p /\ loaded lse_prefix h p ==> installed lse_save (fetch h) p
 proof
   unfold [lse_prefix_def, lse_save_def]
-  repeat { apply load_word { compute [decode_def, reg_def, sext_def, word_def] } }
+  repeat { apply load_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] } }
   apply load_nil
 qed
 
 theorem lse_suffix_decode: !h p. aligned p /\ loaded lse_suffix h p ==> installed lse_restore (fetch h) p
 proof
   unfold [lse_suffix_def, lse_restore_def]
-  repeat { apply load_word { compute [decode_def, reg_def, sext_def, word_def] } }
+  repeat { apply load_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] } }
   apply load_nil
 qed
 
 theorem lse_leave_decode: !h p. aligned p /\ loaded lse_leave h p ==> installed lse_return (fetch h) p
 proof
   unfold [lse_leave_def, lse_return_def]
-  repeat { apply load_word { compute [decode_def, reg_def, sext_def, word_def] } }
+  repeat { apply load_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] } }
   apply load_nil
 qed
 

@@ -1,9 +1,10 @@
+use super::facts::Licence;
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Term};
 use crate::model::{Cmp, Reason, Region, Size};
 use std::collections::BTreeMap;
 
 pub(super) const LANES: u64 = 16;
-const COMMON: usize = 64;
+pub(super) const COMMON: usize = 64;
 const CONSTANTS: usize = 4;
 
 const SPREAD: u64 = u64::MAX / 255;
@@ -93,6 +94,7 @@ pub(super) struct Glide {
     pub index: usize,
     pub memory: Term,
     pub region: Region,
+    pub high: Term,
     pub class: usize,
     pub key: Option<Key>,
     pub found: Term,
@@ -100,9 +102,9 @@ pub(super) struct Glide {
     pub clean: usize,
 }
 
-struct Route {
-    at: usize,
-    facts: Vec<Fact>,
+pub(super) struct Route {
+    pub at: usize,
+    pub facts: Vec<Fact>,
 }
 
 impl Flow {
@@ -142,6 +144,18 @@ impl Flow {
         }
     }
 
+    pub(super) fn lasting(&self, header: usize, x: Term) -> bool {
+        let inside = self.blocks.iter().filter(|b| b.loops.contains(&header));
+        let mut moved = inside.flat_map(|b| b.params.iter().chain(&b.fresh));
+        !moved.any(|p| self.free[x.0].contains(p))
+    }
+
+    pub(super) fn known_at(&self, header: usize) -> Vec<Fact> {
+        let mut known = self.globals.clone();
+        known.extend(self.facts_before(header));
+        known
+    }
+
     fn keyed(&self, header: usize, fact: Fact, index: Term) -> Option<(Term, Region, Term)> {
         let Fact(a, Cmp::Ne, b) = fact else {
             return None;
@@ -155,7 +169,8 @@ impl Flow {
             (None, Some(load)) => (load, a),
             _ => return None,
         };
-        self.fixed(header, key).then_some((memory, region, key))
+        let known = self.number(key).is_some();
+        (!known && self.lasting(header, key)).then_some((memory, region, key))
     }
 
     fn glide(&mut self, header: usize, route: &Route) -> Option<Found> {
@@ -213,7 +228,10 @@ impl Flow {
         }
         let (memory, region) = found?;
         let length = self.term(Node::Arg(region.length()));
-        let ranked = self.blocks[header].rank == Some((length, own));
+        let (high, low) = self.blocks[header].rank?;
+        let ranked = low == own && bound == Some(high) && self.lasting(header, high);
+        let known = self.known_at(header);
+        let ranked = ranked && self.grants(Licence::Readable, &known, Fact(high, Cmp::Le, length));
         let class = Class {
             tests: class,
             keyed: key.is_some(),
@@ -223,7 +241,7 @@ impl Flow {
         let inside = |k: &usize| self.blocks[*k].loops.contains(&header);
         let alone = rounds.all(|k| *k == route.at || !inside(k));
         let fits = fits && (alone || key.is_none());
-        (bound == Some(length) && ranked && fits && class.width() >= COMMON).then_some(Found {
+        (ranked && fits && class.width() >= COMMON).then_some(Found {
             header,
             last: route.at,
             index,
@@ -235,7 +253,7 @@ impl Flow {
         })
     }
 
-    fn routes(&self, header: usize) -> Vec<Route> {
+    pub(super) fn routes(&self, header: usize) -> Vec<Route> {
         let mut out = Vec::new();
         let mut open = vec![Route {
             at: header,
@@ -268,6 +286,23 @@ impl Flow {
         out
     }
 
+    fn best_glide(&mut self, header: usize, held: bool) -> Option<Found> {
+        let routes = self.routes(header);
+        let mut glides = Vec::new();
+        for route in &routes {
+            glides.extend(self.glide(header, route));
+        }
+        let kept = |g: &Found| !held || g.key.is_none_or(|key| self.fixed(header, key));
+        let glides = glides.into_iter().filter(kept);
+        glides.max_by_key(|g| g.class.width())
+    }
+
+    pub(super) fn remember_passed(&mut self, header: usize) {
+        if let Some(glide) = self.best_glide(header, false) {
+            self.remember(&glide);
+        }
+    }
+
     pub(super) fn accelerate(&mut self) -> bool {
         let mut found = Vec::new();
         for &k in &self.order.clone() {
@@ -275,9 +310,7 @@ impl Flow {
             if block.rank.is_none() || block.fresh.is_some() || !block.cases.is_empty() {
                 continue;
             }
-            let routes = self.routes(k);
-            let glides = routes.iter().filter_map(|r| self.glide(k, r));
-            found.extend(glides.max_by_key(|g| g.class.width()));
+            found.extend(self.best_glide(k, true));
         }
         let mut used = std::collections::BTreeSet::new();
         let mut any = false;
@@ -294,7 +327,7 @@ impl Flow {
         any
     }
 
-    fn fork(&mut self, above: Option<usize>, via: Option<Fact>, like: usize) -> usize {
+    pub(super) fn fork(&mut self, above: Option<usize>, via: Option<Fact>, like: usize) -> usize {
         let block = Block {
             above,
             via,
@@ -307,9 +340,10 @@ impl Flow {
         self.blocks.len() - 1
     }
 
-    fn settle(&mut self, from: usize, to: usize, args: Vec<Term>) {
+    pub(super) fn settle(&mut self, from: usize, to: usize, args: Vec<Term>) {
         let map = self.blocks[to].params.iter().copied();
-        let map = map.zip(args.iter().copied()).collect();
+        let memory = self.blocks[to].fresh.zip(self.blocks[from].left);
+        let map = map.zip(args.iter().copied()).chain(memory).collect();
         for (line, claim) in self.blocks[to].stated.clone() {
             let claim = self.replace_claim(&claim, &map);
             let need = Item::Need(line, Reason::Invariant, claim);
@@ -405,12 +439,15 @@ impl Flow {
         let h = glide.header;
         let params = self.blocks[h].params.clone();
         let own = self.term(Node::Param(params[glide.index]));
-        let safe = {
-            let (high, _) = self.blocks[h].rank.expect("ranked");
-            let mut facts = self.globals.clone();
-            facts.extend(self.facts_before(h));
-            self.entails(&facts, Fact(own, Cmp::Le, high))
-        };
+        let (high, _) = self.blocks[h].rank.expect("ranked");
+        let length = self.term(Node::Arg(glide.region.length()));
+        let known = self.known_at(h);
+        self.told_of(h, Licence::Readable, Fact(high, Cmp::Le, length));
+        let order = Fact(own, Cmp::Le, high);
+        let safe = self.grants(Licence::Order, &known, order);
+        if safe {
+            self.told_of(h, Licence::Order, order);
+        }
         let top = self.fork(self.blocks[h].above, None, h);
         for block in &mut self.blocks {
             if let Some(at) = block.loops.iter().position(|&x| x == h) {
@@ -476,9 +513,9 @@ impl Flow {
         if let Some((key, _)) = key {
             let edge = self.constant(256);
             let fact = Fact(key.byte, Cmp::Lt, edge);
-            let mut facts = self.globals.clone();
-            facts.extend(self.facts_before(h));
-            if !self.entails(&facts, fact) {
+            if self.grants(Licence::Range, &known, fact) {
+                self.told_of(h, Licence::Range, fact);
+            } else {
                 from = self.part(from, fact, h, &held, &mut order);
             }
         }
@@ -487,10 +524,15 @@ impl Flow {
         let fact = Fact(rest, Cmp::Ge, lanes);
         let body = self.part(from, fact, h, &held, &mut order);
         let end = self.term(Node::Add(at, lanes));
-        let need = Fact(end, Cmp::Le, high);
-        self.blocks[body]
-            .items
-            .push(Item::Need(1, Reason::Access, need.into()));
+        for most in [high, length]
+            .into_iter()
+            .take(1 + usize::from(high != length))
+        {
+            let need = Fact(end, Cmp::Le, most);
+            self.blocks[body]
+                .items
+                .push(Item::Need(1, Reason::Access, need.into()));
+        }
         let class = match self.classes.iter().position(|c| *c == glide.class) {
             Some(k) => k,
             None => {
@@ -520,6 +562,7 @@ impl Flow {
             index: glide.index,
             memory: glide.memory,
             region: glide.region,
+            high,
             class,
             key,
             found: scan,

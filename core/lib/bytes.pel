@@ -74,38 +74,21 @@ fn fill(to: &mut [u8], value: u8) -> usize
     return to.len();
 }
 
-spec fn alike(a: &[u8], b: &[u8], n: usize) -> bool {
-    if n == 0 { true } else { alike(a, b, n - 1) == true && a[n - 1] == b[n - 1] }
-}
-
-lemma unlike(a: &[u8], b: &[u8], at: usize, n: usize)
-    requires at < a.len(), at < b.len(), n <= a.len(), n <= b.len(), a[at] != b[at]
-    ensures at < n ==> alike(a, b, n) == false
-{
-    induction n;
-}
-
 fn same(a: &[u8], b: &[u8]) -> bool
-    ensures result == true ==> a.len() == b.len() && alike(a, b, a.len()) == true,
-        result == false ==> a.len() != b.len() || alike(a, b, a.len()) == false,
-        forall j in 0..a.len(): result == true ==> a[j] == b[j]
+    ensures result == (a == b)
 {
     if a.len() != b.len() { return false; }
     for i in 0..a.len()
-        invariant alike(a, b, i) == true, forall j in 0..i: a[j] == b[j]
+        invariant forall j in 0..i: a[j] == b[j]
     {
-        if a[i] != b[i] {
-            unlike(a, b, i, a.len());
-            return false;
-        }
+        if a[i] != b[i] { return false; }
     }
     return true;
 }
 
 fn starts_with(s: &[u8], head: &[u8]) -> bool
-    ensures result == true ==> head.len() <= s.len(),
-        result == false && head.len() <= s.len() ==> alike(s[0..head.len()], head, head.len()) == false,
-        forall j in 0..head.len(): result == true ==> s[j] == head[j]
+    ensures result == true ==> head.len() <= s.len() && s[0..head.len()] == head,
+        result == false && head.len() <= s.len() ==> s[0..head.len()] != head
 {
     if s.len() < head.len() { return false; }
     return same(s[0..head.len()], head);

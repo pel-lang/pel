@@ -48,6 +48,16 @@ pub fn remember(def: &Thm) {
     }
 }
 
+pub fn forget(name: &str) {
+    OURS.with(|o| o.borrow_mut().remove(name));
+}
+
+pub fn definition(fact: &str) -> Option<Thm> {
+    let name = fact.strip_suffix("_def")?;
+    const_type(name)?;
+    OURS.with(|o| o.borrow().get(name).cloned())
+}
+
 fn unescape(raw: &str) -> String {
     let mut out = String::new();
     let mut chars = raw.chars();

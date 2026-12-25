@@ -1,4 +1,4 @@
-use super::call::{swapped, turning};
+use super::call::{reached, swapped, turning};
 use super::{answer, cell, plain, touched, Writer, TRY};
 use crate::arm::{input, word, Reg, FUEL};
 use crate::flow::{Claim, Node, Slot};
@@ -57,7 +57,15 @@ impl Writer<'_> {
             needs.push("r 30 < WORD".into());
         }
         needs.push("r 31 < WORD".into());
-        needs.push(format!("roomy H R W {base} {}", self.rest()));
+        needs.push(format!(
+            "roomy {} {base} {}",
+            self.guarded_room(),
+            self.rest()
+        ));
+        if self.quiet() {
+            needs.push("houses Z H".into());
+            needs.push(format!("usable Z Z Z {base} {frame}"));
+        }
         needs.push(format!("usable H R W {base} {cells}"));
         needs.push(format!("{base} + {frame} = r 31"));
         needs.push("tame H G".into());
@@ -208,7 +216,17 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             }
         }
         line(format!("have cells \"usable K R W {base} {cells}\" {{ rewrite [hide]; apply usable_minus {{ apply usable_head \"H\" \"R\" \"W\" \"{base}\" \"{frame}\" >> {{ assumption | arith }} }} {{ intro_as \"x\"; take \"p1\"; take \"p2\"; intro; have m \"{base} + {cells} <= x /\\ x < r 31\" {{ apply member; assumption }}; arith }} }}"));
-        line(format!("have under \"roomy K R W {base} {rest}\" {{ rewrite [hide]; apply roomy_minus {{ assumption }} {{ intro_as \"x\"; take \"p1\"; intro; have m \"{base} + {cells} <= x /\\ x < r 31\" {{ apply member; assumption }}; arith }} }}"));
+        if !self.quiet() {
+            line(format!("have under \"roomy K R W {base} {rest}\" {{ rewrite [hide]; apply roomy_minus {{ assumption }} {{ intro_as \"x\"; take \"p1\"; intro; have m \"{base} + {cells} <= x /\\ x < r 31\" {{ apply member; assumption }}; arith }} }}"));
+        }
+        if self.quiet() {
+            line(format!("have beyond \"roomy K H H {base} {rest}\" {{ rewrite [hide]; apply roomy_minus {{ assumption }} {{ intro_as \"x\"; take \"p1\"; intro; have m \"{base} + {cells} <= x /\\ x < r 31\" {{ apply member; assumption }}; arith }} }}"));
+            line(format!("have under \"roomy K K K {base} {rest}\" {{ apply roomy_own \"K\" \"H\" \"H\"; assumption }}"));
+            line(
+                "have house \"houses Z K\" { rewrite [hide]; apply houses_minus; assumption }"
+                    .into(),
+            );
+        }
         line("have mild \"tame K G\" { rewrite [hide]; apply tame_minus; assumption }".into());
         self.flow.params += 2;
         let (old, new) = (self.flow.params - 2, self.flow.params - 1);
@@ -271,7 +289,10 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             line(format!("have manned \"{now}\" {{ apply manned_same \"f\" \"act\" \"J\" \"Q\" \"{room}\" \"{next}\" \"r\" {{ assumption }} {{ assumption }} {{ arith }} {{ arith }} }}"));
         }
         line("rewrite [turned]".into());
-        let follow = self.manner.follow();
+        let follow = match self.quiet() {
+            true => "calms_weaken",
+            false => self.manner.follow(),
+        };
         line(format!("apply {follow} \"over{tag} K G q e\""));
         let before = std::mem::take(&mut out);
         let known = self.known(first).texts(self.flow, &plain).len();
@@ -280,6 +301,10 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             "{{ apply arrive{first}{} {{ intro; have calmed \"q j = r j\" {{ apply calm; assumption }}; arith }} {{ assumption | arith }} {{ apply still_same; assumption }} }}",
             " { assumption | arith | simp }".repeat(entries)
         );
+        let arrive = match self.sunk() {
+            false => arrive,
+            true => format!("{{ apply arrive{first}{} {{ intro; have away \"~(j = 31)\" {{ assumption }}; have calmed \"q j = r j\" {{ apply calm; assumption }}; rewrite [calmed]; simp [UPDATE_def, away] }} {{ rewrite [e31]; simp [UPDATE_def] }} {{ apply still_same; assumption }} }}", " { simp [UPDATE_def] | { simp [UPDATE_def] >> { assumption | arith } } }".repeat(entries)),
+        };
         let mut line = |text: String| {
             out.push_str("  ");
             out.push_str(&text);
@@ -397,7 +422,10 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             };
             let known = match claim.is_plain() {
                 true => "assumption".to_string(),
-                false => format!("apply raw{i}{spot} >> {TRY}"),
+                false => {
+                    let near = reached(&claim, &real, swaps.len());
+                    format!("apply raw{i}{spot} >> {near}")
+                }
             };
             let (raw, real) = (
                 self.flow.announce(&claim, &names),
@@ -409,7 +437,10 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         line("have joined \"veil K g m = veil H (veil A m g) w\" { rewrite [hide, last]; have s \"veil H (veil A m g) (veil A h m) = veil (minus H A) g m\" { apply veil_join; assumption }; rewrite [s] }".into());
         line("have quiet \"still H (r 31) (veil A m g) G\" { have s \"still K (q 31) g G\" { assumption }; unfold_at s [hide, e31]; apply still_join >> assumption }".into());
         let leave = self.manner.leave();
-        line(format!("rewrite [shape, joined]; apply {leave}"));
+        line(match self.quiet() {
+            true => "rewrite [shape, joined]".into(),
+            false => format!("rewrite [shape, joined]; apply {leave}"),
+        });
         let mut exists = String::new();
         for v in &answers {
             write!(exists, "exists \"{v}\"; ").unwrap();

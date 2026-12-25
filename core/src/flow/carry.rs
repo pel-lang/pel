@@ -134,6 +134,10 @@ impl Flow {
         gaps.iter().any(|&g| !self.entails(&[], g))
     }
 
+    pub(super) fn keeps(&self) -> bool {
+        self.keeping && self.lemmas.iter().any(|l| l.keeps.is_some())
+    }
+
     pub(super) fn framed_here(&mut self, k: usize, list: usize, facts: &[Fact]) -> bool {
         self.specs[k].reach.is_some() && self.missing(k, list, facts).is_none()
     }
@@ -149,8 +153,8 @@ impl Flow {
             return Some(format!("line {line}: '{name}' may read outside its slice, so its value is not known to survive a write to another slice"));
         }
         let need = self.missing(k, list, facts)?;
-        let need = self.state(need, &plain);
-        Some(format!("line {line}: '{name}' may read outside its slice at a call that follows a write, unless {need} is known"))
+        let need = self.clear(&need.into());
+        Some(format!("'{name}' may read outside its slice, so its value is not known to survive the writes of this call; state `{need}`, for example in the contract of the called function. '{name}' stands in line {line}"))
     }
 
     fn missing(&mut self, k: usize, list: usize, facts: &[Fact]) -> Option<Fact> {
@@ -460,9 +464,10 @@ impl Flow {
             let formals = def.formals();
             def.carry.limit = match def.descent {
                 None => format!(
-                    "theorem {name}_most: !{}. {name} {} <= a{word}\nproof intro; unfold [{name}_def]; {step} qed\n",
+                    "theorem {name}_most: !{}. {name} {} <= a{word}\nproof intro; unfold [{}]; {step} qed\n",
                     vars(false),
-                    formals.join(" ")
+                    formals.join(" "),
+                    def.opened()
                 ),
                 Some(d) => {
                     let (rest, others) = (vars(true), formals[1..].join(" "));
@@ -576,7 +581,8 @@ impl Flow {
         let vars = def.order().into_iter().map(|w| types[w].clone() + " ");
         let vars = vars.collect::<String>();
         let formals = def.formals().join(" ");
-        def.carry.open = format!("theorem {name}_when: !{vars}. {name} {formals} = 1 ==> {texts}\nproof intro; unfold_at h1 [{name}_def]; {lines}conjs >> {{ assumption | arith | {{ contradiction >> absurd }} }} qed\n");
+        let opened = def.opened();
+        def.carry.open = format!("theorem {name}_when: !{vars}. {name} {formals} = 1 ==> {texts}\nproof intro; unfold_at h1 [{opened}]; {lines}conjs >> {{ assumption | arith | {{ contradiction >> absurd }} }} qed\n");
         def.carry.when = facts;
     }
 
@@ -942,9 +948,9 @@ impl Flow {
         let step = step.replace(AGAIN, &rest);
         let name = &def.name;
         let Some(d) = def.descent else {
-            let all = statement(None, 1);
+            let (all, opened) = (statement(None, 1), def.opened());
             return format!(
-                "theorem {name}_{kind}: {all}\nproof intro; {body}unfold [{name}_def]; {step} qed\n"
+                "theorem {name}_{kind}: {all}\nproof intro; {body}unfold [{opened}]; {step} qed\n"
             );
         };
         let at = |n: &str, stage: usize| format!("({})", statement(Some(n), stage));

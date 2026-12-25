@@ -1,4 +1,4 @@
-use super::call::{swapped, turning};
+use super::call::{reached, swapped, turning};
 use super::{answer, cell, place, touched, Part, Simulation, Writer, TRY};
 use crate::arm::{word, Insn, HIGH, SLOT};
 use crate::flow::data::{literal, Data};
@@ -749,7 +749,10 @@ qed
             }
             let known = match claim.is_plain() {
                 true => "assumption".to_string(),
-                false => format!("apply raw{i}{} >> {TRY}", spot(claim)),
+                false => {
+                    let near = reached(claim, &real, swaps.len());
+                    format!("apply raw{i}{} >> {near}", spot(claim))
+                }
             };
             let raw = self.flow.announce(claim, &names);
             let real = self.flow.announce(&real, &names);

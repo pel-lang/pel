@@ -13,23 +13,23 @@ theorem scope_installed: !h p. aligned p /\ loaded scope_stub h p ==>
   installed scope_code (fetch h) p
 proof
   rewrite [scope_stub_def, scope_code_def]
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_subsp >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_strx >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_strx >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_adr >> simp [sext_def] } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_blr >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_addi >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_movz >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_cbz >> simp [sext_def] } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_strx >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_ldrx >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_adr >> simp [sext_def] } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_blr >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_mov >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_ldrx >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_ldrx >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_addsp >> simp } }
-  apply load_word { apply dec_by { simp [word_def, encode_def] } { apply trip_ret } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_subsp >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_strx >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_strx >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_adr >> simp [sext_def] } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_blr >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_addi >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_movz >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_cbz >> simp [sext_def] } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_strx >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_ldrx >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_adr >> simp [sext_def] } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_blr >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_mov >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_ldrx >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_ldrx >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_addsp >> simp } }
+  apply load_word { apply dec_by { simp [word_def, encode_def] } { simp [names18_def, names18_in_def, names18_at_def, encode_def, vencode_def] } { apply trip_ret } }
   intro; apply load_nil >> assumption
 qed
 

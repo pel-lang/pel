@@ -1,4 +1,4 @@
-const SWITCHES: [&str; 83] = [
+const SWITCHES: [&str; 84] = [
     "PEL_ADMIT",
     "PEL_ALT_DEAD",
     "PEL_ALT_DEBUG",
@@ -54,6 +54,7 @@ const SWITCHES: [&str; 83] = [
     "PEL_LABEL_STEPS",
     "PEL_LEAK_DEBUG",
     "PEL_MEM",
+    "PEL_MEMORY_GB",
     "PEL_MEMO_MB",
     "PEL_NUMBERS",
     "PEL_OPEN_RULES",

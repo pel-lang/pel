@@ -56,12 +56,28 @@ impl Function {
     }
 
     fn compared(&self, Condition(a, op, b): &Condition) -> Option<String> {
+        if let (Some([x, y]), Expr::Variant(_, n)) = (self.equated(a), b) {
+            let sign = if *n == 1 { "==" } else { "!=" };
+            return Some(format!(
+                "{} {sign} {}",
+                self.spoken(x, 0)?,
+                self.spoken(y, 0)?
+            ));
+        }
         Some(format!(
             "{} {} {}",
             self.spoken(a, 0)?,
             sign(*op),
             self.spoken(b, 0)?
         ))
+    }
+
+    fn equated<'e>(&self, e: &'e Expr) -> Option<&'e [Expr; 2]> {
+        let Expr::Spec(k, all) = e else {
+            return None;
+        };
+        let own = self.specs.get(*k)?.name == super::equal::EQUAL;
+        all.as_slice().try_into().ok().filter(|_| own)
     }
 
     fn listed(&self, all: &[Expr]) -> Option<String> {
@@ -103,6 +119,10 @@ impl Function {
                 format!("{}[{a}..{b}]", word(name)?)
             }
             Expr::Old(a) => format!("old({})", self.spoken(a, 0)?),
+            Expr::Spec(..) if self.equated(e).is_some() => {
+                let [a, b] = self.equated(e)?;
+                format!("({} == {})", self.spoken(a, 0)?, self.spoken(b, 0)?)
+            }
             Expr::Spec(k, all) => format!("{}({})", self.specs.get(*k)?.name, self.listed(all)?),
             Expr::Plus(a, b) => self.paired("+", 5, outer, a, b)?,
             Expr::Minus(a, b) => self.paired("-", 5, outer, a, b)?,

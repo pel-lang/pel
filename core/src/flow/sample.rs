@@ -103,6 +103,8 @@ impl Demand {
         }
         let (mut theorems, mut notes, mut rules) = (String::new(), String::new(), Vec::new());
         let mut steps = 0;
+        let equal = self.flow.specs.iter().filter(|def| def.equates());
+        rules.extend(equal.map(|def| def.opened()));
         for (k, def) in self.flow.specs.iter().enumerate() {
             let own = reached.iter().filter(|r| r.0 == k).map(|r| r.1);
             let own = own.collect::<Vec<_>>();

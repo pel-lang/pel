@@ -5,7 +5,7 @@ primrec placed:
 theorem place_nil: !mem p. aligned p /\ loaded End mem p ==> placed Nil mem p
 proof intro; unfold [placed_def] qed
 
-theorem place_word: !a b c d rest i code. decode (word a b c d) = i ==> ~(i = Undefined) ==>
+theorem place_word: !a b c d rest i code. understood (word a b c d) = i ==> ~(i = Undefined) ==>
   (!mem p. aligned p /\ loaded rest mem p ==> placed code mem p) ==>
   !mem p. aligned p /\ loaded (Byte a (Byte b (Byte c (Byte d rest)))) mem p ==> placed (Cons i code) mem p
 proof

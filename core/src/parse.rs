@@ -1,6 +1,7 @@
 mod apart;
 pub(crate) mod constant;
 mod ease;
+pub(crate) mod equal;
 mod example;
 mod failure;
 mod ghost;
@@ -118,7 +119,7 @@ pub enum Stmt {
     State(Vec<Claim>),
     Invariant(Vec<(usize, Claim)>),
     Per(String),
-    Level,
+    Level(bool),
     Apply(usize, Vec<Expr>, Option<(String, Expr, Expr)>),
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
@@ -162,6 +163,7 @@ pub struct Function {
     pub requires: Vec<(usize, Claim)>,
     pub example: Vec<(usize, Claim)>,
     pub ensures: Vec<(usize, Claim)>,
+    pub releases: Vec<(usize, Claim)>,
     pub body: Vec<Line>,
     pub helpers: Vec<Self>,
     pub tables: Vec<Table>,
@@ -247,6 +249,7 @@ struct Parser<'a> {
     writes: usize,
     fresh: usize,
     finish: usize,
+    equality: equal::Equality,
 }
 
 #[derive(Clone, Debug)]
@@ -346,10 +349,16 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         writes: 0,
         fresh: 0,
         finish: 0,
+        equality: equal::Equality::default(),
     })
 }
 
 pub fn parse(src: &str) -> Result<Function, String> {
+    let renamed = scope::renamed(src)?;
+    equal::parsed(renamed.as_deref().unwrap_or(src))
+}
+
+pub fn plain(src: &str) -> Result<Function, String> {
     let renamed = scope::renamed(src)?;
     let mut p = tokenize(renamed.as_deref().unwrap_or(src))?;
     p.function(false)
@@ -610,7 +619,10 @@ impl<'a> Parser<'a> {
                 let mark = self.mark();
                 let y = self.expr(depth + 1)?;
                 let x = self.held(mark, x)?;
-                Expr::Predicate(Box::new(self.contrast(x, op, y)?))
+                match self.contrast(x, op, y)? {
+                    Condition(x @ Expr::Spec(..), Cmp::Eq, Expr::Variant(Width::Bool, 1)) => x,
+                    c => Expr::Predicate(Box::new(c)),
+                }
             } else {
                 x
             };
@@ -685,7 +697,9 @@ impl<'a> Parser<'a> {
                 self.project(value)
             } else if let Some(value) = self.variable(&name) {
                 self.project(value)
-            } else if let Some(size) = vector::vector(&name).filter(|_| self.follows("splat")) {
+            } else if let Some(size) =
+                vector::vector(&name).filter(|_| self.follows("splat") || self.follows("join"))
+            {
                 self.expect("::")?;
                 self.spread_of(size, depth)
             } else if self.eat("::") {
@@ -795,6 +809,11 @@ impl<'a> Parser<'a> {
     fn converted(&mut self, depth: usize) -> Result<Expr, String> {
         let mut x = self.unary(depth)?;
         while self.eat("as") {
+            if let Some(size) = vector::vector(self.token()) {
+                self.pos += 1;
+                x = Expr::Lane(Lane::View(size), vec![x]);
+                continue;
+            }
             let width = self.scalar()?;
             let Some(size) = width.size() else {
                 return Err("a conversion needs a number type".into());
@@ -966,7 +985,7 @@ impl<'a> Parser<'a> {
         let begin = Stmt::Let(x.clone(), Expr::Name(b), true, None);
         let take = vec![Line(line, Stmt::Set(x.clone(), Expr::Name(a)))];
         let pick = Stmt::If(test, take, Vec::new());
-        out.extend([begin, Stmt::Level, pick].map(|stmt| Line(line, stmt)));
+        out.extend([begin, Stmt::Level(true), pick].map(|stmt| Line(line, stmt)));
         Ok(Some(Self::known_sign(Expr::Name(x), signed)))
     }
     fn grouped_condition(&self) -> bool {
@@ -1131,6 +1150,7 @@ impl<'a> Parser<'a> {
                 self.token(),
                 "{" | ";" | "requires" | "example" | "ensures" | "decreases" | "invariant"
             )
+            && !self.releasing()
     }
     fn claim(&mut self) -> Result<Vec<Claim>, String> {
         self.ghostly(Self::stated)
@@ -1162,6 +1182,7 @@ impl<'a> Parser<'a> {
             ));
         }
         let range = self.range()?;
+        self.apart(&range.0)?;
         self.expect(":")?;
         Ok(Some(range))
     }
@@ -1842,6 +1863,9 @@ impl<'a> Parser<'a> {
                 self.variants()?;
             } else if self.eat("const") {
                 let name = self.ident()?;
+                if name == "result" {
+                    return Err("'result' is what a function returns, choose another name".into());
+                }
                 self.expect(":")?;
                 if self.token() == "[" {
                     self.constant_table(name)?;
@@ -1980,6 +2004,9 @@ impl<'a> Parser<'a> {
             }),
             access,
         });
+        if declaration && others.len() > 1 {
+            return Err("a contract file has at most two results".into());
+        }
         let effects = self.effects()?;
         self.acting = effects;
         if let Some(form) = self.functions.last_mut() {
@@ -1992,6 +2019,12 @@ impl<'a> Parser<'a> {
         }
         if self.eat("stack") {
             let n = self.fixed()?;
+            if n == 0 && !declaration {
+                return Err(
+                    "a function without 'stack' uses no stack: 'stack 0' is for contract files"
+                        .into(),
+                );
+            }
             signature.stack = Some(n);
             signature.cleared = self.eat("cleared");
             if signature.cleared && declaration {
@@ -2010,6 +2043,12 @@ impl<'a> Parser<'a> {
         }
         let example = self.claims("example")?;
         let (mut ensures, reduction) = self.post()?;
+        let releases = self.releases(&signature)?;
+        if signature.cleared && !releases.is_empty() {
+            return Err(
+                "a cleared function leaves nothing behind, so it cannot have 'releases'".into(),
+            );
+        }
         let line = self.line();
         let plain = |goal| Claim {
             range: None,
@@ -2082,6 +2121,7 @@ impl<'a> Parser<'a> {
             requires,
             example,
             ensures,
+            releases,
             body,
         };
         Ok((found, end))

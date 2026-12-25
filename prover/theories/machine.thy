@@ -129,8 +129,36 @@ define word a b c d = a + 256 * b + 65536 * c + 16777216 * d;
 
 define aligned p = ?k. p = 4 * k;
 
+define names18_at w k = (MOD (DIV w k) 32 = 18);
+
+define names18_in w kind =
+  if kind = 8 \/ kind = 9 then
+    names18_at w 1 \/ names18_at w 32 /\ 1 < MOD (DIV w 8388608) 8 /\ ~(MOD (DIV w 8388608) 8 = 5) \/ names18_at w 65536 /\ MOD (DIV w 8388608) 8 = 7
+  else if kind = 10 \/ kind = 11 then
+    ~(MOD (DIV w 67108864) 32 = 5) /\ ~(DIV w 16777216 = 84) /\ (names18_at w 1 \/ names18_at w 32 /\ DIV w 33554432 = 107)
+  else if kind = 5 \/ kind = 13 then
+    names18_at w 1 \/ names18_at w 32 \/ names18_at w 65536 /\ ~(MOD (DIV w 2097152) 256 = 210 /\ MOD (DIV w 2048) 2 = 1) \/ names18_at w 1024 /\ MOD (DIV w 16777216) 32 = 27
+  else if kind = 7 \/ kind = 15 then
+    (if MOD (DIV w 2097152) 256 = 112 /\ DIV w 2147483648 = 0 /\ ~(MOD (DIV w 2048) 16 = 0) /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 2 = 1 then
+      (if MOD (DIV w 8192) 2 = 1 then names18_at w 1 else names18_at w 32)
+    else if MOD (DIV w 16777216) 32 = 30 /\ MOD (DIV w 1073741824) 2 = 0 /\ (MOD (DIV w 2097152) 2 = 0 \/ MOD (DIV w 1024) 64 = 0) then
+      (if MOD (DIV w 65536) 8 = 2 \/ MOD (DIV w 65536) 8 = 3 \/ MOD (DIV w 65536) 8 = 7 then names18_at w 32 else names18_at w 1)
+    else F)
+  else if MOD kind 2 = 0 /\ 2 < kind then
+    (if MOD (DIV w 16777216) 64 = 24 \/ MOD (DIV w 16777216) 64 = 28 then names18_at w 1 /\ MOD (DIV w 67108864) 2 = 0
+    else names18_at w 32 \/
+      names18_at w 1 /\ (MOD (DIV w 67108864) 2 = 0 \/ MOD (DIV w 134217728) 8 = 3) \/
+      names18_at w 1024 /\ MOD (DIV w 67108864) 2 = 0 /\ MOD (DIV w 134217728) 4 = 1 \/
+      names18_at w 65536 /\ (MOD (DIV w 134217728) 8 = 1 \/ MOD (DIV w 134217728) 8 = 3 \/ MOD (DIV w 134217728) 8 = 7 /\ MOD (DIV w 16777216) 2 = 0 /\ MOD (DIV w 2097152) 2 = 1))
+  else F;
+
+define names18 w =
+  if names18_at w 1 \/ names18_at w 32 \/ names18_at w 1024 \/ names18_at w 65536 then names18_in w (MOD (DIV w 33554432) 16) else F;
+
+define understood w = if names18 w then Undefined else decode w;
+
 define fetch (mem:num -> num) p =
-  if aligned p then decode (word (mem p) (mem (p + 1)) (mem (p + 2)) (mem (p + 3)))
+  if aligned p then understood (word (mem p) (mem (p + 1)) (mem (p + 2)) (mem (p + 3)))
   else Undefined;
 
 datatype bytes = End | Byte num bytes;
@@ -308,13 +336,13 @@ qed
 theorem load_nil: !mem p. aligned p /\ loaded End mem p ==> installed Nil (fetch mem) p
 proof intro; unfold [installed_def]; simp qed
 
-theorem load_word: !a b c d rest i code. decode (word a b c d) = i ==>
+theorem load_word: !a b c d rest i code. understood (word a b c d) = i ==>
   (!mem p. aligned p /\ loaded rest mem p ==> installed code (fetch mem) p) ==>
   !mem p. aligned p /\ loaded (Byte a (Byte b (Byte c (Byte d rest)))) mem p ==>
     installed (Cons i code) (fetch mem) p
 proof
   intro
-  have dec "decode (word a b c d) = i" { assumption }
+  have dec "understood (word a b c d) = i" { assumption }
   have al "aligned p" { assumption }
   unfold_at h4 [loaded_def]
   have b0 "mem p = a" { assumption }

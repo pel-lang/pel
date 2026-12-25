@@ -1,4 +1,11 @@
-const SWITCHES: [(&str, &str); 2] = [("PEL_JUMP", "1"), ("PEL_FIND", "1")];
+const SWITCHES: [(&str, &str); 6] = [
+    ("PEL_JUMP", "1"),
+    ("PEL_FIND", "1"),
+    ("PEL_BLOCKS", "1"),
+    ("PEL_PLAIN", "1"),
+    ("PEL_TRIAL", "0"),
+    ("PEL_MEMORY_GB", ""),
+];
 
 fn seen(name: &str, usual: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| usual.into())
@@ -16,6 +23,10 @@ pub fn on(name: &str) -> bool {
 
 pub fn number(name: &str) -> usize {
     read(name).parse().unwrap_or(1)
+}
+
+pub fn early() -> bool {
+    std::env::var_os("PEL_EARLY").is_some()
 }
 
 pub fn changed() -> Vec<String> {

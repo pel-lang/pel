@@ -1,0 +1,115 @@
+pub fn pairs(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() == 32, out.len() == 128
+    ensures result == 128
+{
+    let a = s.read_u8x16(0);
+    let b = s.read_u8x16(16);
+    out.write_u8x16(0, a.evens(b));
+    out.write_u8x16(16, a.odds(b));
+    let a = s.read_u16x8(0);
+    let b = s.read_u16x8(16);
+    out.write_u16x8(32, a.evens(b));
+    out.write_u16x8(48, a.odds(b));
+    let a = s.read_u32x4(0);
+    let b = s.read_u32x4(16);
+    out.write_u32x4(64, a.evens(b));
+    out.write_u32x4(80, a.odds(b));
+    let a = s.read_u64x2(0);
+    let b = s.read_u64x2(16);
+    out.write_u64x2(96, a.evens(b));
+    out.write_u64x2(112, a.odds(b));
+    return 128;
+}
+
+pub fn zips(out: &mut [u8], s: &[u8]) -> i64
+    requires s.len() == 32, out.len() == 128
+    ensures s.len() == 32
+{
+    let a = s.read_u8x16(0);
+    let b = s.read_u8x16(16);
+    out.write_u8x16(0, a.zip_low(b));
+    out.write_u8x16(16, a.zip_high(b));
+    let a = s.read_u16x8(0);
+    let b = s.read_u16x8(16);
+    out.write_u16x8(32, a.zip_low(b));
+    out.write_u16x8(48, a.zip_high(b));
+    let a = s.read_u32x4(0);
+    let b = s.read_u32x4(16);
+    out.write_u32x4(64, a.zip_low(b));
+    out.write_u32x4(80, a.zip_high(b));
+    let a = s.read_u64x2(0);
+    let b = s.read_u64x2(16);
+    out.write_u64x2(96, a.zip_low(b));
+    out.write_u64x2(112, a.zip_high(b));
+    return s.read_u32x4(0).sum_signed();
+}
+
+pub fn gray_lanes(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() % 4 == 0, out.len() == s.len() / 4
+    ensures result == out.len(),
+        forall j in 0..out.len(): out[j] == (77 * s[4 * j] + 150 * s[4 * j + 1] + 29 * s[4 * j + 2] + 128) / 256
+{
+    let n = out.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, forall j in 0..i: out[j] == (77 * s[4 * j] + 150 * s[4 * j + 1] + 29 * s[4 * j + 2] + 128) / 256
+    {
+        let a = s.read_u16x8(4 * i);
+        let b = s.read_u16x8(4 * i + 16);
+        let c = s.read_u16x8(4 * i + 32);
+        let d = s.read_u16x8(4 * i + 48);
+        let low = a.evens(b);
+        let high = a.odds(b);
+        let x = (low & 255).wrapping_mul(77).wrapping_add((low >> 8).wrapping_mul(150)).wrapping_add((high & 255).wrapping_mul(29)).wrapping_add(128) >> 8;
+        let low = c.evens(d);
+        let high = c.odds(d);
+        let y = (low & 255).wrapping_mul(77).wrapping_add((low >> 8).wrapping_mul(150)).wrapping_add((high & 255).wrapping_mul(29)).wrapping_add(128) >> 8;
+        out.write_u8x16(i, (x as u8x16).evens(y as u8x16));
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: out[j] == (77 * s[4 * j] + 150 * s[4 * j + 1] + 29 * s[4 * j + 2] + 128) / 256
+    {
+        out[i] = 77 * s[4 * i] + 150 * s[4 * i + 1] + 29 * s[4 * i + 2] + 128 >> 8;
+        i = i + 1;
+    }
+    return n;
+}
+
+spec fn gain(v: &[i32], keep: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { gain(v, keep, n - 1) + if keep[n - 1] != 0 && v[n - 1] >= 0 { v[n - 1] as u64 } else { 0 } }
+}
+
+spec fn loss(v: &[i32], keep: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { loss(v, keep, n - 1) + if keep[n - 1] != 0 && v[n - 1] < 0 { (!v[n - 1]) as u64 + 1 } else { 0 } }
+}
+
+pub fn sum_lanes(v: &[i32], keep: &[u8]) -> i64
+    requires keep.len() == v.len(), v.len() < 2147483648
+    ensures result >= 0 ==> gain(v, keep, v.len()) == loss(v, keep, v.len()) + result as u64,
+        result < 0 ==> loss(v, keep, v.len()) == gain(v, keep, v.len()) + (!result) as u64 + 1
+{
+    let n = v.len();
+    let mut sum: i64 = 0;
+    let mut i = 0;
+    while n - i >= 4
+        invariant i <= n, gain(v, keep, i) <= i * 2147483648, loss(v, keep, i) <= i * 2147483648,
+            sum >= 0 ==> gain(v, keep, i) == loss(v, keep, i) + sum as u64,
+            sum < 0 ==> loss(v, keep, i) == gain(v, keep, i) + (!sum) as u64 + 1
+    {
+        let bytes = u8x16::join(keep.read_u32_le(i), 0);
+        let halves = bytes.zip_low(0) as u16x8;
+        let words = halves.zip_low(0) as u32x4;
+        sum = sum.wrapping_add((v.read_u32x4(i) & words.gt(0)).sum_signed());
+        i = i + 4;
+    }
+    while i < n
+        invariant i <= n, gain(v, keep, i) <= i * 2147483648, loss(v, keep, i) <= i * 2147483648,
+            sum >= 0 ==> gain(v, keep, i) == loss(v, keep, i) + sum as u64,
+            sum < 0 ==> loss(v, keep, i) == gain(v, keep, i) + (!sum) as u64 + 1
+    {
+        if keep[i] != 0 { sum = sum + v[i]; }
+        i = i + 1;
+    }
+    return sum;
+}

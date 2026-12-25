@@ -117,7 +117,7 @@ fn names(lines: &[Line], forms: &[Form], out: &mut BTreeSet<String>) {
             | Stmt::State(_)
             | Stmt::Invariant(_)
             | Stmt::Per(_)
-            | Stmt::Level
+            | Stmt::Level(_)
             | Stmt::Apply(..)
             | Stmt::Continue
             | Stmt::Break => {}
@@ -153,6 +153,7 @@ impl Function {
             requires: self.requires[self.tables.len()..].to_vec(),
             example: self.example.clone(),
             ensures: self.ensures.clone(),
+            releases: self.releases.clone(),
             body: Vec::new(),
             helpers: self.outside(),
             tables: Vec::new(),

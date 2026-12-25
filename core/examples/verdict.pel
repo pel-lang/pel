@@ -72,7 +72,7 @@ fn put_digest(m: &[u32], out: &mut [u8], at: usize) -> usize
 
 fn show_counts(m: &[u32], out: &mut [u8], theorems: usize, nodes: usize) -> usize with io
     requires LINE <= out.len(), m.len() >= HEAD
-    ensures io.got == old(io.got), io.ended == old(io.ended)
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
 {
     out.write(0, b": ");
     let at = put_number(out, 2, theorems);
@@ -87,7 +87,7 @@ fn show_counts(m: &[u32], out: &mut [u8], theorems: usize, nodes: usize) -> usiz
 
 fn show_total(path: &[u8], m: &mut [u32], out: &mut [u8], theorems: usize, nodes: usize) -> usize with io
     requires m.len() >= HEAD, LINE <= out.len()
-    ensures io.got == old(io.got), io.ended == old(io.ended), forall c in 0..m.len(): m[c] == old(m[c])
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader), forall c in 0..m.len(): m[c] == old(m[c])
 {
     let e1 = write_all(OUTPUT, path);
     if e1 != 0 { return FAILED; }
@@ -98,7 +98,7 @@ fn show_total(path: &[u8], m: &mut [u32], out: &mut [u8], theorems: usize, nodes
 
 fn show_line(out: &mut [u8], line: usize) -> usize with io
     requires LINE <= out.len()
-    ensures io.got == old(io.got), io.ended == old(io.ended)
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
 {
     if line == 0 {
         out.write(0, b": ");
@@ -112,7 +112,7 @@ fn show_line(out: &mut [u8], line: usize) -> usize with io
 
 fn show_reason(out: &mut [u8], why: usize) -> usize with io
     requires LINE <= out.len()
-    ensures io.got == old(io.got), io.ended == old(io.ended)
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
 {
     let n = say(out, why);
     out[n] = 10;
@@ -121,7 +121,7 @@ fn show_reason(out: &mut [u8], why: usize) -> usize with io
 
 fn show_text(out: &mut [u8], text: &[u8], line: usize) -> usize with io
     requires LINE <= out.len()
-    ensures io.got == old(io.got), io.ended == old(io.ended)
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
 {
     let at = line_at(text, line);
     let end = line_ends(text, at);
@@ -131,7 +131,7 @@ fn show_text(out: &mut [u8], text: &[u8], line: usize) -> usize with io
     out[0] = 32;
     out[1] = 32;
     for i in 0..n
-        invariant n <= 160, io.got == old(io.got), io.ended == old(io.ended)
+        invariant n <= 160, io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
     {
         let c = text[at + i];
         if c < 32 || c > 126 { out[i + 2] = b'?'; } else { out[i + 2] = c; }
@@ -142,7 +142,7 @@ fn show_text(out: &mut [u8], text: &[u8], line: usize) -> usize with io
 
 fn refuse_after(path: &[u8], out: &mut [u8], text: &[u8], line: usize, why: usize, before: usize) -> usize with io
     requires LINE <= out.len(), line + before <= 18446744073709551615
-    ensures io.got == old(io.got), io.ended == old(io.ended)
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
 {
     let e1 = write_all(ERRORS, path);
     let mut shown = line;
@@ -156,7 +156,7 @@ fn refuse_after(path: &[u8], out: &mut [u8], text: &[u8], line: usize, why: usiz
 
 fn refuse(path: &[u8], out: &mut [u8], text: &[u8], line: usize, why: usize) -> usize with io
     requires LINE <= out.len()
-    ensures io.got == old(io.got), io.ended == old(io.ended)
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
 {
     return refuse_after(path, out, text, line, why, 0);
 }
@@ -184,14 +184,14 @@ fn put_name(s: &[u32], out: &mut [u8], at: usize, x: usize) -> usize
 
 fn show_names(s: &[u32], out: &mut [u8]) -> usize with io
     requires s.len() >= TABLE, LINE <= out.len()
-    ensures io.got == old(io.got), io.ended == old(io.ended)
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
 {
     let n = s[REPORTED];
     if n > 1048576 { return STUCK; }
     let mut i = 0;
     let mut at = 0;
     while i < n
-        invariant i <= n, n <= 1048576, at <= out.len(), io.got == old(io.got), io.ended == old(io.ended)
+        invariant i <= n, n <= 1048576, at <= out.len(), io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader)
     {
         let mut end = put_name(s, out, at, s[REPORT + i * 2]);
         if end == at {
@@ -526,7 +526,7 @@ fn set_hidden(m: &mut [u32], from: usize, to: usize, v: usize) -> usize
 
 fn usage(out: &mut [u8]) -> usize with io
     requires LINE <= out.len()
-    ensures io.got == old(io.got), io.ended == old(io.ended),
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.named == old(io.named), io.reader == old(io.reader),
         result == FAILED
 {
     out.write(0, b"usage: [--digest] --logic logic.trace [--hide N[-M]]... FILE...\n");
@@ -590,6 +590,7 @@ fn next_file(args: &[u8], m: &mut [u32], start: usize, stop: usize) -> (usize, u
     requires m.len() > STATE + TABLE + 1, start <= stop, stop <= args.len(), stop < args.len() ==> args[stop] == 0, file_at(args, start, stop) == true
     ensures start <= result.0, result.0 <= result.1, result.1 <= args.len(),
         result.1 < args.len() ==> args[result.1] == 0, result.1 < args.len() ==> file_counts(args, result.1, files_named(args, start)) == true,
+        result.1 < args.len() ==> word_from(args, result.1) == result.0 && word_role(args, result.1) == 3 && files_named(args, result.1) == files_named(args, start),
         forall c in 0..STATE + LOG + SHUT: m[c] == old(m[c]), forall c in STATE + BOOK..m.len(): m[c] == old(m[c])
 {
     let mut from = start;
@@ -603,6 +604,7 @@ fn next_file(args: &[u8], m: &mut [u32], start: usize, stop: usize) -> (usize, u
         let next = word_read(args, from, end);
         if next != HIDE_WORD {
             counted_is(args, end, files_named(args, start));
+            word_facts(args, from, end);
             return (from, end);
         }
         let (u, v) = word_after(args, end);

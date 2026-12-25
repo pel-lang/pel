@@ -482,7 +482,7 @@ theorem decode_image: !mem p.
   aligned p /\ loaded body mem p ==> installed code_image (fetch mem) p
 proof
   unfold [body_def, code_image_def]
-  repeat {{ apply load_word {{ compute [decode_def, reg_def, sext_def, word_def] }} }}
+  repeat {{ apply load_word {{ compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] }} }}
   intro; apply load_nil >> assumption
 qed
 

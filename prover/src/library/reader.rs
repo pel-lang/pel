@@ -195,8 +195,9 @@ impl<'a> Reader<'a, '_> {
                 let hidden = scope.as_mut().is_some_and(|scope| scope.hide('d', name, *vocabulary));
                 if const_type(name).is_none() {
                     let definition = define(name, &nodes.root(n, rename)?)?;
-                    if !hidden {
-                        crate::replay::remember(&definition);
+                    match hidden {
+                        true => crate::replay::forget(name),
+                        false => crate::replay::remember(&definition),
                     }
                 }
             }

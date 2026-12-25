@@ -467,6 +467,7 @@ impl Insn {
             }
             Lanes(op) => op.term(),
             Vector(op) => op.term(),
+            Along(d, n, m, 0) => format!("Add {d} {n} {m}"),
             Along(d, n, m, k) => format!("Ext (AddR 1 0 0 0 {d} {n} {m} {k})"),
             Trap(_) | Stop | Word(_) => "Undefined".into(),
             Cmni(n, i) => format!("Ext (AddI 1 0 1 31 {n} {i})"),

@@ -236,3 +236,48 @@ pub fn lanes_bytes(out: &mut [u8], x: &[u8], at: usize) -> usize
     out.write_u32x4(at, x.read_u32x4(at).wrapping_add(x.read_u32x4(0)));
     return x.read_u16x8(at).sum();
 }
+
+pub fn lanes_join(out: &mut [u8], a: usize, b: usize) -> usize
+    requires out.len() >= 80
+{
+    out.write_u8x16(0, u8x16::join(a, b));
+    out.write_u16x8(16, u16x8::join(b, a));
+    out.write_u32x4(32, u32x4::join(a, a));
+    out.write_u64x2(48, u64x2::join(a, b));
+    out.write_u64x2(64, u64x2::join(b, 0));
+    return 0;
+}
+
+pub fn lanes_first(found: &mut [usize], x: &[u8]) -> usize
+    requires found.len() >= 16 && x.len() >= 48
+{
+    let a0 = x.read_u8x16(0);
+    let b0 = x.read_u8x16(16);
+    let c0 = x.read_u8x16(32);
+    found[0] = a0.first();
+    found[1] = a0.eq(b0).first();
+    found[2] = (a0.lt(b0) & a0.ge(c0)).first();
+    found[3] = (a0 & b0).first();
+    let a1 = x.read_u16x8(0);
+    let b1 = x.read_u16x8(16);
+    let c1 = x.read_u16x8(32);
+    found[4] = a1.first();
+    found[5] = a1.eq(b1).first();
+    found[6] = (a1.lt(b1) & a1.ge(c1)).first();
+    found[7] = (a1 & b1).first();
+    let a2 = x.read_u32x4(0);
+    let b2 = x.read_u32x4(16);
+    let c2 = x.read_u32x4(32);
+    found[8] = a2.first();
+    found[9] = a2.eq(b2).first();
+    found[10] = (a2.lt(b2) & a2.ge(c2)).first();
+    found[11] = (a2 & b2).first();
+    let a3 = x.read_u64x2(0);
+    let b3 = x.read_u64x2(16);
+    let c3 = x.read_u64x2(32);
+    found[12] = a3.first();
+    found[13] = a3.eq(b3).first();
+    found[14] = (a3.lt(b3) & a3.ge(c3)).first();
+    found[15] = (a3 & b3).first();
+    return 0;
+}

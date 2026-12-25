@@ -233,7 +233,7 @@ impl Signature {
         }
         if self
             .stack
-            .is_some_and(|n| n == 0 || n % 16 != 0 || n > STACK)
+            .is_some_and(|n| n % 16 != 0 || n > STACK)
         {
             return Err("a stack bound is a multiple of 16 bytes up to 1048576".into());
         }

@@ -167,7 +167,7 @@ impl Flow {
         let def = &self.specs[k];
         let (name, binders, formals) = (&def.name, def.binders(), def.formals().join(" "));
         let mut out = String::new();
-        let mut opened = format!("{name}_def");
+        let mut opened = def.opened();
         for (i, tree) in self.blocks(k).into_iter().enumerate() {
             let text = self.formula(tree, &super::plain);
             writeln!(
@@ -199,7 +199,7 @@ impl Flow {
             return self.block_codes(k);
         }
         let (Some(w), Some(base)) = (def.descent, &def.base) else {
-            return format!("theorem {name}_code: !{binders}. {name} {formals} = {step}\nproof intro; unfold [{name}_def]; rewrite [reflexive] qed\n");
+            return format!("theorem {name}_code: !{binders}. {name} {formals} = {step}\nproof intro; unfold [{}]; rewrite [reflexive] qed\n", def.opened());
         };
         let base = self.formula(base, &super::plain);
         let less = |slot: Slot| match slot {

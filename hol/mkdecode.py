@@ -198,6 +198,16 @@ qed
 
 """
 
+TAIL = """theorem understood_is: !w x. (names18 w <=> F) ==> decode w = x ==> understood w = x
+proof intro; unfold [understood_def]; rewrite [h1, cond_false]; assumption qed
+
+theorem understood_none: !w. decode w = Undefined ==> understood w = Undefined
+proof intro; unfold [understood_def]; by_cases "names18 w" >> simp [h1, h2] qed
+
+theorem dec_by: !w x. w = encode x ==> (names18 (encode x) <=> F) ==> decode (encode x) = x ==> understood w = x
+proof intro; rewrite [h1]; apply understood_is >> assumption qed
+"""
+
 B = lambda **k: k
 KINDS = [
     Kind("Mov", ["d", "n"], ["d < 31", "n < 31"], Lin(2852127712, {"d": 1, "n": 65536}), B(d=5, n=5)),
@@ -327,5 +337,4 @@ if __name__ == "__main__":
         print(maps(), end="")
         sys.exit(0)
     pick = sys.argv[1:] or [k.name for k in KINDS]
-    tail = "theorem dec_by: !w x. w = encode x /\\ decode (encode x) = x ==> decode w = x\nproof intro; rewrite [h1]; assumption qed\n"
-    print(HEAD + "".join(lemma(k) + "\n" for k in KINDS if k.name in pick or k.label in pick) + (tail if not sys.argv[1:] else ""), end="")
+    print(HEAD + "".join(lemma(k) + "\n" for k in KINDS if k.name in pick or k.label in pick) + (TAIL if not sys.argv[1:] else ""), end="")

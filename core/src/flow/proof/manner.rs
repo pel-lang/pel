@@ -3,6 +3,7 @@ pub(super) enum Manner {
     Plain,
     Acting,
     Weaving,
+    Calm,
 }
 
 impl Manner {
@@ -11,6 +12,7 @@ impl Manner {
             Self::Plain => None,
             Self::Acting => Some("acts_lift"),
             Self::Weaving => Some("weaves_code"),
+            Self::Calm => Some("calms_lift"),
         }
     }
 
@@ -19,6 +21,7 @@ impl Manner {
             Self::Plain => "follow",
             Self::Acting => "acts_follow",
             Self::Weaving => "follow_w",
+            Self::Calm => "calms_follow",
         }
     }
 
@@ -27,6 +30,7 @@ impl Manner {
             Self::Plain => "leave",
             Self::Acting => "acts_leave",
             Self::Weaving => "leave_w",
+            Self::Calm => "calms_leave",
         }
     }
 
@@ -35,6 +39,7 @@ impl Manner {
             Self::Plain => false,
             Self::Acting => true,
             Self::Weaving => false,
+            Self::Calm => false,
         }
     }
 
@@ -43,6 +48,7 @@ impl Manner {
             Self::Plain => "",
             Self::Acting => "intro1; ",
             Self::Weaving => "intro1; intro1; intro1; ",
+            Self::Calm => "intro1; ",
         }
     }
 
@@ -51,6 +57,7 @@ impl Manner {
             Self::Plain => "",
             Self::Acting => " \"Y\"",
             Self::Weaving => " \"act\" \"J\" \"Q\"",
+            Self::Calm => " \"Z\"",
         }
     }
 
@@ -59,6 +66,7 @@ impl Manner {
             Self::Plain => "",
             Self::Acting => "Y ",
             Self::Weaving => "act J Q ",
+            Self::Calm => "Z ",
         }
     }
 
@@ -71,6 +79,7 @@ impl Manner {
                 ("J", "pool -> (num -> bool) -> (num -> num) -> bool"),
                 ("Q", "num"),
             ],
+            Self::Calm => &[("Z", "num -> bool")],
         }
     }
 
@@ -79,6 +88,7 @@ impl Manner {
             Self::Plain => "",
             Self::Acting => "\"Y\" ",
             Self::Weaving => "\"act\" \"J\" \"Q\" ",
+            Self::Calm => "\"Z\" ",
         }
     }
 }

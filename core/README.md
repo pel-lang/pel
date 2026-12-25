@@ -701,6 +701,11 @@ start a program with 0. Each thread has its own: on Linux a new thread takes ove
 state of the thread that starts it, on macOS it starts with 0. The flags in `FPSR` may
 change, and no claim says anything about them.
 
+An instruction that names the register `x18` has no meaning in the model, because macOS can
+change this register between any two instructions and the model has no such step. `fetch`
+checks it before it decodes a word. So no proof can use the register, and the caller finds it
+unchanged. The vector register `v18` is not concerned.
+
 The result depends on the chosen definitions, the machine model and the
 independent checker. Linked verification compares the function's bytes in
 the file. The loader, calling convention, host code and OS remain assumptions.
