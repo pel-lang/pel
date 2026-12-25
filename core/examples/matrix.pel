@@ -2,20 +2,8 @@ enum Answer { Ok, Shape, Space }
 
 struct View { rows: u64, columns: u64, stride: u64 }
 
-spec fn dot(a: &[u32], b: &[u32], at: usize, from: usize, stride: usize, n: usize) -> usize {
-    if n == 0 { 0 } else { dot(a, b, at, from, stride, n - 1) + a[at + n - 1] * b[from + (n - 1) * stride] }
-}
-
 spec fn covers(n: usize, w: View) -> bool {
     w.rows == 0 || w.columns == 0 || (w.rows - 1) * w.stride + w.columns <= n
-}
-
-spec fn product(out: &[u32], a: &[u32], b: &[u32], v: &[View], i: usize, j: usize) -> bool {
-    out[i * v[0].stride + j] == dot(a, b, i * v[1].stride, j, v[2].stride, v[1].columns) & 4294967295
-}
-
-spec fn row(out: &[u32], a: &[u32], b: &[u32], v: &[View], i: usize, n: usize) -> bool {
-    if n == 0 { true } else { row(out, a, b, v, i, n - 1) && product(out, a, b, v, i, n - 1) }
 }
 
 spec fn shaped(v: &[View]) -> bool {
@@ -56,30 +44,439 @@ fn check(out: usize, a: usize, b: usize, v: &[View]) -> Answer
     return Answer::Ok;
 }
 
+const DEPTH: usize = 56;
+const WIDTH: usize = 16;
+const SUMS: usize = 896;
+const HEIGHT: usize = 128;
+
+spec fn dot(a: &[u32], b: &[u32], at: usize, from: usize, stride: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { dot(a, b, at, from, stride, n - 1) + a[at + n - 1] * b[from + (n - 1) * stride] }
+}
+
+lemma ordered(a: usize, b: usize, c: usize)
+    requires a <= b
+    ensures a * c <= b * c
+{
+}
+
+lemma whole(t: usize, s: usize)
+    requires 1 <= s
+    ensures t == t / s * s + t % s, t % s < s
+{
+}
+
+lemma placed(t: usize, s: usize, i: usize)
+    requires 1 <= s
+    ensures t / s < i ==> t < i * s, t < i * s ==> t / s < i
+{
+    whole(t, s);
+    if t / s < i {
+        ordered(t / s + 1, i, s);
+    } else {
+        ordered(i, t / s, s);
+    }
+}
+
+lemma within(q: usize, i: usize, s: usize)
+    ensures q <= i ==> q * s <= i * s
+{
+    if q <= i { ordered(q, i, s); }
+}
+
+lemma apart(p: usize, n: usize, s: usize)
+    requires 1 <= n
+    ensures (p + n - 1) * s == p * s + (n - 1) * s
+{
+    assert p + n - 1 == p + (n - 1);
+}
+
+fn kernel(out: &mut [u32], so: usize, a: &[u32], sa: usize, p: &[u32], n: usize, keep: usize) -> usize
+    requires keep <= 4294967295, n <= 56, p.len() >= WIDTH * n, 3 * sa + n <= a.len(), 16 <= so, 3 * so + 16 <= out.len()
+    ensures forall r in 0..4, c in 0..16: out[r * so + c] == ((old(out[r * so + c]) & keep) + dot(a, p, r * sa, c, WIDTH, n)) % 4294967296,
+        forall r in 0..3, t in r * so + 16..(r + 1) * so: out[t] == old(out[t]),
+        forall t in 3 * so + 16..out.len(): out[t] == old(out[t])
+{
+    let mut sum = [[u32x4::splat(0); 4]; 4];
+    let mut k = 0;
+    while n - k >= 4
+        invariant k <= n,
+            forall r in 0..4, q in 0..4, c in 0..4: sum[r][q][c] == dot(a, p, r * sa, 4 * q + c, WIDTH, k) % 4294967296
+    {
+        let x = [a.read_u32x4(k), a.read_u32x4(sa + k), a.read_u32x4(2 * sa + k), a.read_u32x4(3 * sa + k)];
+        inline for j in 0..4 {
+            inline for q in 0..4 {
+                let b = p.read_u32x4(WIDTH * k + 16 * j + 4 * q);
+                inline for r in 0..4 { sum[r][q] = sum[r][q].wrapping_add(b.wrapping_mul(x[r][j])); }
+            }
+        }
+        k = k + 4;
+    }
+    while k < n
+        invariant k <= n,
+            forall r in 0..4, q in 0..4, c in 0..4: sum[r][q][c] == dot(a, p, r * sa, 4 * q + c, WIDTH, k) % 4294967296
+    {
+        inline for q in 0..4 {
+            let b = p.read_u32x4(WIDTH * k + 4 * q);
+            inline for r in 0..4 { sum[r][q] = sum[r][q].wrapping_add(b.wrapping_mul(a[r * sa + k])); }
+        }
+        k = k + 1;
+    }
+    let mask = u32x4::splat(keep);
+    inline for r in 0..4 {
+        let at = r * so;
+        let was = [out.read_u32x4(at), out.read_u32x4(at + 4), out.read_u32x4(at + 8), out.read_u32x4(at + 12)];
+        inline for q in 0..4 { out.write_u32x4(at + 4 * q, (was[q] & mask).wrapping_add(sum[r][q])); }
+    }
+    return 0;
+}
+
+fn put(row: &mut [u32], sums: &[u32], w: usize, keep: usize) -> usize
+    requires w <= row.len(), w <= sums.len(), keep <= 4294967295
+    ensures forall j in 0..w: row[j] == (old(row[j] & keep) + sums[j]) % 4294967296,
+        forall j in w..row.len(): row[j] == old(row[j])
+{
+    let mut j = 0;
+    while j < w
+        invariant j <= w,
+            forall c in 0..j: row[c] == (old(row[c] & keep) + sums[c]) % 4294967296,
+            forall c in j..row.len(): row[c] == old(row[c])
+    {
+        row[j] = (row[j] & keep).wrapping_add(sums[j]) as u32;
+        j = j + 1;
+    }
+    return 0;
+}
+
+lemma shifted(a: &[u32], p: &[u32], k: usize, at: usize, c: usize, n: usize)
+    requires k + at + n <= a.len()
+    ensures dot(a[k..], p, at, c, WIDTH, n) == dot(a, p, k + at, c, WIDTH, n)
+{
+    induction n;
+}
+
+fn four(out: &mut [u32], so: usize, i: usize, j: usize, a: &[u32], sa: usize, p: usize, panel: &[u32], n: usize, keep: usize) -> usize
+    requires n <= DEPTH, panel.len() >= WIDTH * n, j + WIDTH <= so, keep <= 4294967295,
+        (i + 3) * so + j + WIDTH <= out.len(), (i + 3) * sa + p + n <= a.len()
+    example out.len() == 64, so == 16, i == 0, j == 0, sa == 0, p == 0, n == 0
+    ensures forall t in 0..out.len(): t % so >= j && t % so < j + WIDTH && t / so >= i && t / so < i + 4 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296,
+        forall t in 0..out.len(): t % so < j || t % so >= j + WIDTH || t / so < i || t / so >= i + 4 ==> out[t] == old(out[t])
+{
+    kernel(out[i * so + j..], so, a[i * sa + p..], sa, panel, n, keep);
+    forall c in 0..WIDTH: shifted(a, panel, i * sa + p, 0, c, n);
+    forall c in 0..WIDTH: shifted(a, panel, i * sa + p, sa, c, n);
+    forall c in 0..WIDTH: shifted(a, panel, i * sa + p, 2 * sa, c, n);
+    forall c in 0..WIDTH: shifted(a, panel, i * sa + p, 3 * sa, c, n);
+    forall t in 0..out.len(): placed(t, so, i);
+    forall t in 0..out.len(): placed(t, so, i + 1);
+    forall t in 0..out.len(): placed(t, so, i + 2);
+    forall t in 0..out.len(): placed(t, so, i + 3);
+    forall t in 0..out.len(): placed(t, so, i + 4);
+    forall t in 0..out.len(): whole(t, so);
+    assert forall t in 0..out.len(): t % so >= j && t % so < j + WIDTH && t / so == i ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296;
+    assert forall t in 0..out.len(): t % so < j && t / so == i ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j + WIDTH && t / so == i ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j && t % so < j + WIDTH && t / so == i + 1 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296;
+    assert forall t in 0..out.len(): t % so < j && t / so == i + 1 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j + WIDTH && t / so == i + 1 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j && t % so < j + WIDTH && t / so == i + 2 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296;
+    assert forall t in 0..out.len(): t % so < j && t / so == i + 2 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j + WIDTH && t / so == i + 2 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j && t % so < j + WIDTH && t / so == i + 3 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296;
+    assert forall t in 0..out.len(): t % so < j && t / so == i + 3 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j + WIDTH && t / so == i + 3 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t / so < i ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t / so >= i + 4 ==> out[t] == old(out[t]);
+    return 0;
+}
+
+fn put_rows(out: &mut [u32], so: usize, sums: &[u32], w: usize, keep: usize) -> usize
+    requires sums.len() == 64, w <= WIDTH, w <= so, 3 * so + w <= out.len(), keep <= 4294967295
+    ensures forall r in 0..4, c in 0..w: out[r * so + c] == (old(out[r * so + c] & keep) + sums[WIDTH * r + c]) % 4294967296,
+        forall r in 0..3, t in r * so + w..(r + 1) * so: out[t] == old(out[t]),
+        forall t in 3 * so + w..out.len(): out[t] == old(out[t])
+{
+    inline for r in 0..4 { put(out[r * so..], sums[WIDTH * r..], w, keep); }
+    return 0;
+}
+
+fn sums_of(sums: &mut [u32], a: &[u32], sa: usize, at: usize, panel: &[u32], n: usize) -> usize
+    stack 256
+    requires n <= DEPTH, panel.len() >= WIDTH * n, sums.len() == 64, at + 3 * sa + n <= a.len()
+    ensures forall r in 0..4, c in 0..WIDTH: sums[WIDTH * r + c] == dot(a, panel, at + r * sa, c, WIDTH, n) % 4294967296
+{
+    kernel(sums, WIDTH, a[at..], sa, panel, n, 0);
+    forall c in 0..WIDTH: shifted(a, panel, at, 0, c, n);
+    forall c in 0..WIDTH: shifted(a, panel, at, sa, c, n);
+    forall c in 0..WIDTH: shifted(a, panel, at, 2 * sa, c, n);
+    forall c in 0..WIDTH: shifted(a, panel, at, 3 * sa, c, n);
+    return 0;
+}
+
+fn part(out: &mut [u32], so: usize, i: usize, j: usize, a: &[u32], sa: usize, p: usize, panel: &[u32], sums: &mut [u32], n: usize, w: usize, keep: usize) -> usize
+    stack 512
+    requires n <= DEPTH, panel.len() >= WIDTH * n, sums.len() == 64, 1 <= w, w <= WIDTH, j + w <= so, keep <= 4294967295,
+        (i + 3) * so + j + w <= out.len(), (i + 3) * sa + p + n <= a.len()
+    example out.len() == 4, so == 1, i == 0, j == 0, w == 1, sums.len() == 64
+    ensures forall t in 0..out.len(): t % so >= j && t % so < j + w && t / so >= i && t / so < i + 4 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296,
+        forall t in 0..out.len(): t % so < j || t % so >= j + w || t / so < i || t / so >= i + 4 ==> out[t] == old(out[t])
+{
+    sums_of(sums, a, sa, i * sa + p, panel, n);
+    put_rows(out[i * so + j..], so, sums, w, keep);
+    assert forall r in 0..4, c in 0..w: out[i * so + j + (r * so + c)] == (old(out[i * so + j + (r * so + c)] & keep) + dot(a, panel, i * sa + p + r * sa, c, WIDTH, n)) % 4294967296;
+    forall t in 0..out.len(): placed(t, so, i);
+    forall t in 0..out.len(): placed(t, so, i + 4);
+    assert forall t in 0..out.len(): t % so >= j && t % so < j + w && t / so == i ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296;
+    assert forall t in 0..out.len(): t % so >= j && t % so < j + w && t / so == i + 1 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296;
+    assert forall t in 0..out.len(): t % so < j && t / so == i + 1 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j + w && t / so == i + 1 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j && t % so < j + w && t / so == i + 2 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296;
+    assert forall t in 0..out.len(): t % so < j && t / so == i + 2 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j + w && t / so == i + 2 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j && t % so < j + w && t / so == i + 3 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296;
+    assert forall t in 0..out.len(): t % so < j && t / so == i + 3 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t % so >= j + w && t / so == i + 3 ==> out[t] == old(out[t]);
+    assert forall t in 0..out.len(): t / so >= i + 4 ==> out[t] == old(out[t]);
+    return 0;
+}
+
+fn one(out: &mut [u32], so: usize, i: usize, j: usize, a: &[u32], sa: usize, p: usize, panel: &[u32], sums: &mut [u32], n: usize, w: usize, keep: usize) -> usize
+    stack 512
+    requires n <= DEPTH, panel.len() >= WIDTH * n, sums.len() == 64, 1 <= w, w <= WIDTH, j + w <= so, keep <= 4294967295,
+        i * so + j + w <= out.len(), i * sa + p + n <= a.len()
+    example out.len() == 1, so == 1, i == 0, j == 0, w == 1, sums.len() == 64
+    ensures forall t in 0..out.len(): t % so >= j && t % so < j + w && t / so >= i && t / so < i + 1 ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296,
+        forall t in 0..out.len(): t % so < j || t % so >= j + w || t / so < i || t / so >= i + 1 ==> out[t] == old(out[t])
+{
+    kernel(sums, WIDTH, a[i * sa + p..], 0, panel, n, 0);
+    forall c in 0..WIDTH: shifted(a, panel, i * sa + p, 0, c, n);
+    let at = i * so + j;
+    put(out[at..], sums, w, keep);
+    forall t in 0..out.len(): placed(t, so, i);
+    forall t in 0..out.len(): placed(t, so, i + 1);
+    return 0;
+}
+
+fn strip(out: &mut [u32], so: usize, lo: usize, hi: usize, j: usize, a: &[u32], sa: usize, p: usize, panel: &[u32], sums: &mut [u32], n: usize, w: usize, keep: usize) -> usize
+    stack 1024
+    requires n <= DEPTH, panel.len() >= WIDTH * n, sums.len() == 64, 1 <= w, w <= WIDTH, j + w <= so, keep <= 4294967295,
+        lo <= hi, 1 <= hi, (hi - 1) * so + j + w <= out.len(), (hi - 1) * sa + p + n <= a.len()
+    example out.len() == 1, so == 1, lo == 0, hi == 1, j == 0, w == 1, sums.len() == 64
+    ensures forall t in 0..out.len(): t % so >= j && t % so < j + w && t / so >= lo && t / so < hi ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296,
+        forall t in 0..out.len(): t % so < j || t % so >= j + w || t / so < lo || t / so >= hi ==> out[t] == old(out[t])
+{
+    let mut i = lo;
+    while i < hi
+        invariant lo <= i, i <= hi,
+            forall t in 0..out.len(): t % so >= j && t % so < j + w && t / so >= lo && t / so < i ==> out[t] == (old(out[t] & keep) + dot(a, panel, t / so * sa + p, t % so - j, WIDTH, n)) % 4294967296,
+            forall t in 0..out.len(): t % so < j || t % so >= j + w || t / so < lo || t / so >= i ==> out[t] == old(out[t])
+    {
+        if hi - i >= 4 {
+            ordered(i + 3, hi - 1, sa);
+            if w == WIDTH { four(out, so, i, j, a, sa, p, panel, n, keep); } else { part(out, so, i, j, a, sa, p, panel, sums, n, w, keep); }
+            i = i + 4;
+        } else {
+            ordered(i, hi - 1, so);
+            ordered(i, hi - 1, sa);
+            one(out, so, i, j, a, sa, p, panel, sums, n, w, keep);
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+fn pack(panel: &mut [u32], b: &[u32], stride: usize, n: usize, w: usize) -> usize
+    requires n <= DEPTH, panel.len() >= WIDTH * n, w <= WIDTH, n == 0 || (n - 1) * stride + w <= b.len()
+    ensures forall t in 0..WIDTH * n: t % WIDTH < w ==> t / WIDTH * stride + t % WIDTH < b.len(),
+        forall t in 0..WIDTH * n: t % WIDTH < w ==> panel[t] == b[t / WIDTH * stride + t % WIDTH]
+{
+    let mut k = 0;
+    while k < n
+        invariant k <= n,
+            forall t in 0..WIDTH * k: t % WIDTH < w ==> panel[t] == b[t / WIDTH * stride + t % WIDTH]
+    {
+        ordered(k, n - 1, stride);
+        let at = k * stride;
+        let to = WIDTH * k;
+        if w == WIDTH {
+            let x = [b.read_u32x4(at), b.read_u32x4(at + 4), b.read_u32x4(at + 8), b.read_u32x4(at + 12)];
+            inline for q in 0..4 { panel.write_u32x4(to + 4 * q, x[q]); }
+        } else {
+            let mut j = 0;
+            while j < WIDTH
+                invariant j <= WIDTH,
+                    forall t in 0..WIDTH * k: t % WIDTH < w ==> panel[t] == b[t / WIDTH * stride + t % WIDTH],
+                    forall c in 0..j: c < w ==> panel[to + c] == b[at + c]
+            {
+                if j < w { panel[to + j] = b[at + j]; } else { panel[to + j] = 0; }
+                j = j + 1;
+            }
+        }
+        assert forall c in 0..WIDTH: c < w ==> panel[to + c] == b[at + c];
+        k = k + 1;
+    }
+    if n > 0 { forall t in 0..WIDTH * n: within(t / WIDTH, n - 1, stride); }
+    return 0;
+}
+
+lemma packed(a: &[u32], panel: &[u32], b: &[u32], at: usize, c: usize, from: usize, stride: usize, n: usize, w: usize)
+    requires w <= WIDTH, panel.len() >= WIDTH * n,
+        forall t in 0..WIDTH * n: t % WIDTH < w ==> panel[t] == b[from + t / WIDTH * stride + t % WIDTH]
+    ensures c < w ==> dot(a, panel, at, c, WIDTH, n) == dot(a, b, at, from + c, stride, n)
+{
+    induction n;
+}
+
+lemma unpacked(a: &[u32], panel: &[u32], b: &[u32], at: usize, q: usize, j: usize, from: usize, stride: usize, n: usize, w: usize)
+    requires w <= WIDTH, panel.len() >= WIDTH * n,
+        forall t in 0..WIDTH * n: t % WIDTH < w ==> panel[t] == b[from + j + t / WIDTH * stride + t % WIDTH]
+    ensures q >= j && q < j + w ==> dot(a, panel, at, q - j, WIDTH, n) == dot(a, b, at, from + q, stride, n)
+{
+    if q >= j {
+        packed(a, panel, b, at, q - j, from + j, stride, n, w);
+        assert from + j + (q - j) == from + q;
+    }
+}
+
+fn layer(out: &mut [u32], a: &[u32], b: &[u32], v: &[View], p: usize, n: usize) -> usize
+    stack 8000
+    requires v.len() == 3, 1 <= n, n <= DEPTH, 1 <= v[0].rows, 1 <= v[0].columns, v[0].columns <= v[0].stride,
+        (v[0].rows - 1) * v[0].stride + v[0].columns <= out.len(), (v[0].rows - 1) * v[1].stride + p + n <= a.len(),
+        p * v[2].stride + (n - 1) * v[2].stride + v[0].columns <= b.len()
+    ensures forall t in 0..out.len(): p == 0 && t % v[0].stride < v[0].columns && t / v[0].stride < v[0].rows ==> out[t] == dot(a, b, t / v[0].stride * v[1].stride + p, p * v[2].stride + t % v[0].stride, v[2].stride, n) % 4294967296,
+        forall t in 0..out.len(): p > 0 && t % v[0].stride < v[0].columns && t / v[0].stride < v[0].rows ==> out[t] == (old(out[t]) + dot(a, b, t / v[0].stride * v[1].stride + p, p * v[2].stride + t % v[0].stride, v[2].stride, n)) % 4294967296,
+        forall t in 0..out.len(): t % v[0].stride >= v[0].columns || t / v[0].stride >= v[0].rows ==> out[t] == old(out[t])
+{
+    let mut room: [u32; 960];
+    let so = v[0].stride;
+    let sa = v[1].stride;
+    let sb = v[2].stride;
+    let rows = v[0].rows;
+    let columns = v[0].columns;
+    let mut keep = 4294967295;
+    if p == 0 { keep = 0; }
+    let mut i = 0;
+    while i < rows
+        invariant i <= rows,
+            forall t in 0..out.len(): t % so < columns && t / so < i ==> out[t] == (old(out[t] & keep) + dot(a, b, t / so * sa + p, p * sb + t % so, sb, n)) % 4294967296,
+            forall t in 0..out.len(): t % so >= columns || t / so >= i ==> out[t] == old(out[t])
+    {
+        let mut to = rows;
+        if rows - i > HEIGHT { to = i + HEIGHT; }
+        let mut j = 0;
+        while j < columns
+            invariant j <= columns, i < to, to <= rows,
+                forall t in 0..out.len(): t % so < columns && t / so < i ==> out[t] == (old(out[t] & keep) + dot(a, b, t / so * sa + p, p * sb + t % so, sb, n)) % 4294967296,
+                forall t in 0..out.len(): t % so < j && t / so >= i && t / so < to ==> out[t] == (old(out[t] & keep) + dot(a, b, t / so * sa + p, p * sb + t % so, sb, n)) % 4294967296,
+                forall t in 0..out.len(): t % so >= columns || t / so >= to ==> out[t] == old(out[t]),
+                forall t in 0..out.len(): t % so >= j && t / so >= i ==> out[t] == old(out[t])
+        {
+            let mut w = columns - j;
+            if w > WIDTH { w = WIDTH; }
+            forall t in 0..out.len(): within(t / so, rows - 1, sa);
+            pack(room[0..SUMS], b[p * sb + j..], sb, n, w);
+            ordered(to - 1, rows - 1, sa);
+            strip(out, so, i, to, j, a, sa, p, room[0..SUMS], room[SUMS..], n, w, keep);
+            forall t in 0..out.len(): unpacked(a, room[0..SUMS], b, t / so * sa + p, t % so, j, p * sb, sb, n, w);
+            j = j + w;
+        }
+        i = to;
+    }
+    return 0;
+}
+
+fn clear(out: &mut [u32], rows: usize, columns: usize, stride: usize) -> usize
+    requires 1 <= columns, columns <= stride, 1 <= rows, (rows - 1) * stride + columns <= out.len()
+    ensures forall t in 0..out.len(): t % stride < columns && t / stride < rows ==> out[t] == 0,
+        forall t in 0..out.len(): t % stride >= columns || t / stride >= rows ==> out[t] == old(out[t])
+{
+    let mut i = 0;
+    while i < rows
+        invariant i <= rows,
+            forall t in 0..out.len(): t % stride < columns && t / stride < i ==> out[t] == 0,
+            forall t in 0..out.len(): t % stride >= columns || t / stride >= i ==> out[t] == old(out[t])
+    {
+        ordered(i, rows - 1, stride);
+        let at = i * stride;
+        forall t in 0..out.len(): placed(t, stride, i);
+        let mut j = 0;
+        while j < columns
+            invariant j <= columns,
+                forall c in 0..j: out[at + c] == 0,
+                forall t in 0..at: t % stride < columns ==> out[t] == 0,
+                forall t in 0..at: t % stride >= columns ==> out[t] == old(out[t]),
+                forall t in at + j..out.len(): out[t] == old(out[t])
+        {
+            out[at + j] = 0;
+            j = j + 1;
+        }
+        forall t in 0..out.len(): placed(t, stride, i + 1);
+        i = i + 1;
+    }
+    return 0;
+}
+
+lemma joined(a: &[u32], b: &[u32], at: usize, from: usize, s: usize, p: usize, n: usize)
+    ensures dot(a, b, at, from, s, p + n) == dot(a, b, at, from, s, p) + dot(a, b, at + p, from + p * s, s, n)
+{
+    induction n;
+}
+
+lemma small(x: usize, y: usize)
+    requires x <= 4294967295, y <= 4294967295
+    ensures x * y <= 18446744065119617025
+{
+    ordered(x, 4294967295, y);
+    ordered(y, 4294967295, 4294967295);
+}
+
 pub fn matrix_plain(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
     ensures shaped(v) == false ==> result == Answer::Shape,
         shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == false ==> result == Answer::Space,
         shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == true ==> result == Answer::Ok,
-        forall i in 0..v[0].rows: result == Answer::Ok ==> row(out, a, b, v, i, v[0].columns),
-        forall k in 0..out.len(): result != Answer::Ok || between(k, v[0]) ==> out[k] == old(out[k])
+        forall k in 0..out.len(): result == Answer::Ok && between(k, v[0]) == false ==>
+            out[k] == dot(a, b, k / v[0].stride * v[1].stride, k % v[0].stride, v[2].stride, v[1].columns) % 4294967296,
+        forall k in 0..out.len(): result != Answer::Ok || between(k, v[0]) == true ==> out[k] == old(out[k])
 {
     let answer = check(out.len(), a.len(), b.len(), v);
     if answer != Answer::Ok { return answer; }
     if v[0].rows == 0 || v[0].columns == 0 { return Answer::Ok; }
+    let rows = v[0].rows;
     let columns = v[0].columns;
     let inner = v[1].columns;
-    let stride = v[2].stride;
+    let so = v[0].stride;
+    let sa = v[1].stride;
+    let sb = v[2].stride;
     let mut i = 0;
-    while i < v[0].rows {
+    while i < rows
+        invariant i <= rows,
+            forall t in 0..out.len(): t % so < columns && t / so < i ==> out[t] == dot(a, b, t / so * sa, t % so, sb, inner) % 4294967296,
+            forall t in 0..out.len(): t % so >= columns || t / so >= i ==> out[t] == old(out[t])
+    {
+        ordered(i, rows - 1, so);
+        ordered(i, rows - 1, sa);
         let mut j = 0;
-        while j < columns {
+        while j < columns
+            invariant j <= columns,
+                forall t in 0..out.len(): t % so < columns && t / so < i ==> out[t] == dot(a, b, t / so * sa, t % so, sb, inner) % 4294967296,
+                forall t in 0..out.len(): t % so < j && t / so == i ==> out[t] == dot(a, b, t / so * sa, t % so, sb, inner) % 4294967296,
+                forall t in 0..out.len(): t % so >= columns || t / so > i ==> out[t] == old(out[t]),
+                forall t in 0..out.len(): t % so >= j && t / so == i ==> out[t] == old(out[t])
+        {
             let mut sum = 0;
             let mut k = 0;
-            while k < inner {
-                sum = sum.wrapping_add(a[i * v[1].stride + k].wrapping_mul(b[k * stride + j]));
+            while k < inner
+                invariant k <= inner, sum == dot(a, b, i * sa, j, sb, k) % 4294967296
+            {
+                ordered(k, inner - 1, sb);
+                let x = a[i * sa + k];
+                let y = b[k * sb + j];
+                small(x, y);
+                sum = (sum + x * y) % 4294967296;
                 k = k + 1;
             }
-            out[i * v[0].stride + j] = sum as u32;
+            forall t in 0..out.len(): placed(t, so, i);
+            forall t in 0..out.len(): placed(t, so, i + 1);
+            out[i * so + j] = sum as u32;
             j = j + 1;
         }
         i = i + 1;
@@ -87,214 +484,41 @@ pub fn matrix_plain(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
     return Answer::Ok;
 }
 
-const DEPTH: usize = 56;
-const SUMS: usize = 896;
-const HEIGHT: usize = 128;
-const WIDTH: usize = 16;
-
-struct Row { w0: u32x4, w1: u32x4, w2: u32x4, w3: u32x4 }
-
-inline fn row_at(p: &[u32], at: usize) -> Row {
-    return Row { w0: p.read_u32x4(at), w1: p.read_u32x4(at + 4), w2: p.read_u32x4(at + 8), w3: p.read_u32x4(at + 12) };
-}
-
-inline fn more(s: Row, b: Row, x: u32) -> Row {
-    return Row {
-        w0: s.w0.wrapping_add(b.w0.wrapping_mul(x)),
-        w1: s.w1.wrapping_add(b.w1.wrapping_mul(x)),
-        w2: s.w2.wrapping_add(b.w2.wrapping_mul(x)),
-        w3: s.w3.wrapping_add(b.w3.wrapping_mul(x))
-    };
-}
-
-inline fn add_row(out: &mut [u32], at: usize, r: Row, keep: u32x4) -> usize {
-    out.write_u32x4(at, (out.read_u32x4(at) & keep).wrapping_add(r.w0));
-    out.write_u32x4(at + 4, (out.read_u32x4(at + 4) & keep).wrapping_add(r.w1));
-    out.write_u32x4(at + 8, (out.read_u32x4(at + 8) & keep).wrapping_add(r.w2));
-    out.write_u32x4(at + 12, (out.read_u32x4(at + 12) & keep).wrapping_add(r.w3));
-    return 0;
-}
-
-fn clear(out: &mut [u32], rows: usize, columns: usize, stride: usize) -> usize {
-    let mut i = 0;
-    let mut at = 0;
-    while i < rows {
-        let mut j = 0;
-        while j < columns {
-            out[at + j] = 0;
-            j = j + 1;
-        }
-        at = at + stride;
-        i = i + 1;
-    }
-    return 0;
-}
-
-fn kernel(out: &mut [u32], so: usize, a: &[u32], sa: usize, p: &[u32], n: usize, keep: u32) -> usize
-    requires n <= DEPTH, p.len() >= WIDTH * n, 3 * sa + n <= a.len(), 3 * so + 16 <= out.len()
-{
-    let zero = u32x4::splat(0);
-    let mut r0 = Row { w0: zero, w1: zero, w2: zero, w3: zero };
-    let mut r1 = r0;
-    let mut r2 = r0;
-    let mut r3 = r0;
-    let mut k = 0;
-    while n - k >= 4
-        invariant k <= n
-    {
-        let x0 = a.read_u32x4(k);
-        let x1 = a.read_u32x4(sa + k);
-        let x2 = a.read_u32x4(2 * sa + k);
-        let x3 = a.read_u32x4(3 * sa + k);
-        let b = row_at(p, WIDTH * k);
-        r0 = more(r0, b, x0[0]);
-        r1 = more(r1, b, x1[0]);
-        r2 = more(r2, b, x2[0]);
-        r3 = more(r3, b, x3[0]);
-        let c = row_at(p, WIDTH * k + WIDTH);
-        r0 = more(r0, c, x0[1]);
-        r1 = more(r1, c, x1[1]);
-        r2 = more(r2, c, x2[1]);
-        r3 = more(r3, c, x3[1]);
-        let d = row_at(p, WIDTH * k + 2 * WIDTH);
-        r0 = more(r0, d, x0[2]);
-        r1 = more(r1, d, x1[2]);
-        r2 = more(r2, d, x2[2]);
-        r3 = more(r3, d, x3[2]);
-        let e = row_at(p, WIDTH * k + 3 * WIDTH);
-        r0 = more(r0, e, x0[3]);
-        r1 = more(r1, e, x1[3]);
-        r2 = more(r2, e, x2[3]);
-        r3 = more(r3, e, x3[3]);
-        k = k + 4;
-    }
-    while k < n
-        invariant k <= n
-    {
-        let b = row_at(p, WIDTH * k);
-        r0 = more(r0, b, a[k]);
-        r1 = more(r1, b, a[sa + k]);
-        r2 = more(r2, b, a[2 * sa + k]);
-        r3 = more(r3, b, a[3 * sa + k]);
-        k = k + 1;
-    }
-    let mask = u32x4::splat(keep);
-    add_row(out, 0, r0, mask);
-    add_row(out, so, r1, mask);
-    add_row(out, 2 * so, r2, mask);
-    add_row(out, 3 * so, r3, mask);
-    return 0;
-}
-
-fn pack(panel: &mut [u32], b: &[u32], stride: usize, n: usize, w: usize) -> usize
-    requires n <= DEPTH, panel.len() >= WIDTH * n
-{
-    let mut k = 0;
-    let mut at = 0;
-    if w == WIDTH {
-        while k < n {
-            let to = WIDTH * k;
-            panel.write_u32x4(to, b.read_u32x4(at));
-            panel.write_u32x4(to + 4, b.read_u32x4(at + 4));
-            panel.write_u32x4(to + 8, b.read_u32x4(at + 8));
-            panel.write_u32x4(to + 12, b.read_u32x4(at + 12));
-            at = at + stride;
-            k = k + 1;
-        }
-        return 0;
-    }
-    while k < n {
-        let to = WIDTH * k;
-        let mut j = 0;
-        while j < WIDTH {
-            if j < w { panel[to + j] = b[at + j]; } else { panel[to + j] = 0; }
-            j = j + 1;
-        }
-        at = at + stride;
-        k = k + 1;
-    }
-    return 0;
-}
-
-fn put(row: &mut [u32], sums: &[u32], w: usize, keep: u32) -> usize {
-    let mut j = 0;
-    while j < w {
-        row[j] = (row[j] & keep).wrapping_add(sums[j]) as u32;
-        j = j + 1;
-    }
-    return 0;
-}
-
-fn strip(out: &mut [u32], so: usize, a: &[u32], sa: usize, room: &mut [u32],
-    rows: usize, n: usize, w: usize, keep: u32) -> usize
-{
-    let mut i = 0;
-    if w == WIDTH {
-        while rows - i >= 4 {
-            kernel(out[i * so..], so, a[i * sa..], sa, room, n, keep);
-            i = i + 4;
-        }
-    }
-    while i < rows {
-        if rows - i >= 4 {
-            kernel(room[SUMS..], WIDTH, a[i * sa..], sa, room[0..SUMS], n, 0);
-            put(out[i * so..], room[SUMS..], w, keep);
-            put(out[(i + 1) * so..], room[SUMS + 16..], w, keep);
-            put(out[(i + 2) * so..], room[SUMS + 32..], w, keep);
-            put(out[(i + 3) * so..], room[SUMS + 48..], w, keep);
-            i = i + 4;
-        } else {
-            kernel(room[SUMS..], WIDTH, a[i * sa..], 0, room[0..SUMS], n, 0);
-            put(out[i * so..], room[SUMS..], w, keep);
-            i = i + 1;
-        }
-    }
-    return 0;
-}
-
-fn layer(out: &mut [u32], a: &[u32], b: &[u32], v: &[View], p: usize, n: usize) -> usize {
-    let mut room: [u32; 960];
-    let mut keep = 4294967295;
-    if p == 0 { keep = 0; }
-    let mut i = 0;
-    while i < v[0].rows {
-        let mut rows = v[0].rows - i;
-        if rows > HEIGHT { rows = HEIGHT; }
-        let mut j = 0;
-        while j < v[0].columns {
-            let mut w = v[0].columns - j;
-            if w > WIDTH { w = WIDTH; }
-            pack(room, b[p * v[2].stride + j..], v[2].stride, n, w);
-            strip(out[i * v[0].stride + j..], v[0].stride, a[i * v[1].stride + p..], v[1].stride,
-                room, rows, n, w, keep);
-            j = j + WIDTH;
-        }
-        i = i + HEIGHT;
-    }
-    return 0;
-}
-
 pub fn matrix_multiply(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
-    stack 8192
+    stack 9008
     ensures shaped(v) == false ==> result == Answer::Shape,
         shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == false ==> result == Answer::Space,
         shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == true ==> result == Answer::Ok,
-        forall i in 0..v[0].rows: result == Answer::Ok ==> row(out, a, b, v, i, v[0].columns),
-        forall k in 0..out.len(): result != Answer::Ok || between(k, v[0]) ==> out[k] == old(out[k])
+        forall k in 0..out.len(): result == Answer::Ok && between(k, v[0]) == false ==>
+            out[k] == dot(a, b, k / v[0].stride * v[1].stride, k % v[0].stride, v[2].stride, v[1].columns) % 4294967296,
+        forall k in 0..out.len(): result != Answer::Ok || between(k, v[0]) == true ==> out[k] == old(out[k])
 {
     let answer = check(out.len(), a.len(), b.len(), v);
     if answer != Answer::Ok { return answer; }
     if v[0].rows == 0 || v[0].columns == 0 { return Answer::Ok; }
     let inner = v[1].columns;
+    let so = v[0].stride;
+    let sa = v[1].stride;
+    let sb = v[2].stride;
+    let rows = v[0].rows;
+    let columns = v[0].columns;
     if inner == 0 {
-        clear(out, v[0].rows, v[0].columns, v[0].stride);
+        clear(out, rows, columns, so);
         return Answer::Ok;
     }
     let mut p = 0;
-    while p < inner {
+    while p < inner
+        invariant p <= inner,
+            forall t in 0..out.len(): t % so < columns && t / so < rows && p > 0 ==> out[t] == dot(a, b, t / so * sa, t % so, sb, p) % 4294967296,
+            forall t in 0..out.len(): t % so >= columns || t / so >= rows ==> out[t] == old(out[t])
+    {
         let mut n = inner - p;
         if n > DEPTH { n = DEPTH; }
+        assert 1 <= n;
+        ordered(p + n - 1, inner - 1, sb);
+        apart(p, n, sb);
         layer(out, a, b, v, p, n);
+        forall t in 0..out.len(): joined(a, b, t / so * sa, t % so, sb, p, n);
         p = p + n;
     }
     return Answer::Ok;

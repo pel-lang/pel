@@ -1,0 +1,71 @@
+spec fn above(v: &[i32], n: usize) -> usize {
+    if n == 0 { 0 } else { above(v, n - 1) + if v[n - 1] >= 0 { v[n - 1] as u64 } else { 0 } }
+}
+
+spec fn below(v: &[i32], n: usize) -> usize {
+    if n == 0 { 0 } else { below(v, n - 1) + if v[n - 1] < 0 { (!v[n - 1]) as u64 + 1 } else { 0 } }
+}
+
+spec fn gain(v: &[i32], keep: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { gain(v, keep, n - 1) + if keep[n - 1] != 0 && v[n - 1] >= 0 { v[n - 1] as u64 } else { 0 } }
+}
+
+spec fn loss(v: &[i32], keep: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { loss(v, keep, n - 1) + if keep[n - 1] != 0 && v[n - 1] < 0 { (!v[n - 1]) as u64 + 1 } else { 0 } }
+}
+
+pub fn total(v: &[i32]) -> i64
+    requires v.len() < 2147483648
+    ensures result >= 0 ==> above(v, v.len()) == below(v, v.len()) + result as u64,
+        result < 0 ==> below(v, v.len()) == above(v, v.len()) + (!result) as u64 + 1
+{
+    let mut sum: i64 = 0;
+    for i in 0..v.len()
+        invariant above(v, i) <= i * 2147483648, below(v, i) <= i * 2147483648,
+            sum >= 0 ==> above(v, i) == below(v, i) + sum as u64,
+            sum < 0 ==> below(v, i) == above(v, i) + (!sum) as u64 + 1
+    {
+        sum = sum + v[i];
+    }
+    return sum;
+}
+
+pub fn sum_where(v: &[i32], keep: &[u8]) -> i64
+    requires keep.len() == v.len(), v.len() < 2147483648
+    ensures result >= 0 ==> gain(v, keep, v.len()) == loss(v, keep, v.len()) + result as u64,
+        result < 0 ==> loss(v, keep, v.len()) == gain(v, keep, v.len()) + (!result) as u64 + 1
+{
+    let mut sum: i64 = 0;
+    for i in 0..v.len()
+        invariant gain(v, keep, i) <= i * 2147483648, loss(v, keep, i) <= i * 2147483648,
+            sum >= 0 ==> gain(v, keep, i) == loss(v, keep, i) + sum as u64,
+            sum < 0 ==> loss(v, keep, i) == gain(v, keep, i) + (!sum) as u64 + 1
+    {
+        if keep[i] != 0 { sum = sum + v[i]; }
+    }
+    return sum;
+}
+
+spec fn more(v: &[i32], keep: &[u32], limit: u32, n: usize) -> usize {
+    if n == 0 { 0 } else { more(v, keep, limit, n - 1) + if keep[n - 1] < limit && v[n - 1] >= 0 { v[n - 1] as u64 } else { 0 } }
+}
+
+spec fn less(v: &[i32], keep: &[u32], limit: u32, n: usize) -> usize {
+    if n == 0 { 0 } else { less(v, keep, limit, n - 1) + if keep[n - 1] < limit && v[n - 1] < 0 { (!v[n - 1]) as u64 + 1 } else { 0 } }
+}
+
+pub fn sum_below(v: &[i32], keep: &[u32], limit: u32) -> i64
+    requires keep.len() == v.len(), v.len() < 2147483648
+    ensures result >= 0 ==> more(v, keep, limit, v.len()) == less(v, keep, limit, v.len()) + result as u64,
+        result < 0 ==> less(v, keep, limit, v.len()) == more(v, keep, limit, v.len()) + (!result) as u64 + 1
+{
+    let mut sum: i64 = 0;
+    for i in 0..v.len()
+        invariant more(v, keep, limit, i) <= i * 2147483648, less(v, keep, limit, i) <= i * 2147483648,
+            sum >= 0 ==> more(v, keep, limit, i) == less(v, keep, limit, i) + sum as u64,
+            sum < 0 ==> less(v, keep, limit, i) == more(v, keep, limit, i) + (!sum) as u64 + 1
+    {
+        if keep[i] < limit { sum = sum + v[i]; }
+    }
+    return sum;
+}

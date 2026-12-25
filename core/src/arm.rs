@@ -6,6 +6,9 @@ mod mask;
 pub use mask::mask;
 mod memory;
 mod pattern;
+mod read;
+pub(crate) mod scalar;
+pub(crate) mod table;
 mod traverse;
 mod vector;
 use crate::model::*;
@@ -99,6 +102,7 @@ pub enum Insn<R = Reg> {
     Again(u32),
     Repeat(u32),
     RepeatHs(u32),
+    RepeatNe(u32),
     Beq(u32),
     Empty(R, u32),
     Filled(R, u32),
@@ -135,6 +139,7 @@ pub enum Insn<R = Reg> {
     Hop(R, R, R, u8),
     Leap(R),
     Raw(u32),
+    Plain(u32),
     Outer(u16),
     Hole,
     Ret,
@@ -208,6 +213,7 @@ impl Insn {
     pub fn written(self) -> impl Iterator<Item = Reg> {
         let second = match self {
             Insn::LoadTwo(_, u, ..) => Some(u),
+            Insn::Plain(word) => scalar::scalar(word).and_then(|s| s.written().get(1).copied()),
             _ => None,
         };
         [self.first(), second].into_iter().flatten()
@@ -242,6 +248,7 @@ impl Insn {
             Lanes(op) => Some(op.written()),
             Vector(op) => op.written(),
             Along(d, ..) => Some(d),
+            Plain(word) => scalar::scalar(word)?.written().first().copied(),
             _ => None,
         }
     }
@@ -256,7 +263,7 @@ impl Insn {
             Adr(d, off) | Base(d, off) | Table(d, _, off) => 0x10000000 | (off / 4) << 5 | rd(d),
             Hop(d, n, m, s) => 0x8b000000 | rm(m) | u32::from(s) << 10 | rn(n) | rd(d),
             Leap(n) => 0xd61f0000 | rn(n),
-            Raw(word) => word,
+            Raw(word) | Plain(word) => word,
             Hole | Outer(_) => 0,
             Movn(d, n) => 0x92800000 | (n as u32) << 5 | rd(d),
             Movk(d, lane, n) => 0xf2800000 | (lane as u32) << 21 | (n as u32) << 5 | rd(d),
@@ -309,6 +316,7 @@ impl Insn {
             Empty(n, off) => 0xb4000000 | (off / 4) << 5 | rd(n),
             Filled(n, off) => 0xb5000000 | (off / 4) << 5 | rd(n),
             RepeatHs(off) => 0x54000002 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
+            RepeatNe(off) => 0x54000001 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Repeat(off) => 0x54000003 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Back(off) => 0x14000000 | (0u32.wrapping_sub(off / 4) & 0x03ffffff),
             Mirror(d, n) => 0xdac00000 | rn(n) | rd(d),
@@ -369,6 +377,7 @@ impl Insn {
             Hop(d, n, m, s) => format!("Ext (AddR 1 0 0 0 {d} {n} {m} {s})"),
             Leap(n) => format!("Ext (Breg 0 {n})"),
             Raw(word) => raw(word),
+            Plain(word) => table::meaning(word).map_or("Undefined".into(), |x| x.text()),
             Hole | Outer(_) => "Undefined".into(),
             Movn(d, n) => format!("Ext (Movw 1 0 {d} 0 {n})"),
             Movk(d, lane, n) => format!("Ext (Movw 1 3 {d} {lane} {n})"),
@@ -427,6 +436,7 @@ impl Insn {
             Empty(n, off) => format!("Cbz {n} {off}"),
             Filled(n, off) => format!("Ext (Cbr 1 1 {n} {off})"),
             RepeatHs(off) => format!("Bhs {}", 0u64.wrapping_sub(u64::from(off))),
+            RepeatNe(off) => format!("Bne {}", 0u64.wrapping_sub(u64::from(off))),
             Repeat(off) => format!("Blo {}", 0u64.wrapping_sub(u64::from(off))),
             Back(off) => format!("Branch {}", 0u64.wrapping_sub(u64::from(off))),
             Mirror(d, n) => format!("Ext (Dp1 1 0 {d} {n})"),

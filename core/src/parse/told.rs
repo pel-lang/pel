@@ -123,7 +123,16 @@ impl Function {
                 let [a, b] = self.equated(e)?;
                 format!("({} == {})", self.spoken(a, 0)?, self.spoken(b, 0)?)
             }
-            Expr::Spec(k, all) => format!("{}({})", self.specs.get(*k)?.name, self.listed(all)?),
+            Expr::Spec(k, all) => {
+                let own = self.specs.get(*k)?;
+                match own.field(all) {
+                    Some((field, _)) => {
+                        let all = self.listed(&all[..all.len() - 1])?;
+                        format!("{}({all}).{field}", own.name)
+                    }
+                    None => format!("{}({})", own.name, self.listed(all)?),
+                }
+            }
             Expr::Plus(a, b) => self.paired("+", 5, outer, a, b)?,
             Expr::Minus(a, b) => self.paired("-", 5, outer, a, b)?,
             Expr::Times(a, b) => self.paired("*", 6, outer, a, b)?,
@@ -134,6 +143,28 @@ impl Function {
                     _ => "wrapping_sub",
                 };
                 format!("{}.{name}({})", self.spoken(a, 9)?, self.spoken(b, 0)?)
+            }
+            Expr::Binary(Op::Flip, a, _) => match &**a {
+                Expr::Num(n) => n.cast_signed().to_string(),
+                a => self.spoken(a, outer)?,
+            },
+            Expr::Binary(Op::Signed, a, _) => self.spoken(a, outer)?,
+            Expr::Binary(Op::Extend, a, _) if matches!(**a, Expr::At(..)) => {
+                self.spoken(a, outer)?
+            }
+            Expr::Binary(Op::Natural, a, _) => {
+                let mut a = a;
+                while let Expr::Binary(Op::Natural, inner, _) = &**a {
+                    a = inner;
+                }
+                format!("{} as u64", self.spoken(a, 9)?)
+            }
+            Expr::Binary(Op::Not, a, _) => {
+                let all = format!("!{}", self.spoken(a, 9)?);
+                match outer {
+                    0 => all,
+                    _ => format!("({all})"),
+                }
             }
             Expr::Binary(op, a, b) => {
                 let (text, own) = operator(*op)?;

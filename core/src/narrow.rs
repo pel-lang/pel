@@ -119,6 +119,16 @@ pub struct Narrow {
     data: bool,
 }
 
+pub(crate) fn small(signature: &Signature) -> Vec<(Reg, u8)> {
+    Narrow::arguments(signature, false).map_or_else(Vec::new, |n| n.words)
+}
+
+pub fn named(signature: &Signature) -> Vec<&str> {
+    let all = signature.scalars.iter().filter(|s| !s.shade());
+    let all = all.filter(|s| bits(s.width).is_some());
+    all.map(|s| s.name.as_str()).collect()
+}
+
 fn bits(width: Width) -> Option<u8> {
     match width {
         Width::Bool | Width::Byte | Width::Enum(_) => Some(8),
@@ -549,6 +559,38 @@ qed
         out
     }
 
+    fn unreduced(&self, text: &str) -> String {
+        let mut out = Self::inner(text);
+        write!(
+            out,
+            r#"
+compute body = body_low [body_low_def];
+
+theorem lowered_seated: !(r:num -> num). bounded r ==> seated r (lowered r)
+proof
+  intro; unfold_at h1 [bounded_def]; unfold [seated_def, lowered_def]
+  conjs >> {{ assumption | {{ simp [UPDATE_def] }} | {{ intro; conjs; simp [UPDATE_def]; repeat {{ ifs >> {{ simp | {{ absurd }} }} }} }} }}
+qed
+
+theorem exact_image: request body
+proof
+  have len "extent body_low = {{}}" {{ simp [body_low_def, extent_def] }}
+  have made "body = body_low" {{ rewrite [body_def, body_low_def, reflexive] }}
+  unfold [request_def]; rewrite [made]; unfold [conforms_def]; rewrite [len]; intro
+  apply from_returns
+  {{ assumption }}
+  {{ have both "bounded r /\ admitted_low R W (lowered r) h" {{ have all "admitted R W r h" {{ assumption }}; unfold_at all [admitted_def]; conjs >> assumption }}
+    cases both
+    have seats "seated r (lowered r)" {{ apply lowered_seated; assumption }}
+    have same "expected r h = expected_low (lowered r) h" {{ ext; unfold [expected_def]; rewrite [reflexive] }}
+    rewrite [same]
+    apply implements >> {{ assumption | {{ apply install_image >> assumption }} }} }}
+qed"#
+        )
+        .unwrap();
+        out
+    }
+
     pub(crate) fn rename(files: &mut [File]) {
         for file in files {
             file.text = Self::inner(&file.text);
@@ -559,7 +601,8 @@ qed
     }
 
     pub fn unit(&self, unit: Unit) -> Result<Unit, String> {
-        let code = self.code();
+        let raw = crate::flow::adopt::raw();
+        let code = if raw { Vec::new() } else { self.code() };
         let mut image = bytes(&code);
         image.extend(&unit.image);
         let listing = code.iter().map(|i| i.term() + "\n").collect::<String>();
@@ -574,7 +617,13 @@ qed
             out.source = self.source(&out.source)?;
         }
         if !out.candidate.is_empty() {
-            out.candidate = self.candidate(&out.candidate);
+            out.candidate = match raw {
+                true => self.unreduced(&out.candidate).replace(
+                    "extent body_low = {}",
+                    &format!("extent body_low = {}", out.image.len()),
+                ),
+                false => self.candidate(&out.candidate),
+            };
             Self::rename(&mut out.files);
         }
         Ok(out)

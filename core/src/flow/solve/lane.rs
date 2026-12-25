@@ -265,7 +265,7 @@ impl Solver<'_> {
         let most = match act {
             Act::At => u64::try_from(size.limit() - 1).expect("a lane is a word"),
             Act::First => 16 / k,
-            Act::Bits => u64::MAX,
+            Act::Bits | Act::SumSigned => u64::MAX,
             Act::Sum => (size.limit() as u64 - 1) * (16 / k),
             _ => return false,
         };
@@ -292,6 +292,9 @@ impl Solver<'_> {
         }
         if act == Act::Sum {
             return progress | self.totalled(s, x, size, all[0]);
+        }
+        if act == Act::SumSigned {
+            return progress | self.signed_total(s, x, all[0]);
         }
         progress
     }
@@ -428,6 +431,150 @@ impl Solver<'_> {
         true
     }
 
+    fn lowered(
+        &mut self,
+        s: &mut State,
+        x: Term,
+        [size, own]: [Size; 2],
+        [v, d, zero]: [Term; 3],
+    ) -> bool {
+        let half = match self.flow.node(d) {
+            Node::Mul(e, by) if self.flow.number(by) == Some(2) => Some(e),
+            Node::Num(n) if n.is_multiple_of(2) => Some(self.flow.constant(n / 2)),
+            _ => None,
+        };
+        let Some(e) = half else {
+            return false;
+        };
+        let Ok(limit) = u64::try_from(size.limit()) else {
+            return false;
+        };
+        s.opened.insert(x);
+        let wide = self.flow.term(Node::Lane(Act::At, own, [v, e, zero]));
+        let end = self.flow.constant(limit);
+        let y = self.flow.term(Node::Mod(wide, end));
+        self.inherit(s, x, y);
+        let k = size.bytes();
+        let ready = "{ simp [pow2_num] }";
+        let [v, d, e] = [v, d, e].map(|x| self.flow.show(x, &plain));
+        let proof = format!("apply lane_low \"{}\" \"{}\" \"{k}\" \"{}\" \"{limit}\" \"{v}\" \"{e}\" \"{d}\" {ready} {ready} {{ arith }} {ready} {ARITH}", size as u8, own as u8, 2 * k);
+        self.learn(s, Fact(x, Cmp::Eq, y), &proof);
+        true
+    }
+
+    fn taken(
+        &mut self,
+        s: &mut State,
+        x: Term,
+        size: Size,
+        odd: bool,
+        [a, b, d, zero]: [Term; 4],
+    ) -> bool {
+        let (k, code) = (size.bytes(), size as u8);
+        let name = if odd { "odd" } else { "even" };
+        let ready = "{ simp [pow2_num] }";
+        let head = format!("\"{code}\" \"{k}\" \"{}\" \"{}\"", size.limit(), 8 / k);
+        let start = format!("{ready} {ready} {{ simp }}");
+        if self.beside(s, x, size, odd, [a, b, d], &[name, &head, &start]) {
+            return true;
+        }
+        let half = self.flow.constant(8 / k);
+        let below = Fact(d, Cmp::Lt, half);
+        let low = self.flow.entails(&s.facts, below);
+        if !low && !self.flow.entails(&s.facts, below.invert()) {
+            self.later.push(below);
+            return false;
+        }
+        let two = self.flow.constant(2);
+        let place = if low { d } else { self.flow.onward(d, half) };
+        let e = self.flow.term(Node::Mul(place, two));
+        let one = self.flow.constant(u64::from(odd));
+        let e = self.flow.term(Node::Add(e, one));
+        s.opened.insert(x);
+        let y = self.flow.term(Node::Lane(
+            Act::At,
+            size,
+            [if low { a } else { b }, e, zero],
+        ));
+        self.inherit(s, x, y);
+        let [a, b, d, e] = [a, b, d, e].map(|x| self.flow.show(x, &plain));
+        let side = if low { "low" } else { "high" };
+        let proof = format!("apply {name}_{side} {head} \"{a}\" \"{b}\" \"{d}\" \"{e}\" {start} {ARITH} {ARITH} {ARITH}");
+        self.learn(s, Fact(x, Cmp::Eq, y), &proof);
+        true
+    }
+
+    fn beside(
+        &mut self,
+        s: &mut State,
+        x: Term,
+        size: Size,
+        odd: bool,
+        [a, b, d]: [Term; 3],
+        text: &[&str; 3],
+    ) -> bool {
+        let (Node::Load(memory, region, i, one), Node::Load(other, near, j, two)) =
+            (self.flow.node(a), self.flow.node(b))
+        else {
+            return false;
+        };
+        if (memory, region) != (other, near)
+            || one.bytes() + two.bytes() != 32
+            || region.0 >= super::super::spec::FORMAL
+        {
+            return false;
+        }
+        let [next, end] = [16, 32].map(|n| {
+            let n = self.flow.constant(n);
+            self.flow.term(Node::Add(i, n))
+        });
+        let length = self.flow.extent(region);
+        if !self.exact(s, i)
+            || !self.flow.entails(&s.facts, Fact(j, Cmp::Eq, next))
+            || !self.flow.entails(&s.facts, Fact(end, Cmp::Le, length))
+        {
+            return false;
+        }
+        let k = size.bytes();
+        let width = self.flow.constant(2 * k);
+        let from = self.part(i, 2 * k);
+        let e = match self.flow.node(d) {
+            Node::Sub(to, a) if Some(a) == from => self.flow.term(Node::Mul(to, width)),
+            _ => {
+                let step = self.flow.term(Node::Mul(d, width));
+                self.flow.term(Node::Add(i, step))
+            }
+        };
+        let more = self.flow.constant(if odd { k } else { 0 });
+        let e = self.flow.term(Node::Add(e, more));
+        s.opened.insert(x);
+        let y = self.flow.term(Node::Load(memory, region, e, size));
+        self.inherit(s, x, y);
+        let heap = self.flow.heap(memory, region, &plain);
+        let base = plain(Slot::Arg(region.0));
+        let len = self.flow.room(region);
+        let [i, j, d, e] = [i, j, d, e].map(|x| self.flow.show(x, &plain));
+        let (code, [name, head, start]) = (size as u8, text);
+        let right = match size {
+            Size::Byte => format!("{heap} ({base} + {e})"),
+            _ => format!("load {k} {heap} ({base} + {e})"),
+        };
+        let mask = &self.mask;
+        let span = format!("{{ assumption | {{ apply live_span \"{mask}\" \"{base}\" \"{len}\" \"h\" >> assumption }} }}");
+        let rule = format!("apply {name}_near {head} \"{base}\" \"{len}\" \"{heap}\" \"{i}\" \"{j}\" \"{d}\" \"{e}\" {start} {{ simp }} {span} {ARITH} {ARITH} {ARITH} {ARITH}");
+        let rule = match size {
+            Size::Byte => format!("have wide \"lane_at 0 (lane_{name} 0 (load 16 {heap} ({base} + {i})) (load 16 {heap} ({base} + {j})) 0) {d} 0 = load 1 {heap} ({base} + {e})\" {{ {rule} }}; unfold_at wide [load_one]; assumption"),
+            _ => rule,
+        };
+        let known = self.fresh("lane");
+        self.line(&format!("have {known} \"lane_at {code} (lane_{name} {code} (load 16 {heap} ({base} + {i})) (load 16 {heap} ({base} + {j})) 0) {d} 0 = {right}\" {{ {rule} }}"));
+        if i == "0" || e == "0" {
+            self.line(&format!("unfold_at {known} [add_zero]"));
+        }
+        self.learn(s, Fact(x, Cmp::Eq, y), "assumption | arith");
+        true
+    }
+
     fn made(&mut self, s: &mut State, x: Term, size: Size, [value, d, zero]: [Term; 3]) -> bool {
         if self.flow.number(value) == Some(0) {
             s.opened.insert(x);
@@ -440,10 +587,16 @@ impl Solver<'_> {
         let Node::Lane(act, own, [a, b, _]) = self.flow.node(value) else {
             return false;
         };
+        if self.zipped(s, x, size, [value, d, zero]) {
+            return true;
+        }
         if act == Act::At && own != size {
             return self.nested(s, x, size, (a, b, own), [d, zero]);
         }
         let k = size.bytes();
+        if own.bytes() == 2 * k && act != Act::Join {
+            return self.lowered(s, x, [size, own], [value, d, zero]);
+        }
         let lanes = self.flow.constant(16 / k);
         if own != size || !self.exact(s, d) || !self.flow.entails(&s.facts, Fact(d, Cmp::Lt, lanes))
         {
@@ -451,6 +604,12 @@ impl Solver<'_> {
         }
         if act == Act::And && self.kept(s, x, size, [a, b, d]) {
             return true;
+        }
+        if matches!(act, Act::Even | Act::Odd) {
+            return self.taken(s, x, size, act == Act::Odd, [a, b, d, zero]);
+        }
+        if act == Act::Look {
+            return self.looked(s, x, [a, b, d, zero]);
         }
         let part = |flow: &mut Flow, v: Term| flow.term(Node::Lane(Act::At, size, [v, d, zero]));
         let top = u64::try_from(size.limit() - 1).expect("a lane is a word");
@@ -584,7 +743,7 @@ impl Solver<'_> {
                     }
                 }
             }
-            Act::Spread => format!("have whole \"lane_at {code} ({name} {code} {a} 0 0) {d} 0 = MOD {a} {limit}\" {{ {head} }}; have small \"MOD {a} {limit} = {a}\" {{ apply table_small; arith }}; arith"),
+            Act::Spread => format!("have whole \"lane_at {code} ({name} {code} {a} 0 0) {d} 0 = MOD {a} {limit}\" {{ {head} }}; have small \"MOD {a} {limit} = {a}\" {{ apply table_small; {ARITH} }}; arith"),
             _ => {
                 let [a, b] = [&a, &b].map(|v| format!("lane_at {code} {v} {d} 0"));
                 let test = match act {
@@ -597,6 +756,45 @@ impl Solver<'_> {
             }
         };
         self.learn(s, Fact(x, Cmp::Eq, y), &proof);
+        true
+    }
+
+    fn looked(&mut self, s: &mut State, x: Term, [table, own, d, zero]: [Term; 4]) -> bool {
+        let part = |flow: &mut Flow, v, d| flow.term(Node::Lane(Act::At, Size::Byte, [v, d, zero]));
+        let index = part(self.flow, own, d);
+        let [most, count] = [255, 16].map(|n| self.flow.constant(n));
+        let (y, rule) = if self.flow.entails(&s.facts, Fact(index, Cmp::Lt, count)) {
+            (part(self.flow, table, index), "at_look_known")
+        } else if self.flow.entails(&s.facts, Fact(count, Cmp::Le, index)) {
+            (zero, "at_look_past")
+        } else {
+            let typed = Fact(index, Cmp::Le, most);
+            if s.facts.contains(&typed) {
+                let inside = self.flow.term(Node::Decide(index, Cmp::Lt, count));
+                let own = part(self.flow, table, index);
+                let y = self.flow.term(Node::Mul(inside, own));
+                s.opened.insert(x);
+                self.inherit(s, x, y);
+                self.learn(
+                    s,
+                    Fact(x, Cmp::Eq, y),
+                    &format!("apply at_look_choice >> {ARITH}"),
+                );
+                return true;
+            }
+            let shown = self.flow.show(index, &plain);
+            self.learn(
+                s,
+                typed,
+                &format!(
+                    "have near \"{shown} < 256\" {{ apply lane_limit; simp [pow2_num] }}; arith"
+                ),
+            );
+            return true;
+        };
+        s.opened.insert(x);
+        self.inherit(s, x, y);
+        self.learn(s, Fact(x, Cmp::Eq, y), &format!("apply {rule} >> {ARITH}"));
         true
     }
 
@@ -649,6 +847,15 @@ impl Solver<'_> {
                 }
             }
         }
+    }
+
+    pub(super) fn searches(&self, x: Term, of: (Region, Term, u64)) -> bool {
+        let Node::Lane(Act::First, _, [mask, ..]) = self.flow.node(x) else {
+            return false;
+        };
+        let mut reads = Vec::new();
+        self.reads(mask, 0, &mut reads);
+        reads.iter().any(|r| (r.region, r.index, r.bytes) == of)
     }
 
     fn halves(&self, x: Term) -> Option<(Term, Term)> {
@@ -968,9 +1175,20 @@ impl Solver<'_> {
                 ("join", _) => String::new(),
                 _ => " { arith }".into(),
             };
+            let code = match self.flow.node(value) {
+                Node::Lane(Act::Join, own, _) => format!("\"{code}\" \"{}\"", own as u8),
+                _ => format!("\"{code}\""),
+            };
             let tail = match left {
-                true => format!("low \"{code}\" \"{k}\" \"{a}\" \"{b}\" \"{d}\" {size}{near} {ARITH}"),
-                false => format!("high \"{code}\" \"{k}\" \"{a}\" \"{b}\" \"{d}\" \"{e}\" {size}{near} {ARITH}{}", if rule == "join" { format!(" {ARITH}") } else { String::new() }),
+                true => format!("low {code} \"{k}\" \"{a}\" \"{b}\" \"{d}\" {size}{near} {ARITH}"),
+                false => format!(
+                    "high {code} \"{k}\" \"{a}\" \"{b}\" \"{d}\" \"{e}\" {size}{near} {ARITH}{}",
+                    if rule == "join" {
+                        format!(" {ARITH}")
+                    } else {
+                        String::new()
+                    }
+                ),
             };
             self.learn(s, Fact(x, Cmp::Eq, y), &format!("apply {rule}_{tail}"));
             return true;

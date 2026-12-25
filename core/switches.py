@@ -25,6 +25,7 @@ SETTINGS = PASSED | {
     "PEL_TREES",
     "PEL_ZSTD",
 }
+os.environ.pop("PEL_PARENT", None)
 
 
 class Unknown(RuntimeError):

@@ -46,13 +46,13 @@ for name, base in WORDS:
             f'  have d{p} "DIV w {p} = {q}" {{ have z "DIV w {p} = {q} /\\ MOD w {p} = {m} + r" {{ apply div_is {{ arith }} {{ arith }} }}; cases z; assumption }}'
         )
         facts.append(f"d{p}")
-    for c, v in (("DIV w 32", 81066175), ("DIV w 32", 81066303), ("w", 3596551104)):
+    for c, v in (("DIV w 32", 81066175), ("DIV w 32", 81066303), ("w", 3596551104), ("w", 3573751839)):
         print(
             f'  have n{v} "{c} = {v} <=> F" {{ split {{ intro; arith }} {{ intro; absurd }} }}'
         )
         facts.append(f"n{v}")
     print(
-        "  clear h2 h3 h4 h5 we rb b\n  rewrite [decode_def]\n  rewrite [n81066175, n81066303, n3596551104]\n  simp [h1, %s]\nqed\n"
+        "  clear h2 h3 h4 h5 we rb b\n  rewrite [decode_def]\n  rewrite [n81066175, n81066303, n3596551104, n3573751839]\n  simp [h1, %s]\nqed\n"
         % ", ".join(facts[1:-3])
     )
 print("""theorem ldapr_stops: !w. is_ldapr w ==> decode w = Undefined

@@ -4,13 +4,13 @@ The language, the contracts and the calls to the system. New here? [Start here](
 first, then the [tutorial](tutorial.md).
 
 - Language: [files](#files) · [types](#types) · [statements](#statements) · [operators](#operators) ·
-  [signed integers](#signed-integers) · [slices](#slices-of-wider-elements) · [structs](#structs) ·
+  [signed integers](#signed-integers) · [slices](#slices-of-wider-elements) · [structs](#structs) · [arrays](#arrays-in-registers) ·
   [layouts](#layouts) · [constants](#constant-expressions) · [functions](#functions) ·
   [vectors](#vectors) · [threads](threads.md)
 - Contracts: [clauses](#contracts) · [specification functions and lemmas](#specification-functions) ·
   [predicates given by rules](#predicates-given-by-rules) ·
   [the length of a slice](#the-length-of-a-slice) ·
-  [ghost parameters](#parameters-for-contracts-only) · [stack](#stack-frames) · [contract files](#contract-files) ·
+  [ghost parameters](#parameters-for-contracts-only) · [stack](#stack-frames) · [contract files](#contract-files) · [code from another compiler](#code-from-another-compiler) ·
   [the words of a claim](#the-words-of-a-claim)
 - Programs: [system calls](#system-calls) · [their contracts](#the-calls-and-their-contracts) ·
   [the library](#the-library) · [what is assumed](#what-is-assumed-about-the-system)
@@ -250,6 +250,38 @@ each aligned to its size. A write leaves the padding unchanged.
 [nodes](../core/examples/nodes.pel) keeps equal nodes only once in a slice of
 structs and proves that a new node differs from all earlier ones.
 
+## Arrays in registers
+
+`[x; 4]` is an array of four equal values and `[a, b, c]` one of three. It holds
+1 to 64 numbers, `bool` values, enums, vectors, structs or arrays, and lives in
+registers like a struct with the fields 0, 1, 2:
+
+```
+let mut sum = [[u32x4::splat(0); 4]; 4];
+while k < n
+    invariant k <= n,
+        forall r in 0..4, q in 0..4, c in 0..4: sum[r][q][c] == dot(a, b, r, 4 * q + c, k) % 4294967296
+{
+    inline for r in 0..4 {
+        inline for q in 0..4 { sum[r][q] = sum[r][q].wrapping_add(row(b, k, q).wrapping_mul(a[r * n + k])); }
+    }
+    k = k + 1;
+}
+```
+
+A register has no address, so an index must be known when compiling: a constant or the
+counter of an `inline for`. For an index that is known only at run time keep the elements
+in memory, as a local `let mut t: [u64; 4];` or a slice. A type is written
+`[[u32x4; 4]; 4]`, also for a field of a struct and for a parameter of an inline helper.
+
+`inline for r in 0..4 { ... }` writes its body once for each value of `r`, so the size of
+the code stands in the source. The bounds are constants with at most 64 turns, and the body
+takes no clauses and no `break`, `continue` or `return` at its end. It works for any body, with or
+without an array.
+
+In an invariant or an `assert` a `forall` can choose an element. It then stands for one
+condition for each element, and its bounds are constants.
+
 ## Layouts
 
 A `layout` names the parts of a byte slice, such as a page of a file or the
@@ -477,6 +509,12 @@ line 34, means: found lemma means_keeps_s: requires forall j in 0..m: s[j] == s2
 This works for definitions that count down to 0 over slices of `u8`. You write the lemma yourself if
 the last element that is read cannot be named with the arguments of the definition.
 
+The compiler also tries induction over the number that such a definition counts down: from a place
+where the claim is known to the end, or from 0. So a lemma whose whole body is `induction n;` can have
+an empty body, and often the lemma is not needed: if `plain(s, from)` holds and every later element is a
+digit, then `plain(s, s.len())` holds. `--found` names such a claim: `found induction for plain(s,
+s.len()) == true`. An induction that needs another lemma stays with you.
+
 The search has a limit that does not depend on the speed of the computer. A refusal says if it
 stopped there. `--find 10` looks ten times as long, and `--find 0` does not look at all.
 
@@ -531,7 +569,7 @@ while i < src.len()
 other in turn. Every function has a result.
 
 Under each function `pel check` names the helpers that it checked with it. A private function that no
-public function calls is not checked, and a note names it. `pel check FILE FUNCTION` checks it alone.
+public function calls is not checked, and a note names it. `pel check FILE NAME` checks a function or a lemma alone.
 
 A function can return several values. A contract names them `result.0`,
 `result.1` and so on. A call binds all of them at once, and `_` skips one.
@@ -670,6 +708,12 @@ no clause mentions may hold anything afterwards. The contracts of private helper
 somebody who receives the proof does not see them. For a program the claim is
 [another one](#system-calls).
 
+`pel check` and `pel verify` print the claim with every clause as it stands in the source. Below it
+stand the definitions of all names in it, as the compiler resolved them, each from another file with
+the name of that file. If two files give different things the same name, the one from the other file
+is shown as `name_in_file`. A contract that the compiler cannot read ends in an error, never in a
+shorter claim.
+
 ### The length of a slice
 
 **Every slice is shorter than 2^63 bytes.** This is a condition of every claim, as if it stood in
@@ -710,7 +754,7 @@ calls. A `cleared` function cannot have the clause.
 
 **Without the clause.** If a contract says nothing about an element, the compiled code leaves in it
 what your code leaves in it. This is a promise of the compiler and it is tested; it is not part of
-the theorem. To have it proved, say it in `ensures`. `pel check` names such elements under
+the theorem. It is for the code of `pel build`, not for every image that `pel verify` accepts. To have it proved, say it in `ensures`. `pel check` names such elements under
 "Not said" if it can.
 
 The promise ends at two places. A helper with the clause may leave anything in its released
@@ -723,7 +767,9 @@ file does not see the code, so nothing is promised about such elements; `pel ver
 A `requires` clause has the same form as an `ensures` clause. It can use
 `forall`, `==>`, `&&`, `||`, `!` and specification functions. A clause has at
 most one `forall`, at its start or after a `==>`: `a == 1 ==> forall j in 0..n:
-s[j] == 0`. The compiler finds an input that meets the preconditions of the selected
+s[j] == 0`. A `forall` can count several names: `forall r in 0..4, c in 0..n:
+out[r * w + c] == 0`. Only one of them may have bounds that are not constants. The others are
+written out, one condition for each value, and all of them stand for at most 256. The compiler finds an input that meets the preconditions of the selected
 function and proves that it does. A precondition of the selected
 function can name a recursive specification function if some input meets
 it without a recursive step.
@@ -835,13 +881,37 @@ The body of a `bool` is a condition with `&&`, `||`, `!`, `==>` and
 `if a { b } else { c }`. Clauses take the same. All of them can stand in
 parentheses.
 
+A `spec fn` can return a struct, for example what a program knows after `n` bytes. The fields are
+defined together, so each can use all fields of the step before:
+
+```
+struct State { inside: bool, count: usize }
+
+spec fn after(s: &[u8], n: usize) -> State {
+    if n == 0 { State { inside: false, count: 0 } }
+    else {
+        let t = after(s, n - 1);
+        if s[n - 1] == b' ' { State { inside: false, ..t } }
+        else { State { inside: true, count: if t.inside { t.count } else { t.count + 1 } } }
+    }
+}
+```
+
+`after(s, n).count` is one field, and `t == after(s, i)` says that every field is equal. The fields
+are `usize`, `bool`, enums and structs of these; a struct inside counts with its own fields. `u8`
+and other narrow types are refused, here and as the result of a `spec fn`, because the numbers of a
+definition have no limit. All cases of all fields together are at most 64. In the
+theorem it is one function with the number of the field as its last argument, from 0 in the order
+of the declaration.
+
 A declaration carries the specification functions it uses, so a recipient can accept another
 implementation of the same contract. [checksum](../core/examples/checksum.pel) sums a slice, and
 [quoted](../core/examples/quoted.pel) follows a state machine with escapes.
 
-`assert` accepts the same clauses as an invariant. After an `if` or a
-loop, it states what every path into that point must establish. A
-`const` names a number.
+`assert` accepts the same clauses as an invariant, also several with commas between them:
+`assert i <= n, forall j in 0..i: a[j] == 0;`. Each one is proved with those before it. After
+an `if` or a loop, it states what every path into that point must establish. A `const` names
+a number.
 
 A `lemma` proves a fact about specification functions. A body calls it
 like a function, and it has no machine code.
@@ -1082,7 +1152,7 @@ contract file, and 0 for `stack 0`:
   may have written there last.
 
 This contains the call without any handler: the theorem `covered_quiet` in
-[calm.thy](../core/proof/calm.thy) says so.
+[page.thy](../core/proof/calm/page.thy) says so.
 
 It takes the fixed things in the table above as given. Three kinds of functions do not have this
 claim yet, and `pel` names it under *Not said*: `cleared`, `with io` and threads. What `cleared`
@@ -1104,6 +1174,42 @@ Besides that:
 - *It always returns* means: if each handler returns. One that calls `longjmp` or ends the
   process stops the call.
 - A handler on the same stack needs its own room below the bytes of the contract.
+
+## Code from another compiler
+
+`pel check` can prove the machine code that a C or Rust compiler made. You write the same function
+in Pel, with its contract, and name the object file:
+
+```sh
+cc -O2 -fno-vectorize -fno-slp-vectorize -fno-unroll-loops -c search.c
+pel check search.pel lower_bound --code search.o --contract search.peli --out proof
+pel verify proof search.peli --program app
+```
+
+The proof is about the bytes in `search.o`. The Pel source is only the way to the proof: `pel` goes
+through both at the same time and shows that the code does what the source does. Whoever gets the
+proof needs neither the source nor trust in the compiler that made the code. `FILE.o` can also be a
+finished program with a table of names. The claim is always the one of a [contract file](#contract-files), also
+without `--contract`. For Rust, mark the function `#[no_mangle] pub extern "C"`.
+
+A walk from a C file to the check of the recipient, with the messages: [proving your C function](c.md).
+
+Rust tests each index and calls a function that never returns if it is too large. Such calls stand behind the last
+return. They are not proved: a call that keeps `requires` never gets there, and the claim is about the bytes before them.
+`pel verify --program` then says how many bytes of the function are not proved. With `--json` that is `behind`, next to
+`name`: a script that finds `behind` has not got a function that is exactly the proved code.
+`panic = "abort"` does not change that, and `get_unchecked` is not needed.
+
+**What the two must have in common.** The code branches where the source branches, writes memory in
+the same order, and turns its loops as often. It may use a pointer that moves instead of an
+index, count down instead of up, test at the end of a loop, do the first turn before the loop, choose without a branch, and use every
+usual form of integer instructions.
+
+Not yet, and `pel check` says at which byte it stopped:
+
+- vectors, and loops that do several turns at once
+- calls, constants outside of the code, a stack frame, registers from `x18` on
+- signed arguments of 8, 16 or 32 bits
 
 ## Clearing what a call leaves behind
 
@@ -1540,7 +1646,7 @@ These points are assumed, not proven:
 
 ## The library
 
-Four small files in [core/lib](../core/lib). Each function has a contract, and the proof of your
+Five small files in [core/lib](../core/lib). Each function has a contract, and the proof of your
 program proves them again together with it.
 
 | `use files;` | |
@@ -1713,6 +1819,17 @@ proves the function with code that follows the source line by line, and says so.
 SHA-256 of the machine code. `pel build` compares it with the last check of the same source with the
 same tools on this computer, and says `not the image that was checked` if it differs. That is a note
 to help you, not a proof: for a proof, use `pel verify`.
+
+A loop can also look each byte up in a table of bytes:
+
+```
+out[i] = HEX[s[i] & 15];
+```
+
+The table is a constant or a slice that the loop does not write. It has at least 16, 32 or 64 bytes,
+and a mask or the contract keeps the index below that number. On long inputs such a loop runs at about
+59, 49 and 25 GB/s, and C compiled with `clang -O3` at 5 GB/s (Apple M4 Pro). Below 16 bytes it
+is slower than that C.
 
 ### A choice without a branch
 

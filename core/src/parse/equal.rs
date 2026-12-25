@@ -1,3 +1,4 @@
+use super::head::Head;
 use super::record::Shape;
 use super::{tokenize, Condition, Expr, Function, Parser};
 use crate::model::{Cmp, Unit, Width};
@@ -100,15 +101,19 @@ impl Parser<'_> {
 }
 
 pub(super) fn parsed(src: &str) -> Result<Function, String> {
+    headed(src, false).map(|x| x.0)
+}
+
+pub(super) fn headed(src: &str, declaration: bool) -> Result<(Function, Vec<Head>), String> {
     let run = |mut p: Parser| {
-        let found = p.function(false);
+        let found = p.function(declaration);
         let found = found.map_err(|e| format!("line {}: {e}", p.line()))?;
-        Ok::<_, String>((found, p.equality.missing()))
+        Ok::<_, String>((found, p.equality.missing() && !declaration, p.heads))
     };
-    let (found, missing) = run(tokenize(src)?)?;
+    let (found, missing, heads) = run(tokenize(src)?)?;
     if !missing {
-        return Ok(found);
+        return Ok((found, heads));
     }
     let p = tokenize(src)?.acquainted()?;
-    run(p).map(|x| x.0)
+    run(p).map(|x| (x.0, x.2))
 }

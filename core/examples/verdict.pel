@@ -207,44 +207,6 @@ fn show_names(s: &[u32], out: &mut [u8]) -> usize with io
     return write_all(OUTPUT, out[0..at]);
 }
 
-fn check_text(m: &mut [u32], text: &[u8]) -> (usize, usize)
-    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, text.len() < NONE, m[0] < NONE
-    ensures result.0 == 0 ==> m[0] == old(m[0]) + 1, result.0 == 0 ==> accepted(m, text, text.len(), result.1) == true,
-        result.0 != 0 ==> m[0] == old(m[0])
-{
-    let (used, lines) = trace_read(text, m[STATE + WORDS..STATE + TABLE], m[STATE + TABLE..m.len()]);
-    if used == 0 || lines < 2 {
-        let why = why_text(text, lines, m[STATE + WORDS..STATE + TABLE], m.len() - STATE - TABLE);
-        return (why, lines);
-    }
-    let named = trace_names(text, m[STATE + WORDS..STATE + TABLE], m[STATE + TABLE..m.len()], lines - 2);
-    if named == false { return (27, 1); }
-    let (good, line) = trace_check(m[HEAD..STORE], m[STORE..MEMO], m[MEMO..STATE], m[STATE..m.len()]);
-    if good != 1 || line != lines {
-        let (place, why) = why_table(m[STATE..STATE + TABLE], m[STORE..MEMO], m[STATE + TABLE..m.len()], line);
-        return (why, place);
-    }
-    let whole = last_end(text);
-    if whole == false { return (NO_END, lines - 1); }
-    m[0] = m[0] + 1;
-    return (0, lines);
-}
-
-fn load(path: &[u8], text: &mut [u8]) -> (usize, usize) with io
-    requires 0 < path.len(), path[path.len() - 1] == 0
-    ensures result.0 <= text.len(), result.0 < NONE, result.1 == 0 ==> io.got == old(io.got) + result.0, result.1 == 0 && result.0 > 0 ==> io.got <= io.input.len(),
-        forall j in 0..result.0: result.1 == 0 ==> text[j] == io.input[old(io.got) + j], result.1 == 0 ==> io.ended == 1
-{
-    let (file, error) = open_input(path);
-    if error != 0 { return (0, UNREAD); }
-    let (size, failure) = read_all(file, text);
-    let (_, open) = close(file);
-    if failure != 0 { return (0, UNREAD); }
-    if open != 0 { return (0, UNREAD); }
-    if size >= text.len() || size >= NONE { return (0, 5); }
-    return (size, 0);
-}
-
 spec fn is_logic(u: &[u8]) -> bool {
     sha_word(u, 0) == 1756624474 && sha_word(u, 1) == 2222065586 && sha_word(u, 2) == 3015526114 && sha_word(u, 3) == 225943155
         && sha_word(u, 4) == 1417538146 && sha_word(u, 5) == 1146845708 && sha_word(u, 6) == 3551697563 && sha_word(u, 7) == 394730507
@@ -262,40 +224,6 @@ fn known_logic(text: &[u8], m: &mut [u32], out: &mut [u8]) -> bool
     let done = sha256(text, m[SUM..HEAD], out);
     return m[SUM] == 1756624474 && m[SUM + 1] == 2222065586 && m[SUM + 2] == 3015526114 && m[SUM + 3] == 225943155
         && m[SUM + 4] == 1417538146 && m[SUM + 5] == 1146845708 && m[SUM + 6] == 3551697563 && m[SUM + 7] == 394730507;
-}
-
-fn check_file(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> usize with io
-    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0, m[0] < NONE
-    ensures result <= FAILED, result == ACCEPTED ==> m[0] == old(m[0]) + 1
-{
-    let (size, error) = load(path, text);
-    if error != 0 {
-        let e = refuse(path[0..path.len() - 1], out, text[0..0], 0, error);
-        if e != 0 { return FAILED; }
-        return FAILED;
-    }
-    if m[0] == 0 {
-        let known = known_logic(text[0..size], m, out);
-        if known == false {
-            let e = refuse(path[0..path.len() - 1], out, text[0..0], 0, NOT_LOGIC);
-            if e != 0 { return FAILED; }
-            return FAILED;
-        }
-    }
-    if m[SHOWN] != 0 { let done = sha256(text[0..size], m[SUM..HEAD], out); }
-    let (why, line) = check_text(m, text[0..size]);
-    if why != 0 {
-        let e = refuse(path[0..path.len() - 1], out, text[0..size], line, why);
-        if e != 0 || why == FULL || why == LARGE { return FAILED; }
-        return REJECTED;
-    }
-    let e3 = write_all(OUTPUT, path[0..path.len() - 1]);
-    if e3 != 0 { return FAILED; }
-    let e4 = show_counts(m[0..HEAD], out, m[STATE + REPORTED], m[STATE + NODES]);
-    if e4 != 0 { return FAILED; }
-    let e5 = show_names(m[STATE..m.len()], out);
-    if e5 != 0 { return FAILED; }
-    return ACCEPTED;
 }
 
 spec fn word_from(a: &[u8], n: usize) -> usize {

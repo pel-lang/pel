@@ -64,6 +64,9 @@ pub(super) fn code(system: &System) -> Code {
         frame: 0,
         cells: 0,
         spots: BTreeMap::new(),
+        flat: Vec::new(),
+        raw: Vec::new(),
+        dead: Default::default(),
         depth: Depth::default(),
         segments: BTreeMap::from([(
             0,

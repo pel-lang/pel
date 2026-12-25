@@ -1,4 +1,4 @@
-use super::record::{form, Form};
+use super::record::{form, Form, Shape};
 use super::{
     constant, literal, Body, Claim, Condition, Expr, Function, Guard, Kind, Line, Parser, Spec,
     Stmt,
@@ -273,7 +273,7 @@ impl Parser<'_> {
                 return Err(format!("the values of '{name}' need the range 0..{count}"));
             }
             self.expect(":")?;
-            let value = self.ghostly(|p| p.contents(Width::Word, 0))?;
+            let value = self.ghostly(|p| p.contents(Shape::Scalar(Width::Word), 0))?;
             self.expect("]")?;
             (index, value)
         } else {
@@ -315,8 +315,10 @@ impl Parser<'_> {
             name,
             params: vec![(index, Kind::Scalar(Width::Word))],
             result: Width::Word,
+            fields: Vec::new(),
             body,
             rules: Vec::new(),
+            fine: false,
             line,
         }));
     }

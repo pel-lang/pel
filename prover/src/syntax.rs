@@ -389,6 +389,27 @@ impl Parser<'_> {
         self.with_bindings(context, want, None)
     }
 
+    pub(crate) fn statement(&mut self) -> Res<Term> {
+        pel_hol::thm::logic("T")?;
+        let rest = &self.toks[self.pos..];
+        let size = rest.iter().position(|(t, _)| matches!(t, Tok::Id(w) if w == "proof"));
+        if let Some(size) = size {
+            let mut text = String::with_capacity(size * 4);
+            for (tok, _) in &rest[..size] {
+                match tok {
+                    Tok::Id(s) | Tok::Sym(s) => text.push_str(s),
+                    Tok::Str(_) => text.push('"'),
+                }
+                text.push(' ');
+            }
+            if let Some(t) = crate::swift::read(&text, &[], Some(&Type::bool()), None) {
+                self.pos += size;
+                return Ok(t);
+            }
+        }
+        self.parse_term(&[], Some(&Type::bool()))
+    }
+
     fn with_bindings(&mut self, context: &[Term], want: Option<&Type>, bindings: Option<&mut Bindings>) -> Res<Term> {
         pel_hol::thm::logic("T")?;
         let line = self.line();
@@ -583,7 +604,7 @@ fn binding<'a>(context: &'a [Term], n: &str) -> Option<&'a Type> {
 }
 
 #[derive(Default)]
-struct Bindings(Vec<(String, Option<Type>)>);
+pub(crate) struct Bindings(Vec<(String, Option<Type>)>);
 
 impl Bindings {
     fn collect(&mut self, p: &Pre, context: &[Term]) {
@@ -625,6 +646,21 @@ impl ProofTerms {
 }
 
 fn read_term(text: &str, context: &[Term], want: Option<&Type>, bindings: Option<&mut Bindings>) -> Res<Term> {
+    pel_hol::thm::logic("T")?;
+    let mut names = bindings.is_some().then(Vec::new);
+    if let Some(t) = crate::swift::read(text, context, want, names.as_mut()) {
+        if let Some(out) = bindings {
+            out.0.extend(names.unwrap_or_default().into_iter().map(|n| {
+                let ty = binding(context, &n).cloned();
+                (n, ty)
+            }));
+        }
+        return Ok(t);
+    }
+    slow_term(text, context, want, bindings)
+}
+
+pub(crate) fn slow_term(text: &str, context: &[Term], want: Option<&Type>, bindings: Option<&mut Bindings>) -> Res<Term> {
     let toks = lex(text)?;
     let mut p = Parser { toks: &toks, pos: 0 };
     let t = p.with_bindings(context, want, bindings).map_err(|e| format!("{e} in \"{text}\""))?;

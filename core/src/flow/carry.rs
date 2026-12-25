@@ -9,6 +9,7 @@ use std::fmt::Write;
 mod range;
 
 const NEEDS: usize = 6;
+pub(super) const OUTSIDE: &str = "may read outside its slice";
 const WIDE: usize = 24;
 const BOUND: usize = 900_000;
 const NEAR: &str = "{ assumption | arith | { diffs; arith } | { contradiction >> absurd } }";
@@ -26,6 +27,7 @@ pub(super) struct Carry {
     pub needs: Vec<Claim>,
     pub same: Option<String>,
     pub whole: Option<(String, Vec<(usize, End)>)>,
+    pub tests: Option<Tests>,
     pub most: Option<Term>,
     pub limit: String,
     pub when: Vec<Fact>,
@@ -37,6 +39,13 @@ pub(super) struct Carry {
 
 pub(super) type Range = (usize, Term, Term);
 
+#[derive(Clone, Default, Debug)]
+pub(super) struct Tests {
+    pub text: String,
+    reach: Vec<(usize, Term)>,
+    needs: Vec<Claim>,
+}
+
 struct Walk<'a> {
     this: usize,
     def: &'a Definition,
@@ -46,6 +55,7 @@ struct Walk<'a> {
     goal: Vec<Range>,
     count: usize,
     coarse: bool,
+    exact: bool,
 }
 
 impl Walk<'_> {
@@ -56,6 +66,7 @@ impl Walk<'_> {
 }
 
 const CASES: usize = 64;
+const FEW: usize = 8;
 const AGAIN: char = '\u{1}';
 
 impl Flow {
@@ -150,17 +161,27 @@ impl Flow {
             if count > CASES {
                 return Some(format!("line {line}: '{name}' has {count} cases, and the compiler finds out which elements it reads for up to {CASES}, so its value is not known to survive a write to another slice; split it into smaller specification functions"));
             }
-            return Some(format!("line {line}: '{name}' may read outside its slice, so its value is not known to survive a write to another slice"));
+            return Some(format!("line {line}: '{name}' {OUTSIDE}, so its value is not known to survive a write to another slice"));
         }
         let need = self.missing(k, list, facts)?;
-        let need = self.clear(&need.into());
-        Some(format!("'{name}' may read outside its slice, so its value is not known to survive the writes of this call; state `{need}`, for example in the contract of the called function. '{name}' stands in line {line}"))
+        let used = self.clear(&need);
+        let words = used.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let words = words.collect::<BTreeSet<_>>();
+        let free = ["k", "m", "p", "q"]
+            .into_iter()
+            .find(|n| !words.contains(n));
+        if let Some((p, ..)) = need.bound {
+            let each = self.term(Node::Param(p));
+            self.entitle(each, free.unwrap_or("each"));
+        }
+        let need = self.clear(&need);
+        Some(format!("'{name}' {OUTSIDE}, so its value is not known to survive the writes of this call; not known is `{need}`. State it, for example in the contract of the called function, or write a test that says it before the read. '{name}' stands in line {line}"))
     }
 
-    fn missing(&mut self, k: usize, list: usize, facts: &[Fact]) -> Option<Fact> {
+    fn missing(&mut self, k: usize, list: usize, facts: &[Fact]) -> Option<Claim> {
         let needs = self.specs[k].carry.needs.clone();
         let mut needs = needs.into_iter();
-        needs.find_map(|need| self.lacks(need, list, facts).map(|n| n.goal))
+        needs.find_map(|need| self.lacks(need, list, facts))
     }
 
     pub(super) fn wanting(&mut self, k: usize, list: usize, facts: &[Fact]) -> Vec<Claim> {
@@ -400,11 +421,11 @@ impl Flow {
         gaps.iter().all(|&g| self.entails(&sound, g)) && self.entails(&sound, goal)
     }
 
-    fn exactly(&mut self, facts: &[Fact], goal: Fact) -> bool {
+    fn exactly(&mut self, facts: &[Fact], goal: Fact, fine: bool) -> bool {
         if !self.follows(facts, goal) {
             return false;
         }
-        let like = |f: &Fact| f.1 == Cmp::Le && f.2 == goal.2;
+        let like = |f: &Fact| f.1 == Cmp::Le && f.2 == goal.2 && !(fine && f.0 == f.2);
         let (near, far) = facts.iter().partition::<Vec<_>, _>(|f| like(f));
         let below = |f: Fact| Fact(goal.0, Cmp::Le, f.0);
         goal.1 != Cmp::Le
@@ -442,6 +463,7 @@ impl Flow {
                 ranges: Vec::new(),
                 goal: Vec::new(),
                 coarse: false,
+                exact: false,
             };
             let mut own = Vec::new();
             if def.descent.is_some() {
@@ -604,6 +626,7 @@ impl Flow {
                 goal: Vec::new(),
                 count: 0,
                 coarse: false,
+                exact: false,
             };
             let zero = match &lone.base {
                 Some(base) => self.turn(&mut walk, base, Vec::new()),
@@ -697,7 +720,7 @@ impl Flow {
         }
         let mut all = def.clone();
         all.reach = None;
-        self.framed(this, &mut all, false);
+        self.framing(this, &mut all, (false, false));
         let (text, ends) = (all.carry.same?, all.reach?);
         let inside = |&(w, x): &(usize, Term)| {
             let mut ends = ends.iter().filter(|e| e.0 == w);
@@ -712,6 +735,59 @@ impl Flow {
     }
 
     fn framed(&mut self, this: usize, def: &mut Definition, coarse: bool) {
+        let mut exact = def.clone();
+        self.framing(this, def, (coarse, false));
+        if def.reach.is_none() || def.fine && !def.carry.needs.is_empty() {
+            self.framing(this, &mut exact, (coarse, true));
+            if def.reach.is_none() || exact.reach.is_some() {
+                *def = exact;
+            }
+        }
+    }
+
+    fn finer(&mut self, this: usize) -> bool {
+        let def = Definition::clone(&self.specs[this]);
+        if def.fine || def.carry.needs.is_empty() {
+            return false;
+        }
+        let mut made = |coarse: bool, exact: bool| {
+            let mut own = def.clone();
+            own.fine = exact;
+            own.reach = None;
+            own.carry.needs.clear();
+            self.framing(this, &mut own, (coarse, exact));
+            own.reach.map(|_| own.carry.needs)
+        };
+        [false, true].into_iter().any(|coarse| {
+            made(coarse, false).as_ref() == Some(&def.carry.needs)
+                && made(coarse, true).is_some_and(|needs| needs != def.carry.needs)
+        })
+    }
+
+    pub(super) fn finely(&self, open: &[(usize, String)]) -> bool {
+        if open.is_empty() {
+            return false;
+        }
+        let mut flow = self.clone();
+        let mut finer = Vec::new();
+        for k in 0..flow.specs.len() {
+            let def = flow.specs[k].clone();
+            let mut inner = Vec::new();
+            for x in def.base.iter().chain([&def.step]).flat_map(Tree::terms) {
+                flow.subterms(x, &mut inner);
+            }
+            let calls = inner.into_iter().any(|x| match flow.node(x) {
+                Node::Spec(j, _) => j < k && finer[j],
+                _ => false,
+            });
+            finer.push(calls || flow.finer(k));
+        }
+        let named = self.specs.iter().zip(finer).filter(|x| x.1);
+        let mut names = named.map(|x| format!("{}(", x.0.name.trim_start_matches("spec_")));
+        names.any(|name| open.iter().any(|(_, text)| text.contains(&name)))
+    }
+
+    fn framing(&mut self, this: usize, def: &mut Definition, (coarse, exact): (bool, bool)) {
         let bases = def.bases();
         let lens = bases.iter().map(|w| w + 2).collect::<BTreeSet<_>>();
         def.lens.extend(&lens);
@@ -727,6 +803,7 @@ impl Flow {
             goal: Vec::new(),
             count: 0,
             coarse,
+            exact,
         };
         let zero = match &def.base {
             Some(base) => self.turn(&mut walk, base, Vec::new()),
@@ -783,7 +860,7 @@ impl Flow {
                 };
             }
         }
-        let weak = self.weaker(&needs);
+        let weak = self.weaker(&needs, def.fine);
         if needs.len() - weak.len() > NEEDS {
             return;
         }
@@ -810,7 +887,7 @@ impl Flow {
         def.reach = Some(reach);
     }
 
-    fn weaker(&mut self, needs: &[Claim]) -> BTreeMap<usize, usize> {
+    fn weaker(&mut self, needs: &[Claim], fine: bool) -> BTreeMap<usize, usize> {
         let mut out = BTreeMap::new();
         for (i, need) in needs.iter().enumerate() {
             let found = (0..needs.len()).find(|&j| {
@@ -827,7 +904,7 @@ impl Flow {
                     return false;
                 }
                 near.push(other.goal);
-                self.exactly(&near, need.goal)
+                self.exactly(&near, need.goal, fine)
             });
             if let Some(j) = found {
                 out.insert(i, j);
@@ -1235,9 +1312,18 @@ impl Flow {
                 }
                 let (mut lines, mut close) = (String::new(), String::new());
                 let near = def.carry.near.is_some() && !w.ranges.is_empty();
-                let reach = match near {
-                    true => def.carry.ranges.clone(),
-                    false => {
+                let tests = match near || !w.exact || w.def.name == def.name {
+                    true => None,
+                    false => self.tests(k, list, &views, path),
+                };
+                let reach = match (near, &tests) {
+                    (true, _) => def.carry.ranges.clone(),
+                    (false, Some(tests)) => {
+                        let zero = self.constant(0);
+                        let reach = tests.reach.iter();
+                        reach.map(|&(w, x)| (w, zero, x)).collect()
+                    }
+                    (false, None) => {
                         let zero = self.constant(0);
                         def.reach
                             .clone()?
@@ -1259,7 +1345,11 @@ impl Flow {
                     lines.push_str(&self.inside(w, own, span, path, base)?);
                     write!(close, " {{ intro; {} }}", self.near(own, start)).unwrap();
                 }
-                let needs: &[Claim] = if near { &[] } else { &def.carry.needs };
+                let needs: &[Claim] = match (near, &tests) {
+                    (true, _) => &[],
+                    (false, Some(tests)) => &tests.needs,
+                    (false, None) => &def.carry.needs,
+                };
                 for need in needs {
                     let need = self.rebase_claim(need, list, None);
                     let strong = self.state(need.goal, &plain);
@@ -1272,12 +1362,58 @@ impl Flow {
                     )
                     .unwrap();
                 }
-                let kind = if near { "near" } else { "same" };
+                let kind = match (near, &tests) {
+                    (true, _) => "near",
+                    (false, Some(_)) => "tests",
+                    (false, None) => "same",
+                };
                 let rule = format!("apply {}_{kind}{close}", def.name);
                 Some(Some((lines, text, rule)))
             }
             _ => Some(None),
         }
+    }
+
+    fn tests(
+        &mut self,
+        k: usize,
+        list: usize,
+        views: &[(usize, usize, Term, Term)],
+        path: &[Fact],
+    ) -> Option<Tests> {
+        let def = self.specs[k].clone();
+        if def.descent.is_some() || def.least() || def.carry.same.is_some() {
+            return None;
+        }
+        let inside = |flow: &mut Self, (word, end): (usize, Term)| {
+            let view = views.iter().find(|v| v.0 == word);
+            view.is_some_and(|v| {
+                let end = flow.rebase(end, list, None);
+                flow.follows(path, Fact(end, Cmp::Le, v.3))
+            })
+        };
+        if def.reach.clone()?.into_iter().all(|x| inside(self, x)) {
+            return None;
+        }
+        if def.carry.tests.is_none() {
+            let mut all = Definition::clone(&def);
+            all.reach = None;
+            self.framed(k, &mut all, false);
+            let tests = match (all.carry.same, all.reach) {
+                (Some(text), Some(reach)) if all.carry.needs.len() <= FEW => Tests {
+                    text: text.replacen("_same:", "_tests:", 1),
+                    reach,
+                    needs: all.carry.needs,
+                },
+                _ => Tests::default(),
+            };
+            let failed = super::cache::refused(&format!("{}_tests", def.name)) > 0;
+            let mut def = Definition::clone(&def);
+            def.carry.tests = Some(if failed { Tests::default() } else { tests });
+            self.specs[k] = def.into();
+        }
+        let tests = self.specs[k].carry.tests.clone();
+        tests.filter(|t| !t.text.is_empty())
     }
 
     fn relay(
@@ -1350,7 +1486,7 @@ impl Flow {
         }
         let (text, n) = (self.announce(&need, &plain), w.fresh());
         let known = match w.ranges.is_empty() && w.def.still.is_empty() {
-            true => self.exactly(&near, need.goal),
+            true => self.exactly(&near, need.goal, w.def.fine),
             false => self.follows(&near, need.goal),
         };
         if known {

@@ -1,0 +1,63 @@
+const HEX: [u8; 16] = b"0123456789abcdef";
+const FIVE: [u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const LETTERS: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn hex_low(out: &mut [u8], s: &[u8]) -> usize
+    requires out.len() == s.len()
+    ensures forall j in 0..s.len(): out[j] == HEX[s[j] & 15]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == HEX[s[j] & 15]
+    { out[i] = HEX[s[i] & 15]; }
+    return 0;
+}
+
+pub fn hex_high(out: &mut [u8], s: &[u8]) -> usize
+    requires out.len() == s.len()
+    ensures forall j in 0..s.len(): out[j] == HEX[s[j] >> 4]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == HEX[s[j] >> 4]
+    { out[i] = HEX[s[i] >> 4]; }
+    return 0;
+}
+
+pub fn letters32(out: &mut [u8], s: &[u8]) -> usize
+    requires out.len() == s.len()
+    ensures forall j in 0..s.len(): out[j] == FIVE[s[j] & 31]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == FIVE[s[j] & 31]
+    { out[i] = FIVE[s[i] & 31]; }
+    return 0;
+}
+
+pub fn letters64(out: &mut [u8], s: &[u8]) -> usize
+    requires out.len() == s.len(), forall j in 0..s.len(): s[j] < 64
+    ensures forall j in 0..s.len(): out[j] == LETTERS[s[j]]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == LETTERS[s[j]]
+    { out[i] = LETTERS[s[i]]; }
+    return 0;
+}
+
+pub fn given16(out: &mut [u8], s: &[u8], t: &[u8]) -> usize
+    requires out.len() == s.len(), t.len() == 16
+    ensures forall j in 0..s.len(): out[j] == t[s[j] & 15]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == t[s[j] & 15]
+    { out[i] = t[s[i] & 15]; }
+    return 0;
+}
+
+pub fn digits(s: &mut [u8]) -> usize
+    requires forall j in 0..s.len(): s[j] < 16
+    ensures forall j in 0..s.len(): s[j] == HEX[old(s[j])]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: s[j] == HEX[old(s[j])], forall j in i..s.len(): s[j] == old(s[j])
+    { s[i] = HEX[s[i]]; }
+    return 0;
+}

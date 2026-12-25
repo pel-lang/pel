@@ -28,6 +28,12 @@ pub enum Act {
     ZipHigh,
     SumSigned,
     Bits,
+    Look,
+}
+
+pub(super) fn missing(size: Size, k: u64) -> String {
+    let count = 16 / size.bytes();
+    format!("this vector has {count} lanes, so it has no lane {k}")
 }
 
 impl Act {

@@ -1,11 +1,14 @@
 use super::act::Act;
 use super::facts::Licence;
 use super::release::Spot;
-use super::turn::{State, Summary, Test, Value, Walk, Work, Write};
-use super::{End, Fact, Flow, Item, Node, Term};
+use super::turn::{State, Summary, Test, Value, Walk, Work, Write, WAYS};
+use super::{End, Fact, Flow, Item, Logic, Node, Term};
 use crate::model::{Cmp, Reason, Region, Size};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+
+mod records;
+use records::{Field, Run, Shape};
 
 const FEW: u64 = 4;
 const WIDTH: u64 = 16;
@@ -20,15 +23,19 @@ enum Place {
 
 struct Search {
     climbs: bool,
+    turned: bool,
     single: bool,
     header: usize,
     index: usize,
     own: Term,
     high: Term,
     size: Size,
+    cell: Size,
+    fields: BTreeMap<Term, Field>,
     stop: Rc<Test>,
     writes: Vec<Write>,
     sums: Vec<(usize, Rc<Value>)>,
+    rounded: Vec<usize>,
     free: bool,
 }
 
@@ -38,6 +45,7 @@ struct Turn<'a> {
     block: usize,
     outer: usize,
     memory: Option<Term>,
+    run: Option<Run>,
 }
 
 impl Turn<'_> {
@@ -48,6 +56,7 @@ impl Turn<'_> {
 
 struct Seen {
     loads: Vec<Term>,
+    tables: Vec<Term>,
     steady: Vec<Term>,
     numbers: Vec<u64>,
     rooms: Vec<Size>,
@@ -58,7 +67,7 @@ fn trial() -> bool {
 }
 
 pub(super) fn wanted() -> bool {
-    crate::switch::on("PEL_BLOCKS")
+    super::adopt::given().is_none() && crate::switch::on("PEL_BLOCKS")
 }
 
 impl Value {
@@ -79,6 +88,15 @@ impl Value {
         }
     }
 
+    fn masks(&self) -> bool {
+        match self {
+            Value::Make(Work::And | Work::Or | Work::Xor, ..) => true,
+            Value::Make(_, a, b, _) => a.masks() || b.masks(),
+            Value::Pick(test, a, b) => test.masks() || a.masks() || b.masks(),
+            _ => false,
+        }
+    }
+
     fn slides(&self) -> bool {
         match self {
             Value::Make(Work::Right, ..) => true,
@@ -90,6 +108,14 @@ impl Value {
 }
 
 impl Test {
+    fn masks(&self) -> bool {
+        match self {
+            Test::Yes | Test::No => false,
+            Test::Compare(a, _, b) => a.masks() || b.masks(),
+            Test::Both(a, b) | Test::Either(a, b) => a.masks() || b.masks(),
+        }
+    }
+
     fn slides(&self) -> bool {
         match self {
             Test::Yes | Test::No => false,
@@ -109,6 +135,10 @@ impl Test {
 }
 
 impl Search {
+    fn wraps(&self) -> bool {
+        !self.turned && !self.rounded.is_empty()
+    }
+
     fn lanes(&self) -> u64 {
         WIDTH / self.size.bytes()
     }
@@ -129,6 +159,11 @@ impl Seen {
             Value::Given(_) | Value::Carried(_) => {}
             Value::Steady(x) => self.steady.push(*x),
             Value::Load(x) => self.loads.push(*x),
+            Value::Look(table, _, x) => {
+                self.tables.push(*table);
+                self.value(x);
+            }
+            Value::Signed(x) | Value::Round(x) => self.value(x),
             Value::Make(Work::Right, a, _, _) => self.value(a),
             Value::Make(_, a, b, size) => {
                 self.rooms.push(*size);
@@ -163,6 +198,8 @@ fn unproved(search: &Search) -> Option<&'static str> {
         match x {
             Value::Number(_) | Value::Steady(_) | Value::Load(_) => None,
             Value::Given(_) | Value::Carried(_) => Some("a value of an earlier turn"),
+            Value::Look(_, _, x) => value(x),
+            Value::Signed(_) | Value::Round(_) => Some("a signed value"),
             Value::Pick(..) => Some("a choice for several values at once"),
             Value::Make(Work::And | Work::Or | Work::Xor, a, b, _) => value(a).or_else(|| value(b)),
             Value::Make(..) => Some("arithmetic with several values at once"),
@@ -177,11 +214,14 @@ fn unproved(search: &Search) -> Option<&'static str> {
     }
     fn made(x: &Value) -> Option<&'static str> {
         match x {
-            Value::Make(Work::Right, ..) => Some("a shift of several values at once"),
+            Value::Make(Work::Right, a, _, _) | Value::Look(_, _, a) => made(a),
             Value::Make(_, a, b, _) => made(a).or_else(|| made(b)),
             Value::Pick(c, a, b) => test(c).or_else(|| made(a)).or_else(|| made(b)),
             x => value(x),
         }
+    }
+    if search.wraps() {
+        return Some("a sum that wraps around");
     }
     if !search.sums.is_empty() && !search.writes.is_empty() {
         return Some("a sum beside a write");
@@ -291,6 +331,7 @@ impl Flow {
         }
         let stop = path.stop();
         let mut sums = Vec::new();
+        let mut rounded = Vec::new();
         for (i, &p) in params.iter().enumerate().filter(|x| x.0 != index) {
             let Some(result) = path.result(i, p).filter(|x| **x != Value::Carried(p)) else {
                 continue;
@@ -303,7 +344,20 @@ impl Flow {
             let own = self.term(Node::Param(p));
             let mut stated = self.blocks[header].stated.iter();
             let bound = |f: Fact| f.0 == own && matches!(f.1, Cmp::Le | Cmp::Lt);
-            if !trial() && !stated.any(|(_, c)| c.is_plain() && bound(c.goal)) {
+            let rounds = result.rounds();
+            if rounds {
+                rounded.push(i);
+            }
+            if gain.has_sign() && !(rounds && gain.all_signed()) {
+                return Err("a sum has signed and other parts".into());
+            }
+            let named = |f: Fact| {
+                let spec = |x: Term| matches!(self.node(x), Node::Spec(..));
+                f.1 == Cmp::Eq && (f.0 == own && spec(f.2) || f.2 == own && spec(f.0))
+            };
+            let bound = |f: Fact| bound(f) || gain.counts() && named(f);
+            let told = stated.any(|(_, c)| c.is_plain() && bound(c.goal));
+            if !rounds && !trial() && !told && !(gain.counts() && self.promises()) {
                 let text = self.spelled(own);
                 return Err(format!(
                     "no invariant bounds the sum '{text}', such as '{text} <= i'"
@@ -320,11 +374,15 @@ impl Flow {
         if stop.carries() || writes.iter().any(|w| w.value.carries()) {
             return Err("a turn uses a value that an earlier turn made".into());
         }
+        if stop.has_sign() || writes.iter().any(|w| w.value.has_sign()) {
+            return Err("a turn compares or writes a signed value".into());
+        }
         if *stop == Test::No && writes.is_empty() && sums.is_empty() {
             return Err("the loop neither writes nor looks for something".into());
         }
         let mut seen = Seen {
             loads: Vec::new(),
+            tables: Vec::new(),
             steady: Vec::new(),
             numbers: Vec::new(),
             rooms: Vec::new(),
@@ -332,14 +390,101 @@ impl Flow {
         seen.test(&stop);
         writes.iter().for_each(|w| seen.value(&w.value));
         sums.iter().for_each(|(_, x)| seen.value(x));
+        let plain = self.one_size(own, &seen, &writes);
+        let shape = plain.or_else(|why| {
+            let shape = self.record_shape(own, (&seen, &writes, &stop));
+            let shape = shape
+                .filter(|_| sums.is_empty() || writes.is_empty())
+                .ok_or(why)?;
+            match self.taught(header) {
+                true => Err("each turn calls a lemma about its own record".to_string()),
+                false => Ok(shape),
+            }
+        })?;
+        let Shape { size, cell, fields } = shape;
+        let same = seen.loads.iter().all(|&x| x == seen.loads[0]);
+        if size == Size::Byte && writes.is_empty() && sums.is_empty() && same {
+            let on = (0..256).filter(|&n| stop.read_as(size, n) == Some(false));
+            if (1..super::scan::COMMON).contains(&on.count()) {
+                return Err("few values let the loop go on, so it ends soon".into());
+            }
+        }
+        let long = self
+            .number(high)
+            .is_some_and(|n| n >= super::scan::COMMON as u64);
+        if size != Size::Word && sums.iter().any(|(_, gain)| gain.has_sign()) {
+            return Err("a sum of signed values needs elements of 32 bits".into());
+        }
+        if WIDTH / size.bytes() < FEW && !long {
+            return Err(
+                "a step takes only two turns, too little for a loop that may be short".into(),
+            );
+        }
+        if self.shaded && !(climbs.is_empty() && sums.is_empty()) {
+            return Err("a contract with ghost parameters speaks of what a turn carries on".into());
+        }
+        let known = self.climbable(header);
+        let counted = sums.iter().all(|(_, gain)| gain.reckons());
+        let whole = counted && climbs.iter().all(|x| known.contains(x));
+        let more = !writes.is_empty() || !whole;
+        let bits = self.constant(8 * size.bytes());
+        let turned = writes.is_empty() && *stop == Test::No && rounded.len() == 1;
+        let turned = turned && params.len() == 2 && sums.len() == 1;
+        let turned = turned && sums[0].1.all_signed();
+        let turned = turned && self.alone(&sums[0].1.clone(), Some(bits)).is_some();
+        if let Some(&x) = climbs.first().filter(|_| more && !turned && !trial()) {
+            let text = self.spelled(x);
+            return Err(format!(
+                "an invariant uses '{text}', which is known for one turn after the other"
+            ));
+        }
+        let search = Search {
+            climbs: !climbs.is_empty(),
+            turned,
+            single: !climbs.is_empty() || self.promises(),
+            header,
+            index,
+            own,
+            high,
+            size,
+            cell,
+            fields,
+            stop,
+            writes,
+            sums,
+            rounded,
+            free: false,
+        };
+        self.licensed(&search, &seen)?;
+        let free = search.stops() && search.sums.is_empty() && self.whole_blocks(&search, &seen);
+        Ok(Search { free, ..search })
+    }
+
+    fn taught(&self, header: usize) -> bool {
+        let mut own = self.blocks.iter().filter(|b| b.loops.contains(&header));
+        own.any(|b| b.items.iter().any(|i| matches!(i, Item::Learned(..))))
+    }
+
+    fn one_size(&mut self, own: Term, seen: &Seen, writes: &[Write]) -> Result<Shape, String> {
+        let mut spots = Vec::new();
         let mut sizes = Vec::new();
+        for &x in &seen.tables {
+            let Node::Load(_, region, _, size) = self.node(x) else {
+                return Err("a turn reads outside of the slices".into());
+            };
+            sizes.push(size);
+            if writes.iter().any(|w| w.region == region) {
+                return Err("a turn writes to the table that it reads".into());
+            }
+        }
         for &x in &seen.loads {
             let Node::Load(_, region, at, size) = self.node(x) else {
                 return Err("a turn reads outside of the slices".into());
             };
             sizes.push(size);
-            let mut own = writes.iter().filter(|w| w.region == region);
-            if own.any(|w| w.at != at) {
+            spots.push((at, size));
+            let mut same = writes.iter().filter(|w| w.region == region);
+            if same.any(|w| w.at != at) {
                 let text = self.spelled(x);
                 return Err(format!(
                     "'{text}' can be a value that an earlier turn wrote"
@@ -360,50 +505,17 @@ impl Flow {
         if seen.rooms.iter().any(|s| s.bytes() > size.bytes()) {
             return Err("range: a result inside a turn may be larger than an element".into());
         }
-        let same = seen.loads.iter().all(|&x| x == seen.loads[0]);
-        if size == Size::Byte && writes.is_empty() && sums.is_empty() && same {
-            let on = (0..256).filter(|&n| stop.read_as(size, n) == Some(false));
-            if (1..super::scan::COMMON).contains(&on.count()) {
-                return Err("few values let the loop go on, so it ends soon".into());
+        spots.extend(writes.iter().map(|w| (w.at, w.size)));
+        for (at, size) in spots {
+            if !self.strides(own, at, size.bytes()) {
+                return Err("the elements of a slice are not taken one after the other".into());
             }
         }
-        let long = self
-            .number(high)
-            .is_some_and(|n| n >= super::scan::COMMON as u64);
-        if WIDTH / size.bytes() < FEW && !long {
-            return Err(
-                "a step takes only two turns, too little for a loop that may be short".into(),
-            );
-        }
-        if self.shaded && !(climbs.is_empty() && sums.is_empty()) {
-            return Err("a contract with ghost parameters speaks of what a turn carries on".into());
-        }
-        let known = self.climbable(header);
-        let counted = sums.iter().all(|(_, gain)| gain.reckons());
-        let whole = counted && climbs.iter().all(|x| known.contains(x));
-        let more = !writes.is_empty() || !whole;
-        if let Some(&x) = climbs.first().filter(|_| more && !trial()) {
-            let text = self.spelled(x);
-            return Err(format!(
-                "an invariant uses '{text}', which is known for one turn after the other"
-            ));
-        }
-        let search = Search {
-            climbs: !climbs.is_empty(),
-            single: !climbs.is_empty() || !sums.is_empty() && self.promises(),
-            header,
-            index,
-            own,
-            high,
+        Ok(Shape {
             size,
-            stop,
-            writes,
-            sums,
-            free: false,
-        };
-        self.licensed(&search, &seen)?;
-        let free = search.stops() && search.sums.is_empty() && self.whole_blocks(&search, &seen);
-        Ok(Search { free, ..search })
+            cell: size,
+            fields: BTreeMap::new(),
+        })
     }
 
     fn whole_blocks(&mut self, search: &Search, seen: &Seen) -> bool {
@@ -429,22 +541,30 @@ impl Flow {
     }
 
     fn licensed(&mut self, search: &Search, seen: &Seen) -> Result<(), String> {
-        let known = self.known_at(search.header);
+        let mut known = self.known_at(search.header);
+        if search.records() {
+            let more = self.quotients(&known);
+            known.extend(more);
+        }
         let mut found = Vec::new();
         let mut spots = Vec::new();
         for &x in &seen.loads {
             let Node::Load(_, region, at, size) = self.node(x) else {
                 continue;
             };
-            spots.push((Licence::Readable, region, at, size));
+            let (at, by) = match search.fields.get(&x) {
+                Some(field) => (field.base, field.stride),
+                None => (at, size.bytes()),
+            };
+            spots.push((Licence::Readable, region, at, by));
         }
         let writes = search.writes.iter();
-        spots.extend(writes.map(|w| (Licence::Writable, w.region, w.at, w.size)));
-        for (kind, region, at, size) in spots {
+        spots.extend(writes.map(|w| (Licence::Writable, w.region, w.at, w.size.bytes())));
+        for (kind, region, at, by) in spots {
             let end = self.at_place(at, search.own, search.high);
             let length = self.room_of(region);
             let fact = Fact(end, Cmp::Le, length);
-            let dense = self.strides(search.own, at, size.bytes());
+            let dense = self.strides(search.own, at, by);
             if !dense {
                 return Err("the elements of a slice are not taken one after the other".into());
             }
@@ -539,7 +659,7 @@ impl Flow {
         }
     }
 
-    fn room_of(&mut self, region: Region) -> Term {
+    pub(super) fn room_of(&mut self, region: Region) -> Term {
         let count = self.fixed.get(&region.length()).copied();
         let length = match count {
             Some(n) => self.constant(n),
@@ -562,8 +682,11 @@ impl Flow {
                 continue;
             }
             let kept = self.licences.len();
+            let promised = self.promises();
             let made = self.search(k, opened).and_then(|search| {
-                match unproved(&search).filter(|_| !search.climbs) {
+                match unproved(&search)
+                    .filter(|_| search.wraps() || !search.climbs && !search.turned && !promised)
+                {
                     Some(what) if !trial() => Err(format!("{what} has no proof yet")),
                     _ => Ok(search),
                 }
@@ -616,18 +739,76 @@ impl Flow {
         let Node::Load(memory, region, at, _) = self.node(x) else {
             unreachable!("a lifted read");
         };
+        let value = self.read_at(turn, (memory, region, at), to, size);
+        self.typed_part(turn, value, size);
+        value
+    }
+
+    fn read_at(
+        &mut self,
+        turn: &Turn,
+        (memory, region, at): (Term, Region, Term),
+        to: Term,
+        size: Size,
+    ) -> Term {
         let at = self.spot_at(turn, (region, at), to, size);
         let memory = match turn.memory {
             Some(now) if !self.lasting(turn.search.header, memory) => now,
             _ => memory,
         };
-        let value = self.term(Node::Load(memory, region, at, size));
+        self.term(Node::Load(memory, region, at, size))
+    }
+
+    fn block_at(&mut self, turn: &Turn, from: (Term, Region, Term), to: Term) -> Term {
+        let value = self.read_at(turn, from, to, Size::Quad);
+        self.wide.insert(value);
+        self.lane_item(turn.block, value);
+        value
+    }
+
+    fn table_of(&mut self, turn: &Turn, x: Term, from: u64) -> Term {
+        let Node::Load(memory, region, ..) = self.node(x) else {
+            unreachable!("a table in memory");
+        };
+        let [from, count] = [from, from + WAYS].map(|n| self.constant(n));
+        let room = self.room_of(region);
+        let block = match self.lasting(turn.search.header, memory) {
+            true => turn.outer,
+            false => turn.block,
+        };
+        let memory = match turn.memory {
+            Some(now) if block == turn.block => now,
+            _ => memory,
+        };
+        let need = Item::Need(1, Reason::Access, Fact(count, Cmp::Le, room).into());
+        self.blocks[block].items.push(need);
+        let value = self.term(Node::Load(memory, region, from, Size::Quad));
+        self.wide.insert(value);
+        self.lane_item(block, value);
+        value
+    }
+
+    fn looked_up(&mut self, turn: &Turn, table: Term, count: u64, x: Term) -> Term {
+        let (size, zero) = (Size::Byte, self.constant(0));
+        let first = self.table_of(turn, table, 0);
+        let mut all = self.lane_of(turn.block, Act::Look, size, [first, x, zero]);
+        for from in (WAYS..count).step_by(WIDTH as usize) {
+            let part = self.table_of(turn, table, from);
+            let from = self.constant(from);
+            let from = self.lane_of(turn.outer, Act::Spread, size, [from, zero, zero]);
+            let own = self.lane_of(turn.block, Act::Sub, size, [x, from, zero]);
+            let own = self.lane_of(turn.block, Act::Look, size, [part, own, zero]);
+            all = self.lane_of(turn.block, Act::Or, size, [all, own, zero]);
+        }
+        all
+    }
+
+    fn typed_part(&mut self, turn: &Turn, x: Term, size: Size) {
         if let Ok(limit) = u64::try_from(size.limit() - 1) {
             let limit = self.constant(limit);
-            let typed = Item::Typed(value, Fact(value, Cmp::Le, limit));
+            let typed = Item::Typed(x, Fact(x, Cmp::Le, limit));
             self.blocks[turn.block].items.push(typed);
         }
-        value
     }
 
     fn read(&mut self, turn: &Turn, x: Term) -> Term {
@@ -635,10 +816,13 @@ impl Flow {
         let zero = self.constant(0);
         match turn.place {
             Place::Whole(at) => {
-                let value = self.part_of(turn, x, at, Size::Quad);
-                self.wide.insert(value);
-                self.lane_item(turn.block, value);
-                value
+                if let Some(&field) = turn.search.fields.get(&x) {
+                    return self.field_lanes(turn, field, at, x);
+                }
+                let Node::Load(memory, region, from, _) = self.node(x) else {
+                    unreachable!("a lifted read");
+                };
+                self.block_at(turn, (memory, region, from), at)
             }
             Place::Part(at, part) => {
                 let x = self.part_of(turn, x, at, part);
@@ -669,13 +853,20 @@ impl Flow {
         let size = turn.search.size;
         let zero = self.constant(0);
         match x {
-            Value::Given(_) | Value::Carried(_) => unreachable!("a value without lanes"),
+            Value::Given(_) | Value::Carried(_) | Value::Round(_) => {
+                unreachable!("a value without lanes")
+            }
+            Value::Signed(x) => self.lifted(turn, x),
             Value::Number(n) => {
                 let n = self.constant(*n);
                 self.splat(turn, n)
             }
             Value::Steady(x) => self.splat(turn, *x),
             Value::Load(x) => self.read(turn, *x),
+            Value::Look(table, count, x) => {
+                let x = self.lifted(turn, x);
+                self.looked_up(turn, *table, *count, x)
+            }
             Value::Make(Work::Right, a, k, _) => {
                 let a = self.lifted(turn, a);
                 match **k {
@@ -698,6 +889,17 @@ impl Flow {
                 };
                 let (a, b) = (self.lifted(turn, a), self.lifted(turn, b));
                 self.lane_of(turn.block, act, size, [a, b, zero])
+            }
+            Value::Pick(c, a, b)
+                if turn.search.records()
+                    && [a, b].iter().any(|x| matches!(***x, Value::Number(0))) =>
+            {
+                let (c, x) = match **b {
+                    Value::Number(0) => (c.clone(), a),
+                    _ => (c.not(), b),
+                };
+                let (c, x) = (self.masked_by(turn, &c), self.lifted(turn, x));
+                self.lane_of(turn.block, Act::And, size, [x, c, zero])
             }
             Value::Pick(c, a, b) => {
                 let (c, a, b) = match &**c {
@@ -856,6 +1058,12 @@ impl Flow {
     }
 
     fn store_all(&mut self, turn: &Turn) {
+        if let Place::Whole(at) = turn.place {
+            if turn.search.records() {
+                self.store_records(turn, at);
+                return;
+            }
+        }
         if self.move_all(turn) {
             return;
         }
@@ -877,11 +1085,7 @@ impl Flow {
             let parts = [0, 1].map(|k| {
                 let k = self.constant(k);
                 let part = self.lane_of(turn.block, Act::At, size, [x, k, zero]);
-                if let Ok(most) = u64::try_from(size.limit() - 1) {
-                    let most = self.constant(most);
-                    let typed = Item::Typed(part, Fact(part, Cmp::Le, most));
-                    self.blocks[turn.block].items.push(typed);
-                }
+                self.typed_part(turn, part, size);
                 part
             });
             let count = if matches!(turn.place, Place::Part(..)) {
@@ -918,7 +1122,12 @@ impl Flow {
         placed: &mut Vec<usize>,
     ) -> usize {
         let h = search.header;
-        let least = self.constant(2.max(4 / search.size.bytes()));
+        let least = match search.records() {
+            true if search.halves() => search.turns() / 2,
+            true => search.turns(),
+            false => 2.max(4 / search.size.bytes()),
+        };
+        let least = self.constant(least);
         let rest = self.term(Node::Sub(search.high, first[search.index]));
         let (long, short) = self.halved(outer, Fact(rest, Cmp::Ge, least), placed);
         for (from, to) in [(long, top), (short, h)] {
@@ -981,6 +1190,12 @@ impl Flow {
             let claim = self.replace_claim(&claim, &map);
             self.blocks[top].stated.push((line, claim));
         }
+        for &k in &search.rounded {
+            let most = self.constant(u64::MAX);
+            let line = self.blocks[h].line;
+            let small = Fact(held[k], Cmp::Le, most);
+            self.blocks[top].stated.push((line, small.into()));
+        }
         let at = held[search.index];
         self.blocks[top].rank = Some((search.high, at));
         let End::Jump(_, first) = self.blocks[outer].end.clone() else {
@@ -996,7 +1211,7 @@ impl Flow {
             args[search.index] = to;
             args
         };
-        let lanes = self.constant(search.lanes());
+        let lanes = self.constant(search.turns());
         let zero = self.constant(0);
         let rest = self.term(Node::Sub(search.high, at));
         let (body, tail) = self.halved(from, Fact(rest, Cmp::Ge, lanes), &mut placed);
@@ -1007,6 +1222,11 @@ impl Flow {
             block: body,
             outer: start,
             memory: old.and(memory),
+            run: Some(Run {
+                start: at,
+                turns: search.turns(),
+                part: 0,
+            }),
         };
         let next = self.term(Node::Add(at, lanes));
         let clean = if search.stops() {
@@ -1034,12 +1254,14 @@ impl Flow {
         }
         let mut args = enter(next);
         for (k, x) in self.sums_of(&turn.inside(clean), &held) {
+            self.turn_by_turn(&turn.inside(clean), &held, (k, x), search.lanes());
             args[k] = x;
         }
         self.settle(clean, top, args);
         self.clean.insert(clean);
         let turn = turn.inside(tail);
         match search.sums.is_empty() && !search.single {
+            _ if search.records() => self.last_records(&turn, (at, rest), &enter, &mut placed),
             true => self.last_step(&turn, (at, rest), &enter, &mut placed),
             false => self.parts_down(&turn, (held.clone(), rest), search.lanes() / 2, &mut placed),
         }
@@ -1074,8 +1296,13 @@ impl Flow {
                     self.lane_of(turn.block, Act::Join, size, [low, zero, zero])
                 }
             };
-            let sum = self.lane_of(turn.block, Act::Sum, size, [lanes, zero, zero]);
+            let act = [Act::Sum, Act::SumSigned][usize::from(gain.has_sign())];
+            let sum = self.lane_of(turn.block, act, size, [lanes, zero, zero]);
             let made = self.term(Node::Add(held[*k], sum));
+            if turn.search.rounded.contains(k) {
+                out.push((*k, self.term(Node::Wrap(made))));
+                continue;
+            }
             let most = self.constant(u64::MAX);
             let need = Fact(made, Cmp::Le, most).into();
             let need = Item::Need(1, Reason::Addition, need);
@@ -1083,6 +1310,123 @@ impl Flow {
             out.push((*k, made));
         }
         out
+    }
+
+    fn alone(&mut self, x: &Value, signed: Option<Term>) -> Option<Term> {
+        let made = match x {
+            Value::Signed(x) => return self.alone(x, signed),
+            Value::Pick(test, a, b) => {
+                let (test, value) = match (&**a, &**b) {
+                    (_, Value::Number(0)) => (test.clone(), a),
+                    (Value::Number(0), _) => (test.not(), b),
+                    _ => return None,
+                };
+                let test = self.weighed_by(&test)?;
+                if let Value::Number(1) = **value {
+                    return Some(test);
+                }
+                let value = self.alone(value, signed)?;
+                return Some(self.term(Node::Mul(test, value)));
+            }
+            Value::Number(n) => self.constant(*n),
+            Value::Steady(x) | Value::Load(x) => *x,
+            Value::Make(work @ (Work::And | Work::Or | Work::Xor), a, b, _) => {
+                let (a, b) = (self.alone(a, None)?, self.alone(b, None)?);
+                let logic = match work {
+                    Work::And => Logic::And,
+                    Work::Or => Logic::Or,
+                    _ => Logic::Xor,
+                };
+                self.term(Node::Bits(logic, a, b))
+            }
+            _ => return None,
+        };
+        Some(match signed {
+            Some(bits) => self.term(Node::Bits(Logic::Extend, made, bits)),
+            None => made,
+        })
+    }
+
+    fn weighed_by(&mut self, test: &Test) -> Option<Term> {
+        match test {
+            Test::Yes => Some(self.constant(1)),
+            Test::No => Some(self.constant(0)),
+            Test::Compare(a, op, b) => {
+                let (a, b) = (self.alone(a, None)?, self.alone(b, None)?);
+                Some(self.decided(Fact(a, *op, b)))
+            }
+            Test::Both(a, b) => {
+                let (a, b) = (self.weighed_by(a)?, self.weighed_by(b)?);
+                Some(self.term(Node::Mul(a, b)))
+            }
+            Test::Either(..) => None,
+        }
+    }
+
+    fn turn_by_turn(&mut self, turn: &Turn, held: &[Term], (k, made): (usize, Term), step: u64) {
+        let search = turn.search;
+        let ([(_, gain)], [_, _]) = (&search.sums[..], held) else {
+            return;
+        };
+        let (whole, wraps) = match self.node(made) {
+            Node::Wrap(whole) => (whole, true),
+            _ => (made, false),
+        };
+        let Node::Add(_, sum) = self.node(whole) else {
+            return;
+        };
+        let Node::Lane(act, _, [lanes, ..]) = self.node(sum) else {
+            return;
+        };
+        let signed = act == Act::SumSigned;
+        if !signed && (search.records() || !gain.masks()) {
+            return;
+        }
+        let bits = self.constant(8 * search.size.bytes());
+        let Some(gain) = self.alone(&gain.clone(), signed.then_some(bits)) else {
+            return;
+        };
+        self.turning = true;
+        let (h, block) = (search.header, turn.block);
+        let zero = self.constant(0);
+        let memory = self.blocks[h].fresh.zip(self.blocks[block].left);
+        let params = self.blocks[h].params.clone();
+        let mut sum = held[k];
+        let (mut needs, mut lanes_are) = (Vec::new(), Vec::new());
+        for j in 0..step {
+            let mut all = held.to_vec();
+            let place = self.constant(j);
+            all[search.index] = self.term(Node::Add(held[search.index], place));
+            let map = params.iter().copied().zip(all.iter().copied());
+            let part = self.replace(gain, &map.chain(memory).collect());
+            let lane = self.term(Node::Lane(Act::At, search.size, [lanes, place, zero]));
+            let lane = match signed {
+                true => self.term(Node::Bits(Logic::Extend, lane, bits)),
+                false => lane,
+            };
+            lanes_are.push((1, Fact(lane, Cmp::Eq, part).into()));
+            sum = self.term(Node::Add(sum, part));
+            if wraps {
+                sum = self.term(Node::Wrap(sum));
+            }
+            let most = self.constant(u64::MAX);
+            needs.push((1, Fact(sum, Cmp::Le, most).into()));
+            let count = self.constant(j + 1);
+            all[search.index] = self.term(Node::Add(held[search.index], count));
+            all[k] = sum;
+            let map = params.iter().copied().zip(all).chain(memory).collect();
+            for (line, claim) in self.blocks[h].stated.clone() {
+                if claim.bound.is_none() {
+                    needs.push((line, self.replace_claim(&claim, &map)));
+                }
+            }
+        }
+        needs.extend(lanes_are);
+        needs.push((1, Fact(made, Cmp::Eq, sum).into()));
+        let needs = needs
+            .into_iter()
+            .map(|(line, claim)| Item::Need(line, Reason::Assertion, claim));
+        self.blocks[block].items.extend(needs);
     }
 
     fn parts_down(
@@ -1130,6 +1474,7 @@ impl Flow {
         let here = here.inside(from);
         self.store_all(&here);
         for (k, x) in self.sums_of(&here, &held) {
+            self.turn_by_turn(&here, &held, (k, x), step);
             next[k] = x;
         }
         let gone = self.term(Node::Add(at, count));

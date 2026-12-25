@@ -1,0 +1,99 @@
+const STAR: usize = b'*';
+struct Run { size: usize, sum: usize, other: usize }
+spec fn digit(c: usize) -> bool { b'0' <= c && c <= b'9' }
+spec fn twice(d: usize) -> usize { if d > 4 { 2 * d - 9 } else { 2 * d } }
+spec fn run(s: &[u8], n: usize) -> Run {
+    if n == 0 { Run { size: 0, sum: 0, other: 0 } }
+    else {
+        let r = run(s, n - 1);
+        let d = s[n - 1] - b'0';
+        if digit(s[n - 1]) { Run { size: r.size + 1, sum: r.other + d, other: r.sum + twice(d) } }
+        else { Run { size: 0, sum: 0, other: 0 } }
+    }
+}
+spec fn card(r: Run) -> bool { 13 <= r.size && r.size <= 19 && r.sum % 10 == 0 }
+spec fn text(s: &[u8], n: usize, j: usize) -> usize {
+    if n == 0 { 0 }
+    else if j + run(s, n).size >= n && j < n { if j + 4 < n && card(run(s, n)) { STAR } else { s[j] } }
+    else if j + 1 == n { s[j] }
+    else { text(s, n - 1, j) }
+}
+
+spec fn ahead(s: &[u8], k: usize) -> usize {
+    if k == 0 { 0 } else { if digit(s[s.len() - k]) { ahead(s, k - 1) + 1 } else { 0 } }
+}
+spec fn shown(s: &[u8], j: usize) -> usize {
+    let end = j + ahead(s, s.len() - j);
+    if j + 4 < end && card(run(s, end)) { STAR } else { s[j] }
+}
+lemma digits(s: &[u8], k: usize, i: usize)
+    ensures k <= s.len() && i < ahead(s, k) ==> digit(s[s.len() - k + i]) == true
+{
+    induction k;
+    if i > 0 { digits(s, k - 1, i - 1); }
+}
+lemma stops(s: &[u8], k: usize)
+    ensures ahead(s, k) <= k, k <= s.len() && ahead(s, k) < k ==> digit(s[s.len() - k + ahead(s, k)]) == false
+{
+    induction k;
+}
+lemma inside(s: &[u8], j: usize, n: usize)
+    ensures j <= n && n <= s.len() && n <= j + ahead(s, s.len() - j) ==> j + run(s, n).size >= n
+{
+    induction n;
+    if n > j { digits(s, s.len() - j, n - 1 - j); }
+}
+lemma outside(s: &[u8], e: usize, n: usize)
+    ensures e < n && n <= s.len() && digit(s[e]) == false ==> e + run(s, n).size < n
+{
+    induction n;
+}
+lemma agree(s: &[u8], j: usize, n: usize)
+    ensures j < n && n <= s.len() && j + ahead(s, s.len() - j) <= n ==> text(s, n, j) == shown(s, j)
+{
+    induction n;
+    inside(s, j, n);
+    stops(s, s.len() - j);
+    outside(s, j + ahead(s, s.len() - j), n);
+}
+fn cover(out: &mut [u8], s: &[u8], n: usize, r: Run) -> usize
+    requires n <= s.len(), s.len() <= out.len(), r == run(s, n), r.size <= n,
+        forall j in 0..n - r.size: out[j] == text(s, n, j),
+        forall j in n - r.size..n: out[j] == s[j]
+    ensures forall j in 0..n: out[j] == text(s, n, j)
+{
+    if r.size >= 13 && r.size <= 19 && r.sum % 10 == 0 {
+        for k in n - r.size..n - 4
+            invariant forall j in 0..k: out[j] == text(s, n, j), forall j in k..n: out[j] == s[j]
+        { out[k] = STAR; }
+    }
+    return 0;
+}
+
+pub fn hide(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() <= out.len(), s.len() < 1000000
+    ensures result == s.len(), forall j in 0..s.len(): out[j] == shown(s, j)
+{
+    let mut r = Run { size: 0, sum: 0, other: 0 };
+    for n in 0..s.len()
+        invariant r == run(s, n), r.size <= n, r.sum <= 9 * n, r.other <= 9 * n,
+            forall j in 0..n - r.size: out[j] == text(s, n, j),
+            forall j in n - r.size..n: out[j] == s[j]
+    {
+        let c = s[n];
+        if b'0' <= c && c <= b'9' {
+            let d = c - b'0';
+            let mut e = 2 * d;
+            if d > 4 { e = 2 * d - 9; }
+            r = Run { size: r.size + 1, sum: r.other + d, other: r.sum + e };
+        } else {
+            cover(out, s, n, r);
+            r = Run { size: 0, sum: 0, other: 0 };
+        }
+        out[n] = c;
+    }
+    cover(out, s, s.len(), r);
+    forall j in 0..s.len(): stops(s, s.len() - j);
+    forall j in 0..s.len(): agree(s, j, s.len());
+    return s.len();
+}

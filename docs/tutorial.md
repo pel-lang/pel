@@ -221,6 +221,77 @@ function keep it?** Here the missing sentence is that `decode` fails only for an
 wrong digit. You can write it with a recursive `spec fn` and a lemma with `induction`, as in
 [bytes.pel](../core/lib/bytes.pel), where `same` says when it returns `false`.
 
+## 7. Two ways to say the same
+
+How many words does a text have? You can say it with a rule that looks around: a word starts
+where no space stands and a space stands before. Start a new file `words.pel`:
+
+```pel
+spec fn starts(s: &[u8], j: usize) -> bool { s[j] != b' ' && (j == 0 || s[j - 1] == b' ') }
+spec fn words(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { words(s, n - 1) + if starts(s, n - 1) { 1 } else { 0 } }
+}
+```
+
+Or you can say what the program knows after `n` bytes. A `spec fn` can return a struct for that:
+
+```pel
+struct State { inside: bool, count: usize }
+
+spec fn after(s: &[u8], n: usize) -> State {
+    if n == 0 { State { inside: false, count: 0 } }
+    else {
+        let t = after(s, n - 1);
+        if s[n - 1] == b' ' { State { inside: false, ..t } }
+        else { State { inside: true, count: if t.inside { t.count } else { t.count + 1 } } }
+    }
+}
+```
+
+The second way fits a loop that remembers something. The invariant is one line, and the proof
+needs no lemma:
+
+```pel
+pub fn count(s: &[u8]) -> usize
+    ensures result == after(s, s.len()).count
+{
+    let mut t = State { inside: false, count: 0 };
+    for i in 0..s.len()
+        invariant t == after(s, i)
+    {
+        if s[i] == b' ' { t.inside = false; continue; }
+        if !t.inside { t.count = t.count + 1; }
+        t.inside = true;
+    }
+    return t.count;
+}
+```
+
+```sh
+pel check words.pel
+```
+
+Use the rule if it is short and the loop keeps little. Use the state if the program is a machine
+that reads one byte after the other. But the state stands closer to the program. If you have
+misunderstood the task, both can be wrong in the same way, so a reader must judge it with more
+care than the rule.
+
+You can have both. A lemma says once that the two agree:
+
+```pel
+lemma agree(s: &[u8], n: usize)
+    ensures n <= s.len() ==> after(s, n).count == words(s, n),
+        0 < n && n <= s.len() ==> (after(s, n).inside == true ==> s[n - 1] != b' ') && (s[n - 1] != b' ' ==> after(s, n).inside == true)
+{
+    induction n;
+}
+```
+
+Write `ensures result == words(s, s.len())` and call `agree(s, s.len());` before the `return`.
+Now the reader sees the rule, and the proof of the loop uses the state. The lemma speaks about two
+definitions and not about the loop, so it stays when you change the program.
+[digits.pel](../core/tests/digits.pel) does the same for a harder rule: it hides card numbers.
+
 ## Next
 
 - [Proving a table](table.md): the second half, a hash table that finds what it stored

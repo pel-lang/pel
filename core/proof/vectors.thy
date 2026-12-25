@@ -1599,23 +1599,23 @@ proof intro; simp [h1] qed
 theorem pick_no: !P (x:num) y. ~P ==> (if P then x else y) = y
 proof intro; simp [h1] qed
 
-theorem join_low: !s k a b d. pow2 s = k ==> d * k + k <= 8 ==> lane_at s (lane_join s a b 0) d 0 = lane_at s a d 0
+theorem join_low: !s t k a b d. pow2 s = k ==> d * k + k <= 8 ==> lane_at s (lane_join t a b 0) d 0 = lane_at s a d 0
 proof
   intro; have e "pow2 s = k" { assumption }
   have turn "k * d = d * k" { apply arith_mult_comm }
   unfold [lane_at_def, vlane_def]; rewrite [e]; apply load_shift; intro
-  have go "vbyte (lane_join s a b 0) (k * d + j) = (if k * d + j < 8 then vbyte a (k * d + j) else vbyte b (DIFF (k * d + j) 8))" { apply join_byte; rewrite [turn]; arith }
+  have go "vbyte (lane_join t a b 0) (k * d + j) = (if k * d + j < 8 then vbyte a (k * d + j) else vbyte b (DIFF (k * d + j) 8))" { apply join_byte; rewrite [turn]; arith }
   have way "(if k * d + j < 8 then vbyte a (k * d + j) else vbyte b (DIFF (k * d + j) 8)) = vbyte a (k * d + j)" { apply pick_yes; rewrite [turn]; arith }
   rewrite [go, way]
 qed
 
-theorem join_high: !s k a b d e. pow2 s = k ==> d * k = e * k + 8 ==> e * k + k <= 8 ==> lane_at s (lane_join s a b 0) d 0 = lane_at s b e 0
+theorem join_high: !s t k a b d e. pow2 s = k ==> d * k = e * k + 8 ==> e * k + k <= 8 ==> lane_at s (lane_join t a b 0) d 0 = lane_at s b e 0
 proof
   intro; have w "pow2 s = k" { assumption }
   have t1 "k * d = d * k" { apply arith_mult_comm }
   have t2 "k * e = e * k" { apply arith_mult_comm }
   unfold [lane_at_def, vlane_def]; rewrite [w]; apply load_shift; intro
-  have go "vbyte (lane_join s a b 0) (k * d + j) = (if k * d + j < 8 then vbyte a (k * d + j) else vbyte b (DIFF (k * d + j) 8))" { apply join_byte; rewrite [t1]; arith }
+  have go "vbyte (lane_join t a b 0) (k * d + j) = (if k * d + j < 8 then vbyte a (k * d + j) else vbyte b (DIFF (k * d + j) 8))" { apply join_byte; rewrite [t1]; arith }
   have way "(if k * d + j < 8 then vbyte a (k * d + j) else vbyte b (DIFF (k * d + j) 8)) = vbyte b (DIFF (k * d + j) 8)" { apply pick_no; rewrite [t1]; arith }
   have back "DIFF (k * d + j) 8 = k * e + j" { rewrite [t1, t2]; diffs; arith }
   rewrite [go]; rewrite [way]; rewrite [back]
@@ -2088,6 +2088,96 @@ proof
   intro; have some "0 < WORD" { unfold [WORD_def]; arith }
   have near "asx 32 (vlane 4 v 0) + asx 32 (vlane 4 v 1) + asx 32 (vlane 4 v 2) + asx 32 (vlane 4 v 3) = WORD * DIV (asx 32 (vlane 4 v 0) + asx 32 (vlane 4 v 1) + asx 32 (vlane 4 v 2) + asx 32 (vlane 4 v 3)) WORD + MOD (asx 32 (vlane 4 v 0) + asx 32 (vlane 4 v 1) + asx 32 (vlane 4 v 2) + asx 32 (vlane 4 v 3)) WORD /\ MOD (asx 32 (vlane 4 v 0) + asx 32 (vlane 4 v 1) + asx 32 (vlane 4 v 2) + asx 32 (vlane 4 v 3)) WORD < WORD" { apply arith_div_mod; assumption }
   unfold [lane_sumsigned_def]; cases near; assumption
+qed
+
+theorem signed_lanes: !v. lane_sumsigned 2 v 0 0 = MOD (asx 32 (MOD (lane_at 2 v 0 0) 4294967296) + asx 32 (MOD (lane_at 2 v 1 0) 4294967296) + asx 32 (MOD (lane_at 2 v 2 0) 4294967296) + asx 32 (MOD (lane_at 2 v 3 0) 4294967296)) 18446744073709551616
+proof
+  intro
+  have same "!i. MOD (lane_at 2 v i 0) 4294967296 = vlane 4 v i" {
+    intro
+    have small "lane_at 2 v i 0 < 4294967296" { apply lane_limit; simp [pow2_num] }
+    have whole "MOD (lane_at 2 v i 0) 4294967296 = lane_at 2 v i 0" { apply table_small; assumption }
+    rewrite [whole]; unfold [lane_at_def]; simp [pow2_num]
+  }
+  unfold [lane_sumsigned_def]; rewrite [same]; unfold [WORD_def]; simp
+qed
+
+theorem signed_steps: !v a b c d e.
+  asx 32 (MOD (lane_at 2 v 0 0) 4294967296) = b ==> asx 32 (MOD (lane_at 2 v 1 0) 4294967296) = c ==>
+  asx 32 (MOD (lane_at 2 v 2 0) 4294967296) = d ==> asx 32 (MOD (lane_at 2 v 3 0) 4294967296) = e ==>
+  MOD (a + lane_sumsigned 2 v 0 0) 18446744073709551616
+    = MOD (MOD (MOD (MOD (a + b) 18446744073709551616 + c) 18446744073709551616 + d) 18446744073709551616 + e) 18446744073709551616
+proof
+  intro; note all signed_lanes "v"; rewrite [all, h1, h2, h3, h4]; arith
+qed
+
+theorem same_bit: !(p:bool) (q:bool). (p ==> q) ==> (q ==> p) ==> (if p then 1 else 0) = (if q then 1 else 0)
+proof
+  intro
+  have same "p = q" { split { apply h1 } { apply h2 } }
+  rewrite [same]
+qed
+
+theorem wrap_sides: !w. w <= 36893488147419103230 ==>
+  (w <= 18446744073709551615 /\ MOD w 18446744073709551616 = w) \/ (18446744073709551616 <= w /\ MOD w 18446744073709551616 + 18446744073709551615 + 1 = w)
+proof
+  intro
+  cases "w <= 18446744073709551615" { left; split { arith } { arith } } { right; split { arith } { arith } }
+qed
+
+theorem one_times: !x. 1 * x = x
+proof intro; arith qed
+
+theorem signed_term: !c (p:bool) (q:bool) x.
+  c <= 1 ==> x <= 18446744073709551615 ==>
+  (p <=> x <= 9223372036854775807) ==> (q <=> 9223372036854775808 <= x) ==>
+  c * x + c * (if q then 1 else 0) * (DIFF 18446744073709551615 x + 1)
+    = c * (if p then 1 else 0) * x + (c * (if q then 1 else 0) * 18446744073709551615 + c * (if q then 1 else 0))
+proof
+  intro
+  have whole "DIFF 18446744073709551615 x + x = 18446744073709551615" { diffs; arith }
+  have bit "c = 0 \/ c = 1" { arith }
+  cases "x <= 9223372036854775807" {
+    have yes "p = T" { simp [h3, h5] }
+    have no "q = F" { have less "~(9223372036854775808 <= x)" { arith }; simp [h4, less] }
+    cases bit >> { rewrite [h6, yes, no]; simp >> arith }
+  } {
+    have no "p = F" { simp [h3, h5] }
+    have yes "q = T" { have less "9223372036854775808 <= x" { arith }; simp [h4, less] }
+    cases bit >> { rewrite [h6, yes, no]; simp >> arith }
+  }
+qed
+
+theorem signed_low: !c (p:bool) x m. c <= 1 ==> (p ==> x <= m) ==> c * (if p then 1 else 0) * x <= m
+proof
+  intro
+  have bit "c = 0 \/ c = 1" { arith }
+  cases "p:bool" { have most "x <= m" { apply h2 >> assumption }; cases bit >> { rewrite [h4]; simp [h3] >> arith } } { cases bit >> { rewrite [h4]; simp [h3] >> arith } }
+qed
+
+theorem signed_high: !c (q:bool) x m. c <= 1 ==> x <= 18446744073709551615 ==> (q ==> 18446744073709551616 <= x + m) ==>
+  c * (if q then 1 else 0) * (DIFF 18446744073709551615 x + 1) <= m
+proof
+  intro
+  have whole "DIFF 18446744073709551615 x + x = 18446744073709551615" { diffs; arith }
+  have bit "c = 0 \/ c = 1" { arith }
+  cases "q:bool" { have most "18446744073709551616 <= x + m" { apply h3 >> assumption }; cases bit >> { rewrite [h5]; simp [h4] >> arith } } { cases bit >> { rewrite [h5]; simp [h4] >> arith } }
+qed
+
+theorem extend_bit: !c v x k. c <= 1 ==> v = c * x ==> asx k v = c * asx k x
+proof
+  intro
+  have bit "c = 0 \/ c = 1" { arith }
+  have none "asx k 0 = 0" { unfold [asx_def]; have some "0 < pow2 (DIFF k 1)" { apply pow2_pos }; simp [some] }
+  cases bit {
+    have first "0 * x = 0" { arith }
+    have second "0 * asx k x = 0" { arith }
+    rewrite [h2, h3, first, second, none]
+  } {
+    have first "1 * x = x" { arith }
+    have second "1 * asx k x = asx k x" { arith }
+    rewrite [h2, h3, first, second]
+  }
 qed
 
 theorem signed_same: !x. wex 0 32 x = asx 32 x
@@ -2800,4 +2890,345 @@ proof
     { cases "vbyte a i <= vbyte b i" { have e "vbyte a i = vbyte b i" { arith }; simp [MIN_def, e]; arith } { simp [MIN_def, h7, h8]; arith } } }
   apply enter "Vector (Vmin d n m)" { assumption }
   rewrite [go_def, vgo_def, pc, same]; assumption
+qed
+
+theorem at_even: !s k m c a b i. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> i * k + k <= 16 ==>
+  lane_at s (lane_even s a b 0) i 0 = (if i < c then lane_at s a (2 * i) 0 else lane_at s b (2 * DIFF i c) 0)
+proof
+  intro; have e "pow2 s = k" { assumption }
+  have top "pow2 (8 * k) = m" { assumption }
+  have half "DIV 8 k = c" { assumption }
+  have turn "k * i = i * k" { apply arith_mult_comm }
+  have x "vlane k a (2 * i) < m" { have raw "lane_at s a (2 * i) 0 < m" { apply lane_limit; rewrite [e]; assumption }; unfold_at raw [lane_at_def, e]; assumption }
+  have y "vlane k b (2 * DIFF i c) < m" { have raw "lane_at s b (2 * DIFF i c) 0 < m" { apply lane_limit; rewrite [e]; assumption }; unfold_at raw [lane_at_def, e]; assumption }
+  unfold [lane_at_def, lane_even_def]; rewrite [e, half]
+  have go "vlane k (vput k (\i. if i < c then vlane k a (2 * i) else vlane k b (2 * DIFF i c))) i = MOD (if i < c then vlane k a (2 * i) else vlane k b (2 * DIFF i c)) (pow2 (8 * k))" { apply vlane_vput "k" "\i. if i < c then vlane k a (2 * i) else vlane k b (2 * DIFF i c)" "i"; rewrite [turn]; assumption }
+  rewrite [go, top]
+  cases "i < c" { have own "i < c" { assumption }; simp [own]; apply table_small; assumption } { have own "~(i < c)" { assumption }; simp [own]; apply table_small; assumption }
+qed
+
+theorem at_odd: !s k m c a b i. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> i * k + k <= 16 ==>
+  lane_at s (lane_odd s a b 0) i 0 = (if i < c then lane_at s a (2 * i + 1) 0 else lane_at s b (2 * DIFF i c + 1) 0)
+proof
+  intro; have e "pow2 s = k" { assumption }
+  have top "pow2 (8 * k) = m" { assumption }
+  have half "DIV 8 k = c" { assumption }
+  have turn "k * i = i * k" { apply arith_mult_comm }
+  have x "vlane k a (2 * i + 1) < m" { have raw "lane_at s a (2 * i + 1) 0 < m" { apply lane_limit; rewrite [e]; assumption }; unfold_at raw [lane_at_def, e]; assumption }
+  have y "vlane k b (2 * DIFF i c + 1) < m" { have raw "lane_at s b (2 * DIFF i c + 1) 0 < m" { apply lane_limit; rewrite [e]; assumption }; unfold_at raw [lane_at_def, e]; assumption }
+  unfold [lane_at_def, lane_odd_def]; rewrite [e, half]
+  have go "vlane k (vput k (\i. if i < c then vlane k a (2 * i + 1) else vlane k b (2 * DIFF i c + 1))) i = MOD (if i < c then vlane k a (2 * i + 1) else vlane k b (2 * DIFF i c + 1)) (pow2 (8 * k))" { apply vlane_vput "k" "\i. if i < c then vlane k a (2 * i + 1) else vlane k b (2 * DIFF i c + 1)" "i"; rewrite [turn]; assumption }
+  rewrite [go, top]
+  cases "i < c" { have own "i < c" { assumption }; simp [own]; apply table_small; assumption } { have own "~(i < c)" { assumption }; simp [own]; apply table_small; assumption }
+qed
+
+theorem even_read: !s k m c (h:num -> num) p i. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> k * c = 8 ==> i * k + k <= 16 ==>
+  (!j. j < 32 ==> h (p + j) < 256) ==>
+  lane_at s (lane_even s (load 16 h p) (load 16 h (p + 16)) 0) i 0 = load k h (p + 2 * (i * k))
+proof
+  intro; have e "pow2 s = k" { assumption }
+  have go "lane_at s (lane_even s (load 16 h p) (load 16 h (p + 16)) 0) i 0 = (if i < c then lane_at s (load 16 h p) (2 * i) 0 else lane_at s (load 16 h (p + 16)) (2 * DIFF i c) 0)" { apply at_even "s" "k" "m" "c" >> assumption }
+  have turn "k * i = i * k" { apply arith_mult_comm }
+  rewrite [go]; cases "i < c"
+  { note step arith_le_mul "k" "i + 1" "c"
+    have more "k * (i + 1) <= k * c" { apply step; arith }
+    have wide "k * (i + 1) = k * i + k" { ring [] }
+    have here "k * (2 * i) = 2 * (i * k)" { ring [] }
+    have own "i < c" { assumption }
+    have read "vlane k (load 16 h p) (2 * i) = load k h (p + k * (2 * i))" { apply vlane_load; { intro; apply h6; arith } { rewrite [here]; arith } }
+    simp [own]; unfold [lane_at_def]; rewrite [e, read, here]; { refl | { have flat "p + (2 * (i * k) + k) = p + 2 * (i * k) + k" { arith }; rewrite [flat] } } }
+  { have own "~(i < c)" { assumption }
+    have back "i = c + DIFF i c" { diffs; arith }
+    have whole "k * i = 8 + k * DIFF i c" { have raw "k * (c + DIFF i c) = k * c + k * DIFF i c" { ring [] }; have same "k * i = k * (c + DIFF i c)" { have sum "c + DIFF i c = i" { diffs; arith }; rewrite [sum] }; arith }
+    have here "k * (2 * DIFF i c) = 2 * (k * DIFF i c)" { ring [] }
+    have read "vlane k (load 16 h (p + 16)) (2 * DIFF i c) = load k h (p + 16 + k * (2 * DIFF i c))" { apply vlane_load; { intro; have w "p + 16 + j = p + (16 + j)" { arith }; rewrite [w]; apply h6; arith } { rewrite [here]; arith } }
+    have place "p + 16 + k * (2 * DIFF i c) = p + 2 * (i * k)" { rewrite [here]; arith }
+    simp [own]; unfold [lane_at_def]; rewrite [e, read, place] }
+qed
+
+theorem odd_read: !s k m c (h:num -> num) p i. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> k * c = 8 ==> i * k + k <= 16 ==>
+  (!j. j < 32 ==> h (p + j) < 256) ==>
+  lane_at s (lane_odd s (load 16 h p) (load 16 h (p + 16)) 0) i 0 = load k h (p + 2 * (i * k) + k)
+proof
+  intro; have e "pow2 s = k" { assumption }
+  have go "lane_at s (lane_odd s (load 16 h p) (load 16 h (p + 16)) 0) i 0 = (if i < c then lane_at s (load 16 h p) (2 * i + 1) 0 else lane_at s (load 16 h (p + 16)) (2 * DIFF i c + 1) 0)" { apply at_odd "s" "k" "m" "c" >> assumption }
+  have turn "k * i = i * k" { apply arith_mult_comm }
+  rewrite [go]; cases "i < c"
+  { note step arith_le_mul "k" "i + 1" "c"
+    have more "k * (i + 1) <= k * c" { apply step; arith }
+    have wide "k * (i + 1) = k * i + k" { ring [] }
+    have here "k * (2 * i + 1) = 2 * (i * k) + k" { ring [] }
+    have own "i < c" { assumption }
+    have read "vlane k (load 16 h p) (2 * i + 1) = load k h (p + k * (2 * i + 1))" { apply vlane_load; { intro; apply h6; arith } { rewrite [here]; arith } }
+    simp [own]; unfold [lane_at_def]; rewrite [e, read, here]; { refl | { have flat "p + (2 * (i * k) + k) = p + 2 * (i * k) + k" { arith }; rewrite [flat] } } }
+  { have own "~(i < c)" { assumption }
+    have back "i = c + DIFF i c" { diffs; arith }
+    have whole "k * i = 8 + k * DIFF i c" { have raw "k * (c + DIFF i c) = k * c + k * DIFF i c" { ring [] }; have same "k * i = k * (c + DIFF i c)" { have sum "c + DIFF i c = i" { diffs; arith }; rewrite [sum] }; arith }
+    have here "k * (2 * DIFF i c + 1) = 2 * (k * DIFF i c) + k" { ring [] }
+    have read "vlane k (load 16 h (p + 16)) (2 * DIFF i c + 1) = load k h (p + 16 + k * (2 * DIFF i c + 1))" { apply vlane_load; { intro; have w "p + 16 + j = p + (16 + j)" { arith }; rewrite [w]; apply h6; arith } { rewrite [here]; arith } }
+    have place "p + 16 + k * (2 * DIFF i c + 1) = p + 2 * (i * k) + k" { rewrite [here]; arith }
+    simp [own]; unfold [lane_at_def]; rewrite [e, read, place] }
+qed
+
+theorem load_cat: !n m (g:num -> num) a. load (n + m) g a = load n g a + pow2 (8 * n) * load m g (a + n)
+proof
+  apply num_induct
+  { intro; have z "8 * 0 = 0" { arith }; have none "0 + m = m" { arith }; have same "a + 0 = a" { arith }; rewrite [z, none, same, load_def, pow2_zero]; arith }
+  { intro
+    have size "SUC n + m = SUC (n + m)" { arith }
+    have top "8 * SUC n = 8 + 8 * n" { arith }
+    have cut "pow2 (8 + 8 * n) = 256 * pow2 (8 * n)" { rewrite [table_power]; have b "pow2 8 = 256" { simp [pow2_num] }; rewrite [b] }
+    have place "a + SUC n = a + 1 + n" { arith }
+    have go "load (n + m) g (a + 1) = load n g (a + 1) + pow2 (8 * n) * load m g (a + 1 + n)" { apply h1 }
+    rewrite [size, load_def, top, cut, place, go]; ring [] }
+qed
+
+theorem even_low: !s k m c a b i e. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> i * k + k <= 16 ==> i < c ==> e = i * 2 ==>
+  lane_at s (lane_even s a b 0) i 0 = lane_at s a e 0
+proof
+  intro; have go "lane_at s (lane_even s a b 0) i 0 = (if i < c then lane_at s a (2 * i) 0 else lane_at s b (2 * DIFF i c) 0)" { apply at_even "s" "k" "m" "c" >> assumption }
+  have own "i < c" { assumption }
+  have turn "2 * i = e" { arith }
+  rewrite [go]; simp [own]; rewrite [turn]
+qed
+
+theorem even_high: !s k m c a b i e. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> i * k + k <= 16 ==> c <= i ==> e = DIFF i c * 2 ==>
+  lane_at s (lane_even s a b 0) i 0 = lane_at s b e 0
+proof
+  intro; have go "lane_at s (lane_even s a b 0) i 0 = (if i < c then lane_at s a (2 * i) 0 else lane_at s b (2 * DIFF i c) 0)" { apply at_even "s" "k" "m" "c" >> assumption }
+  have own "~(i < c)" { arith }
+  have turn "2 * DIFF i c = e" { arith }
+  rewrite [go]; simp [own]; rewrite [turn]
+qed
+
+theorem even_near: !s k m c base len (h:num -> num) i j d e. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> k * c = 8 ==> ordinary base len h ==>
+  i + 32 <= len ==> d * k + k <= 16 ==> j = i + 16 ==> e = i + 2 * (d * k) ==>
+  lane_at s (lane_even s (load 16 h (base + i)) (load 16 h (base + j)) 0) d 0 = load k h (base + e)
+proof
+  intro; unfold_at h5 [ordinary_def]
+  have bytes "!q. q < 32 ==> h (base + i + q) < 256" { intro; have w "base + i + q = base + (i + q)" { arith }; rewrite [w]; apply h10; arith }
+  have next "base + j = base + i + 16" { rewrite [h8]; arith }
+  have go "lane_at s (lane_even s (load 16 h (base + i)) (load 16 h (base + i + 16)) 0) d 0 = load k h (base + i + 2 * (d * k))" { apply even_read "s" "k" "m" "c" >> assumption }
+  have last "base + i + 2 * (d * k) = base + e" { rewrite [h9]; arith }
+  rewrite [next, go, last]
+qed
+
+theorem odd_low: !s k m c a b i e. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> i * k + k <= 16 ==> i < c ==> e = i * 2 + 1 ==>
+  lane_at s (lane_odd s a b 0) i 0 = lane_at s a e 0
+proof
+  intro; have go "lane_at s (lane_odd s a b 0) i 0 = (if i < c then lane_at s a (2 * i + 1) 0 else lane_at s b (2 * DIFF i c + 1) 0)" { apply at_odd "s" "k" "m" "c" >> assumption }
+  have own "i < c" { assumption }
+  have turn "2 * i + 1 = e" { arith }
+  rewrite [go]; simp [own]; rewrite [turn]
+qed
+
+theorem odd_high: !s k m c a b i e. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> i * k + k <= 16 ==> c <= i ==> e = DIFF i c * 2 + 1 ==>
+  lane_at s (lane_odd s a b 0) i 0 = lane_at s b e 0
+proof
+  intro; have go "lane_at s (lane_odd s a b 0) i 0 = (if i < c then lane_at s a (2 * i + 1) 0 else lane_at s b (2 * DIFF i c + 1) 0)" { apply at_odd "s" "k" "m" "c" >> assumption }
+  have own "~(i < c)" { arith }
+  have turn "2 * DIFF i c + 1 = e" { arith }
+  rewrite [go]; simp [own]; rewrite [turn]
+qed
+
+theorem odd_near: !s k m c base len (h:num -> num) i j d e. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> k * c = 8 ==> ordinary base len h ==>
+  i + 32 <= len ==> d * k + k <= 16 ==> j = i + 16 ==> e = i + 2 * (d * k) + k ==>
+  lane_at s (lane_odd s (load 16 h (base + i)) (load 16 h (base + j)) 0) d 0 = load k h (base + e)
+proof
+  intro; unfold_at h5 [ordinary_def]
+  have bytes "!q. q < 32 ==> h (base + i + q) < 256" { intro; have w "base + i + q = base + (i + q)" { arith }; rewrite [w]; apply h10; arith }
+  have next "base + j = base + i + 16" { rewrite [h8]; arith }
+  have go "lane_at s (lane_odd s (load 16 h (base + i)) (load 16 h (base + i + 16)) 0) d 0 = load k h (base + i + 2 * (d * k) + k)" { apply odd_read "s" "k" "m" "c" >> assumption }
+  have last "base + i + 2 * (d * k) + k = base + e" { rewrite [h9]; arith }
+  rewrite [next, go, last]
+qed
+
+theorem lane_low: !s t k w m v i d. pow2 s = k ==> pow2 t = w ==> w = 2 * k ==> pow2 (8 * k) = m ==> d = i * 2 ==>
+  lane_at s v d 0 = MOD (lane_at t v i 0) m
+proof
+  intro; unfold [lane_at_def]; rewrite [h1, h2, h5]
+  have a "k * (i * 2) = w * i" { rewrite [h3]; ring [] }
+  have two "w = k + k" { rewrite [h3]; arith }
+  have small "load k (vbyte v) (w * i) < m" { { have l "load k (vbyte v) (w * i) < pow2 (8 * k)" { apply load_limit; intro; apply vbyte_small }; unfold_at l [h4]; assumption } }
+  have cat "load (k + k) (vbyte v) (w * i) = load k (vbyte v) (w * i) + pow2 (8 * k) * load k (vbyte v) (w * i + k)" { apply load_cat }
+  have whole "load w (vbyte v) (w * i) = load k (vbyte v) (w * i) + m * load k (vbyte v) (w * i + k)" { have raw "load w (vbyte v) (w * i) = load (k + k) (vbyte v) (w * i)" { have q "k + k = w" { arith }; rewrite [q] }; rewrite [raw, cat, h4] }
+  unfold [vlane_def]; rewrite [a, whole]
+  have done "MOD (load k (vbyte v) (w * i) + m * load k (vbyte v) (w * i + k)) m = load k (vbyte v) (w * i)" { apply arith_mod "load k (vbyte v) (w * i) + m * load k (vbyte v) (w * i + k)" "m" "load k (vbyte v) (w * i + k)" "load k (vbyte v) (w * i)" >> { assumption | arith | ring [] } }
+  rewrite [done]
+qed
+
+theorem lane_wide: !k w m v i. w = 2 * k ==> pow2 (8 * k) = m ==> vlane w v i = vlane k v (2 * i) + m * vlane k v (2 * i + 1)
+proof
+  intro
+  have two "w = k + k" { arith }
+  have top "pow2 (8 * k) = m" { assumption }
+  have a "k * (2 * i) = (k + k) * i" { ring [] }
+  have b "k * (2 * i + 1) = (k + k) * i + k" { ring [] }
+  unfold [vlane_def]; rewrite [two, a, b, load_cat, top]
+qed
+
+theorem spread_none: !s. lane_spread s 0 0 0 = 0
+proof
+  intro; unfold [lane_spread_def, vput_def, vnum_def]; apply load_none; intro
+  have pos "0 < pow2 (8 * MOD j (pow2 s))" { apply pow2_pos }
+  have d "DIV 0 (pow2 (8 * MOD j (pow2 s))) = 0" { apply arith_div "0" "pow2 (8 * MOD j (pow2 s))" "0" "0" >> arith }
+  unfold [wput_def]; rewrite [d]; arith
+qed
+
+theorem ziplow_none: !s t k w m a d. pow2 s = k ==> pow2 t = w ==> pow2 (8 * k) = m ==> w = 2 * k ==> DIV 8 k * k = 8 ==> d * w + w <= 16 ==>
+  lane_at t (lane_ziplow s a (lane_spread s 0 0 0) 0) d 0 = lane_at s a d 0
+proof
+  intro
+  have small "pow2 s = k" { assumption }
+  have big "pow2 t = w" { assumption }
+  have top "pow2 (8 * k) = m" { assumption }
+  have twice "w = 2 * k" { assumption }
+  have half "DIV 8 k * k = 8" { assumption }
+  have room "d * w + w <= 16" { assumption }
+  have spread "d * w = 2 * (d * k)" { rewrite [twice]; ring [] }
+  have low "k * (2 * d) + k <= 16" { have r "k * (2 * d) = 2 * (d * k)" { ring [] }; rewrite [r]; arith }
+  have high "k * (2 * d + 1) + k <= 16" { have r "k * (2 * d + 1) = 2 * (d * k) + k" { ring [] }; rewrite [r]; arith }
+  have m0 "MOD (2 * d) 2 = 0" { apply arith_mod "2 * d" "2" "d" "0" >> arith }
+  have d0 "DIV (2 * d) 2 = d" { apply arith_div "2 * d" "2" "d" "0" >> arith }
+  have m1 "MOD (2 * d + 1) 2 = 1" { apply arith_mod "2 * d + 1" "2" "d" "1" >> arith }
+  have d1 "DIV (2 * d + 1) 2 = d" { apply arith_div "2 * d + 1" "2" "d" "1" >> arith }
+  have one "vlane k (vput k (\j. if MOD j 2 = 0 then vlane k a (DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV j 2))) (2 * d) = MOD (vlane k a d) m"
+  { have raw "vlane k (vput k (\j. if MOD j 2 = 0 then vlane k a (DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV j 2))) (2 * d) = MOD (if MOD (2 * d) 2 = 0 then vlane k a (DIV (2 * d) 2) else vlane k (lane_spread s 0 0 0) (DIV (2 * d) 2)) (pow2 (8 * k))" { apply vlane_vput "k" "\j. if MOD j 2 = 0 then vlane k a (DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV j 2)" "2 * d"; assumption }
+    rewrite [raw]; simp [m0, d0, top] }
+  have fits "(d) * k + k <= 16" { arith }
+  have none "vlane k (lane_spread s 0 0 0) (d) = MOD 0 m" { have near "lane_at s (lane_spread s 0 0 0) (d) 0 = MOD 0 m" { apply at_spread "s" "k" "m" "0" >> assumption }; unfold_at near [lane_at_def, small]; assumption }
+  have some "0 < m" { have p "0 < pow2 (8 * k)" { apply pow2_pos }; unfold_at p [top]; assumption }
+  have zero "MOD 0 m = 0" { apply table_small; assumption }
+  have two "vlane k (vput k (\j. if MOD j 2 = 0 then vlane k a (DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV j 2))) (2 * d + 1) = 0"
+  { have raw "vlane k (vput k (\j. if MOD j 2 = 0 then vlane k a (DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV j 2))) (2 * d + 1) = MOD (if MOD (2 * d + 1) 2 = 0 then vlane k a (DIV (2 * d + 1) 2) else vlane k (lane_spread s 0 0 0) (DIV (2 * d + 1) 2)) (pow2 (8 * k))" { apply vlane_vput "k" "\j. if MOD j 2 = 0 then vlane k a (DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV j 2)" "2 * d + 1"; assumption }
+    rewrite [raw]; simp [m1, d1, top, none, zero] }
+  have fit "vlane k a d < m" { have l "lane_at s a d 0 < m" { apply lane_limit; rewrite [small]; assumption }; unfold_at l [lane_at_def, small]; assumption }
+  have same "MOD (vlane k a d) m = vlane k a d" { apply table_small; assumption }
+  unfold [lane_at_def, lane_ziplow_def]; rewrite [small, big]
+  have whole "!v. vlane w v d = vlane k v (2 * d) + m * vlane k v (2 * d + 1)" { intro; apply lane_wide "k" "w" "m" >> assumption }
+  rewrite [whole, one, two, same]; arith
+qed
+
+theorem ziplow_any: !u s t k w m a d. pow2 s = k ==> pow2 t = w ==> pow2 (8 * k) = m ==> w = 2 * k ==> DIV 8 k * k = 8 ==> d * w + w <= 16 ==>
+  lane_at t (lane_ziplow s a (lane_spread u 0 0 0) 0) d 0 = lane_at s a d 0
+proof
+  intro; have z "lane_spread u 0 0 0 = lane_spread s 0 0 0" { rewrite [spread_none] }
+  rewrite [z]; apply ziplow_none "s" "t" "k" "w" "m" >> assumption
+qed
+
+theorem ziphigh_none: !s t k w m a d. pow2 s = k ==> pow2 t = w ==> pow2 (8 * k) = m ==> w = 2 * k ==> DIV 8 k * k = 8 ==> d * w + w <= 16 ==>
+  lane_at t (lane_ziphigh s a (lane_spread s 0 0 0) 0) d 0 = lane_at s a (DIV 8 k + d) 0
+proof
+  intro
+  have small "pow2 s = k" { assumption }
+  have big "pow2 t = w" { assumption }
+  have top "pow2 (8 * k) = m" { assumption }
+  have twice "w = 2 * k" { assumption }
+  have half "DIV 8 k * k = 8" { assumption }
+  have room "d * w + w <= 16" { assumption }
+  have spread "d * w = 2 * (d * k)" { rewrite [twice]; ring [] }
+  have low "k * (2 * d) + k <= 16" { have r "k * (2 * d) = 2 * (d * k)" { ring [] }; rewrite [r]; arith }
+  have high "k * (2 * d + 1) + k <= 16" { have r "k * (2 * d + 1) = 2 * (d * k) + k" { ring [] }; rewrite [r]; arith }
+  have m0 "MOD (2 * d) 2 = 0" { apply arith_mod "2 * d" "2" "d" "0" >> arith }
+  have d0 "DIV (2 * d) 2 = d" { apply arith_div "2 * d" "2" "d" "0" >> arith }
+  have m1 "MOD (2 * d + 1) 2 = 1" { apply arith_mod "2 * d + 1" "2" "d" "1" >> arith }
+  have d1 "DIV (2 * d + 1) 2 = d" { apply arith_div "2 * d + 1" "2" "d" "1" >> arith }
+  have one "vlane k (vput k (\j. if MOD j 2 = 0 then vlane k a (DIV 8 k + DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV 8 k + DIV j 2))) (2 * d) = MOD (vlane k a (DIV 8 k + d)) m"
+  { have raw "vlane k (vput k (\j. if MOD j 2 = 0 then vlane k a (DIV 8 k + DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV 8 k + DIV j 2))) (2 * d) = MOD (if MOD (2 * d) 2 = 0 then vlane k a (DIV 8 k + DIV (2 * d) 2) else vlane k (lane_spread s 0 0 0) (DIV 8 k + DIV (2 * d) 2)) (pow2 (8 * k))" { apply vlane_vput "k" "\j. if MOD j 2 = 0 then vlane k a (DIV 8 k + DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV 8 k + DIV j 2)" "2 * d"; assumption }
+    rewrite [raw]; simp [m0, d0, top] }
+  have fits "(DIV 8 k + d) * k + k <= 16" { have r "(DIV 8 k + d) * k = DIV 8 k * k + d * k" { ring [] }; rewrite [r, half]; arith }
+  have none "vlane k (lane_spread s 0 0 0) (DIV 8 k + d) = MOD 0 m" { have near "lane_at s (lane_spread s 0 0 0) (DIV 8 k + d) 0 = MOD 0 m" { apply at_spread "s" "k" "m" "0" >> assumption }; unfold_at near [lane_at_def, small]; assumption }
+  have some "0 < m" { have p "0 < pow2 (8 * k)" { apply pow2_pos }; unfold_at p [top]; assumption }
+  have zero "MOD 0 m = 0" { apply table_small; assumption }
+  have two "vlane k (vput k (\j. if MOD j 2 = 0 then vlane k a (DIV 8 k + DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV 8 k + DIV j 2))) (2 * d + 1) = 0"
+  { have raw "vlane k (vput k (\j. if MOD j 2 = 0 then vlane k a (DIV 8 k + DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV 8 k + DIV j 2))) (2 * d + 1) = MOD (if MOD (2 * d + 1) 2 = 0 then vlane k a (DIV 8 k + DIV (2 * d + 1) 2) else vlane k (lane_spread s 0 0 0) (DIV 8 k + DIV (2 * d + 1) 2)) (pow2 (8 * k))" { apply vlane_vput "k" "\j. if MOD j 2 = 0 then vlane k a (DIV 8 k + DIV j 2) else vlane k (lane_spread s 0 0 0) (DIV 8 k + DIV j 2)" "2 * d + 1"; assumption }
+    rewrite [raw]; simp [m1, d1, top, none, zero] }
+  have fit "vlane k a (DIV 8 k + d) < m" { have l "lane_at s a (DIV 8 k + d) 0 < m" { apply lane_limit; rewrite [small]; assumption }; unfold_at l [lane_at_def, small]; assumption }
+  have same "MOD (vlane k a (DIV 8 k + d)) m = vlane k a (DIV 8 k + d)" { apply table_small; assumption }
+  unfold [lane_at_def, lane_ziphigh_def]; rewrite [small, big]
+  have whole "!v. vlane w v d = vlane k v (2 * d) + m * vlane k v (2 * d + 1)" { intro; apply lane_wide "k" "w" "m" >> assumption }
+  rewrite [whole, one, two, same]; arith
+qed
+
+theorem ziphigh_any: !u s t k w m a d. pow2 s = k ==> pow2 t = w ==> pow2 (8 * k) = m ==> w = 2 * k ==> DIV 8 k * k = 8 ==> d * w + w <= 16 ==>
+  lane_at t (lane_ziphigh s a (lane_spread u 0 0 0) 0) d 0 = lane_at s a (DIV 8 k + d) 0
+proof
+  intro; have z "lane_spread u 0 0 0 = lane_spread s 0 0 0" { rewrite [spread_none] }
+  rewrite [z]; apply ziphigh_none "s" "t" "k" "w" "m" >> assumption
+qed
+
+theorem factors_most: !a b m n. a <= m ==> b <= n ==> a * b <= m * n
+proof
+  intro
+  have one "a * b <= a * n" { apply arith_le_mul; assumption }
+  have two "n * a <= n * m" { apply arith_le_mul; assumption }
+  note c arith_mult_comm "n" "a"
+  note d arith_mult_comm "n" "m"
+  arith
+qed
+
+define lane_look s t x c = vnum (\i. if vbyte x i < 16 then vbyte t (vbyte x i) else 0);
+
+theorem step_look: !d n m a b q f R W r z c p h nf vf P.
+  f p = Wide (Wtable d n m) ==> WADD p 4 = q ==> vget r n = vall a ==> vget r m = vall b ==>
+  returns f R W (Mach (setv r d (vall (lane_look 0 a b 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  have same "setv r d (\i. MOD (if MOD (lanes r m i) 256 < 16 then MOD (lanes r n (MOD (lanes r m i) 256)) 256 else 0) 256) = setv r d (vall (lane_look 0 a b 0))"
+  { apply setv_same; intro
+    have y "lanes r m i = vbyte b i" { apply vget_byte >> assumption }
+    have small "MOD (vbyte b i) 256 = vbyte b i" { unfold [vbyte_def]; arith }
+    have go "vbyte (vnum (\i. if vbyte b i < 16 then vbyte a (vbyte b i) else 0)) i = MOD (if vbyte b i < 16 then vbyte a (vbyte b i) else 0) 256" { apply vnum_byte "\i. if vbyte b i < 16 then vbyte a (vbyte b i) else 0"; assumption }
+    unfold [vall_def, lane_look_def]
+    cases "vbyte b i < 16"
+    { have low "vbyte b i < 16" { assumption }
+      have x "lanes r n (vbyte b i) = vbyte a (vbyte b i)" { apply vget_byte >> assumption }
+      have twice "MOD (vbyte a (vbyte b i)) 256 = vbyte a (vbyte b i)" { unfold [vbyte_def]; arith }
+      simp [h1, y, small, go, low, x, twice] }
+    { have high "~(vbyte b i < 16)" { assumption }
+      simp [h1, y, small, go, high] } }
+  apply enter "Wide (Wtable d n m)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, same, pc]; assumption
+qed
+
+theorem at_look: !t x d. d < 16 ==> lane_at 0 (lane_look 0 t x 0) d 0 = (if lane_at 0 x d 0 < 16 then lane_at 0 t (lane_at 0 x d 0) 0 else 0)
+proof
+  intro
+  have unit "pow2 0 = 1" { rewrite [pow2_zero] }
+  have turn "!j. 1 * j = j" { intro; arith }
+  have one "!v j. lane_at 0 v j 0 = vbyte v j" { intro; unfold [lane_at_def, vlane_def]; rewrite [unit, turn, load_one] }
+  have go "vbyte (vnum (\i. if vbyte x i < 16 then vbyte t (vbyte x i) else 0)) d = MOD (if vbyte x d < 16 then vbyte t (vbyte x d) else 0) 256" { apply vnum_byte "\i. if vbyte x i < 16 then vbyte t (vbyte x i) else 0"; assumption }
+  have small "MOD (vbyte t (vbyte x d)) 256 = vbyte t (vbyte x d)" { unfold [vbyte_def]; arith }
+  rewrite [one]; unfold [lane_look_def]; rewrite [go]
+  cases "vbyte x d < 16"
+  { have low "vbyte x d < 16" { assumption }; simp [low, small] }
+  { have high "~(vbyte x d < 16)" { assumption }; simp [high] }
+qed
+
+theorem at_look_known: !t x d. d < 16 ==> lane_at 0 x d 0 < 16 ==> lane_at 0 (lane_look 0 t x 0) d 0 = lane_at 0 t (lane_at 0 x d 0) 0
+proof
+  intro
+  have low "lane_at 0 x d 0 < 16" { assumption }
+  have go "lane_at 0 (lane_look 0 t x 0) d 0 = (if lane_at 0 x d 0 < 16 then lane_at 0 t (lane_at 0 x d 0) 0 else 0)" { apply at_look; assumption }
+  rewrite [go]; simp [low]
+qed
+
+theorem at_look_past: !t x d. d < 16 ==> 16 <= lane_at 0 x d 0 ==> lane_at 0 (lane_look 0 t x 0) d 0 = 0
+proof
+  intro
+  have high "~(lane_at 0 x d 0 < 16)" { arith }
+  have go "lane_at 0 (lane_look 0 t x 0) d 0 = (if lane_at 0 x d 0 < 16 then lane_at 0 t (lane_at 0 x d 0) 0 else 0)" { apply at_look; assumption }
+  rewrite [go]; simp [high]
+qed
+
+theorem at_look_choice: !t x d. d < 16 ==> lane_at 0 (lane_look 0 t x 0) d 0 = (if lane_at 0 x d 0 < 16 then 1 else 0) * lane_at 0 t (lane_at 0 x d 0) 0
+proof
+  intro
+  have go "lane_at 0 (lane_look 0 t x 0) d 0 = (if lane_at 0 x d 0 < 16 then lane_at 0 t (lane_at 0 x d 0) 0 else 0)" { apply at_look; assumption }
+  rewrite [go]
+  cases "lane_at 0 x d 0 < 16"
+  { have low "lane_at 0 x d 0 < 16" { assumption }; simp [low]; arith }
+  { have high "~(lane_at 0 x d 0 < 16)" { assumption }; simp [high]; arith }
 qed

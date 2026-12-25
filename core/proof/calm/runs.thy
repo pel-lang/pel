@@ -1,13 +1,3 @@
-theorem go_more: !i R W X Y r z c p h nf vf. (!x. R x ==> X x) ==> (!x. W x ==> Y x) ==>
-  go i R W r z c p h nf vf = Mach r z c p h nf vf \/ go i X Y r z c p h nf vf = go i R W r z c p h nf vf
-proof
-  intro; by_cases "go i R W r z c p h nf vf = Mach r z c p h nf vf" { left; assumption }
-  right; have ca "covers X R" { unfold [covers_def]; assumption }; have cb "covers Y W" { unfold [covers_def]; assumption }
-  have da "covers R R" { unfold [covers_def]; intro; assumption }; have db "covers W W" { unfold [covers_def]; intro; assumption }
-  have e1 "go i X Y r z c p h nf vf = go i anywhere anywhere r z c p h nf vf" { apply go_grant "i" "R" "W" "h" >> assumption }
-  have e2 "go i R W r z c p h nf vf = go i anywhere anywhere r z c p h nf vf" { apply go_grant "i" "R" "W" "h" >> assumption }
-  rewrite [e1, e2]
-qed
 define same_under lo top s t = same_on (\x. ~under_sp lo top x) s t;
 
 define hushed (f:num -> instr) p = if keeps_sp (f p) then f p else Undefined;
@@ -58,22 +48,6 @@ proof
   cases w; have d "u = Mach r z c p m nf vf" { assumption }; have mg "!q. U q ==> m q = g q" { assumption }
   rewrite [a, d]; apply twin_mach; intro
   have e1 "m q = g q" { apply mg; assumption }; have e2 "g q = h q" { apply gh; assumption }; rewrite [e1, e2]
-qed
-
-theorem same_on_less: !U V s t. same_on U s t ==> (!q. V q ==> U q) ==> same_on V s t
-proof
-  intro; unfold_at h1 [same_on_def]
-  have a "s = Mach r z c p h nf vf" { assumption }; have b "t = Mach r z c p g nf vf" { assumption }
-  have gh "!q. U q ==> g q = h q" { assumption }
-  rewrite [a, b]; apply twin_mach; intro; apply gh; apply h2; assumption
-qed
-
-theorem same_on_turn: !U s t. same_on U s t ==> same_on U t s
-proof
-  intro; unfold_at h1 [same_on_def]
-  have a "s = Mach r z c p h nf vf" { assumption }; have b "t = Mach r z c p g nf vf" { assumption }
-  have gh "!q. U q ==> g q = h q" { assumption }
-  rewrite [a, b]; apply twin_mach; intro; have e "g q = h q" { apply gh; assumption }; rewrite [e]
 qed
 
 theorem calms_leave: !Z f R W s P. P s ==> calms Z f R W s P
@@ -132,6 +106,7 @@ proof
   intro1; intro1; intro1; have u "under_sp lo less x" { assumption }; unfold_at u [under_sp_def]
   have n "~under_sp lo here x" { apply dry; assumption }; apply n; unfold [under_sp_def]; split { assumption } { arith }
 qed
+
 define walks lo low top a b (Y:num -> bool) h0 (here:num) (k:num -> mach) n t =
   (stack_top t = here /\ same_under lo here t (k n) /\ leaves_rest Y lo top h0 (k n) /\
    (!m. m < n ==> a <= place_of (k m) /\ place_of (k m) < b) /\ (!m. m <= n ==> low <= stack_top (k m) /\ stack_top (k m) <= top));
@@ -226,6 +201,7 @@ proof
       have wrap "(?n. walks lo low top a b Y h0 (stack_top (step s f R W)) k n t) ==> ?n. walks lo low top a b Y h0 (stack_top s) k n t" { rewrite [e]; intro; exists "n"; assumption }
       apply wrap; apply h1 "f'" "lo" "low" "top" "X" "Y" "h0" "a" "b" "g" "k" >> { { assumption } | { rewrite [e]; assumption } } } }
 qed
+
 theorem calms_lift: !Z f R W s P. returns (hushed f) R W s (\t. calms Z f R W t P) ==> calms Z f R W s P
 proof
   intro; unfold_at h1 [returns_def]
@@ -261,6 +237,7 @@ proof
   { unfold_at h1 [calms_def, calm_run_def]; apply h1 "lo" "low" "top" "X" "Y" "h0" "a" "b" "g" "k" >> assumption }
   unfold_at first [comes_to_def]; unfold [comes_to_def]; exists "n"; exists "t"; split { apply h2; assumption } { assumption }
 qed
+
 define with_frame (R:num -> bool) lo hi x = (R x \/ lo <= x /\ x < (hi:num));
 
 define no_place (x:num) = F;
@@ -390,6 +367,7 @@ proof
     split { intro1; intro1; have n1 "~no_place x" { apply never }; absurd }
     { intro1; intro1; have n1 "~no_place x" { apply never }; have raw "no_place x \/ no_place x" { assumption }; cases raw >> absurd } } { assumption } { assumption } { assumption }
 qed
+
 define houses (Z:num -> bool) (H:num -> bool) = !x. H x ==> Z x;
 
 theorem houses_minus: !Z H A. houses Z H ==> houses Z (minus H A)
@@ -434,7 +412,6 @@ proof
   split { intro; have a "g x = i x" { have all "!x. s <= x ==> g x = i x" { assumption }; apply all; assumption }
     have b "i x = G x" { apply h2; assumption }; rewrite [a]; assumption } { assumption }
 qed
-define off_stack (R:num -> bool) lo hi x = (R x /\ ~(lo <= x /\ x < (hi:num)));
 
 define stacked_well room (inputs:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool) =
   !R W r h. inputs R W r h ==> room <= r 31 /\ permits R (DIFF (r 31) room) room /\ permits W (DIFF (r 31) room) room;
@@ -544,331 +521,4 @@ proof
   split { intro; have l "DIFF (r 31) room <= stack_top (k m) /\ stack_top (k m) <= r 31" { apply levels; assumption }; cases l; split { assumption } { arith } }
   split { apply same_alike; assumption }
   split >> assumption
-qed
-
-theorem promised_place: !k laws r h t. promises k laws r h t ==> place_of t = r 30
-proof
-  intro; unfold_at h1 [promises_def]
-  have all "!t. observed t k r v m ==> place_of t = r 30"
-  { apply mach_induct; intro; unfold_at h3 [observed_def]; rewrite [place_of_def]; assumption }
-  apply all; assumption
-qed
-
-theorem agrees_place: !lo top s t. agrees lo top s t ==> place_of s = place_of t
-proof intro; unfold_at h1 [agrees_def]; rewrite [h1, h2, place_of_def] qed
-
-define halts (R:num -> bool) (W:num -> bool) lo (g:num -> num -> num) (k:num -> mach) m = (dstep (stirred (k m) lo (g m)) R W = stirred (k m) lo (g m));
-
-theorem stir_twice: !s lo g. stirred (stirred s lo g) lo g = stirred s lo g
-proof
-  apply mach_induct; intro; rewrite [stirred_def]
-  have e "(\x. if lo <= x /\ x < x0 31 then g x else if lo <= x /\ x < x0 31 then g x else x4 x) = (\x. if lo <= x /\ x < x0 31 then g x else x4 x)" { ext; by_cases "lo <= x /\ x < x0 31" { simp } { simp } }
-  rewrite [e]
-qed
-
-theorem stir_place: !s lo g. place_of (stirred s lo g) = place_of s
-proof apply mach_induct; intro; rewrite [stirred_def, place_of_def] qed
-
-theorem dstep_more: !s R W X Y. (!x. R x ==> X x) ==> (!x. W x ==> Y x) ==> dstep s R W = s \/ dstep s X Y = dstep s R W
-proof
-  apply mach_induct; intro; rewrite [dstep_def]; apply go_more >> assumption
-qed
-
-theorem first_one: !(P:num -> bool) m. P m ==> ?n. P n /\ !i. i < n ==> ~P i
-proof
-  intro1; apply wf_induct; intro_as "m"; take "less"; intro
-  by_cases "?j. j < m /\ P j"
-  { apply less "j" >> assumption }
-  { exists "m"; split { assumption }; intro; intro; have none "~(?j. j < m /\ P j)" { assumption }; apply none; exists "i"; split >> assumption }
-qed
-
-theorem run_lesser: !X Y R W lo g k. disturbed X Y lo g k ==> (!x. R x ==> X x) ==> (!x. W x ==> Y x) ==> (!m. ~halts R W lo g k m) ==> disturbed R W lo g k
-proof
-  intro; unfold_at h1 [disturbed_def]; unfold [disturbed_def]; intro
-  have on "dstep (stirred (k n) lo (g n)) R W = stirred (k n) lo (g n) \/ dstep (stirred (k n) lo (g n)) X Y = dstep (stirred (k n) lo (g n)) R W" { apply dstep_more >> assumption }
-  have not "~halts R W lo g k n" { apply h4 }; unfold_at not [halts_def]
-  have step_ "k (SUC n) = dstep (stirred (k n) lo (g n)) X Y" { apply h1 }
-  cases on { absurd } { have e "dstep (stirred (k n) lo (g n)) X Y = dstep (stirred (k n) lo (g n)) R W" { assumption }; rewrite [step_]; assumption }
-qed
-
-define halted (m:num) (g:num -> num -> num) i = if i <= m then g i else g m;
-define halting (m:num) lo (g:num -> num -> num) (k:num -> mach) i = if i <= m then k i else stirred (k m) lo (g m);
-
-theorem run_halted: !X Y R W lo g k m. disturbed X Y lo g k ==> (!x. R x ==> X x) ==> (!x. W x ==> Y x) ==> halts R W lo g k m ==> (!i. i < m ==> ~halts R W lo g k i) ==>
-  disturbed R W lo (halted m g) (halting m lo g k)
-proof
-  intro; unfold_at h1 [disturbed_def]; unfold [disturbed_def]; intro; unfold_at h4 [halts_def]
-  by_cases "SUC n <= m"
-  { have a "n <= m" { arith }; have b "n < m" { arith }
-    have on "dstep (stirred (k n) lo (g n)) R W = stirred (k n) lo (g n) \/ dstep (stirred (k n) lo (g n)) X Y = dstep (stirred (k n) lo (g n)) R W" { apply dstep_more >> assumption }
-    have not "~halts R W lo g k n" { apply h5; assumption }; unfold_at not [halts_def]
-    have step_ "k (SUC n) = dstep (stirred (k n) lo (g n)) X Y" { apply h1 }
-    simp [halting_def, halted_def, h6, a]
-    cases on { absurd } { have e "dstep (stirred (k n) lo (g n)) X Y = dstep (stirred (k n) lo (g n)) R W" { assumption }; { assumption | { rewrite [step_]; assumption } } } }
-  { by_cases "n <= m"
-    { have e "n = m" { arith }; have f_ "~SUC m <= m" { arith }; have g_ "m <= m" { arith }; simp [halting_def, halted_def, e, f_, g_]; { assumption | { rewrite [h4] } } }
-    { simp [halting_def, halted_def, h6, h7]; { assumption | { rewrite [stir_twice, h4] } } } }
-qed
-
-theorem covered_deeper: !k' accepted effect laws used image n' requested shown claim room.
-  covered k' accepted effect laws used image ==> used <= room ==>
-  (!R W r h. requested R W r h ==> room <= r 31 /\ permits W (DIFF (r 31) room) room /\ accepted (off_stack R (DIFF (r 31) room) (DIFF (r 31) used)) (off_stack W (DIFF (r 31) room) (DIFF (r 31) used)) r h) ==>
-  (!R W r h t. requested R W r h ==> effect r h t ==> promises k' laws r h t ==> shown r h t /\ promises n' claim r h t) ==>
-  covered n' requested shown claim room image
-proof
-  intro; unfold [covered_def]; intro
-  have from "room <= r 31 /\ permits W (DIFF (r 31) room) room /\ accepted (off_stack R (DIFF (r 31) room) (DIFF (r 31) used)) (off_stack W (DIFF (r 31) room) (DIFF (r 31) used)) r h" { apply h3; assumption }
-  cases from
-  have high "r 31 = room + DIFF (r 31) room" { apply diff_spec; assumption }
-  have near "r 31 = used + DIFF (r 31) used" { apply diff_spec; arith }
-  obtain "?A:num -> bool. A = off_stack R (DIFF (r 31) room) (DIFF (r 31) used)" { exists "off_stack R (DIFF (r 31) room) (DIFF (r 31) used)"; rewrite [reflexive] }
-  obtain "?B:num -> bool. B = off_stack W (DIFF (r 31) room) (DIFF (r 31) used)" { exists "off_stack W (DIFF (r 31) room) (DIFF (r 31) used)"; rewrite [reflexive] }
-  have ea "A = off_stack R (DIFF (r 31) room) (DIFF (r 31) used)" { assumption }
-  have eb "B = off_stack W (DIFF (r 31) room) (DIFF (r 31) used)" { assumption }
-  have ok "accepted A B r h" { rewrite [ea, eb]; assumption }
-  have sub_a "!x. A x ==> R x /\ ~(DIFF (r 31) room <= x /\ x < DIFF (r 31) used)" { intro; have in "A x" { assumption }; unfold_at in [ea, off_stack_def]; split >> assumption }
-  have sub_b "!x. B x ==> W x /\ ~(DIFF (r 31) room <= x /\ x < DIFF (r 31) used)" { intro; have in "B x" { assumption }; unfold_at in [eb, off_stack_def]; split >> assumption }
-  have less_a "!x. A x ==> R x" { intro; have two "R x /\ ~(DIFF (r 31) room <= x /\ x < DIFF (r 31) used)" { apply sub_a; assumption }; cases two; assumption }
-  have less_b "!x. B x ==> W x" { intro; have two "W x /\ ~(DIFF (r 31) room <= x /\ x < DIFF (r 31) used)" { apply sub_b; assumption }; cases two; assumption }
-  have free "untouched B p (p + extent image)" { have w "untouched W p (p + extent image)" { assumption }; unfold_at w [untouched_def]; unfold [untouched_def]; intro; intro; have dry "~W q" { have all "!q. p <= q /\ q < p + extent image ==> ~W q" { assumption }; apply all >> assumption }; have wet "W q" { apply less_b; assumption }; absurd }
-  have dry "!q. p <= q ==> q < p + extent image ==> ~W q" { intro; have w "untouched W p (p + extent image)" { assumption }; unfold_at w [untouched_def]; have all "!q. p <= q /\ q < p + extent image ==> ~W q" { assumption }; have no "~W q" { apply all >> assumption }; absurd }
-  have wet "!q. DIFF (r 31) room <= q ==> q < DIFF (r 31) used ==> W q"
-  { intro; have w "permits W (DIFF (r 31) room) room" { assumption }; unfold_at w [permits_def]
-    have e "DIFF (r 31) room + DIFF q (DIFF (r 31) room) = q" { have d "q = DIFF (r 31) room + DIFF q (DIFF (r 31) room)" { apply diff_spec; assumption }; arith }
-    have at "W (DIFF (r 31) room + DIFF q (DIFF (r 31) room))" { have all "!i. i < room ==> W (DIFF (r 31) room + i)" { assumption }; apply all; arith }
-    unfold_at at [e]; assumption }
-  have seen "readable_image A p image"
-  { have w "readable_image R p image" { assumption }; unfold_at w [readable_image_def, permits_def]; unfold [readable_image_def, permits_def]; intro
-    have mine "R (p + i)" { have all "!i. i < extent image ==> R (p + i)" { assumption }; apply all; assumption }
-    rewrite [ea, off_stack_def]; split { assumption }; intro
-    have on "W (p + i)" { apply wet >> assumption }; have off "~W (p + i)" { apply dry >> arith }; absurd }
-  have beyond "!q. lo <= q ==> q + used < r 31 ==> ~A q /\ ~B q"
-  { intro; by_cases "q + room < r 31"
-    { have no "~R q /\ ~W q" { apply h13 >> assumption }; cases no; split { intro; have a "R q" { apply less_a; assumption }; absurd } { intro; have a "W q" { apply less_b; assumption }; absurd } }
-    { have hole "DIFF (r 31) room <= q /\ q < DIFF (r 31) used" { split >> arith }
-      split { intro; have two "R q /\ ~(DIFF (r 31) room <= q /\ q < DIFF (r 31) used)" { apply sub_a; assumption }; cases two; absurd } { intro; have two "W q /\ ~(DIFF (r 31) room <= q /\ q < DIFF (r 31) used)" { apply sub_b; assumption }; cases two; absurd } } }
-  have fits "lo + used <= r 31" { arith }
-  have claim "!G K. K 0 = Mach r z c p h nf vf ==> disturbed A B lo G K ==> (!n q. G n q < 256) ==> ?n t. (!m. m < n ==> p <= place_of (K m) /\ place_of (K m) < p + extent image) /\ (!m. m <= n ==> stack_top (K m) <= r 31 /\ r 31 <= stack_top (K m) + used) /\ agrees lo (r 31) t (K n) /\ effect r h t /\ promises k' laws r h t"
-  { intro; unfold_at h1 [covered_def]; apply h1 "A" "B" "r" "z" "c" "p" "h" "nf" "vf" "lo" "G" "K" >> assumption }
-  have finish "!n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) ==> (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + used) ==> agrees lo (r 31) t (k n) ==> effect r h t ==> promises k' laws r h t ==> ?n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) /\ (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + room) /\ agrees lo (r 31) t (k n) /\ shown r h t /\ promises n' claim r h t"
-  { intro; exists "n"; exists "t"; split { assumption }
-    split { intro; have two "stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + used" { have all "!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + used" { assumption }; apply all; assumption }; cases two; split { assumption } { arith } }
-    split { assumption }; apply h4 "R" "W" >> assumption }
-  by_cases "?m. halts A B lo g k m"
-  { have least "?n. halts A B lo g k n /\ !i. i < n ==> ~halts A B lo g k i" { apply first_one "\m. halts A B lo g k m" "m"; assumption }
-    cases least
-    have start "halting n lo g k 0 = Mach r z c p h nf vf" { have low "0 <= n" { arith }; simp [halting_def, low]; assumption }
-    have goes "disturbed A B lo (halted n g) (halting n lo g k)" { apply run_halted "R" "W" >> assumption }
-    have bytes "!x q. halted n g x q < 256" { intro; unfold [halted_def]; by_cases "x <= n" { have c_ "x <= n" { assumption }; simp [c_]; apply h14 } { have c_ "~x <= n" { assumption }; simp [c_]; apply h14 } }
-    have got "?j t. (!m. m < j ==> p <= place_of (halting n lo g k m) /\ place_of (halting n lo g k m) < p + extent image) /\ (!m. m <= j ==> stack_top (halting n lo g k m) <= r 31 /\ r 31 <= stack_top (halting n lo g k m) + used) /\ agrees lo (r 31) t (halting n lo g k j) /\ effect r h t /\ promises k' laws r h t" { apply claim "halted n g" "halting n lo g k" >> assumption }
-    cases got
-    have still_in "!x. x <= n ==> halting n lo g k x = k x" { intro; have low "x <= n" { assumption }; simp [halting_def, low] }
-    by_cases "j <= n"
-    { apply finish "j" "t"
-      { intro_as "x"; take "within_"; have e "halting n lo g k x = k x" { apply still_in; arith }; have two "p <= place_of (halting n lo g k x) /\ place_of (halting n lo g k x) < p + extent image" { have all "!m. m < j ==> p <= place_of (halting n lo g k m) /\ place_of (halting n lo g k m) < p + extent image" { assumption }; apply all; assumption }; unfold_at two [e]; split >> assumption }
-      { intro_as "x"; take "within_"; have e "halting n lo g k x = k x" { apply still_in; arith }; have two "stack_top (halting n lo g k x) <= r 31 /\ r 31 <= stack_top (halting n lo g k x) + used" { have all "!m. m <= j ==> stack_top (halting n lo g k m) <= r 31 /\ r 31 <= stack_top (halting n lo g k m) + used" { assumption }; apply all; assumption }; unfold_at two [e]; split >> assumption }
-      { have e "halting n lo g k j = k j" { apply still_in; assumption }; have a "agrees lo (r 31) t (halting n lo g k j)" { assumption }; unfold_at a [e]; assumption }
-      { assumption } { assumption } }
-    { have e "halting n lo g k n = k n" { apply still_in; arith }
-      have two "p <= place_of (halting n lo g k n) /\ place_of (halting n lo g k n) < p + extent image" { have all "!m. m < j ==> p <= place_of (halting n lo g k m) /\ place_of (halting n lo g k m) < p + extent image" { assumption }; apply all; arith }
-      unfold_at two [e]
-      have last "halting n lo g k j = stirred (k n) lo (g n)" { have high_ "~j <= n" { assumption }; simp [halting_def, high_] }
-      have a "agrees lo (r 31) t (halting n lo g k j)" { assumption }; unfold_at a [last]
-      have same_place "place_of t = place_of (stirred (k n) lo (g n))" { apply agrees_place "lo" "r 31"; assumption }
-      have there "place_of (stirred (k n) lo (g n)) = place_of (k n)" { apply stir_place }
-      have back "place_of t = r 30" { apply promised_place "k'" "laws" "r" "h"; assumption }
-      have here_ "r 30 = place_of (k n)" { arith }
-      have wrong "F" { cases h10 >> arith }; absurd } }
-  { have goes "disturbed A B lo g k" { apply run_lesser "R" "W" { assumption } { assumption } { assumption } { intro; intro; have none "~(?m. halts A B lo g k m)" { assumption }; apply none; exists "m"; assumption } }
-    have got "?n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) /\ (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + used) /\ agrees lo (r 31) t (k n) /\ effect r h t /\ promises k' laws r h t" { apply claim "g" "k" >> assumption }
-    cases got; apply finish "n" "t" >> assumption }
-qed
-
-theorem permits_level: !R a n d. permits R a n ==> permits (off_stack R d d) a n
-proof
-  intro; unfold_at h1 [permits_def]; unfold [permits_def, off_stack_def]; intro
-  split { apply h1; assumption } { intro; arith }
-qed
-
-theorem permits_aside: !room s R a n used. permits R a n ==> separate a n (DIFF s room) room ==> used <= room ==> room <= s ==>
-  permits (off_stack R (DIFF s room) (DIFF s used)) a n
-proof
-  intro; unfold_at h1 [permits_def]; unfold_at h2 [separate_def]; unfold [permits_def, off_stack_def]; intro
-  have deep_ "s = room + DIFF s room" { apply diff_spec; assumption }
-  have high "s = used + DIFF s used" { apply diff_spec; arith }
-  split { apply h1; assumption } { intro; cases h2 >> arith }
-qed
-
-theorem permits_beneath: !room R s used. permits R (DIFF s room) room ==> used <= room ==> room <= s ==>
-  permits (off_stack R (DIFF s room) (DIFF s used)) (DIFF s used) used
-proof
-  intro; have own "permits R (DIFF s used) used" { apply shallow_permits "room" >> assumption }
-  unfold_at own [permits_def]; unfold [permits_def, off_stack_def]; intro
-  split { have all "!i. i < used ==> R (DIFF s used + i)" { assumption }; apply all; assumption } { intro; arith }
-qed
-
-theorem permits_none: !R a. permits R a 0
-proof intro; unfold [permits_def]; intro; arith qed
-
-theorem hushed_code: !code (f:num -> instr) p. installed code f p ==> all_keep_sp code ==> installed code (hushed f) p
-proof
-  apply code_induct
-  { intro; rewrite [installed_def] }
-  { intro; unfold_at h2 [installed_def]; unfold_at h3 [all_keep_sp_def]; rewrite [installed_def]; split { apply hushed_is >> assumption } { apply h1 >> assumption } }
-qed
-
-theorem agrees_same: !lo top s t. agrees lo top s t ==> same_on (\x. ~under_sp lo top x) s t
-proof
-  intro; unfold_at h1 [agrees_def]; unfold [same_on_def]
-  exists "r"; exists "z"; exists "c"; exists "p"; exists "h"; exists "g"; exists "nf"; exists "vf"
-  split { assumption }; split { assumption }
-  intro; have far "!q. ~(lo <= q /\ q < top) ==> g q = h q" { assumption }; apply far; unfold_at h4 [under_sp_def]; assumption
-qed
-
-theorem stir_same: !s t lo g. same_on (\x. ~under_sp lo (stack_top s) x) s t ==> stirred s lo g = stirred t lo g
-proof
-  intro; unfold_at h1 [same_on_def]
-  have a "s = Mach r z c p h nf vf" { assumption }; have b "t = Mach r z c p g' nf vf" { assumption }
-  have near "!q. ~under_sp lo (stack_top s) q ==> g' q = h q" { assumption }; unfold_at near [a, stack_top_def, under_sp_def]
-  rewrite [a, b, stirred_def]
-  have e "(\x. if lo <= x /\ x < r 31 then g x else h x) = (\x. if lo <= x /\ x < r 31 then g x else g' x)" { ext; by_cases "lo <= x /\ x < r 31" { simp } { have same "g' x = h x" { apply h4; assumption }; simp [same] } }
-  rewrite [e]
-qed
-
-theorem same_place: !U s t. same_on U s t ==> place_of s = place_of t
-proof intro; unfold_at h1 [same_on_def]; have a "s = Mach r z c p h nf vf" { assumption }; have b "t = Mach r z c p g nf vf" { assumption }; rewrite [a, b, place_of_def] qed
-
-define begun (s:mach) (k:num -> mach) n i = if i = 0 then s else k (n + i);
-
-theorem begun_on: !R W lo g k n s. disturbed R W lo g k ==> same_on (\x. ~under_sp lo (stack_top s) x) s (k n) ==> disturbed R W lo (\i. g (n + i)) (begun s k n)
-proof
-  intro; unfold_at h1 [disturbed_def]; unfold [disturbed_def]; intro
-  have next "n + SUC n' = SUC (n + n')" { arith }
-  have here_ "begun s k n (SUC n') = k (SUC (n + n'))" { simp [begun_def, next] }
-  have on "k (SUC (n + n')) = dstep (stirred (k (n + n')) lo (g (n + n'))) R W" { apply h1 }
-  rewrite [here_, on]
-  by_cases "n' = 0"
-  { have z "n' = 0" { assumption }; have e "n + 0 = n" { arith }; have same "stirred s lo (g n) = stirred (k n) lo (g n)" { apply stir_same; assumption }; simp [begun_def, z, e, same] }
-  { have z "~(n' = 0)" { assumption }; simp [begun_def, z] }
-qed
-
-theorem covered_fronted: !n (low:(num -> num) -> (num -> num) -> num -> num) (bound:(num -> bool) -> (num -> num) -> (num -> num) -> bool) code lead k' entry effect laws room outer after laws'' rest.
-  extent lead = n ==> size code = n ==> all_keep_sp code ==> (!p. aligned p ==> aligned (p + n)) ==>
-  (!h p. aligned p /\ loaded lead h p ==> installed code (fetch h) p) ==>
-  (!r h. low r h 30 = r 30) ==> (!r h. low r h 31 = r 31) ==>
-  (!f R W r z c p h nf vf P. installed code f p ==> p + n < WORD ==> bound R r h ==>
-    returns f R W (Mach (low r h) z c (p + n) h nf vf) P ==> returns f R W (Mach r z c p h nf vf) P) ==>
-  covered k' entry effect laws room rest ==>
-  (!R W r h. outer R W r h ==> room <= r 31 /\ permits R (DIFF (r 31) room) room /\ permits W (DIFF (r 31) room) room /\
-    bound (off_stack R (DIFF (r 31) room) (r 31)) r h /\ entry R W (low r h) h) ==>
-  (!r h t. effect (low r h) h t ==> promises k' laws (low r h) h t ==> after r h t /\ promises k' laws'' r h t) ==>
-  covered k' outer after laws'' room (join lead rest)
-proof
-  intro; unfold [covered_def]; rewrite [grouped_size, h1]; intro
-  have given "room <= r 31 /\ permits R (DIFF (r 31) room) room /\ permits W (DIFF (r 31) room) room /\ bound (off_stack R (DIFF (r 31) room) (r 31)) r h /\ entry R W (low r h) h" { apply h10; assumption }
-  cases given
-  have parts "loaded lead h p /\ loaded rest h (p + extent lead)" { apply grouped_load; assumption }
-  unfold_at parts [h1]
-  have long "extent (join lead rest) = n + extent rest" { rewrite [grouped_size, h1] }
-  have lead_in "installed code (within p (p + extent (join lead rest)) (fetch h)) p" { rewrite [long]; apply installed_within { apply h5 >> assumption } { arith } { arith } }
-  have start_ "calms (byte_in (DIFF (r 31) room) room) (within p (p + extent (join lead rest)) (fetch h)) (off_stack R (DIFF (r 31) room) (r 31)) (off_stack W (DIFF (r 31) room) (r 31)) (Mach r z c p h nf vf) (\t. t = Mach (low r h) z c (p + n) h nf vf)"
-  { apply calms_lift; apply h8 { apply hushed_code >> assumption } { arith } { assumption } { apply leave; apply calms_leave; rewrite [reflexive] } }
-  have first "comes_to (\t. t = Mach (low r h) z c (p + n) h nf vf) lo (DIFF (r 31) room) (r 31) p (p + extent (join lead rest)) W h k"
-  { apply run_here "room" "join lead rest" "\t. t = Mach (low r h) z c (p + n) h nf vf" "R" "W" "r" "z" "c" "p" "h" "nf" "vf" "lo" "g" "k" >> { assumption | { rewrite [long]; assumption } } }
-  unfold_at first [comes_to_def, gets_to_def]
-  obtain "?s. s = Mach (low r h) z c (p + n) h nf vf" { exists "Mach (low r h) z c (p + n) h nf vf"; rewrite [reflexive] }
-  have es "s = Mach (low r h) z c (p + n) h nf vf" { assumption }
-  have top_ "stack_top s = r 31" { rewrite [es, stack_top_def]; apply h7 }
-  have at_ "place_of s = p + n" { rewrite [es, place_of_def] }
-  have near "same_on (\x. ~under_sp lo (stack_top s) x) s (k n')"
-  { have raw "same_under lo (stack_top t) t (k n')" { assumption }; have et "t = s" { rewrite [es]; assumption }; unfold_at raw [et, same_under_def]; assumption }
-  have before "!m. m < n' ==> p <= place_of (k m) /\ place_of (k m) < p + extent (join lead rest)" { assumption }
-  have levels "!m. m <= n' ==> DIFF (r 31) room <= stack_top (k m) /\ stack_top (k m) <= r 31" { assumption }
-  have goes "disturbed R W lo (\i. g (n' + i)) (begun s k n')" { apply begun_on >> assumption }
-  have reach "!q. p + n <= q ==> q < p + n + extent rest ==> p <= q /\ q < p + (n + extent rest)" { intro; split >> arith }
-  have dry "untouched W (p + n) (p + n + extent rest)" { unfold [untouched_def]; intro; have w "untouched W p (p + (n + extent rest))" { assumption }; unfold_at w [untouched_def]; have all "!q. p <= q /\ q < p + (n + extent rest) ==> ~W q" { assumption }; have no "~W q" { apply all >> arith }; absurd }
-  have seen "readable_image R (p + n) rest"
-  { have w "readable_image R p (join lead rest)" { assumption }; unfold_at w [readable_image_def, permits_def, long]; unfold [readable_image_def, permits_def]; intro
-    have all "!i. i < n + extent rest ==> R (p + i)" { assumption }; have same "p + n + i = p + (n + i)" { arith }; rewrite [same]; apply all; arith }
-  have link "low r h 30 = r 30" { apply h6 }
-  have sp "low r h 31 = r 31" { apply h7 }
-  have beyond "low r h 30 < p + n \/ p + n + extent rest <= low r h 30" { rewrite [link]; cases h17 { left; arith } { right; arith } }
-  have second_ "?j u. (!m. m < j ==> p + n <= place_of (begun s k n' m) /\ place_of (begun s k n' m) < p + n + extent rest) /\ (!m. m <= j ==> stack_top (begun s k n' m) <= low r h 31 /\ low r h 31 <= stack_top (begun s k n' m) + room) /\ agrees lo (low r h 31) u (begun s k n' j) /\ effect (low r h) h u /\ promises k' laws (low r h) h u"
-  { unfold_at h9 [covered_def]
-    apply h9 "R" "W" "low r h" "z" "c" "p + n" "h" "nf" "vf" "lo" "\i. g (n' + i)" "begun s k n'"
-    { apply h4; assumption } { assumption } { arith } { assumption } { assumption } { assumption } { assumption } { rewrite [sp]; assumption } { rewrite [sp]; assumption }
-    { intro; apply h21 } { have z0 "0 = 0" { arith }; simp [begun_def]; assumption } { assumption } }
-  unfold_at second_ [sp]
-  have after_places "!m. m < j ==> p + n <= place_of (begun s k n' m) /\ place_of (begun s k n' m) < p + n + extent rest" { assumption }
-  have after_levels "!m. m <= j ==> stack_top (begun s k n' m) <= r 31 /\ r 31 <= stack_top (begun s k n' m) + room" { assumption }
-  have same_at "place_of (k n') = p + n" { have e "place_of s = place_of (k n')" { apply same_place "\x. ~under_sp lo (stack_top s) x"; assumption }; arith }
-  have later "!d. 0 < d ==> begun s k n' d = k (n' + d)" { intro; have z "~(d = 0)" { arith }; simp [begun_def, z] }
-  have zero "begun s k n' 0 = s" { simp [begun_def] }
-  exists "n' + j"; exists "u"
-  split
-  { intro_as "m"; take "within_"; by_cases "m < n'"
-    { have two "p <= place_of (k m) /\ place_of (k m) < p + extent (join lead rest)" { apply before; assumption }; unfold_at two [long]; split >> assumption }
-    { have cut_ "m = n' + DIFF m n'" { apply diff_spec; arith }; have less "DIFF m n' < j" { arith }
-      by_cases "DIFF m n' = 0"
-      { have e "m = n'" { arith }; have two "p + n <= place_of (begun s k n' 0) /\ place_of (begun s k n' 0) < p + n + extent rest" { apply after_places; arith }; unfold_at two [zero, at_]; rewrite [e, same_at]; split >> arith }
-      { have e "begun s k n' (DIFF m n') = k (n' + DIFF m n')" { apply later; arith }; have two "p + n <= place_of (begun s k n' (DIFF m n')) /\ place_of (begun s k n' (DIFF m n')) < p + n + extent rest" { apply after_places; assumption }; have back_ "n' + DIFF m n' = m" { arith }; unfold_at two [e, back_]; split >> arith } } }
-  split
-  { intro_as "m"; take "within_"; by_cases "m <= n'"
-    { have two "DIFF (r 31) room <= stack_top (k m) /\ stack_top (k m) <= r 31" { apply levels; assumption }; have back_ "r 31 = room + DIFF (r 31) room" { apply diff_spec; assumption }; cases two; split { assumption } { arith } }
-    { have cut_ "m = n' + DIFF m n'" { apply diff_spec; arith }
-      have e "begun s k n' (DIFF m n') = k (n' + DIFF m n')" { apply later; arith }; have two "stack_top (begun s k n' (DIFF m n')) <= r 31 /\ r 31 <= stack_top (begun s k n' (DIFF m n')) + room" { apply after_levels; arith }; have back_ "n' + DIFF m n' = m" { arith }; unfold_at two [e, back_]; split >> assumption } }
-  split
-  { by_cases "j = 0"
-    { have ej "j = 0" { assumption }; have a "agrees lo (r 31) u (begun s k n' j)" { assumption }; unfold_at a [ej, zero]
-      have one "same_on (\x. ~under_sp lo (r 31) x) u s" { apply agrees_same; assumption }
-      unfold_at near [top_]; have two "same_on (\x. ~under_sp lo (r 31) x) s (k n')" { assumption }
-      have end_ "n' + j = n'" { arith }; rewrite [end_]; apply same_alike; apply same_on_trans "\x. ~under_sp lo (r 31) x" "u" "s" >> assumption }
-    { have e "begun s k n' j = k (n' + j)" { apply later; arith }; have a "agrees lo (r 31) u (begun s k n' j)" { assumption }; unfold_at a [e]; assumption } }
-  apply h11 >> assumption
-qed
-
-theorem permits_above: !R lo s n. permits R s n ==> permits (off_stack R lo s) s n
-proof
-  intro; unfold_at h1 [permits_def]; unfold [permits_def, off_stack_def]; intro
-  split { apply h1; assumption } { intro; arith }
-qed
-
-theorem covered_weaker: !k' inner given laws room image granted wanted laws''.
-  covered k' inner given laws room image ==>
-  (!R W r h. granted R W r h ==> inner R W r h) ==>
-  (!r h t. given r h t ==> promises k' laws r h t ==> wanted r h t /\ promises k' laws'' r h t) ==>
-  covered k' granted wanted laws'' room image
-proof
-  intro; unfold [covered_def]; intro
-  have ends "?n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) /\ (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + room) /\ agrees lo (r 31) t (k n) /\ given r h t /\ promises k' laws r h t"
-  { unfold_at h1 [covered_def]; apply h1 "R" "W" "r" "z" "c" "p" "h" "nf" "vf" "lo" "g" "k" >> { assumption | { apply h2; assumption } } }
-  cases ends
-  exists "n"; exists "t"; split { assumption }; split { assumption }; split { assumption }; apply h3 >> assumption
-qed
-
-theorem stirred_quiet: !s lo. stirred s lo (memory s) = s
-proof
-  apply mach_induct; intro; rewrite [stirred_def, memory_def]; simp
-qed
-
-theorem covered_quiet: !regs inputs effects laws room image.
-  covered regs inputs effects laws room image ==>
-  !R W (r:num -> num) z c p (h:num -> num) nf vf k.
-    aligned p ==> loaded image h p ==> p + extent image < WORD ==>
-    untouched W p (p + extent image) ==> readable_image R p image ==>
-    (r 30 < p \/ p + extent image <= r 30) ==>
-    inputs R W r h ==> room <= r 31 ==>
-    (!n q. memory (k n) q < 256) ==>
-    k 0 = Mach r z c p h nf vf ==> (!n. k (SUC n) = dstep (k n) R W) ==>
-    ?n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) /\
-      (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + room) /\
-      agrees (DIFF (r 31) room) (r 31) t (k n) /\ effects r h t /\ promises regs laws r h t
-proof
-  intro; unfold_at h1 [covered_def]
-  have back "r 31 = room + DIFF (r 31) room" { apply diff_spec; assumption }
-  have run "disturbed R W (DIFF (r 31) room) (\n. memory (k n)) k"
-  { unfold [disturbed_def]; intro; rewrite [stirred_quiet]; apply h12 }
-  apply h1 "R" "W" "r" "z" "c" "p" "h" "nf" "vf" "DIFF (r 31) room" "\n. memory (k n)" "k"
-  { assumption } { assumption } { assumption } { assumption } { assumption } { assumption } { assumption }
-  { arith } { intro; have no "F" { arith }; absurd } { intro; apply h10 } { assumption } { assumption }
 qed

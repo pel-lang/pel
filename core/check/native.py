@@ -370,16 +370,16 @@ def accept(checker, logic, files, pieces):
     try:
         run = subprocess.run(command, capture_output=True, text=True)
     except OSError as e:
-        raise Undecided(f"cannot run holcheck: {e}") from e
+        raise Undecided(f"cannot run holrecords: {e}") from e
     if run.returncode not in (0, 1):
-        raise Undecided(run.stderr.strip() or f"holcheck: status {run.returncode}")
+        raise Undecided(run.stderr.strip() or f"holrecords: status {run.returncode}")
     need(run.returncode == 0, run.stderr.strip())
     rows = [x for x in run.stdout.splitlines() if not x.startswith("  ")]
-    need(len(rows) == len(files) + 1, "unexpected output of holcheck")
+    need(len(rows) == len(files) + 1, "unexpected output of holrecords")
     for row, file in zip(rows[1:], files, strict=True):
         ok = row.startswith(f"{file.path}: ")
         ok = ok and row.endswith(f", sha256 {file.sha}")
-        need(ok, f"holcheck read another file than {file.path}")
+        need(ok, f"holrecords read another file than {file.path}")
 
 
 def replay(checker, logic, binary, sha, *arguments, show=False):

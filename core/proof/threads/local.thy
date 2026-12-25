@@ -265,8 +265,6 @@ qed
 
 define alike D s u = (shed s = shed u /\ (!q. D q ==> memory s q = memory u q));
 
-define covers (D:num -> bool) (R:num -> bool) = !q. R q ==> D q;
-
 theorem alike_step: !f R W D s u. alike D s u ==> covers D R ==>
   alike D (step s f R W) (step u f R W)
 proof

@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import switches
+from workplace import workplace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -51,7 +52,7 @@ class Rejected(Exception):
         return "\n".join(filter(None, [str(self), self.inner]))
 
 
-FRAME = r"spec_\w+_(?:same|near|when|move\d+)"
+FRAME = r"spec_\w+_(?:same|tests|near|when|move\d+)"
 UNFIT = (
     (
         "interface",
@@ -141,6 +142,10 @@ def environment(folder):
     return kept
 
 
+def child(folder):
+    return environment(folder) | {"PEL_PARENT": str(os.getpid())}
+
+
 def shared_cache():
     chosen = os.environ.get("PEL_CACHE")
     if chosen == "0":
@@ -153,8 +158,8 @@ def shared_cache():
 
 def toolchain(compiler, binaries, theories=ROOT / "prover/theories"):
     tools = [compiler, *(binaries / n for n in ("pel-prover", "pel-receive"))]
-    texts = [*(HERE / "proof").glob("*.thy"), *Path(theories).rglob("*.thy")]
-    known = switches.names(binaries)
+    texts = [*(HERE / "proof").rglob("*.thy"), *Path(theories).rglob("*.thy")]
+    known = switches.names(binaries) - {"PEL_FIND"}
     chosen = sorted(row for row in os.environ.items() if row[0] in known)
     return identity(chosen, *(digest(p.read_bytes()) for p in (*tools, *sorted(texts))))
 
@@ -220,7 +225,7 @@ def artifact(path, limit):
 
 def invoke(*args, home=None, early=None):
     home = home or Path(args[0]).parent
-    kept = environment(home) | ({"PEL_EARLY": "1"} if early else {})
+    kept = child(home) | ({"PEL_EARLY": "1"} if early else {})
     pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
     with tempfile.TemporaryFile() as out, subprocess.Popen(
         args, env=kept, stdin=subprocess.DEVNULL, **pipes | {"stdout": out}
@@ -264,6 +269,7 @@ def word(n):
 
 
 FULL = 86
+KEPT = 1 << 27
 MEMORY = "PEL_MEMORY_GB sets another limit"
 
 
@@ -283,7 +289,7 @@ class Worker:
     def start(self):
         self.process = subprocess.Popen(
             self.args,
-            env=environment(self.program.parent),
+            env=child(self.program.parent),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -447,6 +453,7 @@ class Prover:
         with self.lock:
             if key in self.cache:
                 self.cache.move_to_end(key)
+                self.cache[key] = replace(self.cache[key], pieces=tuple(pieces))
                 return self.cache[key], True
         folder = Path(tempfile.mkdtemp(dir=self.store, prefix=name + "-"))
         try:
@@ -465,6 +472,8 @@ class Prover:
                     args.append("--again")
             args.extend(("--save", lib, "--export", trace, *export))
             report = self.worker.prove(args)
+            for source in folder.glob("*.thy"):
+                source.unlink()
             if found := re.search(r"^units: (\d+) of (\d+)$", report, re.MULTILINE):
                 with self.lock:
                     self.reused += int(found[1])
@@ -478,9 +487,22 @@ class Prover:
         with self.lock:
             self.cache[key] = p
             if len(self.cache) > self.limit:
-                _, old = self.cache.popitem(last=False)
-                shutil.rmtree(old.path.parent)
+                self.drop()
         return p, False
+
+    def drop(self):
+        _, old = self.cache.popitem(last=False)
+        shutil.rmtree(old.path.parent)
+
+    def shrink(self, most):
+        with self.lock:
+            sizes = [sum(f.stat().st_size for f in p.path.parent.iterdir()) for p in self.cache.values()]
+            total = sum(sizes)
+            for size in sizes:
+                if total <= most:
+                    break
+                self.drop()
+                total -= size
 
 
 def basis(prover, theories, model=MODEL):
@@ -531,7 +553,10 @@ def borrow(prover, place, model):
         row = rows[name]
         for suffix in (".lib", ".holproof"):
             file = folder / (name + suffix)
-            shutil.copyfile(place / file.name, file)
+            try:
+                os.link(place / file.name, file)
+            except OSError:
+                shutil.copyfile(place / file.name, file)
             if stamp(file) != row[suffix]:
                 raise ValueError(f"{file.name} changed")
         trace = folder / (name + ".holproof")
@@ -566,8 +591,11 @@ def crew_files():
     return [(folder / f"{name}.thy").read_bytes() for name in names]
 
 
-def calm_files():
-    return [*crew_files()[:4], (HERE / "proof/calm.thy").read_bytes()]
+def calm_files(text=b" covered 1\ndefine lowered ", page=b" covered 1"):
+    runs, laws = b" covered 1" in text, b" covered 1" in page
+    names = ["threads/grants", "calm/start"] * (runs or laws) + ["calm/runs"] * runs + ["calm/page"] * laws
+    names += ["calm/front"] * (runs and re.search(rb"^define (lowered|ghosts_typed) ", text, re.M) is not None)
+    return [(HERE / f"proof/{name}.thy").read_bytes() for name in names]
 
 
 def theory_files(theories, model):
@@ -766,7 +794,8 @@ def placed(message, reasons, given=False):
     if "fn" not in rows:
         return f"{INTERNAL}: the proof failed"
     if given:
-        return opened(reasons) + OTHER
+        raw = f"\n  it does not reduce its narrow arguments first: the bits above {rows['raw'][1]} can hold anything" if "raw" in rows else ""
+        return opened(reasons) + OTHER + raw
     match = re.search(r": line \d+: (\w+):", message)
     name = match[1] if match else ""
     broken = not match or re.search(FAULT, message.split("\n")[0])
@@ -835,14 +864,13 @@ class Undecided(RuntimeError):
     pass
 
 
-def build_native(binary, records=False):
-    name = "holrecords" if records else "holcheck"
+def build_native(binary):
+    name = "holrecords"
     program = HERE / f"examples/{name}.pel"
     tool = binary / "pel-core"
     system = "macos" if sys.platform == "darwin" else "linux"
     used = used_files(program, system)
     texts = {p: p.read_bytes() for p in (program, *used, HERE / "program.py", tool)}
-    sizes = NATIVE_ROOMS | (RECORD_ROOMS if records else {})
     key = digest(b"".join(map(bytes.fromhex, map(digest, texts.values()))))
     out = (binary / f"{name}-{key[:16]}").resolve()
     if not out.exists():
@@ -850,7 +878,7 @@ def build_native(binary, records=False):
             fresh = Path(folder) / name
             for path in (program, *used):
                 (Path(folder) / path.name).write_bytes(texts[path])
-            rooms = (f"--room={room}={size}" for room, size in sizes.items())
+            rooms = (f"--room={room}={size}" for room, size in CHECKER_ROOMS.items())
             invoke(
                 sys.executable,
                 "-IB",
@@ -868,14 +896,23 @@ def build_native(binary, records=False):
     return out
 
 
+def proved_native(binary):
+    home = HERE / "examples/checker/proved" / SYSTEM
+    used = (*sorted(home.iterdir()), HERE / "proved.py", HERE / "program.py")
+    key = digest("".join(digest(p.read_bytes()) for p in used).encode())
+    out = (binary / f"proved-{key[:16]}").resolve()
+    if not out.exists():
+        with tempfile.TemporaryDirectory(dir=binary) as folder:
+            fresh = Path(folder) / "holrecords"
+            invoke(sys.executable, "-IB", HERE / "proved.py", "link", fresh, home=binary)
+            fresh.replace(out)
+    return out
+
+
 def choose_native(args):
-    if args.pel and args.records:
-        raise SystemExit("choose --pel or --records")
-    if getattr(args, "claim", None) and not (args.pel or args.records):
-        raise SystemExit("--claim needs --pel or --records")
-    if args.pel or args.records:
-        return build_native(args.bin, args.records)
-    return None
+    if getattr(args, "claim", None) and not args.records:
+        raise SystemExit("--claim needs --records")
+    return proved_native(args.bin) if args.records else None
 
 
 def check_native(checker, proofs, image, sha, claim=None):
@@ -896,8 +933,7 @@ def check_native(checker, proofs, image, sha, claim=None):
         Path(claim).write_bytes(run.stdout)
 
 
-NATIVE_ROOMS = {"m": 6425678848, "text": 1 << 30}
-RECORD_ROOMS = {"text": 1 << 26, "told": 23072768}
+CHECKER_ROOMS = {"m": 6425678848, "text": 1 << 26, "told": 23072768}
 OUTPUT = object()
 LEAF, CALLER = "16", "18"
 
@@ -1065,7 +1101,7 @@ class Session(contextlib.ExitStack):
         self.cache = shared_cache() if cache is OUTPUT else cache
         try:
             self.bin = binaries.resolve()
-            self.store = Path(self.enter_context(tempfile.TemporaryDirectory()))
+            self.store = self.enter_context(workplace())
             self.checker = checker
             self.native = native
             self.claim = claim
@@ -1237,10 +1273,10 @@ class Session(contextlib.ExitStack):
                     rows = [(folder / name).read_text() for name in files]
                     raise explain(e, *rows, given=self.given) from e
 
-    def declaration(self, signature, linked, source=None):
+    def declaration(self, signature, linked, source=None, free=False):
         files = ("policy.thy",) if source is None else ("policy.thy", "client.thy")
         if not linked:
-            extra = () if source is None else (source,)
+            extra = () if source is None else (source, *["18"] * free)
             return self.compiler.render(files, "page", signature, OUTPUT, *extra)
         action = "interface" if source is None else "implement"
         return self.compiler.render(files, action, signature, OUTPUT)
@@ -1269,7 +1305,7 @@ class Session(contextlib.ExitStack):
         if (policy is None) != (proof is None):
             raise Rejected("a policy and its proof must be supplied together")
         with self.lock:
-            return self.attempt(
+            receipt = self.attempt(
                 bytes(source),
                 frozen(image),
                 output,
@@ -1280,6 +1316,9 @@ class Session(contextlib.ExitStack):
                 chain(interface, callers),
                 callee,
             )
+            for prover in (self.candidate, self.parts):
+                prover.shrink(KEPT)
+            return receipt
 
     def select(self, text):
         self.outline(text.read_bytes(), text.parent)
@@ -1292,8 +1331,7 @@ class Session(contextlib.ExitStack):
     def refer(self, folder, page=b""):
         text = (folder / "reference.thy").read_bytes()
         self.chosen = b"\ndefine ghosts_chosen " in text
-        more = crew_files() if b" = conforms_crew " in text else []
-        more = calm_files() if b" covered 1" in text + page else more
+        more = crew_files() if b" = conforms_crew " in text else calm_files(text, page)
         return self.reference.build("reference", self.base, [*more, text])
 
     def accept(
@@ -1347,7 +1385,7 @@ class Session(contextlib.ExitStack):
                 with contextlib.suppress(Rejected, Undecided):
                     check_native(self.native, proofs, *image)
                     raise Disagreement(
-                        f"holcheck accepts, Go refuses: {e.whole}"
+                        f"holrecords accepts, Go refuses: {e.whole}"
                     ) from e
             raise
         self.stored[1] += metrics.get("ReusedUnits", 0)
@@ -1369,9 +1407,8 @@ class Session(contextlib.ExitStack):
             try:
                 check_native(self.native, proofs, *image, self.claim)
             except Rejected as e:
-                raise Disagreement(f"Go accepts, holcheck refuses: {e.whole}") from e
-            records = Path(self.native).name.startswith("holrecords")
-            receipt.update(Pel=True, Records=records, PelMs=measure(before))
+                raise Disagreement(f"Go accepts, holrecords refuses: {e.whole}") from e
+            receipt.update(Pel=True, PelMs=measure(before))
         if output is not None:
             publish(output, folder, proofs, receipt, request, compact)
         return receipt
@@ -1610,6 +1647,10 @@ class Session(contextlib.ExitStack):
                 replay.start(self.base)
             renew, goals, renewed = self.generate(source, image, folder)
             self.places = (folder / "reasons.txt").read_text()
+            if any(b"18 admitted expected" in (folder / name).read_bytes() for name in CONTRACT):
+                if interface is None:
+                    raise Rejected("line 1: the code writes x16 or x17, and only the claim of a contract file leaves them free")
+                client = self.declaration(interface, callee or bool(callers), source, True)
             rows = (folder / "found.tsv").read_text().splitlines()
             self.found = [tuple(row.split("\t", 2)) for row in rows]
             prepared = measure(start)
@@ -1810,11 +1851,10 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--python", action="store_true")
     parser.add_argument(
-        "--claim", type=Path, help="write the proved claim, with --pel or --records"
+        "--claim", type=Path, help="write the proved claim, with --records"
     )
-    parser.add_argument("--pel", action="store_true", help="check with holcheck too")
     parser.add_argument(
-        "--records", action="store_true", help="check with holrecords, for large proofs"
+        "--records", action="store_true", help="check with holrecords, the checker in Pel, too"
     )
     parser.add_argument("--compact", action="store_true")
     parser.add_argument(

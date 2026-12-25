@@ -1636,6 +1636,19 @@ impl<'a> Builder<'a> {
         out
     }
 
+    fn divided(&mut self, inner: &mut [Vec<Path>], block: usize, (own, value): (Term, Term)) {
+        for path in inner.iter_mut().flatten() {
+            let told = self.hidden(path, block);
+            let value = self.flow.replace(value, &told);
+            let used = self.flow.scope(Fact(value, Cmp::Eq, value));
+            if used.iter().all(|&p| self.flow.reaches(block, p)) {
+                path.facts.push(Fact(own, Cmp::Eq, value));
+            } else {
+                self.divided(&mut path.inner, block, (own, value));
+            }
+        }
+    }
+
     fn renamed(&mut self, path: &Path, map: &BTreeMap<usize, Term>) -> Path {
         Path {
             facts: path
@@ -1757,6 +1770,8 @@ impl<'a> Builder<'a> {
                     let used = self.flow.scope(Fact(value, Cmp::Eq, value));
                     if used.iter().all(|&p| self.flow.reaches(block, p)) {
                         equal[at].push(Fact(slot.term, Cmp::Eq, value));
+                    } else {
+                        self.divided(&mut paths[at].inner, block, (slot.term, value));
                     }
                 }
             }

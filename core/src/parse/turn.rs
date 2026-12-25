@@ -1,4 +1,5 @@
-use super::{Claim, Condition, Expr, Line, Parser, Stmt};
+use super::{Claim, Condition, Expr, Guard, Line, Parser, Stmt};
+use std::collections::BTreeSet;
 
 type Claims = Vec<(usize, Claim)>;
 
@@ -62,6 +63,138 @@ fn leaves(lines: &[Line]) -> bool {
         Stmt::If(_, yes, no) => leaves(yes) || leaves(no),
         _ => false,
     })
+}
+
+struct Copied {
+    names: BTreeSet<String>,
+}
+
+impl Copied {
+    fn mark(&self, name: &mut String) {
+        if self.names.contains(name.as_str()) {
+            name.push('#');
+        }
+    }
+
+    fn expr(&self, e: &mut Expr) {
+        visit(e, &mut |e| match e {
+            Expr::Name(own)
+            | Expr::Length(own)
+            | Expr::At(own, ..)
+            | Expr::Matches(own, ..)
+            | Expr::Slice(own, ..) => self.mark(own),
+            _ => {}
+        });
+    }
+
+    fn condition(&self, Condition(a, _, b): &mut Condition) {
+        self.expr(a);
+        self.expr(b);
+    }
+
+    fn claim(&self, claim: &mut Claim) {
+        if let Some((_, low, high)) = &mut claim.range {
+            self.expr(low);
+            self.expr(high);
+        }
+        claim.each(&mut |e| match e {
+            Expr::Name(own)
+            | Expr::Length(own)
+            | Expr::At(own, ..)
+            | Expr::Matches(own, ..)
+            | Expr::Slice(own, ..) => self.mark(own),
+            _ => {}
+        });
+    }
+
+    fn guard(&self, guard: &mut Guard) {
+        match guard {
+            Guard::Test(_, c) => self.condition(c),
+            Guard::And(a, b) | Guard::Or(a, b) => {
+                self.guard(a);
+                self.guard(b);
+            }
+            Guard::Not(a) => self.guard(a),
+            Guard::Do(lines, a) => {
+                self.lines(lines);
+                self.guard(a);
+            }
+        }
+    }
+
+    fn lines(&self, lines: &mut [Line]) {
+        for Line(_, stmt) in lines {
+            match stmt {
+                Stmt::Let(name, e, ..) | Stmt::Set(name, e) => {
+                    self.mark(name);
+                    self.expr(e);
+                }
+                Stmt::Snapshot(name, from) => {
+                    self.mark(name);
+                    self.mark(from);
+                }
+                Stmt::Write(name, a, b, _) => {
+                    self.mark(name);
+                    self.expr(a);
+                    self.expr(b);
+                }
+                Stmt::Assert(c) => self.condition(c),
+                Stmt::State(all) => all.iter_mut().for_each(|c| self.claim(c)),
+                Stmt::Invariant(all) => all.iter_mut().for_each(|(_, c)| self.claim(c)),
+                Stmt::Apply(_, args, range) => {
+                    args.iter_mut().for_each(|e| self.expr(e));
+                    if let Some((_, low, high)) = range {
+                        self.expr(low);
+                        self.expr(high);
+                    }
+                }
+                Stmt::For(name, low, high, body) => {
+                    self.mark(name);
+                    self.expr(low);
+                    self.expr(high);
+                    self.lines(body);
+                }
+                Stmt::While(c, body) => {
+                    self.condition(c);
+                    self.lines(body);
+                }
+                Stmt::Loop(body) => self.lines(body),
+                Stmt::If(guard, yes, no) => {
+                    self.guard(guard);
+                    self.lines(yes);
+                    self.lines(no);
+                }
+                Stmt::Return(e) => self.expr(e),
+                Stmt::Give(all) | Stmt::Call(_, all) => all.iter_mut().for_each(|e| self.expr(e)),
+                Stmt::BindCall(name, _, args, _) => {
+                    self.mark(name);
+                    args.iter_mut().for_each(|e| self.expr(e));
+                }
+                Stmt::Unpack(names, _, args) => {
+                    names.iter_mut().for_each(|(name, _)| self.mark(name));
+                    args.iter_mut().for_each(|e| self.expr(e));
+                }
+                Stmt::Per(_) | Stmt::Level(_) | Stmt::Continue | Stmt::Break | Stmt::Inline(_) => {}
+            }
+        }
+    }
+}
+
+pub(crate) fn copied(lines: &[Line]) -> Vec<Line> {
+    let mut names = BTreeSet::new();
+    for Line(_, stmt) in lines {
+        match stmt {
+            Stmt::Let(name, ..) | Stmt::Snapshot(name, _) | Stmt::BindCall(name, ..) => {
+                names.insert(name.clone());
+            }
+            Stmt::Unpack(all, ..) => names.extend(all.iter().map(|n| n.0.clone())),
+            _ => {}
+        }
+    }
+    names.remove("_");
+    let mut all = lines.to_vec();
+    Copied { names }.lines(&mut all);
+    all
 }
 
 impl Parser<'_> {

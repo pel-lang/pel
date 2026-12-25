@@ -1,7 +1,11 @@
-use super::place::MARK;
+mod claim;
+
+use super::place::{Places, MARK};
 use super::{scan, Token};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+
+pub use claim::{names, told};
 
 struct Item<'a> {
     kind: &'a str,
@@ -16,6 +20,13 @@ struct Item<'a> {
 impl Item<'_> {
     fn answers(&self, name: &str) -> bool {
         self.name == name || self.rules.contains(&name)
+    }
+
+    fn word(&self) -> usize {
+        self.tokens.start
+            + usize::from(self.public || self.outside || self.inline)
+            + usize::from(self.kind == "spec")
+            + 1
     }
 }
 
@@ -169,7 +180,37 @@ struct Text<'a> {
     source: &'a str,
     tokens: Vec<Token<'a>>,
     items: Vec<Item<'a>>,
+    names: BTreeMap<&'a str, Vec<usize>>,
+    starts: BTreeMap<usize, usize>,
     uses: Vec<(usize, Vec<&'a str>)>,
+}
+
+impl<'a> Text<'a> {
+    fn of(
+        name: &'a str,
+        source: &'a str,
+        tokens: Vec<Token<'a>>,
+        items: Vec<Item<'a>>,
+        uses: Vec<(usize, Vec<&'a str>)>,
+    ) -> Self {
+        let mut names = BTreeMap::<_, Vec<_>>::new();
+        let mut starts = BTreeMap::new();
+        for (k, item) in items.iter().enumerate() {
+            for own in item.rules.iter().chain([&item.name]) {
+                names.entry(*own).or_default().push(k);
+            }
+            starts.entry(item.word()).or_insert(k);
+        }
+        Self {
+            name,
+            source,
+            tokens,
+            items,
+            names,
+            starts,
+            uses,
+        }
+    }
 }
 
 impl<'a> Text<'a> {
@@ -432,13 +473,8 @@ impl<'a> Loader<'a, '_> {
             }
             found.push((k, pins.iter().map(|pin| pin.1).collect()));
         }
-        self.texts.push(Text {
-            name,
-            source,
-            tokens,
-            items,
-            uses: found,
-        });
+        self.texts
+            .push(Text::of(name, source, tokens, items, found));
         Ok(self.texts.len() - 1)
     }
 }
@@ -450,8 +486,11 @@ fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option
     if text.field(at) || word == "io" && text.word(at + 1) != "." {
         return Ok(None);
     }
-    let fits = |item: &Item| item.answers(word) && (called || shared(item.kind));
-    let find = |t: usize| texts[t].items.iter().position(fits).map(|k| (t, k));
+    let find = |t: usize| {
+        let fits = |k: &&usize| called || shared(texts[t].items[**k].kind);
+        let all = texts[t].names.get(word)?;
+        all.iter().find(fits).map(|&k| (t, k))
+    };
     if let Some(own) = find(from) {
         return Ok(Some(own));
     }
@@ -578,7 +617,14 @@ fn after_lemmas(x: usize) -> usize ensures result == same_as_lemmas(x) { return 
 ";
 
 pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
+    let (text, reached) = chosen(src, name, used)?;
+    readable(src, used, reached)?;
+    Ok(text)
+}
+
+fn chosen(src: &str, name: &str, used: &[&str]) -> Result<(String, Vec<String>), String> {
     let mut alone = false;
+    let mut kind = "lemma";
     let tokens = scan(src)?;
     for item in items(&tokens)?
         .iter()
@@ -593,17 +639,64 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
             ));
         }
         alone = !item.public;
+        kind = "fn";
     }
+    alone |= kind == "lemma";
     let root = |items: &[Item]| {
-        let root = items.iter().position(|i| i.kind == "fn" && i.name == name);
-        let root = root.ok_or_else(|| format!("there is no function '{name}'"))?;
+        let root = items.iter().position(|i| i.kind == kind && i.name == name);
+        let root = root.ok_or_else(|| format!("there is no function or lemma '{name}'"))?;
         Ok((vec![root], (!alone).then_some(root)))
     };
-    let text = gather(src, used, &root)?.0;
-    if !alone {
-        return Ok(text);
+    let (text, reached) = gather(src, used, false, &root)?;
+    match alone {
+        _ if kind == "lemma" => Ok((text + DRIVER, reached)),
+        true => Ok((driven(name, &text)?, reached)),
+        false => Ok((text, reached)),
     }
-    let tokens = scan(&text)?;
+}
+
+fn readable(src: &str, used: &[&str], reached: Vec<String>) -> Result<(), String> {
+    let tokens = scan(src)?;
+    let mut seen = reached.into_iter().collect::<BTreeSet<_>>();
+    let own = |i: &Item| i.kind != "io" && !i.outside;
+    let all = items(&tokens)?;
+    let rest = all.iter().filter(|i| own(i) && !seen.contains(i.name));
+    let rest = rest.collect::<Vec<_>>();
+    if rest.is_empty() {
+        return Ok(());
+    }
+    let roots = |items: &[Item]| {
+        let left = |k: &usize| own(&items[*k]) && !seen.contains(items[*k].name);
+        Ok(((0..items.len()).filter(left).collect(), None))
+    };
+    let whole = gather(src, used, true, &roots).and_then(|(text, _)| driven("all", &text));
+    let whole = whole.and_then(|text| super::parse(&text).map(|_| ()));
+    if whole.is_ok() {
+        return Ok(());
+    }
+    for item in rest.into_iter().rev() {
+        if seen.contains(item.name) {
+            continue;
+        }
+        let root = |items: &[Item]| {
+            let same = |i: &Item| i.kind == item.kind && i.name == item.name;
+            let root = items.iter().position(same);
+            Ok((root.into_iter().collect(), root.filter(|_| item.public)))
+        };
+        let (text, reached) = gather(src, used, true, &root)?;
+        let whole = match (item.kind, item.public) {
+            ("fn", true) => text,
+            ("fn", false) => driven(item.name, &text)?,
+            _ => text + DRIVER,
+        };
+        super::parse(&whole).map_err(|e| Places::of(&whole).told(&e))?;
+        seen.extend(reached);
+    }
+    Ok(())
+}
+
+fn driven(name: &str, text: &str) -> Result<String, String> {
+    let tokens = scan(text)?;
     let threads = tokens.iter().any(|t| t.1 == "Threads");
     let io = tokens
         .windows(2)
@@ -625,8 +718,12 @@ pub fn lemmas(src: &str, used: &[&str]) -> Result<(String, Vec<String>), String>
         let all = 0..items.len();
         all.filter(|&k| items[k].kind == kind).collect::<Vec<_>>()
     };
-    let (text, all) = gather(src, used, &|items: &[Item]| Ok((of(items, "lemma"), None)))?;
-    let (_, reached) = gather(src, used, &|items: &[Item]| Ok((of(items, "fn"), None)))?;
+    let (text, all) = gather(src, used, false, &|items: &[Item]| {
+        Ok((of(items, "lemma"), None))
+    })?;
+    let (_, reached) = gather(src, used, false, &|items: &[Item]| {
+        Ok((of(items, "fn"), None))
+    })?;
     let idle = all.into_iter().filter(|name| !reached.contains(name));
     Ok((text + DRIVER, idle.collect()))
 }
@@ -653,7 +750,12 @@ fn silent(texts: &[Text], kept: &BTreeSet<Place>) -> Option<Place> {
 
 type Roots<'a> = &'a dyn Fn(&[Item]) -> Result<(Vec<usize>, Option<usize>), String>;
 
-fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>), String> {
+fn gather(
+    src: &str,
+    used: &[&str],
+    full: bool,
+    roots: Roots,
+) -> Result<(String, Vec<String>), String> {
     let mut loader = Loader {
         given: used.iter(),
         known: BTreeMap::new(),
@@ -693,7 +795,7 @@ fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>
         let blocks = text.items.iter().filter(|i| i.kind == "io").skip(1);
         blocks.map(|item| text.fields(item))
     });
-    let lost = more.filter(|all| !all.iter().any(|f| asked.contains(f)));
+    let lost = more.filter(|all| !full && !all.iter().any(|f| asked.contains(f)));
     let lost = lost.flatten().collect::<BTreeSet<_>>();
     let mut gone = Vec::new();
     let mut refused = BTreeMap::<Place, usize>::new();
@@ -782,15 +884,7 @@ fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>
     let mut out = String::new();
     for (t, text) in texts.iter().enumerate() {
         let renamed = |at: usize| {
-            let own = || {
-                let item = text.items.iter().position(|i| {
-                    let skip = usize::from(i.public || i.outside || i.inline)
-                        + usize::from(i.kind == "spec")
-                        + 1;
-                    i.tokens.start + skip == at
-                })?;
-                Some((t, item))
-            };
+            let own = || text.starts.get(&at).map(|&item| (t, item));
             if marks.contains(&(t, at)) {
                 return Some("");
             }

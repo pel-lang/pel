@@ -8,7 +8,7 @@ const PARTS: usize = 12;
 type Pick = (String, Option<Expr>, Option<Expr>);
 
 pub(super) fn wanted() -> bool {
-    crate::switch::on("PEL_PLAIN") && Licence::Vectors.open()
+    super::adopt::given().is_none() && crate::switch::on("PEL_PLAIN") && Licence::Vectors.open()
 }
 
 fn parts(e: &Expr) -> usize {

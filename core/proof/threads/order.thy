@@ -29,9 +29,10 @@ proof
   have n81066175 "DIV w 32 = 81066175 <=> F" { split { intro; arith } { intro; absurd } }
   have n81066303 "DIV w 32 = 81066303 <=> F" { split { intro; arith } { intro; absurd } }
   have n3596551104 "w = 3596551104 <=> F" { split { intro; arith } { intro; absurd } }
+  have n3573751839 "w = 3573751839 <=> F" { split { intro; arith } { intro; absurd } }
   clear h2 h3 h4 h5 we rb b
   rewrite [decode_def]
-  rewrite [n81066175, n81066303, n3596551104]
+  rewrite [n81066175, n81066303, n3596551104, n3573751839]
   simp [h1, d2048, d4096, d8192, d16384, d32768, d65536, d131072, d524288, d2097152, d4194304, d8388608, d16777216, d33554432, d67108864, d536870912, d1073741824, d2147483648]
 qed
 
@@ -62,9 +63,10 @@ proof
   have n81066175 "DIV w 32 = 81066175 <=> F" { split { intro; arith } { intro; absurd } }
   have n81066303 "DIV w 32 = 81066303 <=> F" { split { intro; arith } { intro; absurd } }
   have n3596551104 "w = 3596551104 <=> F" { split { intro; arith } { intro; absurd } }
+  have n3573751839 "w = 3573751839 <=> F" { split { intro; arith } { intro; absurd } }
   clear h2 h3 h4 h5 we rb b
   rewrite [decode_def]
-  rewrite [n81066175, n81066303, n3596551104]
+  rewrite [n81066175, n81066303, n3596551104, n3573751839]
   simp [h1, d2048, d4096, d8192, d16384, d32768, d65536, d131072, d524288, d2097152, d4194304, d8388608, d16777216, d33554432, d67108864, d536870912, d1073741824, d2147483648]
 qed
 
@@ -95,9 +97,10 @@ proof
   have n81066175 "DIV w 32 = 81066175 <=> F" { split { intro; arith } { intro; absurd } }
   have n81066303 "DIV w 32 = 81066303 <=> F" { split { intro; arith } { intro; absurd } }
   have n3596551104 "w = 3596551104 <=> F" { split { intro; arith } { intro; absurd } }
+  have n3573751839 "w = 3573751839 <=> F" { split { intro; arith } { intro; absurd } }
   clear h2 h3 h4 h5 we rb b
   rewrite [decode_def]
-  rewrite [n81066175, n81066303, n3596551104]
+  rewrite [n81066175, n81066303, n3596551104, n3573751839]
   simp [h1, d2048, d4096, d8192, d16384, d32768, d65536, d131072, d524288, d2097152, d4194304, d8388608, d16777216, d33554432, d67108864, d536870912, d1073741824, d2147483648]
 qed
 
@@ -128,9 +131,10 @@ proof
   have n81066175 "DIV w 32 = 81066175 <=> F" { split { intro; arith } { intro; absurd } }
   have n81066303 "DIV w 32 = 81066303 <=> F" { split { intro; arith } { intro; absurd } }
   have n3596551104 "w = 3596551104 <=> F" { split { intro; arith } { intro; absurd } }
+  have n3573751839 "w = 3573751839 <=> F" { split { intro; arith } { intro; absurd } }
   clear h2 h3 h4 h5 we rb b
   rewrite [decode_def]
-  rewrite [n81066175, n81066303, n3596551104]
+  rewrite [n81066175, n81066303, n3596551104, n3573751839]
   simp [h1, d2048, d4096, d8192, d16384, d32768, d65536, d131072, d524288, d2097152, d4194304, d8388608, d16777216, d33554432, d67108864, d536870912, d1073741824, d2147483648]
 qed
 

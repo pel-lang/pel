@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import page
 import program
-from verify import NATIVE_ROOMS, RECORD_ROOMS, SYSTEM, Session, choose_native, imports
+from verify import CHECKER_ROOMS, SYSTEM, Session, choose_native, imports
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -29,9 +29,8 @@ def main():
     parser.add_argument("names", nargs="*", default=list(PROGRAMS))
     parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
     parser.add_argument("--python", action="store_true", help="replay in Python too")
-    parser.add_argument("--pel", action="store_true", help="check with holcheck too")
     parser.add_argument(
-        "--records", action="store_true", help="check with holrecords, for large proofs"
+        "--records", action="store_true", help="check with holrecords, the checker in Pel, too"
     )
     parser.add_argument(
         "--page", action="store_true", help="end with the theorem that a stranger reads"
@@ -52,7 +51,7 @@ def main():
             if ends and args.system == "linux":
                 with tempfile.TemporaryDirectory() as folder:
                     file = Path(folder) / name
-                    program.build(path, name, "linux", file, NATIVE_ROOMS | RECORD_ROOMS)
+                    program.build(path, name, "linux", file, CHECKER_ROOMS)
                     code = file.read_bytes()[program.HEAD :]
                 more["image"] = code[page.STARTED :]
             if ends:
@@ -63,7 +62,7 @@ def main():
             asked = [
                 "OK",
                 *["Python"] * args.python,
-                *["Pel"] * (args.pel or args.records),
+                *["Pel"] * args.records,
             ]
             if not all(made[key] for key in asked):
                 raise SystemExit(f"{name} was not accepted")

@@ -137,11 +137,20 @@ impl Parser<'_> {
     }
 
     pub(super) fn value(&mut self, depth: usize) -> Result<Expr, String> {
-        if self.ghost || !self.compares() {
+        if !self.compares() {
             return self.expr(depth);
         }
         let line = self.line();
         let test = self.guard(0, depth)?;
+        if self.ghost {
+            return match test {
+                Guard::Test(_, c) => Ok(Expr::Predicate(Box::new(c))),
+                _ => Err(
+                    "a condition with several parts cannot stand here; give it a `spec fn` name"
+                        .into(),
+                ),
+            };
+        }
         self.truth(line, test)
     }
 

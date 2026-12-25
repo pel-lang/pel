@@ -1,10 +1,12 @@
 mod apart;
+mod array;
 pub(crate) mod constant;
 mod ease;
 pub(crate) mod equal;
 mod example;
 mod failure;
 mod ghost;
+pub(crate) mod head;
 mod history;
 mod layout;
 pub(crate) mod literal;
@@ -226,6 +228,7 @@ struct Parser<'a> {
     specs: Vec<Arc<Spec>>,
     lemmas: Vec<Arc<Lemma>>,
     constants: Vec<(String, Expr)>,
+    counters: array::Counters,
     records: Vec<Record>,
     layouts: Vec<layout::Layout>,
     views: Vec<layout::View>,
@@ -250,6 +253,7 @@ struct Parser<'a> {
     fresh: usize,
     finish: usize,
     equality: equal::Equality,
+    heads: Vec<head::Head>,
 }
 
 #[derive(Clone, Debug)]
@@ -326,6 +330,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         specs: Vec::new(),
         lemmas: Vec::new(),
         constants: Vec::new(),
+        counters: array::Counters::default(),
         records: Vec::new(),
         layouts: Vec::new(),
         views: Vec::new(),
@@ -350,6 +355,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         fresh: 0,
         finish: 0,
         equality: equal::Equality::default(),
+        heads: Vec::new(),
     })
 }
 
@@ -506,6 +512,14 @@ impl<'a> Parser<'a> {
         }
     }
     fn ident(&mut self) -> Result<String, String> {
+        let call = self.follows("(");
+        let name = self.plain_name()?;
+        match self.counters.names.get(&name).filter(|_| !call) {
+            Some(own) => Ok(own.clone()),
+            None => Ok(name),
+        }
+    }
+    fn plain_name(&mut self) -> Result<String, String> {
         let t = self.token();
         if !t.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
             || matches!(
@@ -652,6 +666,9 @@ impl<'a> Parser<'a> {
                 }
                 x => Ok(old(x)),
             }
+        } else if self.eat("[") {
+            let value = self.elements(depth)?;
+            self.project(value)
         } else if self.eat("true") {
             Ok(Expr::Variant(Width::Bool, 1))
         } else if self.eat("false") {
@@ -1126,8 +1143,9 @@ impl<'a> Parser<'a> {
         let mut reduction = None;
         if self.eat("ensures") {
             loop {
-                let line = self.line();
+                let (line, from) = (self.line(), self.pos);
                 if let Some(clause) = self.reduced()? {
+                    self.clause("ensures", from);
                     if reduction.replace(clause).is_some() {
                         return Err("expected at most one fold result".into());
                     }
@@ -1137,6 +1155,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 out.extend(self.claim()?.into_iter().map(|c| (line, c)));
+                self.clause("ensures", from);
                 if !self.another() {
                     break;
                 }
@@ -1155,22 +1174,7 @@ impl<'a> Parser<'a> {
     fn claim(&mut self) -> Result<Vec<Claim>, String> {
         self.ghostly(Self::stated)
     }
-    fn stated(&mut self) -> Result<Vec<Claim>, String> {
-        let from = self.pos;
-        let mut range = self.quantified(from)?;
-        let clauses = self.formula(0, from, &mut range)?;
-        let mut out = Vec::new();
-        for mut literals in clauses {
-            let goal = literals.pop().ok_or("expected a condition")?;
-            out.push(Claim {
-                range: range.clone(),
-                guards: literals.into_iter().map(Condition::invert).collect(),
-                goal,
-            });
-        }
-        Ok(out)
-    }
-    fn quantified(&mut self, from: usize) -> Result<Option<(String, Expr, Expr)>, String> {
+    fn quantified(&mut self, from: usize) -> Result<Option<Vec<array::Counter>>, String> {
         let before = self.tokens[from..self.pos].to_vec();
         if !self.eat("forall") {
             return Ok(None);
@@ -1181,25 +1185,23 @@ impl<'a> Parser<'a> {
                 "the condition before 'forall' uses '{name}' too, choose another name"
             ));
         }
-        let range = self.range()?;
-        self.apart(&range.0)?;
-        self.expect(":")?;
-        Ok(Some(range))
+        self.counted().map(Some)
     }
     fn formula(
         &mut self,
         depth: usize,
         from: usize,
-        range: &mut Option<(String, Expr, Expr)>,
+        ranges: &mut Vec<array::Counter>,
     ) -> Result<Vec<Vec<Condition>>, String> {
         let left = self.guard(0, depth)?;
         if self.eat("==>") {
             if let Some(found) = self.quantified(from)? {
-                if range.replace(found).is_some() {
+                if !ranges.is_empty() {
                     return Err("a condition has one 'forall'".into());
                 }
+                *ranges = found;
             }
-            let right = self.formula(depth + 1, from, range)?;
+            let right = self.formula(depth + 1, from, ranges)?;
             join(&left.clauses(false)?, &right)
         } else {
             left.clauses(true)
@@ -1275,6 +1277,16 @@ impl<'a> Parser<'a> {
         if [ahead(0), ahead(1), ahead(3), ahead(4)] != ["let", "mut", ":", "["] {
             return Ok(None);
         }
+        let rest = &self.tokens[self.pos + 4..];
+        let mut open = 0usize;
+        let end = rest.iter().position(|t| {
+            open += usize::from(t.1 == "[");
+            open -= usize::from(t.1 == "]");
+            open == 0
+        });
+        if end.is_some_and(|k| rest.get(k + 1).is_some_and(|t| t.1 == "=")) {
+            return Ok(None);
+        }
         self.pos += 2;
         let name = self.ident()?;
         self.pos += 2;
@@ -1324,6 +1336,11 @@ impl<'a> Parser<'a> {
                 Stmt::Apply(index, args, range)
             } else if range.is_some() {
                 return Err("expected a lemma after forall".into());
+            } else if self.token() == "inline" && self.follows("for") {
+                self.pos += 2;
+                let mut turns = self.written_out(depth + 1)?;
+                out.append(&mut turns);
+                continue;
             } else if self.eat("for") {
                 let (var, lo, hi) = self.range()?;
                 self.flush(&mut out);
@@ -1470,11 +1487,21 @@ impl<'a> Parser<'a> {
                         return Err("'assert' is written without '!' and brackets, such as `assert a == b;`; `assert !(a == b);` with a space says that they differ".into());
                     }
                 }
-                let claims = self.claim()?;
-                match claims.as_slice() {
-                    [claim] if claim.plain().is_some() => Stmt::Assert(claim.goal.clone()),
-                    _ => Stmt::State(claims),
+                loop {
+                    let line = self.line();
+                    let claims = self.claim()?;
+                    let stmt = match claims.as_slice() {
+                        [claim] if claim.plain().is_some() => Stmt::Assert(claim.goal.clone()),
+                        _ => Stmt::State(claims),
+                    };
+                    self.flush(&mut out);
+                    search::expand(line, stmt, &mut out)?;
+                    if !self.another() {
+                        break;
+                    }
                 }
+                self.expect(";")?;
+                continue;
             } else if self.eat("return") {
                 if let Some((name, args)) = if self.whole() { self.call()? } else { None } {
                     let form = record::form(&self.functions, &name);
@@ -1901,6 +1928,7 @@ impl<'a> Parser<'a> {
         let opened = self.line();
         self.expect("fn")?;
         let name = self.ident()?;
+        self.heading(&name);
         self.expect("(")?;
         let mut signature = Signature::default();
         let mut params = Vec::new();
@@ -1914,9 +1942,12 @@ impl<'a> Parser<'a> {
             if !first {
                 self.expect(",")?;
             }
+            let from = self.pos;
             if self.token() == "ghost" && !self.follows(":") {
                 self.pos += 1;
                 self.shade(&mut signature)?;
+                let part = from..self.pos;
+                self.noted(|head| head.parameters.push(part));
                 first = false;
                 continue;
             }
@@ -1955,6 +1986,8 @@ impl<'a> Parser<'a> {
                 }
                 self.declare(&n, shape)?;
             }
+            let part = from..self.pos;
+            self.noted(|head| head.parameters.push(part));
             first = false;
         }
         self.expect(")")?;
@@ -1966,7 +1999,10 @@ impl<'a> Parser<'a> {
             if fails {
                 return Err("'error' is only the type of the last result".into());
             }
+            let from = self.pos;
             let (shape, error) = self.outcome()?;
+            let part = from..self.pos;
+            self.noted(|head| head.results.push(part));
             results.push(shape);
             fails = error;
             if !several || !self.eat(",") {
@@ -2018,7 +2054,10 @@ impl<'a> Parser<'a> {
             );
         }
         if self.eat("stack") {
+            let from = self.pos;
             let n = self.fixed()?;
+            let part = from..self.pos;
+            self.noted(|head| head.stack = Some(part));
             if n == 0 && !declaration {
                 return Err(
                     "a function without 'stack' uses no stack: 'stack 0' is for contract files"
@@ -2036,7 +2075,9 @@ impl<'a> Parser<'a> {
         for _ in 0..2 {
             let line = self.line();
             if decreases.is_none() && self.eat("decreases") {
+                let from = self.pos;
                 decreases = Some((line, self.expr(0)?));
+                self.clause("decreases", from);
             } else if requires.is_empty() {
                 requires = self.claims("requires")?;
             }
@@ -2076,6 +2117,7 @@ impl<'a> Parser<'a> {
             self.promised(&ensures)?;
         }
         let end = self.pos;
+        self.headed(end);
         let mut locals = Vec::new();
         let system = match outside {
             true => Some(self.system(&signature)?),

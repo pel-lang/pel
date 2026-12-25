@@ -474,7 +474,7 @@ fn replace(
         let Some(callee) = all.iter().find(|h| h.inline && h.name == *f) else {
             continue;
         };
-        if !often && tiny.contains(f) {
+        if !often && tiny.contains(f) && super::adopt::given().is_none() {
             continue;
         }
         let inline = opened(callee, *line, &names, args);
@@ -498,7 +498,8 @@ pub(super) fn expand(function: &mut Function) -> Result<String, String> {
         return Err("the selected function cannot be inline".into());
     }
     let mut tiny = BTreeSet::new();
-    for h in function.helpers.iter_mut().filter(|_| even::wanted()) {
+    let wanted = even::wanted() || super::adopt::given().is_some();
+    for h in function.helpers.iter_mut().filter(|_| wanted) {
         if !h.inline && even::tiny(h) && openable(h).is_ok() {
             h.inline = true;
             tiny.insert(h.name.clone());
@@ -532,6 +533,9 @@ pub(super) fn expand(function: &mut Function) -> Result<String, String> {
         }
     }
     helpers.retain(|h| !h.inline || live.contains(&h.name) || tiny.contains(&h.name));
+    if super::adopt::given().is_some() {
+        helpers.retain(|h| live.contains(&h.name));
+    }
     for h in helpers.iter_mut().filter(|h| tiny.contains(&h.name)) {
         h.inline = false;
     }

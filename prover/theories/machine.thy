@@ -43,39 +43,39 @@ define wdecode w =
   Undefined;
 
 define decode w =
-  if DIV w 2097152 = 1684 then reg (MOD w 32) (Movz (MOD w 32) (MOD (DIV w 32) 65536)) else
-  if DIV w 2097152 = 1360 /\ MOD (DIV w 32) 2048 = 31 then reg (MOD w 32) (reg (MOD (DIV w 65536) 32) (Mov (MOD w 32) (MOD (DIV w 65536) 32))) else
-  if DIV w 2097152 = 1238 /\ MOD (DIV w 1024) 64 = 2 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Udiv (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1104 /\ MOD (DIV w 1024) 64 = 0 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Andx (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1360 /\ MOD (DIV w 1024) 64 = 0 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Orr (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1616 /\ MOD (DIV w 1024) 64 = 0 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Eor (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1624 /\ MOD (DIV w 1024) 64 = 0 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Sub (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1112 /\ MOD (DIV w 1024) 64 = 0 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Add (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1240 /\ MOD (DIV w 1024) 64 = 31 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Mul (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1880 /\ MOD (DIV w 1024) 64 = 0 /\ MOD w 32 = 31 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Cmp (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32))) else
-  if DIV w 32 = 81066175 then reg (MOD w 32) (CsetEq (MOD w 32)) else
-  if DIV w 32 = 81066303 then reg (MOD w 32) (CsetLo (MOD w 32)) else
-  if DIV w 1024 = 3461695 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (Lsr8 (MOD w 32) (MOD (DIV w 32) 32))) else
-  if DIV w 2097152 = 451 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Ldrb (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 449 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Strb (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1987 /\ MOD (DIV w 1024) 64 = 30 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Ldrq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1985 /\ MOD (DIV w 1024) 64 = 30 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Strq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
+  if DIV w 2097152 = 1684 /\ ~((MOD w 32) = 31) then Movz (MOD w 32) (MOD (DIV w 32) 65536) else
+  if DIV w 2097152 = 1360 /\ MOD (DIV w 32) 2048 = 31 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Mov (MOD w 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1238 /\ MOD (DIV w 1024) 64 = 2 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Udiv (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1104 /\ MOD (DIV w 1024) 64 = 0 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Andx (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1360 /\ MOD (DIV w 1024) 64 = 0 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Orr (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1616 /\ MOD (DIV w 1024) 64 = 0 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Eor (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1624 /\ MOD (DIV w 1024) 64 = 0 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Sub (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1112 /\ MOD (DIV w 1024) 64 = 0 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Add (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1240 /\ MOD (DIV w 1024) 64 = 31 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Mul (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1880 /\ MOD (DIV w 1024) 64 = 0 /\ MOD w 32 = 31 /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Cmp (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 32 = 81066175 /\ ~((MOD w 32) = 31) then CsetEq (MOD w 32) else
+  if DIV w 32 = 81066303 /\ ~((MOD w 32) = 31) then CsetLo (MOD w 32) else
+  if DIV w 1024 = 3461695 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) then Lsr8 (MOD w 32) (MOD (DIV w 32) 32) else
+  if DIV w 2097152 = 451 /\ MOD (DIV w 1024) 64 = 26 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Ldrb (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 449 /\ MOD (DIV w 1024) 64 = 26 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Strb (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1987 /\ MOD (DIV w 1024) 64 = 30 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Ldrq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
+  if DIV w 2097152 = 1985 /\ MOD (DIV w 1024) 64 = 30 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Strq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) else
   if DIV w 4194304 = 836 /\ MOD w 1024 = 1023 then Subsp (MOD (DIV w 1024) 4096) else
   if DIV w 4194304 = 580 /\ MOD w 1024 = 1023 then Addsp (MOD (DIV w 1024) 4096) else
-  if DIV w 4194304 = 580 /\ MOD (DIV w 32) 32 = 31 then reg (MOD w 32) (Spadd (MOD w 32) (MOD (DIV w 1024) 4096)) else
-  if DIV w 4194304 = 996 /\ MOD (DIV w 32) 32 = 31 then reg (MOD w 32) (Strx (MOD w 32) (8 * MOD (DIV w 1024) 4096)) else
-  if DIV w 4194304 = 997 /\ MOD (DIV w 32) 32 = 31 then reg (MOD w 32) (Ldrx (MOD w 32) (8 * MOD (DIV w 1024) 4096)) else
-  if DIV w 16777216 = 16 then reg (MOD w 32) (Adr (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
-  if DIV w 1024 = 3510208 /\ MOD w 32 = 0 then reg (MOD (DIV w 32) 32) (Blr (MOD (DIV w 32) 32)) else
-  if DIV w 4194304 = 580 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (Addi (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 1024) 4096))) else
-  if DIV w 4194304 = 836 then reg (MOD w 32) (reg (MOD (DIV w 32) 32) (Subi (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 1024) 4096))) else
+  if DIV w 4194304 = 580 /\ MOD (DIV w 32) 32 = 31 /\ ~((MOD w 32) = 31) then Spadd (MOD w 32) (MOD (DIV w 1024) 4096) else
+  if DIV w 4194304 = 996 /\ MOD (DIV w 32) 32 = 31 /\ ~((MOD w 32) = 31) then Strx (MOD w 32) (8 * MOD (DIV w 1024) 4096) else
+  if DIV w 4194304 = 997 /\ MOD (DIV w 32) 32 = 31 /\ ~((MOD w 32) = 31) then Ldrx (MOD w 32) (8 * MOD (DIV w 1024) 4096) else
+  if DIV w 16777216 = 16 /\ ~((MOD w 32) = 31) then Adr (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) else
+  if DIV w 1024 = 3510208 /\ MOD w 32 = 0 /\ ~((MOD (DIV w 32) 32) = 31) then Blr (MOD (DIV w 32) 32) else
+  if DIV w 4194304 = 580 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) then Addi (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 1024) 4096) else
+  if DIV w 4194304 = 836 /\ ~((MOD w 32) = 31) /\ ~((MOD (DIV w 32) 32) = 31) then Subi (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 1024) 4096) else
   if DIV w 16777216 = 84 /\ MOD w 32 = 1 then Bne (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) else
   if DIV w 16777216 = 84 /\ MOD w 32 = 3 then Blo (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) else
   if DIV w 16777216 = 84 /\ MOD w 32 = 2 then Bhs (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) else
-  if DIV w 2097152 = 483 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Vector (Vldr 1 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 1507 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Vector (Vldr 4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 2019 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Vector (Vldr 8 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
-  if DIV w 2097152 = 487 /\ MOD (DIV w 1024) 64 = 26 then reg (MOD (DIV w 32) 32) (reg (MOD (DIV w 65536) 32) (Vector (Vldr 16 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)))) else
+  if DIV w 2097152 = 483 /\ MOD (DIV w 1024) 64 = 26 /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Vector (Vldr 1 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 1507 /\ MOD (DIV w 1024) 64 = 26 /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Vector (Vldr 4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 2019 /\ MOD (DIV w 1024) 64 = 26 /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Vector (Vldr 8 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 487 /\ MOD (DIV w 1024) 64 = 26 /\ ~((MOD (DIV w 32) 32) = 31) /\ ~((MOD (DIV w 65536) 32) = 31) then Vector (Vldr 16 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 35 then Vector (Vceq (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 27 then Vector (Vmin (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 2097152 = 629 /\ MOD (DIV w 1024) 64 = 33 then Vector (Vadd4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
@@ -84,17 +84,17 @@ define decode w =
   if DIV w 2097152 = 889 /\ MOD (DIV w 1024) 64 = 17 then Vector (Vsri4 (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 2097152 = 880 /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 2 = 0 then Vector (Vext (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 2048) 16)) else
   if DIV w 1024 = 1805418 then Vector (Vminv (MOD w 32) (MOD (DIV w 32) 32)) else
-  if DIV w 1024 = 229455 then reg (MOD w 32) (Vector (Vmov (MOD w 32) (MOD (DIV w 32) 32))) else
+  if DIV w 1024 = 229455 /\ ~((MOD w 32) = 31) then Vector (Vmov (MOD w 32) (MOD (DIV w 32) 32)) else
   if DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 10 then Vector (Vfadd (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 2 then Vector (Vfmul (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
-  if DIV w 1024 = 2595264 then reg (MOD (DIV w 32) 32) (Vector (Vfmovd (MOD w 32) (MOD (DIV w 32) 32))) else
-  if DIV w 1024 = 2595200 then reg (MOD w 32) (Vector (Vfmovx (MOD w 32) (MOD (DIV w 32) 32))) else
-  if DIV w 1024 = 1279495 then reg (MOD (DIV w 32) 32) (Vector (Vinsh (MOD w 32) (MOD (DIV w 32) 32))) else
-  if DIV w 1024 = 1279503 then reg (MOD w 32) (Vector (Vmovh (MOD w 32) (MOD (DIV w 32) 32))) else
+  if DIV w 1024 = 2595264 /\ ~((MOD (DIV w 32) 32) = 31) then Vector (Vfmovd (MOD w 32) (MOD (DIV w 32) 32)) else
+  if DIV w 1024 = 2595200 /\ ~((MOD w 32) = 31) then Vector (Vfmovx (MOD w 32) (MOD (DIV w 32) 32)) else
+  if DIV w 1024 = 1279495 /\ ~((MOD (DIV w 32) 32) = 31) then Vector (Vinsh (MOD w 32) (MOD (DIV w 32) 32)) else
+  if DIV w 1024 = 1279503 /\ ~((MOD w 32) = 31) then Vector (Vmovh (MOD w 32) (MOD (DIV w 32) 32)) else
   if DIV w 2097152 = 625 /\ MOD (DIV w 1024) 64 = 7 then Vector (Vand (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 13 then Vector (Vhi (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 1024 = 246561 then Vector (Vshrn (MOD w 32) (MOD (DIV w 32) 32)) else
-  if DIV w 16777216 = 180 then reg (MOD w 32) (Cbz (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
+  if DIV w 16777216 = 180 /\ ~((MOD w 32) = 31) then Cbz (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288)) else
   if DIV w 67108864 = 5 then Branch (sext 33554432 18446744073441116160 (MOD w 67108864)) else
   if w = 3596551104 then Ret else
   if MOD (DIV w 8388608) 64 = 37 /\ ~(MOD (DIV w 536870912) 4 = 1) /\ (DIV w 2147483648 = 1 \/ MOD (DIV w 4194304) 2 = 0) then Ext (Movw (DIV w 2147483648) (MOD (DIV w 536870912) 4) (MOD w 32) (MOD (DIV w 2097152) 4) (MOD (DIV w 32) 65536)) else
@@ -123,6 +123,7 @@ define decode w =
   if MOD (DIV w 16777216) 64 = 24 /\ DIV w 1073741824 <= 2 then Ext (Ldlit (if DIV w 1073741824 = 1 then 3 else 2) (if DIV w 1073741824 = 2 then 2 else 1) (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
   if MOD (DIV w 67108864) 16 = 10 /\ 1 <= MOD (DIV w 8388608) 8 /\ MOD (DIV w 8388608) 8 <= 3 /\ (DIV w 1073741824 = 0 \/ DIV w 1073741824 = 2 \/ (DIV w 1073741824 = 1 /\ MOD (DIV w 4194304) 2 = 1)) /\ ~(MOD (DIV w 4194304) 2 = 1 /\ MOD w 32 = MOD (DIV w 1024) 32) /\ (MOD (DIV w 8388608) 8 = 2 \/ (~(MOD w 32 = MOD (DIV w 32) 32) /\ ~(MOD (DIV w 1024) 32 = MOD (DIV w 32) 32)) \/ MOD (DIV w 32) 32 = 31) then Ext (Ldp (DIV w 1073741824) (MOD (DIV w 4194304) 2) (MOD w 32) (MOD (DIV w 1024) 32) (MOD (DIV w 32) 32) (if MOD (DIV w 8388608) 8 = 2 then 0 else if MOD (DIV w 8388608) 8 = 3 then 1 else 2) (if DIV w 1073741824 = 2 then (if MOD (DIV w 32768) 128 < 64 then MOD (DIV w 32768) 128 * 8 else MOD (DIV w 32768) 128 * 8 + 18446744073709550592) else if MOD (DIV w 32768) 128 < 64 then MOD (DIV w 32768) 128 * 4 else MOD (DIV w 32768) 128 * 4 + 18446744073709551104)) else
   if MOD (DIV w 67108864) 4 = 3 then wdecode w else
+  if w = 3573751839 then Branch 4 else
   Undefined;
 
 define word a b c d = a + 256 * b + 65536 * c + 16777216 * d;

@@ -189,7 +189,7 @@ impl Parser<'_> {
                 _ => self.field(name),
             },
             Expr::Old(e) => self.width(e),
-            Expr::Spec(k, _) => Some(self.specs.get(*k)?.result),
+            Expr::Spec(k, all) => Some(self.specs.get(*k)?.gives(all)),
             _ => None,
         }
     }

@@ -227,13 +227,13 @@ fn an_early_call_can_skip_the_local_traversal() {
 
 #[test]
 fn prefers_system_calls_to_private_names() {
-    let system = "system fn open(n: usize) -> usize with io = macos 5(n);\n";
+    let system = "system fn open(n: usize) -> (usize, usize) with io = macos 5(n);\n";
     let format = "fn open(n: usize) -> usize { return n; }\npub fn begin(n: usize) -> usize { return open(n); }\n";
-    let main = "use system;\nuse format;\npub fn run(n: usize) -> usize with io { let a = begin(n); let b = open(a); return b; }\n";
+    let main = "use system;\nuse format;\npub fn run(n: usize) -> usize with io { let a = begin(n); let (b, e) = open(a); if e != 0 { return 0; } return b; }\n";
     let chosen = parse::module::select(main, "run", &[system, format]).unwrap();
     assert!(chosen.contains("fn open_in_format(n: usize)"), "{chosen}");
     assert!(chosen.contains("return open_in_format(n);"), "{chosen}");
-    assert!(chosen.contains("let b = open_in_system(a);"), "{chosen}");
+    assert!(chosen.contains("let (b, e) = open_in_system(a);"), "{chosen}");
     let other = format.replace("fn open", "pub fn open");
     let error = parse::module::select(main, "run", &[system, &other]).unwrap_err();
     assert!(

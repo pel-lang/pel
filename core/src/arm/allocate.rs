@@ -82,10 +82,11 @@ impl Insn<usize> {
             Spot(_, n, m) | Along(_, n, m, _) | Blend(_, _, n, m, ..) => vec![n, m],
             Call(_) | Again(_) => (0..8).collect(),
             Ret => vec![0],
+            RepeatNe(_) => vec![],
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
-            Movz(..) | Movn(..) | Adr(..) | Table(..) | Base(..) | Hole | Raw(_) | Outer(_)
+            Movz(..) | Movn(..) | Adr(..) | Table(..) | Base(..) | Hole | Raw(_) | Plain(_) | Outer(_)
             | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Bge(_) | Blt(_) | Recall(..)
             | Fill(..) | Lanes(_) | Vector(_) | Trap(_) | Stop | Word(_) | Lower(_) | Raise(_)
             | Near(..) => vec![],
@@ -129,6 +130,7 @@ impl Insn<usize> {
             LoadPair(t, u, b) => LoadPair(reg[t], reg[u], reg[b]),
             StorePair(t, u, b) => StorePair(reg[t], reg[u], reg[b]),
             RepeatHs(k) => RepeatHs(k),
+            RepeatNe(k) => RepeatNe(k),
             Cmp(n, m) => Cmp(reg[n], reg[m]),
             Cmpi(n, i) => Cmpi(reg[n], i),
             Bhs(k) => Bhs(k),
@@ -162,6 +164,7 @@ impl Insn<usize> {
             Leap(n) => Leap(reg[n]),
             Hole => Hole,
             Raw(word) => Raw(word),
+            Plain(word) => Plain(word),
             Outer(k) => Outer(k),
             Trap(n) => Trap(n),
             Stop => Stop,

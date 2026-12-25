@@ -101,6 +101,44 @@ fn evidence(image: &[u8], source: &str, out: &Path) -> Result<(), String> {
     save(out, &[("candidate.thy", proof.as_bytes())])
 }
 
+fn adopted(bytes: &[u8], source: &str, goal: Goal) -> Result<Box<Unit>, String> {
+    let differs = "the image differs from the compiled control graph";
+    let function = pel_core::parse::parse(source)?;
+    let narrow = Narrow::of(&function)?;
+    let front = narrow.as_ref().map_or_else(Vec::new, Narrow::code);
+    let body = bytes.strip_prefix(&pel_core::arm::bytes(&front)[..]);
+    if body.is_none() {
+        pel_core::flow::adopt::unreduced();
+    }
+    pel_core::flow::adopt::give(body.unwrap_or(bytes).to_vec());
+    let mut made = pel_core::route(source, goal);
+    let mut near = pel_core::flow::adopt::reached();
+    for shape in 1..pel_core::flow::adopt::SHAPES {
+        if made.is_ok() {
+            break;
+        }
+        pel_core::flow::adopt::turn(shape);
+        let next = pel_core::route(source, goal);
+        let far = pel_core::flow::adopt::reached();
+        if next.is_ok() || far >= near {
+            (made, near) = (next, far);
+        }
+    }
+    match made {
+        Ok(pel_core::Route::Graph(mut unit)) if unit.image == bytes => {
+            if body.is_none() {
+                let all = pel_core::narrow::named(&function.signature).join(", ");
+                let line = function.line;
+                unit.reasons
+                    .push_str(&format!("raw\u{1f}{line}\u{1f}{all}\u{1f}\n"));
+            }
+            Ok(unit.eased())
+        }
+        Ok(_) => Err(differs.into()),
+        Err(e) => Err(format!("{differs}: {e}")),
+    }
+}
+
 fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
     if unit.candidate.is_empty() {
         return Err(pel_core::OPEN.into());
@@ -221,17 +259,26 @@ fn run() -> Result<(), String> {
             if let (Err(e), true) = (&route, pel_core::reference(&source).is_err()) {
                 return Err(e.clone());
             }
-            if let Ok(pel_core::Route::Graph(unit)) = route {
+            if let Ok(pel_core::Route::Graph(unit)) = &route {
                 if unit.image == bytes {
-                    outline(&unit, out)?;
-                    return certificate(&unit, out);
-                }
-                if pel_core::reference(&source).is_err() {
-                    return Err("the image differs from the compiled control graph".into());
+                    outline(unit, out)?;
+                    return certificate(unit, out);
                 }
             }
-            contract(&pel_core::reference(&source)?, &source, out)?;
-            return evidence(&bytes, &source, out);
+            let strange = ["unsupported instruction", "invalid branch target"];
+            let mut first = None;
+            if let Ok(model) = pel_core::reference(&source) {
+                match evidence(&bytes, &source, out) {
+                    Ok(()) => return contract(&model, &source, out),
+                    Err(e) if strange.iter().any(|word| e.contains(word)) => {}
+                    Err(e) => first = Some(e),
+                }
+            }
+            let tree = matches!(route, Ok(pel_core::Route::Tree(_)));
+            let unit = adopted(&bytes, &source, goal);
+            let unit = unit.map_err(|e| first.filter(|_| tree).unwrap_or(e))?;
+            outline(&unit, out)?;
+            return certificate(&unit, out);
         }
     }
     if let [_, action, source, out, stored @ ..] = argv.as_slice() {
@@ -261,6 +308,18 @@ fn run() -> Result<(), String> {
                     contract(&model, &source, out)
                 }
             };
+        }
+    }
+    if let [_, action, source, name, used @ ..] = argv.as_slice() {
+        if action == "told" {
+            let read = |path: &String| fs::read_to_string(path).map_err(|e| e.to_string());
+            let used = used.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+            let used = used.iter().map(String::as_str).collect::<Vec<_>>();
+            println!(
+                "{}",
+                pel_core::parse::module::told(&read(source)?, name, &used)?
+            );
+            return Ok(());
         }
     }
     if let [_, action, source, name, out, used @ ..] = argv.as_slice() {
@@ -296,6 +355,11 @@ fn run() -> Result<(), String> {
                 return Err("expected a control graph".into());
             };
             print!("{}", unit.left);
+            return Ok(());
+        }
+        if action == "names" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            println!("{}", pel_core::parse::module::names(&source)?);
             return Ok(());
         }
         if action == "sizes" {
@@ -334,6 +398,12 @@ fn run() -> Result<(), String> {
         let (policy, proof) = pel_core::page(&src, source.as_deref())?;
         fs::write(out.join("policy.thy"), policy).map_err(|e| e.to_string())?;
         if let Some(proof) = proof {
+            let free = callers.get(1).is_some_and(|word| word == "18");
+            let proof = if free {
+                pel_core::flow::eased(&proof)
+            } else {
+                proof
+            };
             fs::write(out.join("client.thy"), proof).map_err(|e| e.to_string())?;
         }
         return Ok(());
@@ -406,6 +476,7 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 fn main() -> ExitCode {
+    pel_digest::parent::follow();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -417,7 +488,7 @@ fn main() -> ExitCode {
             let places = Places::of(marked.map_or("", String::as_str));
             let whole = env::args()
                 .nth(1)
-                .is_some_and(|a| a == "select" || a == "lemmas");
+                .is_some_and(|a| matches!(&*a, "select" | "lemmas" | "names" | "told"));
             let e = if whole { e } else { placed(&texts, e) };
             let told = places.told(&e);
             eprintln!(

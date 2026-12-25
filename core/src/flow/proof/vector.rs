@@ -108,6 +108,9 @@ impl Writer<'_> {
         if let Trio::Pick = op {
             return self.chosen(m, at, x, [d, n, r]);
         }
+        if let Trio::Look = op {
+            return self.table_read(m, at, x, [d, n, r]);
+        }
         if op.tied() {
             return self.multiplied(m, at, x, size, [d, n, r]);
         }
@@ -131,6 +134,24 @@ impl Writer<'_> {
                 format!("apply step_three{form} \"{s}\" \"{t}\" \"{n}\" \"{r}\" \"{k}\" \"{}\" \"\\x y. {body}\" \"{a}\" \"{b}\" \"{value}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ intro; {{ simp [wthree_def, wmask_def, wless_def] | {{ cases \"y <= x\" >> {{ cases \"x < y\" >> {{ simp [wthree_def, wmask_def, wless_def] | arith }} }} }} }} }} {read} {read} {{ have size \"pow2 {s} = {k}\" {{ simp [pow2_num] }}; unfold [lane_{name}_def]; rewrite [size] }}", 16 / k)
             }
         });
+        m.write(d, format!("(vall {value})"));
+        Ok(())
+    }
+
+    fn table_read(
+        &mut self,
+        m: &mut Simulation,
+        at: usize,
+        x: Term,
+        [d, n, r]: [Reg; 3],
+    ) -> Result<(), String> {
+        let Node::Lane(_, _, [a, b, _]) = self.flow.node(x) else {
+            return Err("missing operation on vectors".into());
+        };
+        let [a, b, value] = [a, b, x].map(|x| self.flow.show(x, &plain));
+        let read = self.lookup(m);
+        let [t, n, r] = [d, n, r].map(|r| r - SLOT);
+        self.line(format!("apply step_look \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{}\" {{ assumption }} {{ apply wadd_small >> arith }} {read} {read}", place(at + 4)));
         m.write(d, format!("(vall {value})"));
         Ok(())
     }

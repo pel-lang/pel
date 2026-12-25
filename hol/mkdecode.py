@@ -132,7 +132,7 @@ def lemma(kind):
     for i, (c, o) in enumerate(TESTS[:goal_index]):
         atoms = [a.strip() for a in c.split("/\\")]
         how = None
-        for a in atoms:
+        for a in (a for a in atoms if not a.startswith("~")):
             lhs, rhs = [x.strip() for x in a.rsplit("=", 1)]
             want = int(rhs)
             t = tree(lhs)

@@ -275,6 +275,7 @@ fn execute(args: Vec<String>, cache: Option<&mut library::Cache>, prepared: Opti
 }
 
 fn main() {
+    pel_digest::parent::follow();
     if let Err(e) = POOL.start(1) {
         eprintln!("pel-prover: {e}");
         std::process::exit(1);

@@ -3,7 +3,7 @@ use crate::syntax::{lex, show, show_type, Parser, Tok};
 use crate::tactic::{parse_cmds, Context, Goal};
 use crate::units::Units;
 use crate::Res;
-use pel_hol::term::{Kind, Term, Type};
+use pel_hol::term::{Kind, Term};
 use pel_hol::thm::{define, define_type, infinity_axiom, logic, select_axiom, Thm};
 use pel_hol::trace::seal;
 
@@ -139,7 +139,7 @@ impl Script {
                     p.need("]")?;
                 }
                 p.need(":")?;
-                let t = p.parse_term(&[], Some(&Type::bool()))?;
+                let t = p.statement()?;
                 let mut free = vec![];
                 t.free_vars(&mut free);
                 if !free.is_empty() {

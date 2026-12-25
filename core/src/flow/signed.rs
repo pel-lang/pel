@@ -160,7 +160,7 @@ impl Flow {
                 Logic::Flip | Logic::Extend | Logic::Slide | Logic::Share
             )
         };
-        self.nodes.iter().any(flips)
+        self.ids.keys().any(flips)
     }
 
     pub(super) fn tail(&mut self, x: Term) -> Option<Axiom> {

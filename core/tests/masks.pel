@@ -1,0 +1,42 @@
+spec fn chars(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { chars(s, n - 1) + if s[n - 1] / 64 == 2 { 0 } else { 1 } }
+}
+
+pub fn count_chars(s: &[u8]) -> usize
+    ensures result == chars(s, s.len())
+{
+    let mut count = 0;
+    for i in 0..s.len() {
+        if s[i] & 192 != 128 { count += 1; }
+    }
+    return count;
+}
+
+spec fn odds(v: &[u32], n: usize) -> usize {
+    if n == 0 { 0 } else { odds(v, n - 1) + v[n - 1] % 2 }
+}
+
+pub fn count_odd(v: &[u32]) -> usize
+    ensures result == odds(v, v.len())
+{
+    let mut count = 0;
+    for i in 0..v.len() {
+        if v[i] & 1 == 1 { count += 1; }
+    }
+    return count;
+}
+
+spec fn alike(a: &[u16], b: &[u16], n: usize) -> usize {
+    if n == 0 { 0 } else { alike(a, b, n - 1) + if a[n - 1] % 256 == b[n - 1] % 256 { 1 } else { 0 } }
+}
+
+pub fn count_alike(a: &[u16], b: &[u16]) -> usize
+    requires a.len() == b.len()
+    ensures result == alike(a, b, a.len())
+{
+    let mut count = 0;
+    for i in 0..a.len() {
+        if a[i] & 255 == b[i] & 255 { count += 1; }
+    }
+    return count;
+}
