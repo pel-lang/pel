@@ -186,7 +186,7 @@ impl Writer<'_> {
 
     pub(super) fn lit(&self, m: &Simulation, t: Reg) -> String {
         let near = format!("{{ apply spot{t}{} >> assumption }}", m.tag());
-        let split = format!("ifs >> {{ arith | {near} }}");
+        let split = format!("ifs >> {{ arith | {near} | {{ diffs; arith }} }}");
         format!("{{ assumption | {{ unfold [laned_def]; intro; {{ {near} | {{ {split} }} | {{ rewrite [UPDATE_def]; {{ {near} | {{ {split} }} }} }} }} }} }}")
     }
 
@@ -672,6 +672,7 @@ impl Writer<'_> {
 
     fn slide(&mut self, glide: &Glide) -> Result<(), String> {
         let h = glide.header;
+        let (zone, zoned) = self.zone();
         let own = self.flow.blocks[h].params[glide.index];
         let x = plain(Slot::Param(own));
         let moving = self.moving(glide);
@@ -684,7 +685,8 @@ impl Writer<'_> {
         let key = glide.key.map(|k| self.flow.show(k.byte, &plain));
         let class = self.flow.classes[glide.class].applied(key.as_deref());
         let memory = self.flow.show(glide.memory, &plain);
-        let (base, room) = (glide.region.0, self.law.signature.room(glide.region));
+        let base = glide.region.0;
+        let room = self.flow.show(glide.high, &plain);
         let shifted = |by: String| {
             move |slot: Slot| match slot {
                 Slot::Param(p) if p == own => format!("({} + {by})", plain(slot)),
@@ -717,7 +719,7 @@ impl Writer<'_> {
         own_premises.push(format!("{class} ({memory} {})", address(base, &x)));
         self.out.push_str(&std::mem::take(&mut self.lemmas));
         let lines = lines.iter().map(|l| format!("  {l}\n")).collect::<String>();
-        writeln!(self.out, "\ntheorem slide{h}: !R W{ghosts} (r:num -> num) (h:num -> num){vars}. {} ==> ({goal})\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{opened}]\n  have here \"{class} ({memory} {})\" {{ assumption }}\n  unfold_at here [{name}_def]\n{lines}{raised}  conjs >> {TRY}\nqed", own_premises.join(" ==> "), address(base, &x)).unwrap();
+        writeln!(self.out, "\ntheorem slide{h}: !{zone}R W{ghosts} (r:num -> num) (h:num -> num){vars}. {} ==> ({goal})\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{opened}]\n  have here \"{class} ({memory} {})\" {{ assumption }}\n  unfold_at here [{name}_def]\n{lines}{raised}  conjs >> {TRY}\nqed", own_premises.join(" ==> "), address(base, &x)).unwrap();
         let many = shifted("n".into());
         let every = |n: &str| {
             format!(
@@ -730,7 +732,7 @@ impl Writer<'_> {
             all.push(format!("{x} + {n} <= {room}"));
             all.push(every(n));
             format!(
-                "!R W{ghosts} (r:num -> num) (h:num -> num){vars}. {} ==> ({})",
+                "!{zone}R W{ghosts} (r:num -> num) (h:num -> num){vars}. {} ==> ({})",
                 all.join(" ==> "),
                 self.stated(&moving, names)
             )
@@ -740,7 +742,7 @@ impl Writer<'_> {
                 (Some(to), true) => format!(" \"{to}\""),
                 _ => format!(" \"{}\"", plain(Slot::Param(p))),
             });
-            format!(" \"R\" \"W\"{frame} \"r\" \"h\"") + &vars.collect::<String>()
+            format!("{zoned} \"R\" \"W\"{frame} \"r\" \"h\"") + &vars.collect::<String>()
         };
         let here = format!("({x} + n)");
         let step = |slot: Slot| match slot {
@@ -776,6 +778,7 @@ impl Writer<'_> {
             .iter()
             .find(|(_, g)| k == g.slip || k == g.clean)?;
         let (top, glide) = (*top, glide.clone());
+        let zoned = self.zone().1;
         let h = glide.header;
         let params = self.flow.blocks[h].params.clone();
         let tops = self.flow.blocks[top].params.clone();
@@ -809,6 +812,6 @@ impl Writer<'_> {
         let memory = self.flow.show(glide.memory, &plain);
         let spot = address(glide.region.0, &at);
         let frame = self.given();
-        Some(format!("have climbed \"({goal})\" {{ apply climb{h} \"{n}\" \"R\" \"W\"{frame} \"r\" \"h\"{vars} >> {{ assumption | arith | {{ intro; apply run_each \"16\" \"\\i. {class} ({memory} ({} + i))\"; {{ assumption | arith }} }} }} }}{parts}", bare(&spot)))
+        Some(format!("have climbed \"({goal})\" {{ apply climb{h} \"{n}\"{zoned} \"R\" \"W\"{frame} \"r\" \"h\"{vars} >> {{ assumption | arith | {{ intro; apply run_each \"16\" \"\\i. {class} ({memory} ({} + i))\"; {{ assumption | arith }} }} }} }}{parts}", bare(&spot)))
     }
 }

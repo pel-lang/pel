@@ -44,13 +44,15 @@ fn last_begin(text: &[u8], end: usize) -> usize
 }
 
 fn read_piece(file: usize, room: &mut [u8]) -> (usize, error) with io
-    ensures result.0 <= room.len(), result.1 != 0 ==> result.0 == 0, io.got == old(io.got) + result.0,
+    ensures io.named == old(io.named), result.1 == 0 && reading(old(io.reader), file) == true ==> reading(io.reader, file) == true, result.0 == 0 && result.1 == 0 && room.len() > 0 && reading(old(io.reader), file) == true ==> io.reader == file + 1 + READER_DONE,
+        result.0 <= room.len(), result.1 != 0 ==> result.0 == 0, io.got == old(io.got) + result.0,
         result.0 > 0 ==> io.got <= io.input.len(),
         forall j in 0..result.0: room[j] == io.input[old(io.got) + j],
         result.0 == 0 && result.1 == 0 && room.len() > 0 ==> io.ended == 1
 {
     loop
-        invariant io.got == old(io.got)
+        invariant io.named == old(io.named), reading(old(io.reader), file) == true ==> io.reader == old(io.reader),
+            io.got == old(io.got)
     {
         let (got, error) = read(file, room);
         if error != INTERRUPTED {
@@ -61,14 +63,16 @@ fn read_piece(file: usize, room: &mut [u8]) -> (usize, error) with io
 
 fn fill(file: usize, text: &mut [u8], from: usize, to: usize) -> (usize, usize) with io
     requires from <= to, to <= text.len(), io.got <= io.input.len()
-    ensures from <= result.0, result.0 <= to, result.1 == 0 || result.1 == 1 || result.1 == UNREAD,
+    ensures io.named == old(io.named), result.1 <= 1 && reading(old(io.reader), file) == true ==> reading(io.reader, file) == true, result.1 == 1 && reading(old(io.reader), file) == true ==> io.reader == file + 1 + READER_DONE,
+        from <= result.0, result.0 <= to, result.1 == 0 || result.1 == 1 || result.1 == UNREAD,
         io.got <= io.input.len(), io.got == old(io.got) + (result.0 - from), result.1 == 1 ==> io.ended == 1,
         forall j in from..result.0: text[j] == io.input[old(io.got) + (j - from)],
         forall j in 0..from: text[j] == old(text[j])
 {
     let mut at = from;
     while at < to
-        invariant from <= at, at <= to, to <= text.len(), io.got <= io.input.len(), io.got == old(io.got) + (at - from),
+        invariant io.named == old(io.named), reading(old(io.reader), file) == true ==> reading(io.reader, file) == true,
+            from <= at, at <= to, to <= text.len(), io.got <= io.input.len(), io.got == old(io.got) + (at - from),
             forall j in from..at: text[j] == io.input[old(io.got) + (j - from)],
             forall j in 0..from: text[j] == old(text[j])
     {
@@ -83,7 +87,8 @@ fn fill(file: usize, text: &mut [u8], from: usize, to: usize) -> (usize, usize) 
 fn next_part(file: usize, m: &mut [u32], text: &mut [u8], size: usize, hashed: usize, part: usize) -> (usize, usize, usize, usize) with io
     requires m.len() >= HEAD, hashed <= size, size <= text.len(), text.len() < NONE, io.got <= io.input.len(), size <= io.got, HEADER <= size || size == 0,
         forall i in HEADER..size: text[i] == io.input[io.got - size + i]
-    ensures size <= result.1, result.0 <= result.1, result.2 <= result.1, result.1 <= text.len(), result.1 <= io.got, io.got <= io.input.len(),
+    ensures io.named == old(io.named), result.3 <= 1 && reading(old(io.reader), file) == true ==> reading(io.reader, file) == true, result.3 == 1 && reading(old(io.reader), file) == true ==> io.reader == file + 1 + READER_DONE,
+        size <= result.1, result.0 <= result.1, result.2 <= result.1, result.1 <= text.len(), result.1 <= io.got, io.got <= io.input.len(),
         io.got == old(io.got) + (result.1 - size), result.3 == 1 ==> result.0 == result.1 && io.ended == 1,
         result.3 == 0 ==> HEADER < result.0 && starts(text, result.0) == true,
         result.3 == 0 || result.3 == 1 || result.3 == UNREAD || result.3 == LARGE,
@@ -97,7 +102,8 @@ fn next_part(file: usize, m: &mut [u32], text: &mut [u8], size: usize, hashed: u
     let mut goal = part;
     let mut tries = 64;
     while tries > 0
-        invariant m.len() >= HEAD, at <= end, size <= end, end <= text.len(), text.len() < NONE, end <= io.got, io.got <= io.input.len(),
+        invariant io.named == old(io.named), reading(old(io.reader), file) == true ==> reading(io.reader, file) == true,
+            m.len() >= HEAD, at <= end, size <= end, end <= text.len(), text.len() < NONE, end <= io.got, io.got <= io.input.len(),
             io.got == old(io.got) + (end - size), HEADER <= size || size == 0,
             forall i in HEADER..size: old(text[i]) == io.input[old(io.got) - size + i],
             forall i in size..end: text[i] == io.input[old(io.got) + (i - size)],

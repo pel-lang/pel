@@ -15,6 +15,13 @@ pub(super) fn turning(raw: &Claim, real: &Claim, count: usize) -> String {
     }
 }
 
+pub(super) fn reached(raw: &Claim, real: &Claim, count: usize) -> String {
+    match count == 0 || raw.guards == real.guards {
+        true => TRY.to_string(),
+        false => format!("{{ {TRY} | {{ rewrite [{}]; {TRY} }} }}", swapped(count)),
+    }
+}
+
 pub(super) fn swapped(count: usize) -> String {
     let names = (0..count).map(|i| format!("swap{i}"));
     names.collect::<Vec<_>>().join(", ")
@@ -131,6 +138,41 @@ impl Writer<'_> {
             out.push(format!("{before}have swap{i} \"{text}\" {{ {proof} }};"));
         }
         Ok(out)
+    }
+
+    fn wants(&mut self, raw: &Claim, real: &Claim, held: &[Claim], names: Names) -> Option<String> {
+        let mut found = Vec::new();
+        for (a, b) in raw.guards.iter().zip(&real.guards) {
+            self.swap(a.0, b.0, &mut found);
+            self.swap(a.2, b.2, &mut found);
+        }
+        self.swap(raw.goal.0, real.goal.0, &mut found);
+        self.swap(raw.goal.2, real.goal.2, &mut found);
+        let plain = held.iter().filter(|c| c.is_plain()).map(|c| c.goal);
+        let mut facts = plain.chain(self.flow.globals.clone()).collect::<Vec<_>>();
+        facts.extend(&real.guards);
+        if let Some((p, lo, hi)) = real.bound {
+            let x = self.flow.term(Node::Param(p));
+            facts.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
+        }
+        self.granted(held, &mut facts, names);
+        for (_, x) in found {
+            let Node::Load(_, region, at, _) = self.flow.node(x) else {
+                continue;
+            };
+            let inside = Fact(at, Cmp::Lt, self.flow.extent(region));
+            if !self.flow.entails(&facts, inside) {
+                let guards = Vec::new();
+                let (bound, goal) = (real.bound, inside);
+                let need = Claim {
+                    bound,
+                    guards,
+                    goal,
+                };
+                return Some(self.flow.clear(&need));
+            }
+        }
+        None
     }
 
     fn hopped(
@@ -345,6 +387,7 @@ impl Writer<'_> {
                     code: self.code.clone(),
                     system: None,
                     spent: false,
+                    calm: self.manner == Manner::Calm,
                 };
                 &itself
             }
@@ -681,7 +724,9 @@ impl Writer<'_> {
         if self.tall {
             let rest = self.rest();
             line("have tamed \"tame H deep\" { have s \"still H (r 31) deep G\" { assumption }; unfold_at s [still_def]; assumption }".into());
-            line(format!("have floor \"roomy H R W (q 31) {}\" {{ rewrite [sp]; apply roomy_less \"H\" \"R\" \"W\" \"{}\" \"{rest}\" {{ assumption }} {TRY} }}", callee.reach(&words), self.base()));
+            let own = self.guarded_room();
+            let quoted = own.replace(' ', "\" \"");
+            line(format!("have floor \"roomy {own} (q 31) {}\" {{ rewrite [sp]; apply roomy_less \"{quoted}\" \"{}\" \"{rest}\" {{ assumption }} {TRY} }}", callee.reach(&words), self.base()));
         }
         if index == self.callees.len() {
             let past = self.past().ok_or("missing induction hypothesis")?;
@@ -723,6 +768,9 @@ impl Writer<'_> {
         line(format!(
             "apply {follow} \"{done} q {before}\" {{ assumption }}"
         ));
+        if self.quiet() {
+            line(format!("{{ intro; have top \"stack_top t = q 31\" {{ apply level{tag} \"H\" \"deep\" \"q\" \"{before}\"; assumption }}; rewrite [top, stack_top_def]; arith }}"));
+        }
         line("intro".into());
         line(format!(
             "have over \"{done} q {before} t\" {{ assumption }}"
@@ -811,7 +859,15 @@ impl Writer<'_> {
             };
             let from = callee.flow.announce(raw, &there);
             line(format!("have raw{i} \"{from}\" {{ {TRY} }}"));
+            let promise = callee.flow.clear(raw);
             let swaps = self.swaps(shifted, claim, &gained, &here)?;
+            let mark = self.flow.mark();
+            let wants = self.wants(shifted, claim, &gained, &here);
+            self.flow.forget(mark);
+            let told = format!("{promise}\u{1f}{}", wants.unwrap_or_default());
+            let place = self.flow.blocks[next].line;
+            let tag = self.private.map_or(String::new(), |t| format!("{t}_"));
+            writeln!(self.origins, "cross{tag}{k}.{i}\t{place}\tCall\t{told}").unwrap();
             let bound = claim.bound.map(|b| b.0);
             let first = raw.bound.map(|b| b.0);
             let there = |slot: Slot| match (slot, bound) {
@@ -833,7 +889,10 @@ impl Writer<'_> {
                 let part = self.flow.state(shifted.goal, &here);
                 let known = match claim.is_plain() {
                     true => "assumption".to_string(),
-                    false => format!("apply {name}{i}{given} >> {TRY}"),
+                    false => {
+                        let near = reached(shifted, claim, swaps.len());
+                        format!("apply {name}{i}{given} >> {near}")
+                    }
                 };
                 line(format!("have real{i} \"{real}\" {{ intro; {}have part \"{part}\" {{ {known} }}; unfold_at part [{}]; {TRY} }}", swaps.join(" "), swapped(swaps.len())));
             }

@@ -556,12 +556,19 @@ fn sha_on(text: &[u8], from: usize, to: usize, w: &mut [u32]) -> usize
     return at;
 }
 
+fn sha_copy(rest: &[u8], tail: &mut [u8]) -> usize
+    requires rest.len() <= tail.len()
+{
+    for i in 0..rest.len() { tail[i] = rest[i]; }
+    return 0;
+}
+
 fn sha_end(text: &[u8], from: usize, to: usize, n: usize, w: &mut [u32], tail: &mut [u8]) -> usize
     requires w.len() >= SHA_ROOM, tail.len() >= 128, from <= to, to <= text.len(), to - from < 64, n < 1 << 60
 {
     let left = to - from;
     for i in 0..128 { tail[i] = 0; }
-    for i in 0..left { tail[i] = text[from + i]; }
+    let copied = sha_copy(text[from..to], tail);
     tail[left] = 128;
     let mut end = 64;
     if left >= 56 { end = 128; }

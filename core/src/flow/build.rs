@@ -398,6 +398,8 @@ impl<'a> Builder<'a> {
         for view in env.slices.values_mut() {
             if self.signature.writes(view.1) {
                 view.0 = after;
+            } else {
+                self.flow.titles.steady.insert(view.1 .0);
             }
         }
         let own = usize::from(!self.private);
@@ -424,6 +426,21 @@ impl<'a> Builder<'a> {
                 }
                 plain += 1;
             }
+        }
+        if !f.releases.is_empty() {
+            let mut all = |list: &[(usize, crate::parse::Claim)]| {
+                let made = list
+                    .iter()
+                    .map(|(line, c)| Ok((*line, self.flow.claim(&env, c)?)));
+                made.collect::<Result<Vec<_>, String>>()
+            };
+            let (released, promised) = (all(&f.releases)?, all(&f.ensures)?);
+            let clash = self.flow.coherent(&released, &promised);
+            clash.map_err(|(line, text)| {
+                self.line = line;
+                text
+            })?;
+            self.flow.freed = released;
         }
         self.flow.rich |=
             !f.specs.is_empty() || !f.lemmas.is_empty() || self.signature.has_writes();
@@ -1166,9 +1183,6 @@ impl<'a> Builder<'a> {
                 if let Part::Lanes(lane) = *part {
                     self.flow.wide.insert(value);
                     self.made(s.block, value);
-                    if lane == Size::Word {
-                        self.parted(s.block, value, place);
-                    }
                     return Ok((value, Some(Width::Vector(lane))));
                 }
                 if let Ok(limit) = u64::try_from(size.limit() - 1) {
@@ -1295,12 +1309,9 @@ impl<'a> Builder<'a> {
             self.need(s.block, size.reason(), Fact(value, Cmp::Le, limit));
         }
         let before = self.current(s.block, region);
-        let memory = match self.flow.quads.get(&value).filter(|_| size == Size::Quad) {
-            Some(&all) => self.whole(before, region, place, index, value, all),
-            None => self
-                .flow
-                .term(Node::Store(before, region, index, value, size)),
-        };
+        let memory = self
+            .flow
+            .term(Node::Store(before, region, index, value, size));
         let block = &mut self.flow.blocks[s.block];
         block.items.push(Item::Write(memory));
         block.left = Some(memory);
@@ -1817,6 +1828,7 @@ impl<'a> Builder<'a> {
     fn lines(&mut self, mut s: Cursor, lines: &'a [Line]) -> Result<Vec<Cursor>, String> {
         for (at, Line(line, stmt)) in lines.iter().enumerate() {
             self.line = *line;
+            crate::heap::at(*line);
             let rest = &lines[at + 1..];
             match stmt {
                 Stmt::Let(name, e, mutable, width) => {
@@ -1964,15 +1976,18 @@ impl<'a> Builder<'a> {
                 }
                 Stmt::If(guard, yes, no) => {
                     let split = s.block;
-                    let level = at > 0 && matches!(lines[at - 1].1, Stmt::Level);
+                    let before = at.checked_sub(1).map(|k| &lines[k].1);
+                    let level = matches!(before, Some(Stmt::Level(true)));
+                    let soft = matches!(before, Some(Stmt::Level(false)));
                     if level && self.agreed(&s, guard, yes)? {
                         continue;
                     }
                     self.flow.blocks[split].level = level;
+                    self.flow.blocks[split].soft = soft;
                     let blocks = [self.block(None, None), self.block(None, None)];
                     self.guard(&s, guard, blocks[0], blocks[1])?;
                     let mut ends = Vec::new();
-                    let copy = brief(rest) && !level;
+                    let copy = brief(rest) && !level && !soft;
                     for (block, body) in blocks.into_iter().zip([yes, no]) {
                         self.settle(block, split);
                         self.start(block);
@@ -1989,7 +2004,7 @@ impl<'a> Builder<'a> {
                             }
                         }
                     }
-                    if rest.is_empty() || copy {
+                    if rest.is_empty() && !soft || copy {
                         return Ok(ends);
                     }
                     let Some(next) = self.join(split, &s.names, ends, rest, PLAIN)? else {
@@ -2046,7 +2061,7 @@ impl<'a> Builder<'a> {
                     };
                     s = next;
                 }
-                Stmt::Invariant(_) | Stmt::Per(_) | Stmt::Level => {}
+                Stmt::Invariant(_) | Stmt::Per(_) | Stmt::Level(_) => {}
                 Stmt::Apply(index, args, range) => {
                     let mut env = self.environment(&s);
                     let bound = match range {

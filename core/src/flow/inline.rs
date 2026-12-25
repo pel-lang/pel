@@ -1,3 +1,4 @@
+use super::even;
 use crate::model::{Access, Signature, Unit, Width};
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,7 +234,7 @@ impl Scope {
                 }
                 Stmt::Invariant(all) => Stmt::Invariant(self.claims(all)?),
                 Stmt::Per(name) => Stmt::Per(self.own(name)),
-                Stmt::Level => Stmt::Level,
+                Stmt::Level(strict) => Stmt::Level(*strict),
                 Stmt::Apply(k, args, range) => {
                     Stmt::Apply(*k, self.all(args)?, self.range(range.as_ref())?)
                 }
@@ -446,14 +447,23 @@ fn opened(
     })
 }
 
-fn replace(lines: &mut [Line], all: &[Function]) -> Result<(), String> {
+fn replace(
+    lines: &mut [Line],
+    all: &[Function],
+    tiny: &BTreeSet<String>,
+    often: bool,
+    told: &mut String,
+) -> Result<(), String> {
     for Line(line, stmt) in lines {
         match stmt {
             Stmt::If(_, a, b) => {
-                replace(a, all)?;
-                replace(b, all)?;
+                replace(a, all, tiny, often, told)?;
+                replace(b, all, tiny, often, told)?;
             }
-            Stmt::For(_, _, _, a) | Stmt::While(_, a) | Stmt::Loop(a) => replace(a, all)?,
+            Stmt::For(_, _, _, a) | Stmt::While(_, a) | Stmt::Loop(a) => {
+                let often = !even::repeats(a);
+                replace(a, all, tiny, often, told)?
+            }
             _ => {}
         }
         let (names, f, args) = match stmt {
@@ -464,33 +474,54 @@ fn replace(lines: &mut [Line], all: &[Function]) -> Result<(), String> {
         let Some(callee) = all.iter().find(|h| h.inline && h.name == *f) else {
             continue;
         };
+        if !often && tiny.contains(f) {
+            continue;
+        }
         let inline = opened(callee, *line, &names, args);
+        if inline.is_none() && tiny.contains(f) {
+            continue;
+        }
         let inline = inline.ok_or_else(|| format!("line {line}: cannot open '{f}' here"))?;
+        if tiny.contains(f) {
+            told.push_str(&format!(
+                "{line}\tno call\t'{f}' is so small that its body stands here\n"
+            ));
+        }
         *stmt = Stmt::Inline(Box::new(inline));
     }
     Ok(())
 }
 
-pub(super) fn expand(function: &mut Function) -> Result<(), String> {
+pub(super) fn expand(function: &mut Function) -> Result<String, String> {
+    let mut told = String::new();
     if function.inline {
         return Err("the selected function cannot be inline".into());
     }
+    let mut tiny = BTreeSet::new();
+    for h in function.helpers.iter_mut().filter(|_| even::wanted()) {
+        if !h.inline && even::tiny(h) && openable(h).is_ok() {
+            h.inline = true;
+            tiny.insert(h.name.clone());
+        }
+    }
     if !function.helpers.iter().any(|h| h.inline) {
-        return Ok(());
+        return Ok(told);
     }
     let mut helpers = std::mem::take(&mut function.helpers);
     for k in 0..helpers.len() {
         let (before, rest) = helpers.split_at_mut(k);
-        replace(&mut rest[0].body, before)?;
+        let often = tiny.contains(&rest[0].name);
+        replace(&mut rest[0].body, before, &tiny, often, &mut told)?;
         if rest[0].inline {
             openable(&rest[0])?;
         }
     }
-    replace(&mut function.body, &helpers)?;
+    replace(&mut function.body, &helpers, &tiny, false, &mut told)?;
     let mut live = BTreeSet::new();
     let mut next = Vec::new();
     called(&function.body, &mut next);
-    for h in helpers.iter().filter(|h| !h.inline) {
+    let whole = |h: &&Function| !h.inline || tiny.contains(&h.name);
+    for h in helpers.iter().filter(whole) {
         called(&h.body, &mut next);
     }
     while let Some(f) = next.pop() {
@@ -500,7 +531,10 @@ pub(super) fn expand(function: &mut Function) -> Result<(), String> {
             }
         }
     }
-    helpers.retain(|h| !h.inline || live.contains(&h.name));
+    helpers.retain(|h| !h.inline || live.contains(&h.name) || tiny.contains(&h.name));
+    for h in helpers.iter_mut().filter(|h| tiny.contains(&h.name)) {
+        h.inline = false;
+    }
     function.helpers = helpers;
-    Ok(())
+    Ok(told)
 }

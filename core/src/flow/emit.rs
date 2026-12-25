@@ -1,6 +1,6 @@
 use super::act::Act;
 use super::checks;
-use super::lane::{Form, Make};
+use super::lane::{Form, Make, Step};
 use super::merge::Turned;
 use super::signed::Side;
 use super::{End, Fact, Flow, Item, Logic, Node, Term};
@@ -20,7 +20,7 @@ pub(super) struct Segment {
     pub spared: BTreeMap<usize, Term>,
     pub twins: BTreeMap<usize, (Term, Term)>,
     pub turns: BTreeMap<usize, Turned>,
-    pub quads: BTreeMap<usize, Term>,
+    pub made: BTreeMap<usize, Term>,
     pub back: BTreeMap<Term, (usize, Reg)>,
     pub chain: Option<Chain>,
     pub choice: Option<Choice>,
@@ -122,6 +122,11 @@ pub(super) const PLACES: usize = 48;
 pub(super) const PRESSURE: &str =
     "register pressure exceeds the available registers without a stack bound";
 const CROWD: &str = "too many vectors are alive at once, a function has 24 registers for them";
+
+pub(super) fn crowded(text: &str) -> bool {
+    text.contains(PRESSURE) || text.contains(CROWD)
+}
+
 const ADDRESS: f64 = 3.0;
 const STRETCH: f64 = 16.0;
 const CHAIN: f64 = 6.0;
@@ -133,7 +138,7 @@ const NEAR: u32 = 16;
 pub(super) const CODE: usize = 1 << 20;
 
 mod rooms;
-pub(super) use rooms::Table;
+pub(super) use rooms::{Table, LEAST};
 
 struct Near<'a> {
     next: Option<usize>,
@@ -226,17 +231,21 @@ struct Limits<'a> {
 
 impl Limits<'_> {
     fn order(&self, x: Term) -> Vec<Reg> {
-        let has =
-            |of: &BTreeMap<Term, BTreeSet<Reg>>, r| of.get(&x).is_some_and(|s| s.contains(&r));
         let mut out = self.slots.to_vec();
         out.retain(|&r| !self.lanes || r >= FRAME || r % 32 < VECTOR % 32);
+        let (prefer, reuse) = (self.prefer.get(&x), self.reuse.get(&x));
+        let waits = self.waits.contains(&x);
+        if prefer.is_none() && reuse.is_none() && !waits {
+            return out;
+        }
         let late = |r| match r {
+            _ if !waits => 0,
             HIGH..FRAME => 0,
             FRAME.. => 1,
             _ => 2,
         };
-        let late = |r| if self.waits.contains(&x) { late(r) } else { 0 };
-        out.sort_by_key(|&r| (!has(self.prefer, r), !has(self.reuse, r), late(r)));
+        let lacks = |of: Option<&BTreeSet<Reg>>, r| of.is_none_or(|s| !s.contains(&r));
+        out.sort_by_cached_key(|&r| (lacks(prefer, r), lacks(reuse, r), late(r)));
         out
     }
 }
@@ -269,7 +278,7 @@ struct Machine<'a> {
     spared: BTreeMap<usize, Term>,
     twins: BTreeMap<usize, (Term, Term)>,
     turns: BTreeMap<usize, Turned>,
-    quads: BTreeMap<usize, Term>,
+    made: BTreeMap<usize, Term>,
 }
 
 impl Machine<'_> {
@@ -495,12 +504,6 @@ impl Flow {
         if let Some(all) = self.carried_sum(x) {
             return all.to_vec();
         }
-        if let Some(all) = self.whole.get(&x) {
-            return match self.plain {
-                true => vec![all.base, all.index, all.value],
-                false => vec![self.places[&x].0, all.value],
-            };
-        }
         match self.node(x) {
             Node::Num(_)
             | Node::Arg(_)
@@ -512,7 +515,10 @@ impl Flow {
             | Node::Spec(..)
             | Node::Lane(..)
             | Node::Decide(..) => Vec::new(),
-            Node::Store(.., value, Size::Quad) => vec![self.places[&x].0, value],
+            Node::Store(.., value, Size::Quad) => {
+                let (at, step) = self.places[&x];
+                [step.reads(at), vec![value]].concat()
+            }
             Node::Load(_, region, index, size) => {
                 let base = self.ids[&Node::Arg(region.0)];
                 match self.steady(index, size) {
@@ -591,6 +597,47 @@ impl Flow {
         }
     }
 
+    fn part_of_term(&self, x: Term, y: Term) -> bool {
+        if x == y {
+            return true;
+        }
+        match self.node(x) {
+            Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Mul(a, b)
+            | Node::Div(a, b)
+            | Node::Mod(a, b)
+            | Node::Bits(_, a, b) => self.part_of_term(a, y) || self.part_of_term(b, y),
+            Node::Wrap(a) => self.part_of_term(a, y),
+            Node::Load(_, _, at, _) => self.part_of_term(at, y),
+            _ => false,
+        }
+    }
+
+    fn calm(&self, k: usize, values: [Term; 2]) -> bool {
+        let mut known = self.globals.clone();
+        known.extend(self.facts_after(k));
+        let most = self.ids.get(&Node::Num(u64::MAX));
+        let made = |x: Term| {
+            let mut at = Some(k);
+            while let Some(j) = at {
+                if let End::Branch(Fact(a, _, b), ..) = self.blocks[j].end {
+                    if self.part_of_term(a, x) || self.part_of_term(b, x) {
+                        return true;
+                    }
+                }
+                at = self.blocks[j].above;
+            }
+            false
+        };
+        let calm = |x: Term| match self.node(x) {
+            Node::Num(_) | Node::Param(_) | Node::Arg(_) => true,
+            _ => made(x) || most.is_some_and(|&m| self.entails(&known, Fact(x, Cmp::Le, m))),
+        };
+        let arms = self.arms(k, values);
+        [arms.first, arms.second].into_iter().flatten().all(calm)
+    }
+
     fn choice(&self, k: usize) -> Option<Choice> {
         let block = &self.blocks[k];
         let End::Branch(_, yes, no) = block.end else {
@@ -612,11 +659,13 @@ impl Flow {
             return None;
         };
         let plain = to == other && next.entries.len() == 2;
-        (block.level && plain).then_some(Choice {
+        let values = [a?, b?];
+        let fits = block.level || block.soft && self.calm(k, values);
+        (fits && plain).then_some(Choice {
             arms: [yes, no],
             to,
             own: *self.ids.get(&Node::Param(p))?,
-            values: [a?, b?],
+            values,
         })
     }
 
@@ -1293,7 +1342,9 @@ impl Flow {
             placed.push(k);
             seen.insert(k);
             let block = &self.blocks[k];
-            let slides = |to: &usize| self.glides.values().any(|g| g.clean == *to);
+            let slides = |to: &usize| {
+                self.clean.contains(to) || self.glides.values().any(|g| g.clean == *to)
+            };
             let clean = block.targets().into_iter().find(slides);
             let rare = |to: usize| match block.end {
                 End::Branch(..) if clean.is_some() => clean != Some(to),
@@ -1910,7 +1961,7 @@ impl Flow {
                 spared: BTreeMap::new(),
                 twins: BTreeMap::new(),
                 turns: BTreeMap::new(),
-                quads: BTreeMap::new(),
+                made: BTreeMap::new(),
             };
             let plan = &plans[&k];
             let read = self.drawn(&plan.computed, &plan.twins);
@@ -2103,7 +2154,7 @@ impl Flow {
                     spared: m.spared,
                     twins: m.twins,
                     turns: m.turns,
-                    quads: m.quads,
+                    made: m.made,
                     back,
                     chain,
                     choice,
@@ -2280,8 +2331,8 @@ impl Flow {
         segment.twins = twins.map(|(i, pair)| (i + shift, pair)).collect();
         let turns = std::mem::take(&mut segment.turns).into_iter();
         segment.turns = turns.map(|(i, turned)| (i + shift, turned)).collect();
-        let quads = std::mem::take(&mut segment.quads).into_iter();
-        segment.quads = quads.map(|(i, x)| (i + shift, x)).collect();
+        let made = std::mem::take(&mut segment.made).into_iter();
+        segment.made = made.map(|(i, x)| (i + shift, x)).collect();
         segment.code.splice(0..0, open);
         for segment in segments.values_mut() {
             if segment.code.last() == Some(&Insn::Ret) {
@@ -2310,13 +2361,13 @@ impl Flow {
             return Ok(());
         }
         if let Node::Store(.., Size::Quad) = self.node(x) {
-            let off = self.places[&x].1;
-            let op = Vector::Write(regs[1], regs[0], off);
+            let op = match self.places[&x].1 {
+                Step::Fixed(off) => Vector::Write(regs[1], regs[0], off),
+                Step::Far(_) => Vector::Put(regs[2], regs[0], regs[1]),
+            };
+            m.made.insert(m.code.len(), x);
             m.code.push(Insn::Vector(op));
             return Ok(());
-        }
-        if self.whole.contains_key(&x) {
-            return self.put_whole(m, x, &regs);
         }
         if let Some(form) = self.form(x) {
             return self.lanes(m, x, form, &regs);
@@ -2337,6 +2388,7 @@ impl Flow {
         }
         let d = m.free(x)?;
         if let Some(&(_, _, by)) = self.spots.get(&x) {
+            m.made.insert(m.code.len(), x);
             m.code.push(Insn::Along(d, regs[0], regs[1], by));
             m.hold(x, d);
             if m.limits.spilled.contains(&x) {
@@ -2519,20 +2571,15 @@ impl Flow {
         Ok(())
     }
 
-    fn put_whole(&self, m: &mut Machine, x: Term, regs: &[Reg]) -> Result<(), Stop> {
-        let op = match self.plain {
-            true => Vector::Put(regs[2], regs[0], regs[1]),
-            false => Vector::Write(regs[1], regs[0], self.places[&x].1),
-        };
-        m.quads.insert(m.code.len(), x);
-        m.code.push(Insn::Vector(op));
-        Ok(())
-    }
-
     fn lanes(&self, m: &mut Machine, x: Term, form: Form, regs: &[Reg]) -> Result<(), Stop> {
         if !self.wide.contains(&x) {
-            let Make::Plain(Act::Sum | Act::Largest, _) = form.make else {
+            let Make::Plain(
+                act @ (Act::Sum | Act::SumSigned | Act::Largest | Act::First | Act::Bits),
+                size,
+            ) = form.make
+            else {
                 let d = m.free(x)?;
+                m.made.insert(m.code.len(), x);
                 m.code.push(Insn::Vector(form.make.code(d, regs)));
                 m.hold(x, d);
                 if m.limits.spilled.contains(&x) {
@@ -2540,10 +2587,35 @@ impl Flow {
                 }
                 return Ok(());
             };
-            let by = m.vector(Term(usize::MAX), &[])?;
-            m.code.push(Insn::Vector(form.make.code(by, regs)));
-            let d = m.free(x)?;
-            m.code.push(Insn::Recall(d, by));
+            let given = act == Act::First && !self.wide.contains(&form.reads[0]);
+            let d = match given {
+                true => {
+                    let d = m.free(x)?;
+                    m.made.insert(m.code.len(), x);
+                    d
+                }
+                false => {
+                    let by = m.vector(Term(usize::MAX), &[])?;
+                    m.made.insert(m.code.len(), x);
+                    m.code.push(match act {
+                        Act::First | Act::Bits => Insn::Lanes(Lanes::Narrow(by, regs[0])),
+                        _ => Insn::Vector(form.make.code(by, regs)),
+                    });
+                    let d = m.free(x)?;
+                    m.code
+                        .push(Insn::Vector(Vector::Take(Size::Double, d, by, 0)));
+                    d
+                }
+            };
+            if act == Act::First {
+                let step = 2 + size as u8;
+                let from = if given { regs[0] } else { d };
+                m.code.extend([
+                    Insn::Mirror(d, from),
+                    Insn::Zeros(d, d),
+                    Insn::Field(d, d, step, 63),
+                ]);
+            }
             m.hold(x, d);
             if m.limits.spilled.contains(&x) {
                 m.stash(x, d)?;
@@ -2560,8 +2632,21 @@ impl Flow {
             }
             false => m.vector(x, &[])?,
         };
-        m.quads.insert(m.code.len(), x);
-        m.code.push(Insn::Vector(form.make.code(d, regs)));
+        m.made.insert(m.code.len(), x);
+        if let Make::Plain(Act::Join, _) = form.make {
+            m.code.extend(match *regs {
+                [a, b] => [
+                    Insn::Vector(Vector::Spread(Size::Double, d, a)),
+                    Insn::Stash(d + HIGH - SLOT, b),
+                ],
+                _ => [
+                    Insn::Vector(Vector::zero(d)),
+                    Insn::Vector(Vector::Set(d, regs[0])),
+                ],
+            });
+        } else {
+            m.code.push(Insn::Vector(form.make.code(d, regs)));
+        }
         m.hold(x, d);
         Ok(())
     }

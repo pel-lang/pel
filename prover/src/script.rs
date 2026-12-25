@@ -119,6 +119,20 @@ impl Script {
             "theorem" => {
                 let name = p.id()?;
                 let start = p.pos;
+                let end = p.toks[start..].iter().position(|(t, _)| matches!(t, Tok::Id(w) if w == "qed"));
+                let mut unit = None;
+                if let (Some(units), Some(size)) = (&mut self.units, end) {
+                    let end = start + size + 1;
+                    let key = units.key(&p.toks[start..end]);
+                    if let Some(th) = units.find(&key, &name, &self.ctx.thms)? {
+                        let simp = p.at("[");
+                        p.pos = end;
+                        self.admit(&name, &th, simp)?;
+                        self.statements.push((name, th, simp));
+                        return Ok(());
+                    }
+                    unit = Some((key, end));
+                }
                 let simp = p.eat("[");
                 if simp {
                     p.need("simp")?;
@@ -135,22 +149,13 @@ impl Script {
                 p.need("proof")?;
                 let cmds = parse_cmds(p, "qed")?;
                 let began = crate::stats::on().then(std::time::Instant::now);
-                let mut unit = None;
-                if let Some(units) = &mut self.units {
-                    let key = units.key(&p.toks[start..p.pos]);
-                    if let Some(th) = units.find(&key, &t, &self.ctx.thms)? {
-                        units.note(&name, &th);
-                        self.admit(&name, &th, simp)?;
-                        self.statements.push((name, th, simp));
-                        return Ok(());
-                    }
-                    unit = Some(key);
-                }
+                let unit = unit.filter(|(_, end)| *end == p.pos).map(|(key, _)| key);
                 let (th, open) = self.ctx.prove_open(&t, &cmds).map_err(|e| format!("{name}: {e}")).inspect_err(|_| self.unproved = true)?;
                 let result = self.save(&name, &th, simp);
                 if let (Ok(()), Some(units), Some(key)) = (&result, &mut self.units, unit) {
                     units.learn(key, &self.ctx.thms[&name], &self.ctx.thms)?;
-                } else if let (Ok(()), Some((steps, inner, concl))) = (&result, open) {
+                }
+                if let (Ok(()), Some((steps, inner, concl))) = (&result, open) {
                     self.ctx.remember(&name, &self.ctx.thms[&name], &steps, inner, concl);
                 }
                 if let Some(start) = began {

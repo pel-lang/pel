@@ -536,6 +536,51 @@ proof
   rewrite [eq]
 qed
 
+theorem mod_shift: !a b m. 0 < m ==> MOD (a * m + b) m = MOD b m
+proof
+  intro
+  have d "b = m * DIV b m + MOD b m /\ MOD b m < m" { apply div_mod; assumption }
+  have c1 "(a + DIV b m) * m = m * (a + DIV b m)" { apply arith_mult_comm }
+  have c2 "m * (a + DIV b m) = m * a + m * DIV b m" { rewrite [arith_mult_add] }
+  have c3 "m * a = a * m" { apply arith_mult_comm }
+  have e "m * DIV b m = DIV b m * m" { apply arith_mult_comm }
+  apply arith_mod "a * m + b" "m" "a + DIV b m" "MOD b m" >> arith
+qed
+
+theorem mod_carry: !a b m. 0 < m ==> MOD (a + MOD b m) m = MOD (a + b) m
+proof
+  intro
+  have d "b = m * DIV b m + MOD b m /\ MOD b m < m" { apply div_mod; assumption }
+  have c "m * DIV b m = DIV b m * m" { apply arith_mult_comm }
+  have e "a + b = DIV b m * m + (a + MOD b m)" { arith }
+  have s "MOD (DIV b m * m + (a + MOD b m)) m = MOD (a + MOD b m) m" { apply mod_shift; assumption }
+  rewrite [e, s]
+qed
+
+theorem mod_inner: !a b n g k. n * g = k ==> 0 < n ==> 0 < g ==> MOD (a + MOD b k) n = MOD (a + b) n
+proof
+  intro
+  have size "n * g = k" { assumption }
+  have one "MOD (a + MOD (MOD b k) n) n = MOD (a + MOD b k) n" { apply mod_carry; assumption }
+  have two "MOD (a + MOD b n) n = MOD (a + b) n" { apply mod_carry; assumption }
+  have low "MOD (MOD b k) n = MOD b n" { have raw "MOD (MOD b (n * g)) n = MOD b n" { apply mod_within >> assumption }; unfold_at raw [size]; assumption }
+  unfold_at one [low]; arith
+qed
+
+theorem minus_turn: !a b n g. n * g = WORD ==> 0 < n ==> 0 < g ==> b <= a + n ==> b <= WORD ==> MOD (WSUB a b) n = MOD (DIFF (a + n) b) n
+proof
+  intro
+  have size "n * g = WORD" { assumption }
+  have low "MOD (WSUB a b) n = MOD (a + DIFF WORD b) n" { have raw "MOD (MOD (a + DIFF WORD b) (n * g)) n = MOD (a + DIFF WORD b) n" { apply mod_within >> assumption }; unfold_at raw [size]; unfold [WSUB_def]; assumption }
+  have one "1 + DIFF g 1 = g" { diffs; arith }
+  have parts "n * (1 + DIFF g 1) = n * 1 + n * DIFF g 1" { apply arith_mult_add }
+  have whole "WORD = n + n * DIFF g 1" { unfold_at parts [one, size]; arith }
+  have turn "n * DIFF g 1 = DIFF g 1 * n" { apply arith_mult_comm }
+  have sum "a + DIFF WORD b = DIFF g 1 * n + DIFF (a + n) b" { diffs; arith }
+  have shift "MOD (DIFF g 1 * n + DIFF (a + n) b) n = MOD (DIFF (a + n) b) n" { apply mod_shift; assumption }
+  rewrite [low, sum, shift]
+qed
+
 theorem mod_apart: !a b k. 0 < k ==> MOD a k = MOD b k ==> ~(a = b) ==> a + k <= b \/ b + k <= a
 proof
   intro

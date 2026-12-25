@@ -835,6 +835,7 @@ fn function(name: String, signature: Signature, result: Width, body: Vec<Line>) 
         requires: Vec::new(),
         example: Vec::new(),
         ensures: Vec::new(),
+        releases: Vec::new(),
         body,
         helpers: Vec::new(),
         tables: Vec::new(),

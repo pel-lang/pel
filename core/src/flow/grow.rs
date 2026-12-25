@@ -1,3 +1,5 @@
+use super::keep::Made;
+use super::proof::Probe;
 use super::solve::{Known, Solver};
 use super::{Claim as Shown, Flow, Item};
 use crate::model::{Cmp, Signature};
@@ -6,7 +8,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const MARK: usize = 1 << 40;
 const MOST: usize = 400;
@@ -16,6 +18,8 @@ const DEEP: usize = 3;
 const PART: usize = 1_000_000;
 const TOTAL: usize = 200_000_000;
 const MOST_EACH: usize = 2_000_000;
+const ONCE: usize = 20_000_000;
+const BLANK: &str = "fn one(p: &[u8]) -> usize { return 0; }";
 const HOPELESS: &str = "no invariant that follows from the contract helps here";
 const STOPPED: &str = "the search for invariants stopped at its limit; `pel check --find 10` gives it ten times as much";
 
@@ -93,6 +97,53 @@ fn ends(claim: &Claim) -> Vec<Expr> {
     out
 }
 
+fn differences(e: &Expr, out: &mut Vec<Condition>) {
+    match e {
+        Expr::Minus(a, b) => {
+            if !matches!(**b, Expr::Num(0)) {
+                out.push(Condition((**b).clone(), Cmp::Le, (**a).clone()));
+            }
+            differences(a, out);
+            differences(b, out);
+        }
+        Expr::Plus(a, b) | Expr::Times(a, b) => {
+            differences(a, out);
+            differences(b, out);
+        }
+        _ => {}
+    }
+}
+
+fn gaps(claim: &Claim) -> Vec<Claim> {
+    let mut out = Vec::new();
+    let sides = claim.guards.iter().chain([&claim.goal]);
+    for (k, Condition(a, _, b)) in sides.enumerate() {
+        let mut goals = Vec::new();
+        differences(a, &mut goals);
+        differences(b, &mut goals);
+        out.extend(goals.into_iter().map(|goal| Claim {
+            range: claim.range.clone(),
+            guards: claim.guards[..k].to_vec(),
+            goal,
+        }));
+    }
+    out
+}
+
+type Needs = BTreeMap<usize, Vec<usize>>;
+
+fn without(needs: &Needs, mut gone: BTreeSet<usize>) -> BTreeSet<usize> {
+    loop {
+        let lost = |all: &Vec<usize>| all.iter().any(|n| gone.contains(n));
+        let more = needs.iter().filter(|(n, all)| !gone.contains(n) && lost(all));
+        let more = more.map(|(n, _)| *n).collect::<Vec<_>>();
+        if more.is_empty() {
+            return gone;
+        }
+        gone.extend(more);
+    }
+}
+
 type Fold = (Expr, Vec<bool>, Vec<Expr>);
 
 struct Grower {
@@ -101,10 +152,12 @@ struct Grower {
     open: Vec<(Claim, String)>,
     still: Vec<Claim>,
     count: usize,
+    wide: bool,
+    needs: Needs,
 }
 
 impl Grower {
-    fn new(part: &Function, helpers: &[Function]) -> Self {
+    fn new(part: &Function, helpers: &[Function], wide: bool) -> Self {
         let mut found = Vec::new();
         returned(&part.body, &mut found);
         let mut base = Vec::new();
@@ -153,6 +206,7 @@ impl Grower {
             let next = opened(&part.specs, &more);
             base.extend(std::mem::replace(&mut more, next));
         }
+        stated(&part.body, &mut base);
         let used = held(part);
         base.iter_mut().for_each(|c| renamed(c, &used));
         let folds = folded(&part.specs, &base);
@@ -168,6 +222,8 @@ impl Grower {
                 .collect(),
             still: unchanged(part),
             count: 0,
+            wide,
+            needs: Needs::new(),
         }
     }
 
@@ -189,13 +245,13 @@ impl Grower {
             }
         }
         let from = own.iter().chain(outer).chain(&self.base).chain(&self.still);
+        out.extend(from.clone().cloned());
         let limit = test.and_then(|Condition(a, op, b)| match (a, op, b) {
             (Expr::Name(v), Cmp::Lt | Cmp::Ne | Cmp::Le, high) => Some((v.clone(), high.clone())),
             (low, Cmp::Gt | Cmp::Ge, Expr::Name(v)) => Some((v.clone(), low.clone())),
             _ => None,
         });
-        for claim in from {
-            out.push(claim.clone());
+        for claim in from.filter(|_| self.wide) {
             if let Some((v, high)) = &limit {
                 let mut own = claim.clone();
                 swap(&mut own, high, &Expr::Name(v.clone()));
@@ -223,7 +279,7 @@ impl Grower {
                 }
             }
         }
-        for v in vars.iter().take(FEW) {
+        for v in vars.iter().take(FEW).filter(|_| self.wide) {
             for w in vars.iter().take(FEW).filter(|w| *w != v) {
                 let [a, b] = [v, w].map(|x| Expr::Name(x.clone()));
                 out.push(Claim {
@@ -265,10 +321,26 @@ impl Grower {
             let all = self.turned(outer, &own, test.as_ref(), &vars);
             let mut inner = own;
             let mut told = Claims::new();
-            for claim in all {
-                told.push((MARK + self.count, claim.clone()));
-                self.count += 1;
-                inner.push(claim);
+            let given = inner.iter().map(key).collect::<BTreeSet<_>>();
+            let mut numbers = BTreeMap::new();
+            let mut all = std::collections::VecDeque::from(all);
+            while let Some(claim) = all.pop_front() {
+                let mut number = |claim: &Claim| {
+                    let next = MARK + self.count;
+                    let at = *numbers.entry(key(claim)).or_insert(next);
+                    self.count += usize::from(at == next);
+                    at
+                };
+                let own = number(&claim);
+                let more = gaps(&claim).into_iter();
+                for gap in more.filter(|c| !given.contains(&key(c))) {
+                    self.needs.entry(own).or_default().push(number(&gap));
+                    all.push_back(gap);
+                }
+                if told.iter().all(|(n, _)| *n != own) {
+                    told.push((own, claim.clone()));
+                    inner.push(claim);
+                }
             }
             inner.extend(outer.iter().cloned());
             self.lines(body, &inner[..inner.len().min(MOST)]);
@@ -430,48 +502,70 @@ fn first(text: &str) -> String {
 enum Halt {
     Hopeless(usize),
     Spent,
+    Off,
 }
 
 struct Grown {
     bodies: Vec<Vec<Line>>,
+    lemmas: Vec<Made>,
     told: String,
+    halt: Option<Halt>,
 }
 
 pub(super) struct Asked {
     lacking: Vec<(usize, String)>,
+    pub(super) single: BTreeMap<usize, String>,
+    pub(super) vain: bool,
     effort: usize,
-    done: OnceCell<Result<Grown, Halt>>,
+    done: OnceCell<Grown>,
 }
 
 impl Asked {
-    pub(super) fn new(lacking: &[(usize, String)], effort: usize) -> Self {
+    pub(super) fn new(before: &super::Unit, effort: usize) -> Self {
+        let lacking = before.lacking.iter();
+        let single = before.facts.lines().filter_map(|row| {
+            let (line, told) = row.split_once('\t')?;
+            told.starts_with("one by one\t").then_some(())?;
+            Some((line.parse().ok()?, format!("{row}\n")))
+        });
         Self {
-            lacking: lacking.iter().map(|(n, t)| (*n, first(t))).collect(),
+            lacking: lacking.map(|(n, t)| (*n, first(t))).collect(),
+            single: single.collect(),
+            vain: false,
             effort,
             done: OnceCell::new(),
         }
     }
 
-    pub(super) fn put(&self, function: &mut Function) -> Result<String, String> {
-        let grown = self.done.get_or_init(|| self.grown(function));
-        let Ok(grown) = grown else {
+    pub(super) fn put(&self, function: &mut Function, probe: &Probe) -> Result<String, String> {
+        let grown = self.done.get_or_init(|| self.grown(function, probe));
+        if grown.told.is_empty() && (self.vain || grown.lemmas.is_empty()) {
             return Err("no invariants".into());
-        };
+        }
         let parts = function.helpers.iter_mut().map(|h| &mut h.body);
         let parts = parts.chain([&mut function.body]);
         for (body, new) in parts.zip(&grown.bodies) {
             body.clone_from(new);
         }
+        joined(function, &grown.lemmas);
         Ok(grown.told.clone())
     }
 
+    pub(super) fn hopeless(&self) -> Option<usize> {
+        match self.done.get()?.halt {
+            Some(Halt::Hopeless(n)) => Some(n),
+            _ => None,
+        }
+    }
+
     pub(super) fn noted(&self, reasons: &str) -> String {
-        let Some(Err(halt)) = self.done.get() else {
+        let Some(halt) = self.done.get().and_then(|g| g.halt.as_ref()) else {
             return reasons.into();
         };
         let (number, note) = match halt {
             Halt::Hopeless(n) => (Some(*n), HOPELESS),
             Halt::Spent => (None, STOPPED),
+            Halt::Off => return reasons.into(),
         };
         let row = |row: &str| {
             let own = number.is_none_or(|n| row.starts_with(&format!("{n}\u{1f}")));
@@ -483,17 +577,40 @@ impl Asked {
         reasons.lines().map(row).collect()
     }
 
-    fn grown(&self, function: &Function) -> Result<Grown, Halt> {
-        let mut purse = TOTAL.saturating_mul(self.effort);
-        let most = MOST_EACH.saturating_mul(self.effort);
-        let mut extra = purse;
-        let mut stage = super::build::Stage::default();
+    fn grown(&self, function: &Function, probe: &Probe) -> Grown {
         let mut out = Grown {
+            lemmas: Vec::new(),
             bodies: Vec::new(),
             told: String::new(),
+            halt: (self.effort == 0).then_some(Halt::Off),
         };
+        if self.effort > 0 {
+            out.lemmas = kept(function, probe);
+            let mut own = function.clone();
+            joined(&mut own, &out.lemmas);
+            if let Err(halt) = self.grow(&own, &mut out) {
+                out.told.clear();
+                out.bodies.clear();
+                out.halt = Some(halt);
+            }
+        }
+        out
+    }
+
+    fn own(&self, index: usize) -> Vec<&(usize, String)> {
+        let own = self.lacking.iter();
+        let own = own.filter(|(n, _)| (index + 1) * PART <= *n && *n < (index + 2) * PART);
+        own.collect()
+    }
+
+    fn grow(&self, function: &Function, out: &mut Grown) -> Result<(), Halt> {
+        let mut total = TOTAL.saturating_mul(self.effort);
+        let most = MOST_EACH.saturating_mul(self.effort);
+        let mut extra = total;
+        let mut stage = super::build::Stage::default();
         let mut spent = Vec::new();
         let last = function.helpers.len();
+        let mut open = (0..=last).filter(|&k| !self.own(k).is_empty()).count();
         for index in 0..=last {
             let private = index < last;
             let part = function.helpers.get(index).unwrap_or(function);
@@ -510,9 +627,9 @@ impl Asked {
                 return Err(Halt::Spent);
             };
             let used = flow.passes(flow.order[0], None);
-            let own = self.lacking.iter();
-            let own = own.filter(|(n, _)| (index + 1) * PART <= *n && *n < (index + 2) * PART);
-            let own = own.collect::<Vec<_>>();
+            let own = self.own(index);
+            let mut purse = total / open.max(1);
+            open -= usize::from(!own.is_empty());
             if part.team.is_none() && !own.is_empty() && loops(&part.body) {
                 let texts = own.iter().map(|(_, text)| text.as_str());
                 let texts = texts.collect::<BTreeSet<_>>();
@@ -526,6 +643,7 @@ impl Asked {
                         return Ok(gone.collect());
                     }
                     flow.infer();
+                    flow.keeping = true;
                     let asked = |n: usize, text: &str| {
                         let own = !marked(n) && texts.contains(text);
                         if own {
@@ -536,34 +654,55 @@ impl Asked {
                     let left = flow.unshown(&own.signature, &asked, (most, purse));
                     left.ok_or(Halt::Spent)
                 };
-                let mut next = part.clone();
-                let mut grower = Grower::new(part, helpers);
-                grower.lines(&mut next.body, &[]);
-                let mut good = false;
-                for _ in 0..ROUNDS {
-                    let left = check(&next, &mut purse)?;
-                    let gone = left.keys().copied().filter(|n| marked(*n));
-                    let gone = gone.collect::<BTreeSet<_>>();
-                    let open = left.iter().find(|(n, _)| !marked(**n));
-                    if let Some((_, text)) = open.filter(|_| gone.is_empty()) {
-                        let row = own.iter().find(|(_, t)| t == text);
-                        return Err(row.map_or(Halt::Spent, |row| Halt::Hopeless(row.0)));
+                total -= purse;
+                if !out.lemmas.is_empty() {
+                    let alone = check(part, &mut purse).is_ok_and(|left| left.is_empty());
+                    if alone && met.borrow().len() == texts.len() {
+                        total += purse;
+                        spent.push(used);
+                        continue;
                     }
-                    if gone.is_empty() {
-                        good = true;
-                        break;
+                }
+                let mut sieved = |wide: bool| {
+                    let mut next = part.clone();
+                    let mut grower = Grower::new(part, helpers, wide);
+                    grower.lines(&mut next.body, &[]);
+                    for _ in 0..ROUNDS {
+                        let left = check(&next, &mut purse)?;
+                        let gone = left.keys().copied().filter(|n| marked(*n));
+                        let gone = gone.collect::<BTreeSet<_>>();
+                        let open = left.iter().find(|(n, _)| !marked(**n));
+                        if let Some((_, text)) = open.filter(|_| gone.is_empty()) {
+                            let row = own.iter().find(|(_, t)| t == text);
+                            return Err(row.map_or(Halt::Spent, |row| Halt::Hopeless(row.0)));
+                        }
+                        if gone.is_empty() {
+                            return match wide || met.borrow().len() == texts.len() {
+                                true => Ok((next, grower.needs)),
+                                false => Err(Halt::Spent),
+                            };
+                        }
+                        let gone = without(&grower.needs, gone);
+                        sweep(&mut next.body, &gone, part.line, false);
                     }
-                    sweep(&mut next.body, &gone, part.line, false);
-                }
-                if !good {
-                    return Err(Halt::Spent);
-                }
+                    Err(Halt::Spent)
+                };
+                let found = sieved(false).or_else(|_| sieved(true));
+                total += purse;
+                let (mut next, needs) = match found {
+                    Ok(next) => next,
+                    Err(halt) => {
+                        out.halt.get_or_insert(halt);
+                        spent.push(used);
+                        continue;
+                    }
+                };
                 let mut test = |own: &Function| {
                     let left = check(own, &mut extra);
                     left.is_ok_and(|left| left.is_empty())
                 };
                 if met.borrow().len() == texts.len() {
-                    fewer(&mut next, &mut test);
+                    fewer(&mut next, &needs, &mut test);
                 }
                 written(&next, &next.body, part.line, &mut out.told);
                 sweep(&mut next.body, &BTreeSet::new(), part.line, true);
@@ -571,11 +710,55 @@ impl Asked {
             }
             spent.push(used);
         }
-        Ok(out)
+        Ok(())
     }
 }
 
-fn fewer(own: &mut Function, good: &mut dyn FnMut(&Function) -> bool) {
+fn joined(function: &mut Function, made: &[Made]) {
+    let add = |part: &mut Function| {
+        let own = super::keep::chosen(made, part.specs.len(), part.lemmas.len());
+        part.lemmas.extend(own);
+    };
+    function.helpers.iter_mut().for_each(add);
+    add(function);
+}
+
+fn kept(function: &Function, probe: &Probe) -> Vec<Made> {
+    let Ok(blank) = crate::parse::parse(BLANK) else {
+        return Vec::new();
+    };
+    let mut trial = Function {
+        specs: function.specs.clone(),
+        enums: function.enums.clone(),
+        fields: function.fields.clone(),
+        ..blank
+    };
+    let Ok(flow) = super::build::contract(&trial, false) else {
+        return Vec::new();
+    };
+    let known = |k: usize| flow.specs[k].carried();
+    let made = super::keep::made(function, &known);
+    if made.is_empty() {
+        return Vec::new();
+    }
+    let lemmas = made.iter().map(|own| Arc::new(own.lemma.clone()));
+    trial.lemmas = lemmas.collect();
+    let probe = Probe {
+        limit: None,
+        grown: None,
+        purse: ONCE,
+        ..*probe
+    };
+    let goal = super::Goal::Proof;
+    let Ok(unit) = super::drive::arranged(trial, goal, (false, true), &probe) else {
+        return Vec::new();
+    };
+    let open = unit.failed.iter().filter_map(|n| n.strip_prefix("lemma_"));
+    let open = open.collect::<BTreeSet<_>>();
+    super::keep::proved(made, &|name| !open.contains(name))
+}
+
+fn fewer(own: &mut Function, needs: &Needs, good: &mut dyn FnMut(&Function) -> bool) {
     let mut left = Vec::new();
     numbers(&own.body, &mut left);
     left.reverse();
@@ -584,12 +767,12 @@ fn fewer(own: &mut Function, good: &mut dyn FnMut(&Function) -> bool) {
         let mut at = 0;
         while at < left.len() {
             let end = left.len().min(at + size);
-            let gone = left[at..end].iter().copied().collect();
+            let gone = without(needs, left[at..end].iter().copied().collect());
             let mut next = own.clone();
             sweep(&mut next.body, &gone, own.line, false);
             if good(&next) {
                 *own = next;
-                left.drain(at..end);
+                left.retain(|n| !gone.contains(n));
             } else {
                 at = end;
             }
@@ -680,56 +863,64 @@ fn renamed(claim: &mut Claim, used: &BTreeSet<String>) {
     }
 }
 
+pub(super) fn fill(e: &mut Expr, map: &BTreeMap<String, Expr>) -> bool {
+    let mut good = true;
+    crate::parse::turn::visit(e, &mut |e| filled(e, map, &mut good));
+    good
+}
+
 fn put(claim: &mut Claim, map: &BTreeMap<String, Expr>) -> bool {
     let mut good = true;
-    let mut change = |e: &mut Expr| {
-        let next = match &*e {
-            Expr::Name(n) => map.get(n).cloned(),
-            Expr::Length(n) => match map.get(n) {
-                Some(Expr::Name(v)) => Some(Expr::Length(v.clone())),
-                Some(Expr::Slice(_, a, b)) => Some(Expr::Minus(b.clone(), a.clone())),
-                Some(_) => {
-                    good = false;
-                    None
-                }
-                None => None,
-            },
-            Expr::At(n, x, part) => match map.get(n) {
-                Some(Expr::Name(v)) => Some(Expr::At(v.clone(), x.clone(), *part)),
-                Some(Expr::Slice(v, a, _)) => {
-                    let place = Expr::Plus(a.clone(), x.clone());
-                    Some(Expr::At(v.clone(), Box::new(place), *part))
-                }
-                Some(_) => {
-                    good = false;
-                    None
-                }
-                None => None,
-            },
-            Expr::Slice(n, a, b) => match map.get(n) {
-                Some(Expr::Name(v)) => Some(Expr::Slice(v.clone(), a.clone(), b.clone())),
-                Some(_) => {
-                    good = false;
-                    None
-                }
-                None => None,
-            },
-            Expr::Matches(n, ..) => {
-                good &= !map.contains_key(n);
-                None
-            }
-            _ => None,
-        };
-        if let Some(next) = next {
-            *e = next;
-        }
-    };
+    let mut change = |e: &mut Expr| filled(e, map, &mut good);
     claim.each(&mut change);
     if let Some((_, low, high)) = &mut claim.range {
         crate::parse::turn::visit(low, &mut change);
         crate::parse::turn::visit(high, &mut change);
     }
     good
+}
+
+fn filled(e: &mut Expr, map: &BTreeMap<String, Expr>, good: &mut bool) {
+    let next = match &*e {
+        Expr::Name(n) => map.get(n).cloned(),
+        Expr::Length(n) => match map.get(n) {
+            Some(Expr::Name(v)) => Some(Expr::Length(v.clone())),
+            Some(Expr::Slice(_, a, b)) => Some(Expr::Minus(b.clone(), a.clone())),
+            Some(_) => {
+                *good = false;
+                None
+            }
+            None => None,
+        },
+        Expr::At(n, x, part) => match map.get(n) {
+            Some(Expr::Name(v)) => Some(Expr::At(v.clone(), x.clone(), *part)),
+            Some(Expr::Slice(v, a, _)) => {
+                let place = Expr::Plus(a.clone(), x.clone());
+                Some(Expr::At(v.clone(), Box::new(place), *part))
+            }
+            Some(_) => {
+                *good = false;
+                None
+            }
+            None => None,
+        },
+        Expr::Slice(n, a, b) => match map.get(n) {
+            Some(Expr::Name(v)) => Some(Expr::Slice(v.clone(), a.clone(), b.clone())),
+            Some(_) => {
+                *good = false;
+                None
+            }
+            None => None,
+        },
+        Expr::Matches(n, ..) => {
+            *good &= !map.contains_key(n);
+            None
+        }
+        _ => None,
+    };
+    if let Some(next) = next {
+        *e = next;
+    }
 }
 
 fn tests(guard: &Guard, out: &mut Vec<Condition>) {
@@ -865,6 +1056,17 @@ fn tidy(mut claim: Claim) -> Option<Claim> {
         }
     }
     (!odd).then_some(claim)
+}
+
+fn stated(lines: &[Line], out: &mut Vec<Claim>) {
+    for Line(_, stmt) in lines {
+        match stmt {
+            Stmt::Invariant(own) => out.extend(own.iter().map(|c| c.1.clone())),
+            Stmt::For(.., body) | Stmt::While(_, body) | Stmt::Loop(body) => stated(body, out),
+            Stmt::If(_, a, b) => [a, b].into_iter().for_each(|x| stated(x, out)),
+            _ => {}
+        }
+    }
 }
 
 fn posed(lines: &[Line], lemmas: &[std::sync::Arc<Lemma>], out: &mut Vec<Claim>) {

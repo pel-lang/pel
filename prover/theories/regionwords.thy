@@ -35,7 +35,7 @@ theorem region_word_loaded: !h p. aligned p /\ loaded region_word_stub h p ==>
   installed region_word_code (fetch h) p
 proof
   unfold [region_word_stub_def, region_word_code_def]
-  repeat { apply load_word { compute [decode_def, reg_def, sext_def, word_def] } }
+  repeat { apply load_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] } }
   intro; apply load_nil >> assumption
 qed
 

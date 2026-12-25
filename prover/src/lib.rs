@@ -8,6 +8,7 @@ pub mod cert;
 pub mod compute;
 pub mod derive;
 pub mod fragments;
+pub mod heap;
 pub mod labels;
 pub mod library;
 pub mod memo;

@@ -4,7 +4,7 @@ use super::super::{Cmp, End, Flow, Term};
 use super::{Machine, Plan, Segment, Stop};
 use crate::arm::Insn;
 
-const LEAST: usize = 8;
+pub(in crate::flow) const LEAST: usize = 8;
 const SPARSE: usize = 4;
 const WIDEST: u8 = 7;
 const LIMIT: u16 = 1024;

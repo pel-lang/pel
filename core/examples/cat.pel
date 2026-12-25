@@ -1,0 +1,46 @@
+use system;
+use files;
+use named;
+
+fn pass_on(file: usize, room: &mut [u8]) -> error with io
+    requires 0 < room.len(), file < 4294967296, io.sent == io.got, io.got <= io.input.len(), io.sent <= io.output.len(), forall j in 0..io.got: io.output[j] == io.input[j]
+    ensures io.named == old(io.named), result == 0 && old(io.reader) == file + 1 ==> io.reader == file + 1 + READER_DONE,
+        result == 0 ==> io.sent == io.got && io.got <= io.input.len() && io.sent <= io.output.len(), forall j in 0..io.got: result == 0 ==> io.output[j] == io.input[j]
+{
+    loop
+        invariant io.named == old(io.named), old(io.reader) == file + 1 ==> io.reader == file + 1,
+            io.sent == io.got, io.got <= io.input.len(), io.sent <= io.output.len(), forall j in 0..io.got: io.output[j] == io.input[j]
+    {
+        let (size, error) = read_some(file, room);
+        if error != 0 { return error; }
+        if size == 0 { return 0; }
+        let failed = write_all(OUTPUT, room[0..size]);
+        if failed != 0 { return failed; }
+    }
+}
+
+pub fn cat(args: &[u8], room: &mut [u8]) -> usize with io
+    requires io.named == 0, io.reader == 0, io.got == 0, io.sent == 0, 0 < room.len()
+    ensures result == 0 && names_missed(io.names, 0, args[after_name(args, args.len())..args.len()], args.len() - after_name(args, args.len())) == 0
+            ==> io.reader == 0 && io.named == args.len() - after_name(args, args.len()),
+        result == 0 ==> io.sent == io.got,
+        forall j in 0..io.got: result == 0 ==> io.output[j] == io.input[j]
+{
+    let first = first_name(args);
+    if first == 0 || args[args.len() - 1] != 0 { return 2; }
+    let mut from = first;
+    while from < args.len()
+        invariant first <= from, from <= args.len(), args[args.len() - 1] == 0, first == after_name(args, args.len()),
+            names_missed(io.names, 0, args[first..args.len()], args.len() - first) == 0 ==> io.named == from - first && io.reader == 0,
+            io.sent == io.got, io.got <= io.input.len(), io.sent <= io.output.len(), forall j in 0..io.got: io.output[j] == io.input[j]
+    {
+        let end = name_end(args, from);
+        name_wanted(io.names, args, first, from, end + 1);
+        let (file, missing) = open_wanted(args[from..end + 1]);
+        if missing != 0 { return 1; }
+        if pass_on(file, room) != 0 { return 1; }
+        if close_wanted(file) != 0 { return 1; }
+        from = end + 1;
+    }
+    return 0;
+}

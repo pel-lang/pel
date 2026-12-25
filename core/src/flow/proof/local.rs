@@ -132,6 +132,7 @@ impl Part {
         match self.acts() {
             true => Manner::Acting,
             false if self.law.signature.crew().is_some() => Manner::Weaving,
+            false if self.calm => Manner::Calm,
             false => Manner::Plain,
         }
     }
@@ -383,7 +384,7 @@ pub(super) fn image(
     let ops = parts.iter().flat_map(|p| p.code.segments.values());
     let mut ops = ops.flat_map(|s| &s.code);
     let wide = match front.is_some() || ops.any(|op| op.term().starts_with("Wide")) {
-        true => " | simp [decode_def, wdecode_def, reg_def, sext_def, word_def]",
+        true => " | simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, wdecode_def, reg_def, sext_def, word_def]",
         false => "",
     };
     writeln!(
@@ -393,7 +394,7 @@ theorem decode_image: !mem p.
   aligned p /\ loaded {body} mem p ==> installed code_image (fetch mem) p
 proof
   unfold [{body}_def, {defs}]
-  repeat {{ apply load_word {{ compute [decode_def, reg_def, sext_def, word_def]{wide} }} }}
+  repeat {{ apply load_word {{ compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def]{wide} }} }}
   intro; apply load_nil >> assumption
 qed
 
@@ -489,7 +490,7 @@ qed"#,
         let own = part.manner().lead();
         let lead = data.at(part);
         let bells = match part.manner() {
-            Manner::Plain => String::new(),
+            Manner::Plain | Manner::Calm => String::new(),
             Manner::Acting => " ==> bells Y p".into(),
             Manner::Weaving => {
                 let shape = parts.iter().find_map(crew::shape);

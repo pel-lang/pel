@@ -7,27 +7,31 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-const SEARCH: [(&str, &str); 18] = [
+const SEARCH: [(&str, &str); 21] = [
     ("act.rs", include_str!("act.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
     ("cache.rs", include_str!("cache.rs")),
     ("carry.rs", include_str!("carry.rs")),
     ("carry/range.rs", include_str!("carry/range.rs")),
     ("closed.rs", include_str!("closed.rs")),
+    ("facts.rs", include_str!("facts.rs")),
     ("infer.rs", include_str!("infer.rs")),
     ("least.rs", include_str!("least.rs")),
     ("linear.rs", include_str!("linear.rs")),
     ("ring.rs", include_str!("ring.rs")),
+    ("rounds.rs", include_str!("rounds.rs")),
     ("sample.rs", include_str!("sample.rs")),
     ("scan.rs", include_str!("scan.rs")),
     ("signed.rs", include_str!("signed.rs")),
     ("solve.rs", include_str!("solve.rs")),
+    ("solve/lane.rs", include_str!("solve/lane.rs")),
     ("spec.rs", include_str!("spec.rs")),
     ("tell.rs", include_str!("tell.rs")),
     ("flow.rs", include_str!("../flow.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const REST: [(&str, &str); 34] = [
+const REST: [(&str, &str); 41] = [
+    ("blocks.rs", include_str!("blocks.rs")),
     ("build.rs", include_str!("build.rs")),
     ("checks.rs", include_str!("checks.rs")),
     ("data.rs", include_str!("data.rs")),
@@ -36,6 +40,7 @@ const REST: [(&str, &str); 34] = [
     ("emit/rooms.rs", include_str!("emit/rooms.rs")),
     ("grow.rs", include_str!("grow.rs")),
     ("inline.rs", include_str!("inline.rs")),
+    ("keep.rs", include_str!("keep.rs")),
     ("lane.rs", include_str!("lane.rs")),
     ("left.rs", include_str!("left.rs")),
     ("merge.rs", include_str!("merge.rs")),
@@ -49,7 +54,8 @@ const REST: [(&str, &str); 34] = [
     ("proof/glide.rs", include_str!("proof/glide.rs")),
     ("proof/local.rs", include_str!("proof/local.rs")),
     ("proof/manner.rs", include_str!("proof/manner.rs")),
-    ("proof/quad.rs", include_str!("proof/quad.rs")),
+    ("proof/calm.rs", include_str!("proof/calm.rs")),
+    ("proof/vector.rs", include_str!("proof/vector.rs")),
     ("proof/rooms.rs", include_str!("proof/rooms.rs")),
     ("proof/split.rs", include_str!("proof/split.rs")),
     ("proof/system.rs", include_str!("proof/system.rs")),
@@ -58,9 +64,13 @@ const REST: [(&str, &str); 34] = [
     ("sieve.rs", include_str!("sieve.rs")),
     ("span.rs", include_str!("span.rs")),
     ("system.rs", include_str!("system.rs")),
+    ("release.rs", include_str!("release.rs")),
+    ("turn.rs", include_str!("turn.rs")),
+    ("even.rs", include_str!("even.rs")),
     ("together.rs", include_str!("together.rs")),
+    ("why.rs", include_str!("why.rs")),
     ("wipe.rs", include_str!("wipe.rs")),
-    ("quads.thy", include_str!("../../proof/quads.thy")),
+    ("vectors.thy", include_str!("../../proof/vectors.thy")),
     ("wipe.thy", include_str!("../../proof/wipe.thy")),
 ];
 pub(super) const FRAMES: &str = "frames";
@@ -333,6 +343,23 @@ impl Session {
         }
     }
 
+    pub(super) fn arithmetic(&self, flow: &Flow) -> Key {
+        let mut hash = Hash::new();
+        hash.field(&self.salt);
+        hash.field(b"arithmetic");
+        hash.field(format!("{:?}", flow.nodes).as_bytes());
+        hash.field(format!("{:?}", flow.free).as_bytes());
+        hash.finish()[..16].try_into().expect("key")
+    }
+
+    pub(super) fn answers(&self, key: &Key) -> Option<Vec<u8>> {
+        self.store.get(key).filter(|_| !self.again.contains("*"))
+    }
+
+    pub(super) fn keep(&self, key: Key, answers: Vec<u8>) {
+        self.store.put(key, answers);
+    }
+
     fn failed(&self, question: &Question) -> Key {
         let mut hash = Hash::new();
         hash.field(&question.key);
@@ -348,7 +375,7 @@ mod tests {
     #[test]
     fn every_source_is_in_a_key() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/flow");
-        let outside = ["flow.rs", "contract.rs", "quads.thy", "wipe.thy"];
+        let outside = ["flow.rs", "contract.rs", "vectors.thy", "wipe.thy"];
         let mut found = BTreeSet::from(outside.map(String::from));
         let mut folders = vec![root.clone()];
         while let Some(folder) = folders.pop() {

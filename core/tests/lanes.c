@@ -129,11 +129,56 @@ static int test_bytes(void) {
     return got != sum || memcmp(y, z, 64) ? printf("bytes\n") : 0;
 }
 
+U lanes_first(U *, U, const uint8_t *, U);
+U lanes_join(uint8_t *, U, U, U);
+
+static int test_join(void) {
+    U a = draw(), b = draw(), out[10], want[10] = {a, b, b, a, a, a, a, b, b, 0};
+    lanes_join((uint8_t *)out, 80, a, b);
+    return memcmp(out, want, 80) ? printf("join\n") : 0;
+}
+
+static U lane(const uint8_t *x, int size, int i) {
+    U v = 0;
+    memcpy(&v, x + size * i, size);
+    return v;
+}
+
+static int test_first(void) {
+    static U seen[4][4][17];
+    uint8_t x[48];
+    U found[16], none = draw() % 4;
+    for (int i = 0; i < 48; i++) x[i] = draw() % (none ? 8 : 2) ? 0 : (uint8_t)(1 << draw() % 8);
+    if (draw() % 2) memcpy(x + 16, x, 16 - draw() % 17);
+    for (int i = 0; i < 16; i++) x[16 + i] ^= draw() % 5 ? 0 : 1;
+    lanes_first(found, 16, x, 48);
+    for (int w = 0; w < 4; w++) {
+        int size = 1 << w, n = 16 / size, want[4] = {n, n, n, n};
+        for (int i = n - 1; i >= 0; i--) {
+            U a = lane(x, size, i), b = lane(x + 16, size, i), c = lane(x + 32, size, i);
+            int set[4] = {a != 0, a == b, a < b && a >= c, (a & b) != 0};
+            for (int k = 0; k < 4; k++)
+                if (set[k]) want[k] = i;
+        }
+        for (int k = 0; k < 4; k++) {
+            if (found[4 * w + k] != (U)want[k]) return printf("first %d of %d bytes\n", k, size);
+            seen[w][k][want[k]]++;
+        }
+    }
+    static int count;
+    if (++count == 100000)
+        for (int w = 0; w < 4; w++)
+            for (int k = 0; k < 4; k++)
+                for (int i = 0; i <= 16 >> w; i++)
+                    if (!seen[w][k][i]) return printf("never %d, %d of %d\n", i, k, w);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int count = argc > 1 ? atoi(argv[1]) : 100000;
     for (int i = 0; i < count; i++)
         if (test_8() || test_16() || test_32() || test_64() || test_swaps() || test_calls() ||
-            test_bytes())
+            test_bytes() || test_first() || test_join())
             return 1;
     puts("ok");
     return 0;

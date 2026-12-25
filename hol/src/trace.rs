@@ -1,13 +1,13 @@
 mod pack;
 
-use crate::term::{Fx, FxMap, Kind, Name, Term, Type};
+use crate::term::{FxMap, Kind, Name, Term, Type};
 use crate::thm::{events_from, Event, Step, Thm};
 use crate::Res;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs::File;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::io::{Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -459,14 +459,19 @@ struct Recorder {
     known: Known,
     scratch: Writer,
     places: Vec<usize>,
-    placed: FxMap<(u64, Vec<usize>), usize>,
     variables: Variables,
 }
 
 pub struct Packed {
+    pub names: Vec<String>,
+    pub parts: Vec<Part>,
+}
+
+pub struct Part {
+    pub id: usize,
     pub body: Vec<u8>,
     pub uses: Vec<usize>,
-    pub reads: BTreeSet<(char, Name)>,
+    pub reads: Vec<(char, Name)>,
 }
 
 enum Recording {
@@ -490,17 +495,6 @@ pub fn prepare_imports() -> Res<()> {
 
 fn failed(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
-}
-
-fn sealed(text: &str) -> (&str, &str) {
-    let (body, last) = text.trim_end().rsplit_once('\n').unwrap_or_default();
-    (body, last.rsplit(' ').next().unwrap_or_default())
-}
-
-fn mark(text: &str) -> u64 {
-    let mut hash = Fx::default();
-    sealed(text).hash(&mut hash);
-    hash.finish()
 }
 
 impl Recorder {
@@ -620,97 +614,46 @@ impl Recorder {
         String::from_utf8(bytes).map_err(|e| e.to_string())
     }
 
-    fn pack(&mut self, id: usize, outside: impl Fn(usize) -> bool) -> Res<Option<Packed>> {
+    fn pack(&mut self, id: usize, known: impl Fn(usize) -> bool) -> Res<Option<Packed>> {
         let mut inside = BTreeSet::from([id]);
         let mut todo = vec![id];
-        let mut uses = BTreeSet::new();
-        let mut reads = BTreeSet::new();
         while let Some(id) = todo.pop() {
             let Some(block) = self.places.get(id).and_then(|&at| self.blocks.get(at)) else {
                 return Ok(None);
             };
-            reads.extend(block.reads.iter().cloned());
-            for &used in &block.uses {
-                if outside(used) {
-                    uses.insert(used);
-                } else if inside.insert(used) {
-                    todo.push(used);
-                }
-            }
+            let fresh = block.uses.iter().filter(|&&used| !known(used) && inside.insert(used));
+            todo.extend(fresh);
         }
-        let uses = uses.into_iter().collect::<Vec<_>>();
-        let order = uses.iter().chain(&inside).enumerate().map(|(n, &id)| (id, n)).collect::<FxMap<_, _>>();
         let mut names = pack::Names::default();
-        let mut blocks = vec![];
-        for &id in &inside {
-            let text = self.content(self.places[id])?;
-            let mut own = vec![];
-            let Some(body) = pack::pack(&text, &mut names, |name| self.variables.long(name), |id| {
-                own.push(order[&id]);
-                own.len() - 1
-            }) else {
-                return Ok(None);
-            };
-            pack::number(&mut blocks, own.len());
-            own.into_iter().for_each(|n| pack::number(&mut blocks, n));
-            pack::number(&mut blocks, body.len());
-            blocks.extend(body);
+        let mut parts = Vec::with_capacity(inside.len());
+        for id in inside {
+            let at = self.places[id];
+            let (text, mut uses) = (self.content(at)?, vec![]);
+            let body = pack::pack(&text, &mut names, |name| self.variables.long(name), |id| {
+                uses.push(id);
+                uses.len() - 1
+            });
+            let Some(body) = body else { return Ok(None) };
+            parts.push(Part { id, body, uses, reads: self.blocks[at].reads.clone() });
         }
-        let mut body = vec![];
-        pack::number(&mut body, names.list.len());
-        names.list.iter().for_each(|name| pack::text(&mut body, name));
-        body.extend(blocks);
-        Ok(Some(Packed { body, uses, reads }))
+        Ok(Some(Packed { names: names.list, parts }))
     }
 
-    fn unpack(&mut self, body: &[u8], uses: &[usize], reads: &[(char, Name)]) -> Res<Option<usize>> {
+    fn unpack(&mut self, body: &[u8], names: &[(String, Name)], uses: &[usize], reads: Vec<(char, Name)>) -> Res<Option<usize>> {
         self.flush(None)?;
-        let mut read = pack::Reader(body);
-        let mut parse = || {
-            let count = read.number()?;
-            let names = (0..count).map_while(|_| read.text()).collect::<Vec<_>>();
-            (names.len() == count).then_some(names)
-        };
-        let Some(names) = parse() else { return Ok(None) };
-        let variables = names.iter().map(|name| self.variables.short(name)).collect::<Vec<_>>();
-        let mut known = uses.to_vec();
-        while !read.0.is_empty() {
-            let mut parse = || {
-                let count = read.number()?;
-                let own = (0..count).map_while(|_| known.get(read.number()?).copied()).collect::<Vec<_>>();
-                let size = read.number()?;
-                (own.len() == count).then_some((own, read.bytes(size)?))
-            };
-            let Some((own, body)) = parse() else { return Ok(None) };
-            let id = self.sealed + 1;
-            let mut w = self.writer();
-            let done = pack::unpack(body, &names, &variables, &own, id, &mut w.out);
-            let key = (mark(&w.out), own);
-            let found = self.placed.get(&key).filter(|_| !read.0.is_empty());
-            let same = match found.copied() {
-                Some(id) if sealed(&self.content(self.places[id])?) == sealed(&w.out) => Some(id),
-                _ => None,
-            };
-            if done.is_none() || same.is_some() {
-                known.extend(same);
-                w.out.clear();
-                self.variables = std::mem::take(&mut w.variables);
-                self.scratch = w;
-                if done.is_none() {
-                    return Ok(None);
-                }
-                continue;
-            }
-            self.sealed = id;
-            w.uses.extend(&key.1);
-            if read.0.is_empty() {
-                w.reads.extend(reads.iter().cloned());
-            }
-            self.block(w, Some(id))?;
-            self.placed.insert(key, id);
-            known.push(id);
+        let id = self.sealed + 1;
+        let mut w = self.writer();
+        if pack::unpack(body, names, uses, id, &mut w.out).is_none() {
+            w.out.clear();
+            self.variables = std::mem::take(&mut w.variables);
+            self.scratch = w;
+            return Ok(None);
         }
-        Ok(known.last().copied().filter(|_| known.len() > uses.len()))
+        self.sealed = id;
+        w.uses.extend(uses);
+        w.reads.extend(reads);
+        self.block(w, Some(id))?;
+        Ok(Some(id))
     }
 
     fn finish(mut self, out: &Path, results: &[(Name, Thm, bool)]) -> Res<Export> {
@@ -773,7 +716,7 @@ pub fn record(path: &Path, known: Known) -> Res<()> {
     let file = open.read(true).write(true).create(true).truncate(true).open(path);
     let file = file.map_err(failed(path))?;
     let (path, blocks) = (path.to_path_buf(), vec![]);
-    let mut recorder = Recorder { path, file, end: 0, pending: vec![], flushed: 0, blocks, sealed: 0, events: 0, known, scratch: Writer::default(), places: vec![], placed: FxMap::default(), variables: Variables::default() };
+    let mut recorder = Recorder { path, file, end: 0, pending: vec![], flushed: 0, blocks, sealed: 0, events: 0, known, scratch: Writer::default(), places: vec![], variables: Variables::default() };
     RECORDER.with_borrow_mut(|slot| {
         if let Some(Recording::Imports(saved)) = slot.take() {
             for (th, end) in saved {
@@ -809,20 +752,30 @@ pub fn seal(t: &Thm) -> Res<Thm> {
     })
 }
 
-pub fn pack(t: &Thm, outside: impl Fn(usize) -> bool) -> Res<Option<Packed>> {
+pub fn pack(t: &Thm, known: impl Fn(usize) -> bool) -> Res<Option<Packed>> {
     let Step::Sealed(id) = t.step() else { return Ok(None) };
     RECORDER.with(|r| match r.borrow_mut().as_mut() {
-        Some(Recording::Proof(rec)) => rec.pack(*id, outside),
+        Some(Recording::Proof(rec)) => rec.pack(*id, known),
         _ => Ok(None),
     })
 }
 
-pub fn unpack(concl: &Term, body: &[u8], uses: &[usize], reads: &[(char, Name)]) -> Res<Option<Thm>> {
-    let id = RECORDER.with(|r| match r.borrow_mut().as_mut() {
-        Some(Recording::Proof(rec)) => rec.unpack(body, uses, reads),
+pub fn shortened(names: &[String]) -> Vec<Name> {
+    RECORDER.with(|r| match r.borrow_mut().as_mut() {
+        Some(Recording::Proof(rec)) => names.iter().map(|n| rec.variables.short(n)).collect(),
+        _ => vec![],
+    })
+}
+
+pub fn unpack(body: &[u8], names: &[(String, Name)], uses: &[usize], reads: Vec<(char, Name)>) -> Res<Option<usize>> {
+    RECORDER.with(|r| match r.borrow_mut().as_mut() {
+        Some(Recording::Proof(rec)) => rec.unpack(body, names, uses, reads),
         _ => Ok(None),
-    })?;
-    id.map(|id| Ok(Thm::named("a stored proof", concl)?.seal(id))).transpose()
+    })
+}
+
+pub fn stored(concl: &Term, id: usize) -> Res<Thm> {
+    Ok(Thm::named("a stored proof", concl)?.seal(id))
 }
 
 pub fn external(name: &str, concl: &Term) -> Res<Thm> {
@@ -884,49 +837,6 @@ pub fn new_bytes(result: &Thm) -> usize {
 mod tests {
     use super::*;
     use crate::thm::define;
-
-    #[test]
-    fn stored_blocks_are_compared_and_not_only_hashed() {
-        let block = |name: &str, id: usize, theorem: usize| {
-            format!("begin\nta num\nta bool\nta fun 0 1\nta fun 0 2\nc = 3\nta fun 0 0\nv u 4\nc BIT1 4\nc BIT0 4\nc 0 0\na 2 4\na 3 5\na 2 6\na 2 7\na 3 8\na 2 9\na 1 10\na 0 11\nv {name} 0\na 12 13\nASSUME 14\nseal {id} {theorem}\n")
-        };
-        let (one, two) = (block("v13", 7, 0), block("v98", 7, 0));
-        let old = |text: &str| {
-            let mut hash = Fx::default();
-            sealed(text).0.hash(&mut hash);
-            hash.finish()
-        };
-        assert_eq!(old(&one), old(&two));
-        assert_ne!(sealed(&one), sealed(&two));
-        assert_eq!(sealed(&one), sealed(&block("v13", 8, 0)));
-        assert_ne!(sealed(&one), sealed(&block("v13", 7, 1)));
-    }
-
-    #[test]
-    fn a_stored_proof_keeps_blocks_that_share_a_hash() -> Res<()> {
-        let folder = std::env::temp_dir().join(format!("pel-blocks-{}", std::process::id()));
-        let name = |n: &str| Term::var(n, Type::bool());
-        record(&folder, Known::default())?;
-        let (a, b) = (seal(&Thm::assume(&name("v13")?)?)?, seal(&Thm::assume(&name("v98")?)?)?);
-        let both = seal(&Thm::deduct(&a, &b)?)?;
-        let packed = pack(&both, |_| false)?.ok_or("nothing packed")?;
-        record(&folder, Known::default())?;
-        RECORDER.with_borrow_mut(|slot| {
-            let Some(Recording::Proof(r)) = slot.as_mut() else { return Err("no recorder".to_string()) };
-            r.unpack(&packed.body, &[], &[])?;
-            let first = r.blocks.len();
-            r.unpack(&packed.body, &[], &[])?;
-            assert_eq!(r.blocks.len(), first + 1);
-            let mut ids = r.placed.values().copied().collect::<Vec<_>>();
-            ids.rotate_left(1);
-            r.placed.values_mut().zip(ids).for_each(|(place, id)| *place = id);
-            r.unpack(&packed.body, &[], &[])?;
-            assert_eq!(r.blocks.len(), first + 1 + first);
-            Ok(())
-        })?;
-        RECORDER.with(|slot| slot.take());
-        std::fs::remove_file(&folder).map_err(|e| e.to_string())
-    }
 
     #[test]
     fn packed_references_separate_opcodes_arity_and_wide_operands() {
@@ -1167,11 +1077,15 @@ mod tests {
         })
         .unwrap();
         let packed = packed.unwrap();
-        assert!(packed.body.windows(3).any(|w| w == b"a%5"));
+        let [part] = packed.parts.as_slice() else { panic!("one block") };
+        assert!(packed.names.iter().any(|n| n == "a%5"));
         let text = written("piece-to", || {
             let first = seal(&inner("c%1"))?;
             let second = seal(&Thm::deduct(&first, &inner("d%2"))?)?;
-            let th = unpack(goal.concl(), &packed.body, &[], &[])?.unwrap();
+            let short = shortened(&packed.names);
+            let names = packed.names.iter().cloned().zip(short).collect::<Vec<_>>();
+            let id = unpack(&part.body, &names, &[], vec![])?.unwrap();
+            let th = stored(goal.concl(), id)?;
             seal(&Thm::deduct(&second, &th)?)
         })
         .unwrap();

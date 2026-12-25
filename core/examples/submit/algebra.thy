@@ -8,7 +8,7 @@ define computes image (result:(num -> num) -> num) =
       (\t. observed t 16 r (result v) h);
 
 theorem fetch_first: !a b c d rest i lo hi h p.
-  decode (word a b c d) = i ==>
+  understood (word a b c d) = i ==>
   lo <= p ==> p + 4 <= hi ==> aligned p ==>
   loaded (Byte a (Byte b (Byte c (Byte d rest)))) h p ==>
   within lo hi (fetch h) p = i
@@ -32,7 +32,7 @@ qed
 theorem finish: computes (Byte 192 (Byte 3 (Byte 95 (Byte 214 End)))) (\r. r 0)
 proof
   unfold [computes_def]; intro
-  have ret "decode (word 192 3 95 214) = Ret" { compute [word_def, decode_def, reg_def, sext_def] }
+  have ret "understood (word 192 3 95 214) = Ret" { compute [understood_def, names18_def, names18_in_def, names18_at_def, word_def, decode_def, reg_def, sext_def] }
   have end_at "p + 4 <= hi" { unfold_at h2 [extent_def]; arith }
   apply enter "Ret"
   { apply fetch_first "192" "3" "95" "214" "End" >> assumption }
@@ -47,7 +47,7 @@ define sets instruction dest (value:(num -> num) -> num) =
       Mach (UPDATE v dest (value v)) z c (WADD p 4) h nf vf;
 
 theorem prepend: !a b c d inst dest value suffix result.
-  decode (word a b c d) = inst ==> sets inst dest value ==> dest < 16 ==>
+  understood (word a b c d) = inst ==> sets inst dest value ==> dest < 16 ==>
   computes suffix result ==>
   computes (Byte a (Byte b (Byte c (Byte d suffix))))
     (\r. result (UPDATE r dest (value r)))

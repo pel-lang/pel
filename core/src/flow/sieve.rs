@@ -124,6 +124,7 @@ impl Flow {
                 scope.spawn(|| {
                     let flow = source.lock().expect("graph").clone();
                     let mut own = Vec::new();
+                    crate::heap::begin();
                     while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                         if Solver::quickly(&flow, &job.known, &base, &job.goal) {
                             own.push(job.place);

@@ -72,7 +72,7 @@ theorem dispatch_word: !a b c d rest.
 proof intro; unfold [extent_def]; arith qed
 
 theorem dispatch_ready: !slot n count off a b c d right left zero other.
-  4 * count = n ==> 4 + n = off ==> decode (word a b c d) = Cbz slot off ==>
+  4 * count = n ==> 4 + n = off ==> understood (word a b c d) = Cbz slot off ==>
   extent left = n ==> zero right ==> other left ==>
   routes slot zero other (join (Byte a (Byte b (Byte c (Byte d End)))) (join left right))
 proof

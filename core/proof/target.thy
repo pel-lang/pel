@@ -50,6 +50,54 @@ define complete preserve_from inputs laws image =
   viable inputs /\
   certified preserve_from inputs (\r h t. T) laws image;
 
+define readable_image R p image = permits R p (extent image);
+
+define conforms_data (allowed:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool)
+    (effect:(num -> num) -> (num -> num) -> mach -> bool) image =
+  !R W (r:num -> num) z c p (h:num -> num) nf vf.
+    aligned p ==> loaded image h p ==> p + extent image < WORD ==>
+    untouched W p (p + extent image) ==> readable_image R p image ==>
+    (r 30 < p \/ p + extent image <= r 30) ==>
+    allowed R W r h ==>
+    ?t. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) t /\
+        runs R W (Mach r z c p h nf vf) t /\ effect r h t;
+
+define certified_data preserve_from inputs effects laws image =
+  conforms_data inputs (\r h t. effects r h t /\ promises preserve_from laws r h t) image /\
+  (!R W r z c p h nf vf t.
+    invocation image R W r z c p h nf vf t ==> readable_image R p image ==> inputs R W r h ==>
+    runs R W (Mach r z c p h nf vf) t /\ effects r h t /\ promises preserve_from laws r h t);
+
+define complete_data preserve_from inputs effects laws image =
+  viable inputs /\
+  certified_data preserve_from inputs effects laws image;
+
+primrec place_of: (!(r:num -> num) z c p (h:num -> num) nf vf. place_of (Mach r z c p h nf vf) = p);
+
+primrec stack_top: (!(r:num -> num) z c p (h:num -> num) nf vf. stack_top (Mach r z c p h nf vf) = r 31);
+
+primrec stirred: (!(r:num -> num) z c p (h:num -> num) (lo:num) (g:num -> num) nf vf.
+  stirred (Mach r z c p h nf vf) lo g = Mach r z c p (\x. if lo <= x /\ x < r 31 then g x else h x) nf vf);
+
+define disturbed R W lo (g:num -> num -> num) (k:num -> mach) =
+  !n. k (SUC n) = dstep (stirred (k n) lo (g n)) R W;
+
+define agrees lo top s t =
+  ?r z c p h g nf vf. s = Mach r z c p h nf vf /\ t = Mach r z c p g nf vf /\ (!q. ~(lo <= q /\ q < top) ==> g q = h q);
+
+define covered preserve_from (inputs:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool) effects laws room image =
+  !R W (r:num -> num) z c p (h:num -> num) nf vf lo g k.
+    aligned p ==> loaded image h p ==> p + extent image < WORD ==>
+    untouched W p (p + extent image) ==> readable_image R p image ==>
+    (r 30 < p \/ p + extent image <= r 30) ==>
+    inputs R W r h ==>
+    lo + room <= r 31 ==> (!q. lo <= q ==> q + room < r 31 ==> ~R q /\ ~W q) ==>
+    (!n q. g n q < 256) ==>
+    k 0 = Mach r z c p h nf vf ==> disturbed R W lo g k ==>
+    ?n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) /\
+      (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + room) /\
+      agrees lo (r 31) t (k n) /\ effects r h t /\ promises preserve_from laws r h t;
+
 define byte_in base length x = base <= x /\ x < base + length;
 
 define same_bytes (a:num -> num) x n (b:num -> num) y m =

@@ -26,6 +26,11 @@ fn half(n: usize) -> usize
 {
     return n / 2;
 }
+fn wrong() -> usize
+    ensures result == 1
+{
+    return 2;
+}
 fn blend(d: &mut [u8], s: &[u8]) -> usize
     requires d.len() == s.len()
 {
@@ -81,5 +86,10 @@ pub fn checks(s: &mut [u8], w: &mut [u32], which: usize, a: usize, b: usize) -> 
     if which == 23 { return a; }
     if which == 22 { small(a, s.len()); let k = s[a]; return k; }
     if which == 21 { return swap(s, a, b); }
+    if which == 27 { let few = 3; let less = few - 4; return less; }
+    if which == 28 { return SQUARES[4]; }
+    if which == 29 { assert 1 == 2; return 0; }
+    if which == 30 { return wrong(); }
+    if which == 31 { return half(1); }
     return 0;
 }

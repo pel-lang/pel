@@ -21,6 +21,99 @@ const INNER: [&str; 13] = [
     "exact_image",
 ];
 
+pub(crate) struct Still {
+    pub law: String,
+    room: String,
+}
+
+impl Still {
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        let rest = text.split_once("covered 16 admitted expected ")?.1;
+        let (law, rest) = match rest.strip_prefix(FREELY) {
+            Some(rest) => (FREELY, rest),
+            None => ("agreed", rest.strip_prefix("agreed")?),
+        };
+        let room = rest.trim_start().split(' ').next()?;
+        Some(Self {
+            law: law.into(),
+            room: room.into(),
+        })
+    }
+
+    fn outer(&self) -> &str {
+        match self.law == FREELY {
+            true => FREELY,
+            false => "agreed_all",
+        }
+    }
+
+    pub(crate) fn reference(&self, lowered: &str) -> String {
+        let (law, room) = (self.outer(), &self.room);
+        let named = match law == FREELY {
+            true => String::new(),
+            false => format!("define agreed_all (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = agreed ({lowered}) h answer after;\n"),
+        };
+        format!("{named}define request image = covered 16 admitted expected {law} {room} image;\n")
+    }
+
+    pub(crate) fn told(text: &str) -> Option<String> {
+        let open = "unfold [offered_def, guaranteed_def, request_def]; intro\n  assumption\nqed";
+        let same = match text.contains("(?answer1. ") {
+            true => "",
+            false => "theorem same_all: !r h answer after. laws r h answer after = agreed_all r h answer after\nproof intro; rewrite [laws_def, laws_low_def, agreed_all_def, agreed_def, reflexive] qed\n\n",
+        };
+        text.contains(open)
+            .then(|| format!("{same}theorem public_valid: offered\nproof\n  {open}\n\n"))
+    }
+
+    pub(crate) fn exact(&self, size: usize, words: usize, low: [&str; 3], result: &str) -> String {
+        let [low, bound, enter] = low;
+        let (law, outer) = (&self.law, self.outer());
+        let open = match outer == FREELY {
+            true => "",
+            false => "unfold [agreed_all_def]; ",
+        };
+        format!(
+            r#"
+theorem exact_image: request body
+proof
+  have made "body = join front body_low" {{ simp [body_def, front_def, body_low_def, join_def] }}
+  unfold [request_def]; rewrite [made]
+  note done exact_image_low; unfold_at done [request_low_def]
+  apply covered_fronted "{size}" "{low}" "{bound}" "front_code" "front" "16" "admitted_low" "expected_low" "{law}"
+  {{ simp [front_def, extent_def] }}
+  {{ simp [front_code_def, size_def] }}
+  {{ {KEPT} }}
+  {{ intro; unfold_at h2 [aligned_def]; unfold [aligned_def]; exists "k + {words}"; arith }}
+  {{ apply front_loaded }}
+  {{ intro; apply lowered_link }}
+  {{ intro; apply lowered_top }}
+  {{ intro; apply front_steps >> assumption }}
+  {{ assumption }}
+  {{ intro; unfold_at h2 [admitted_def]
+    have inside "{enter}" {{ assumption }}
+    have parts "{enter}" {{ assumption }}
+    unfold_at parts [admitted_low_def, lowered_top]
+    split {{ assumption }}; split {{ assumption }}; split {{ assumption }}
+    split {{ {{ assumption | {{ unfold_at h2 [bounded_def]; unfold [bounded_def]; conjs >> {{ assumption | {{ apply permits_above; assumption }} }} }} }} }} {{ assumption }} }}
+  {{ intro; split {{ unfold [expected_def]; assumption }} {{ {result} >> {{ assumption | arith | {{ intro; {open}{{ assumption | simp }} }} | {{ intro; apply lowered_most >> assumption }} }} }} }}
+qed"#
+        )
+    }
+}
+
+pub(crate) fn steps(text: &str, kind: &str) -> Result<String, String> {
+    let start = format!("apply certify{kind} {{");
+    let after = text.rsplit_once(&start).ok_or("missing public promise")?.1;
+    let steps = after.rsplit_once("} { assumption }\nqed\n\ntheorem source_valid");
+    Ok(Narrow::inner(steps.ok_or("missing public promise")?.0))
+}
+
+pub(crate) const ASKED: &str = "define guaranteed image = request image;";
+const FREELY: &str = "(\\r h answer after. T)";
+const KEPT: &str =
+    "simp [front_code_def, all_keep_sp_def, keeps_sp_def, akeeps_sp_def, vkeeps_sp_def]";
+
 pub struct Narrow {
     words: Vec<(Reg, u8)>,
     data: bool,
@@ -78,7 +171,7 @@ impl Narrow {
         format!("{small}  have calm \"lowered r = r\" {{ rewrite [lowered_def, {names}, reflexive] }}\n")
     }
 
-    fn outside(text: &str) -> String {
+    pub(crate) fn outside(text: &str) -> String {
         let names = [
             "asked",
             "wanted",
@@ -93,6 +186,14 @@ impl Narrow {
     }
 
     pub(crate) fn policy(&self, text: &str, saved: u8) -> String {
+        let text = self.widened(text, "");
+        format!(
+            "{text}define policy image = available /\\ callable /\\ complete {saved} asked wanted image;\n"
+        )
+    }
+
+    pub(crate) fn widened(&self, text: &str, second: &str) -> String {
+        let more = if second.is_empty() { "" } else { "answer1 " };
         let (lowered, bounded) = (self.lowered(), self.bounded());
         let text = Self::outside(text);
         format!(
@@ -100,9 +201,8 @@ impl Narrow {
 define policy_lowered (r:num -> num) = {lowered};
 define policy_bounded (r:num -> num) = {bounded};
 define asked (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = policy_bounded r /\\ asked_low R W (policy_lowered r) h;
-define wanted (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = wanted_low (policy_lowered r) h answer after;
+define wanted (r:num -> num) (h:num -> num) (answer:num) {second}(after:num -> num) = wanted_low (policy_lowered r) h answer {more}after;
 define available = ?r h. asked (\\i. T) (\\i. T) r h;
-define policy image = available /\\ callable /\\ complete {saved} asked wanted image;
 "
         )
     }
@@ -149,18 +249,10 @@ qed
         )
     }
 
-    pub(crate) fn client(&self, text: &str, enter: &str, leave: &str, known: &str) -> String {
-        let [text, enter, leave, known] = [text, enter, leave, known].map(Self::outside);
+    pub(crate) fn lifted(&self) -> String {
         let calm = self.calm();
         format!(
-            r#"{text}
-theorem enter_low: !(R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num). asked_low R W r h ==> admitted_low R W r h
-proof intro; {enter} qed
-
-theorem leave_low: !(R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) (x:num) (y:num -> num). asked_low R W r h ==> laws_low r h x y ==> wanted_low r h x y
-proof intro; {leave} qed
-
-theorem same_lowering: !(r:num -> num). policy_lowered r = lowered r
+            r#"theorem same_lowering: !(r:num -> num). policy_lowered r = lowered r
 proof intro; rewrite [policy_lowered_def, lowered_def, reflexive] qed
 
 theorem asked_small: !(R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num). asked_low R W r h ==> lowered r = r /\ bounded r
@@ -179,7 +271,22 @@ proof
   {{ unfold [policy_bounded_def]; conjs >> assumption }} {{ assumption }}
 qed
 
-theorem instance: !image. guaranteed image ==> policy image
+"#
+        )
+    }
+
+    pub(crate) fn client(&self, text: &str, enter: &str, leave: &str, known: &str) -> String {
+        let [text, enter, leave, known] = [text, enter, leave, known].map(Self::outside);
+        let lifted = self.lifted();
+        format!(
+            r#"{text}
+theorem enter_low: !(R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num). asked_low R W r h ==> admitted_low R W r h
+proof intro; {enter} qed
+
+theorem leave_low: !(R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) (x:num) (y:num -> num). asked_low R W r h ==> laws_low r h x y ==> wanted_low r h x y
+proof intro; {leave} qed
+
+{lifted}theorem instance: !image. guaranteed image ==> policy image
 proof
   intro; unfold [policy_def]; split {{ apply witness_all }}
   split {{ simp [{known}] }}
@@ -219,32 +326,41 @@ proof apply instance; apply delivered qed
     pub fn reference(&self, text: &str) -> String {
         let (low, bound) = (self.lowered(), self.bounded());
         let mut out = Self::inner(text);
-        writeln!(
+        let asked = match Still::of(text) {
+            Some(still) => still.reference("lowered r"),
+            None => format!(
+                "define request image = conforms{} admitted expected image;\n",
+                self.kind()
+            ),
+        };
+        write!(
             out,
             "
 define lowered (r:num -> num) = {low};
 define bounded (r:num -> num) = {bound};
 define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = bounded r /\\ admitted_low R W (lowered r) h;
 define expected (r:num -> num) (h:num -> num) t = expected_low (lowered r) h t;
-define request image = conforms{} admitted expected image;",
-            self.kind()
+{asked}"
         )
         .unwrap();
         out
     }
 
     pub fn demands(&self, text: &str) -> String {
+        let given = match text.contains(ASKED) {
+            true => "request image".to_string(),
+            false => format!("certified{} 16 admitted expected laws image", self.kind()),
+        };
         let mut out = Self::inner(text);
         writeln!(
             out,
             "
 define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = laws_low (lowered r) h answer after;
 define possible = ?r h. admitted (\\i. T) (\\i. T) r h;
-define guaranteed image = certified{} 16 admitted expected laws image;
+define guaranteed image = {given};
 define offered = !image. request image ==> guaranteed image;
 define safe_steps = possible /\\ safe_steps_low;
 define definition_ok = safe_steps /\\ offered;",
-            self.kind()
         )
         .unwrap();
         out
@@ -252,21 +368,43 @@ define definition_ok = safe_steps /\\ offered;",
 
     pub fn source(&self, text: &str) -> Result<String, String> {
         let kind = self.kind();
-        let start = format!("apply certify{kind} {{");
-        let after = text.rsplit_once(&start).ok_or("missing public promise")?.1;
-        let steps = after.rsplit_once("} { assumption }\nqed\n\ntheorem source_valid");
-        let steps = Self::inner(steps.ok_or("missing public promise")?.0);
-        let calm = self.calm();
-        let mut out = Self::inner(text);
-        writeln!(
-            out,
-            r#"
+        let (pointwise, public) = match Still::told(text) {
+            Some(public) => ("\n".to_string(), public),
+            None => {
+                let steps = steps(text, kind)?;
+                let pointwise = format!(
+                    r#"
 theorem pointwise: !R W r h t. admitted_low R W r h ==> entails (expected_low r h t) (promises 16 laws_low r h t)
 proof
   {steps}
 qed
 
-theorem mod_small: !x n. x < n ==> MOD x n = x
+"#
+                );
+                let public = format!(
+                    r#"theorem public_valid: offered
+proof
+  unfold [offered_def, guaranteed_def, request_def]; intro
+  apply certify{kind}
+  {{ intro; unfold_at h2 [admitted_def]
+    have inner "entails (expected_low (lowered r) h t) (promises 16 laws_low (lowered r) h t)" {{ apply pointwise "R" "W"; assumption }}
+    unfold_at inner [entails_def]; unfold [entails_def, expected_def]; intro
+    have got "promises 16 laws_low (lowered r) h t" {{ apply h4; assumption }}
+    apply forward_result "laws_low" "lowered r" "r" "16" "16"
+      >> {{ assumption | arith | {{ intro; apply lowered_kept; arith }} | {{ intro; unfold [laws_def]; assumption }} }} }}
+  {{ assumption }}
+qed
+
+"#
+                );
+                (pointwise, public)
+            }
+        };
+        let calm = self.calm();
+        let mut out = Self::inner(text);
+        writeln!(
+            out,
+            r#"{pointwise}theorem mod_small: !x n. x < n ==> MOD x n = x
 proof intro; apply arith_mod "x" "n" "0" "x" >> arith qed
 
 theorem keep_same: !(r:num -> num) k v. v = r k ==> UPDATE r k v = r
@@ -290,20 +428,7 @@ proof
   unfold [admitted_def, bounded_def]; rewrite [calm]; conjs >> {{ assumption | {{ unfold [WORD_def]; arith }} }}
 qed
 
-theorem public_valid: offered
-proof
-  unfold [offered_def, guaranteed_def, request_def]; intro
-  apply certify{kind}
-  {{ intro; unfold_at h2 [admitted_def]
-    have inner "entails (expected_low (lowered r) h t) (promises 16 laws_low (lowered r) h t)" {{ apply pointwise "R" "W"; assumption }}
-    unfold_at inner [entails_def]; unfold [entails_def, expected_def]; intro
-    have got "promises 16 laws_low (lowered r) h t" {{ apply h4; assumption }}
-    apply forward_result "laws_low" "lowered r" "r" "16" "16"
-      >> {{ assumption | arith | {{ intro; apply lowered_kept; arith }} | {{ intro; unfold [laws_def]; assumption }} }} }}
-  {{ assumption }}
-qed
-
-theorem source_valid: definition_ok
+{public}theorem source_valid: definition_ok
 proof
   note facts source_valid_low; unfold_at facts [definition_ok_low_def]
   unfold [definition_ok_def, safe_steps_def]; conjs >> {{ assumption | apply inhabited_all | apply public_valid }}
@@ -347,35 +472,31 @@ qed"#
             format!("\ntheorem low_bits{size}: !x. x < WORD ==> !y. MOD (abfm 1 2 0 {} y (MOD x WORD)) WORD = MOD x {}\nproof\n  intro\n  have small \"MOD x WORD = x\" {{ apply within_word; assumption }}\n  rewrite [small]; simp [abfm_def, abfk_def, abfsrc_def, abfpos_def, afield_def, abits_def, pow2_num, pow2_def]\n  unfold_at h1 [WORD_def]; unfold [WORD_def]\n  arith\nqed\n", size - 1, 1u64 << size)
         });
         let lemmas = lemmas.collect::<String>();
-        let mut out = Self::inner(text);
-        writeln!(
-            out,
-            r#"
-define front = {front};
-define front_code = {list};
-compute body = join front body_low [front_def, body_low_def, join_def];
-{lemmas}
-theorem front_loaded: !mem p.
-  aligned p /\ loaded front mem p ==> installed front_code (fetch mem) p
-proof
-  unfold [front_def, front_code_def]
-  repeat {{ apply load_word {{ compute [decode_def, reg_def, sext_def, word_def] }} }}
-  intro; apply load_nil >> assumption
-qed
+        let words = self.words.len();
+        let exact = match Still::of(text) {
+            Some(still) => {
+                let low = [
+                    "\\r h. lowered r",
+                    "\\R r h. bounded r",
+                    "admitted_low R W (lowered r) h",
+                ];
+                let law = &still.law;
+                let result =
+                    format!("apply forward_result \"{law}\" \"lowered r\" \"r\" \"16\" \"16\"");
+                let facts = r#"
+theorem lowered_link: !(r:num -> num). lowered r 30 = r 30
+proof intro; simp [lowered_def, UPDATE_def] qed
 
-theorem front_steps: !f R W r z c p h nf vf P. installed front_code f p ==> p + {n} < WORD ==> bounded r ==>
-  returns f R W (Mach (lowered r) z c (p + {n}) h nf vf) P ==>
-  returns f R W (Mach r z c p h nf vf) P
-proof
-  intro
-  unfold_at h1 [front_code_def, installed_def, add_assoc]
-  unfold_at h3 [bounded_def]
-  have code "{facts}" {{ conjs >> {{ assumption | simp }} }}
-  have last "returns f R W (Mach {now} z c (p + {n}) h nf vf) P" {{ have same "lowered r = {now}" {{ rewrite [lowered_def, reflexive] }}; unfold_at h4 [same]; assumption }}
-  unfold_at last [UPDATE_def]
-{steps}  assumption
-qed
+theorem lowered_top: !(r:num -> num). lowered r 31 = r 31
+proof intro; simp [lowered_def, UPDATE_def] qed
 
+theorem lowered_most: !(r:num -> num) j. 16 <= j ==> lowered r j = r j
+proof intro; simp [lowered_def, UPDATE_def]; repeat { ifs >> { arith | simp } } qed
+"#;
+                facts.to_string() + &still.exact(n, words, low, &result)
+            }
+            None => format!(
+                r#"
 theorem exact_image: request body
 proof
   have made "body = join front body_low" {{ simp [body_def, front_def, body_low_def, join_def] }}
@@ -391,8 +512,38 @@ proof
   {{ assumption }}
   {{ intro; unfold_at h2 [admitted_def]; split >> assumption }}
   {{ intro; unfold [expected_def]; assumption }}
-qed"#,
-            words = self.words.len()
+qed"#
+            ),
+        };
+        let mut out = Self::inner(text);
+        writeln!(
+            out,
+            r#"
+define front = {front};
+define front_code = {list};
+compute body = join front body_low [front_def, body_low_def, join_def];
+{lemmas}
+theorem front_loaded: !mem p.
+  aligned p /\ loaded front mem p ==> installed front_code (fetch mem) p
+proof
+  unfold [front_def, front_code_def]
+  repeat {{ apply load_word {{ compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] }} }}
+  intro; apply load_nil >> assumption
+qed
+
+theorem front_steps: !f R W r z c p h nf vf P. installed front_code f p ==> p + {n} < WORD ==> bounded r ==>
+  returns f R W (Mach (lowered r) z c (p + {n}) h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  unfold_at h1 [front_code_def, installed_def, add_assoc]
+  unfold_at h3 [bounded_def]
+  have code "{facts}" {{ conjs >> {{ assumption | simp }} }}
+  have last "returns f R W (Mach {now} z c (p + {n}) h nf vf) P" {{ have same "lowered r = {now}" {{ rewrite [lowered_def, reflexive] }}; unfold_at h4 [same]; assumption }}
+  unfold_at last [UPDATE_def]
+{steps}  assumption
+qed
+{exact}"#,
         )
         .unwrap();
         out

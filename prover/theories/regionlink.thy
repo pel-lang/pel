@@ -84,7 +84,7 @@ compute region_stub = lay region_code [region_code_def, split_word_def];
 theorem region_placed: !h p. aligned p /\ loaded region_stub h p ==> placed region_code h p
 proof
   unfold [region_stub_def, region_code_def]
-  repeat { apply place_word { compute [decode_def, reg_def, sext_def, word_def] } { simp } }
+  repeat { apply place_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] } { simp } }
   intro; apply place_nil >> assumption
 qed
 

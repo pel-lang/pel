@@ -205,22 +205,23 @@ impl Shade {
         Ok(out)
     }
 
-    fn source(&self, text: &str) -> String {
-        let list = self.listed();
+    fn asked(&self, reference: &str) -> Result<String, String> {
+        Ok(self.outer(body(reference, "request")?.1))
+    }
+
+    fn source(&self, text: &str, reference: &str) -> Result<String, String> {
         let head = "theorem same: !r h";
         let (before, rest) = text.split_once(head).unwrap_or((text, ""));
         let (line, rest) = rest.split_once('\n').unwrap_or((rest, ""));
         let start = "  unfold [offered_def, guaranteed_def, request_def]; intro\n";
-        let kind = self.kind();
-        let given = format!(
-            "{start}  have own \"conforms{kind} (admitted {list}) (expected {list}) image\" {{ apply h1 }}\n"
-        );
-        format!(
+        let asked = self.asked(reference)?;
+        let given = format!("{start}  have own \"{asked}\" {{ apply h1 }}\n");
+        Ok(format!(
             "{before}theorem same: !{} r h{}\n{}",
             self.binders(0),
             self.outer(line),
             rest.replace(start, &given)
-        )
+        ))
     }
 
     fn low(text: &str) -> String {
@@ -229,9 +230,11 @@ impl Shade {
     }
 
     fn head(&self, unit: &Unit) -> Result<String, String> {
-        let (b, list, kind) = (self.binders(0), self.listed(), self.kind());
+        let (b, kind) = (self.binders(0), self.kind());
+        let asked = self.asked(&unit.reference)?;
+        let claim = asked.strip_suffix("image").ok_or("missing claim")?;
         let mut out = format!(
-            "define shade_image = {};\ndefine shade_claim {b} = conforms{kind} (admitted {list}) (expected {list}) shade_image;\ndefine {NOWHERE} = 0;\n",
+            "define shade_image = {};\ndefine shade_claim {b} = {claim}shade_image;\ndefine {NOWHERE} = 0;\n",
             literal(&unit.image)
         );
         let mut done = String::new();
@@ -267,6 +270,17 @@ impl Shade {
         let plain = if pair { "answer answer1" } else { "answer" };
         let chosen = if chosen { ", ghosts_chosen_def" } else { "" };
         let kind = self.kind();
+        let calm = body(reference, "request")?.1.starts_with("covered ");
+        let (weaker, last) = match calm {
+            true => (
+                "covered_weaker \"16\" \"admitted_low\" \"expected_low\" \"LAW\"".replace("LAW", if pair { "(\\r h answer after. T)" } else { "agreed_low" }),
+                format!("intro; unfold_at h2 [expected_low_def, promises_def, agreed_same]; unfold [expected_def, promises_def]; split {{ exists \"v\"; {also}exists \"m\"; conjs >> assumption }} {{ exists \"v\"; exists \"m\"; conjs >> {{ assumption | simp }} }}"),
+            ),
+            false => (
+                format!("shade_weaker{kind} \"admitted_low\" \"expected_low\""),
+                format!("intro; unfold_at h2 [expected_low_def, promises_def, agreed_same]; unfold [expected_def, promises_def]; exists \"v\"; {also}exists \"m\"; conjs >> assumption"),
+            ),
+        };
         let inner = self.names.iter().map(|n| n.inner.as_str());
         let inner = inner.collect::<Vec<_>>();
         let all = inner.join(" ");
@@ -301,10 +315,10 @@ proof
   note done exact_image_low; unfold_at done [request_low_def, whole]
   have last "shade_claim {all}"
   {{ unfold [shade_claim_def]
-    apply shade_weaker{kind} "admitted_low" "expected_low"
+    apply {weaker}
     {{ assumption }}
     {{ intro; unfold_at h2 [admitted_def, plain_start_def, ghosts_typed_def{chosen}]; unfold [admitted_low_def]; conjs >> {{ assumption | {{ apply shade_typed >> {{ assumption | {{ unfold [WORD_def]; arith }} }} }} | {{ rewrite [nowhere_def]; assumption }} }} }}
-    {{ intro; unfold_at h2 [expected_low_def, promises_def, agreed_same]; unfold [expected_def, promises_def]; exists "v"; {also}exists "m"; conjs >> assumption }} }}
+    {{ {last} }} }}
 {steps}  unfold [request_def]; rewrite [whole]; intro
   have own "shade_claim {}" {{ apply every0 }}
   unfold_at own [shade_claim_def]; assumption
@@ -331,7 +345,7 @@ qed
             };
             first.insert_str(0, &head);
         }
-        out.source = self.source(&out.source);
+        out.source = self.source(&out.source, &out.reference)?;
         out.demands = self.demands(&out.demands)?;
         out.reference = self.reference(&out.reference)?;
         Ok(out)

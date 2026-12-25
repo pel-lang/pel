@@ -501,6 +501,7 @@ impl Flow {
             };
             if self.blocks[k].targets().iter().any(tests) {
                 self.blocks[k].level = false;
+                self.blocks[k].soft = false;
             }
         }
         armed
@@ -515,6 +516,9 @@ impl Flow {
     }
 
     pub(super) fn stop(&self, check: &Check, regs: &[Reg]) -> Result<Vec<Insn>, String> {
+        if check.any.is_empty() {
+            return Ok(vec![Insn::Cmp(0, 0), Insn::Beq(TRAP | check.text)]);
+        }
         let mut out = Vec::new();
         let mut regs = regs.iter().copied();
         let mut next = || regs.next().ok_or("missing operand of a test");

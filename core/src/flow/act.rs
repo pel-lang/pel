@@ -17,21 +17,38 @@ pub enum Act {
     Select,
     Left(u8),
     Right(u8),
-    Take(u8),
+    At,
     Sum,
     Largest,
+    First,
+    Join,
+    Even,
+    Odd,
+    ZipLow,
+    ZipHigh,
+    SumSigned,
+    Bits,
 }
 
 impl Act {
     pub fn wide(self) -> bool {
-        !matches!(self, Self::Take(_) | Self::Sum | Self::Largest)
+        !matches!(
+            self,
+            Self::At | Self::Sum | Self::SumSigned | Self::Largest | Self::First | Self::Bits
+        )
+    }
+
+    pub(super) fn reckons(self) -> bool {
+        use Act::*;
+        matches!(self, Add | Sub | Mul | And | Or | Xor | Left(_) | Right(_))
     }
 
     pub(super) fn arity(self) -> usize {
         match self {
             Self::Select => 3,
             Self::Spread | Self::Left(_) | Self::Right(_) => 1,
-            Self::Take(_) | Self::Sum | Self::Largest => 1,
+            Self::At | Self::Sum | Self::SumSigned => 1,
+            Self::Largest | Self::First | Self::Bits => 1,
             _ => 2,
         }
     }
@@ -39,8 +56,10 @@ impl Act {
     pub fn most(self, size: Size) -> u128 {
         let lane = size.limit() - 1;
         match self {
-            Self::Take(_) | Self::Largest => lane,
+            Self::At | Self::Largest => lane,
             Self::Sum => lane * u128::from(16 / size.bytes()),
+            Self::First => u128::from(16 / size.bytes()),
+            Self::Bits | Self::SumSigned => u128::from(u64::MAX),
             _ => u128::MAX,
         }
     }
@@ -49,7 +68,6 @@ impl Act {
         match self {
             Self::Left(k) => format!("lane_left {k}"),
             Self::Right(k) => format!("lane_right {k}"),
-            Self::Take(k) => format!("lane_take {k}"),
             act => format!("lane_{act:?}").to_lowercase(),
         }
     }

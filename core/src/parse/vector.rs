@@ -14,6 +14,14 @@ pub enum Lane {
     Select,
     Sum,
     Largest,
+    First,
+    Join(Size),
+    Even,
+    Odd,
+    ZipLow,
+    ZipHigh,
+    SumSigned,
+    View(Size),
 }
 
 pub(super) fn vector(name: &str) -> Option<Size> {
@@ -50,6 +58,12 @@ impl Parser<'_> {
             "select" => Lane::Select,
             "sum" => Lane::Sum,
             "largest" => Lane::Largest,
+            "first" => Lane::First,
+            "evens" => Lane::Even,
+            "odds" => Lane::Odd,
+            "zip_low" => Lane::ZipLow,
+            "zip_high" => Lane::ZipHigh,
+            "sum_signed" => Lane::SumSigned,
             _ => return None,
         })
     }
@@ -69,7 +83,7 @@ impl Parser<'_> {
         }
         self.expect(")")?;
         let wanted = match op {
-            Lane::Sum | Lane::Largest => 1,
+            Lane::Sum | Lane::SumSigned | Lane::Largest | Lane::First => 1,
             Lane::Select => 3,
             _ => 2,
         };
@@ -80,10 +94,16 @@ impl Parser<'_> {
     }
 
     pub(super) fn spread_of(&mut self, size: Size, depth: usize) -> Result<Expr, String> {
-        self.expect("splat")?;
+        let join = self.token() == "join";
+        self.expect(if join { "join" } else { "splat" })?;
         self.expect("(")?;
-        let x = self.expr(depth + 1)?;
+        let mut all = vec![self.expr(depth + 1)?];
+        if join {
+            self.expect(",")?;
+            all.push(self.expr(depth + 1)?);
+        }
         self.expect(")")?;
-        Ok(Expr::Lane(Lane::Spread(size), vec![x]))
+        let act = if join { Lane::Join } else { Lane::Spread };
+        Ok(Expr::Lane(act(size), all))
     }
 }

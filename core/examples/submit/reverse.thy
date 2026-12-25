@@ -20,7 +20,7 @@ proof
   intro
   have decoded "!mem q. aligned q /\ loaded body mem q ==> installed backwards (fetch mem) q"
   { unfold [backwards_def, body_def]
-    repeat { apply load_word { compute [word_def, decode_def, reg_def, sext_def] } }
+    repeat { apply load_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, word_def, decode_def, reg_def, sext_def] } }
     intro; apply load_nil >> assumption }
   have len "size backwards = 32" { simp [backwards_def, size_def] }
   apply installed_within { apply decoded >> assumption } { arith } { arith }

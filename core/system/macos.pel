@@ -15,6 +15,10 @@ system io {
     follow: usize, dirty: usize,
 }
 
+system io {
+    names: [u8], named: usize, reader: usize,
+}
+
 spec fn failures(before: usize, error: usize) -> usize {
     if error == 0 || error == INTERRUPTED { before } else { before + 1 }
 }
@@ -29,6 +33,40 @@ spec fn washed(before: usize, follow: usize, file: usize, error: usize) -> usize
     if file == follow && error == 0 { 0 } else { before }
 }
 
+const READER_LOST: usize = 4294967297;
+const READER_DONE: usize = 8589934592;
+
+spec fn names_missed(names: &[u8], from: usize, path: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if from + n <= names.len() && names[from + n - 1] == path[n - 1] { names_missed(names, from, path, n - 1) } else { 1 }
+}
+
+spec fn zeros_inside(path: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if path[n - 1] == 0 && n < path.len() { 1 } else { zeros_inside(path, n - 1) }
+}
+
+spec fn reader_opened(reader: usize, names: &[u8], from: usize, path: &[u8], file: usize, error: usize) -> usize {
+    if error != 0 { reader }
+    else if reader == 0 && names_missed(names, from, path, path.len()) == 0 && zeros_inside(path, path.len()) == 0 { file + 1 }
+    else { READER_LOST }
+}
+
+spec fn reader_read(reader: usize, file: usize, room: usize, got: usize, error: usize) -> usize {
+    if file >= 4294967296 || reader != file + 1 && reader != file + 1 + READER_DONE { READER_LOST }
+    else if error == INTERRUPTED { reader }
+    else if error != 0 { READER_LOST }
+    else if got > 0 { file + 1 }
+    else if room > 0 { file + 1 + READER_DONE }
+    else { reader }
+}
+
+spec fn reader_moved(reader: usize, file: usize) -> usize {
+    if reader == file % 4294967296 + 1 || reader == file % 4294967296 + 1 + READER_DONE { READER_LOST } else { reader }
+}
+
+spec fn reader_closed(reader: usize, file: usize) -> usize {
+    if reader == file % 4294967296 + 1 { READER_LOST } else if reader == file % 4294967296 + 1 + READER_DONE { 0 } else { reader }
+}
+
 system fn read(file: usize, buf: &mut [u8]) -> (usize, error) with io
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
         forall j in result.0..buf.len(): clean(result.1) == true ==> buf[j] == old(buf[j]),
@@ -38,7 +76,8 @@ system fn read(file: usize, buf: &mut [u8]) -> (usize, error) with io
         result.0 > 0 ==> io.ended == 0,
         result.0 == 0 && result.1 == 0 && buf.len() > 0 ==> io.ended == 1,
         result.0 == 0 && (result.1 != 0 || buf.len() == 0) ==> io.ended == old(io.ended),
-        io.faults == failures(old(io.faults), result.1)
+        io.faults == failures(old(io.faults), result.1),
+        io.reader == reader_read(old(io.reader), file, buf.len(), result.0, result.1)
     = macos 3(file, buf, buf.len());
 
 system fn write(file: usize, buf: &[u8]) -> (usize, error) with io
@@ -76,6 +115,15 @@ system fn open_read(path: &[u8]) -> (usize, error) with io
         io.faults == failures(old(io.faults), result.1)
     = macos 5(path, 16777216, 0);
 
+system fn open_named(path: &[u8]) -> (usize, error) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1),
+        result.1 != 0 ==> io.named == old(io.named),
+        result.1 == 0 ==> io.named == old(io.named) + path.len(),
+        io.reader == reader_opened(old(io.reader), io.names, old(io.named), path, result.0, result.1)
+    = macos 5(path, 16777216, 0, path.len());
+
 system fn open_write(path: &[u8]) -> (usize, error) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
     ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
@@ -102,7 +150,8 @@ system fn rename(from: &[u8], to: &[u8]) -> (usize, error) with io
 
 system fn file_size(file: usize) -> (usize, error) with io
     ensures result.1 != 0 ==> result.0 == 0,
-        io.faults == failures(old(io.faults), result.1)
+        io.faults == failures(old(io.faults), result.1),
+        io.reader == reader_moved(old(io.reader), file)
     = macos 199(file, 0, 2);
 
 system fn cut(file: usize, size: usize) -> (usize, error) with io
@@ -135,7 +184,8 @@ system fn write_out(file: usize, from: usize, size: usize) -> (usize, error) wit
 
 system fn close(file: usize) -> (usize, error) with io
     ensures result.1 != 0 ==> result.0 == 0,
-        io.faults == failures(old(io.faults), result.1)
+        io.faults == failures(old(io.faults), result.1),
+        io.reader == reader_closed(old(io.reader), file)
     = macos 6(file);
 
 system fn socket() -> (usize, error) with io

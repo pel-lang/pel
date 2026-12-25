@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import switches
-from verify import ROOT, SYSTEM, used_files
+from verify import ROOT, SYSTEM, compiled, used_files
 
 TOOL = ROOT / "target/release/pel-core"
 CODE = 0x400000
@@ -310,7 +310,7 @@ def hosted(body, rooms, folder, out, system, *more):
 
 def told(text):
     count, *rest = text.splitlines()
-    print(f"{count} tests at run time")
+    print(f"{count} test{'s' * (count != '1')} at run time")
     if not rest:
         return
     own, others = {}, {}
@@ -321,7 +321,7 @@ def told(text):
             others[file] = others.get(file, 0) + 1
         else:
             own.setdefault(kind, []).append(line)
-    print(f"{len(rest)} conditions have no test:")
+    print("1 condition has no test:" if len(rest) == 1 else f"{len(rest)} conditions have no test:")
     for kind, lines in own.items():
         print(f"  {kind}: line {', '.join(dict.fromkeys(lines))}")
     if others:
@@ -405,7 +405,15 @@ def fitting(folder, names, given, rooms, grow):
     raise Unfit(refused)
 
 
-def build(source, function, system, out, rooms, checks=None, grow=False):
+def shown(path):
+    rows = [row.split("\t") for row in path.read_text().splitlines()]
+    for line, fact, text in sorted(rows, key=lambda row: int(row[0])):
+        print(f"line {line}: {fact}: {text}")
+    if not rows:
+        print("nothing was changed")
+
+
+def build(source, function, system, out, rooms, checks=None, grow=False, say=None, without="", facts=False):
     if checks and system != SYSTEM:
         raise ValueError("tests at run time need the system of this machine")
     switches.check(TOOL.parent)
@@ -443,8 +451,15 @@ def build(source, function, system, out, rooms, checks=None, grow=False):
                 raise Unfit(str(e), open_rooms) from None
             raise
         checks = "checked" if checks is True else checks
-        mode = f"compile-{checks}" if checks else "compile"
-        subprocess.run([TOOL, mode, folder / "chosen.pel", folder], check=True)
+        if checks:
+            command = [TOOL, f"compile-{checks}", folder / "chosen.pel", folder]
+            subprocess.run(command, check=True)
+        else:
+            image = compiled(TOOL, folder / "chosen.pel", folder, without)
+            if say:
+                say(image)
+            if facts:
+                shown(folder / "facts.txt")
         body = (folder / "body.bin").read_bytes()
         sizes = [(name, *size) for (name, *_), size in zip(names, sizes, strict=True)]
         if checks:

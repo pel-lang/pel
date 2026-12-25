@@ -68,6 +68,7 @@ type derivation struct {
 }
 
 type recipient struct {
+	still   bool
 	claim   judgment
 	model   []derivation
 	last    []derivation
@@ -165,6 +166,9 @@ func (a *recipient) verify(q candidate, opt []string, hits int) response {
 	image, err := os.ReadFile(body)
 	must(err)
 	need(len(image) > 0 && len(image)%4 == 0 && len(image) < 1<<20, "invalid executable image")
+	if a.still {
+		checkStill(image)
+	}
 
 	r.Image = fmt.Sprintf("%x", sha256.Sum256(image))
 	if q.Image != "" {
@@ -281,6 +285,7 @@ func decodeRequest(line []byte, batch bool) candidate {
 }
 
 type session struct {
+	still   bool
 	batch   bool
 	current *recipient
 }
@@ -305,6 +310,7 @@ func (s *session) request(line []byte) (reply response) {
 	}
 	a, hits := selectClaim(q.Profile, s.current)
 	need(q.Claim == a.claim.Claim, "the target or policy differs from the selected claim")
+	a.still = s.still
 	reply = a.verify(q, nil, hits)
 	s.current = a
 	return reply
@@ -326,20 +332,25 @@ func readRequest(in *bufio.Reader) ([]byte, bool) {
 }
 
 func submission(args []string) {
-	const usage = "pel-accept --identify CLAIM or --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL] or --serve CLAIM ID or --batch"
+	const usage = "pel-accept --identify CLAIM or [--still] --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL] or --serve CLAIM ID or --batch"
 	if len(args) == 1 && args[0] == "--help" {
 		fmt.Println(usage)
 		return
 	}
+	still := len(args) > 1 && args[0] == "--still"
+	if still {
+		args = args[1:]
+	}
 	enc := json.NewEncoder(os.Stdout)
-	worker := session{batch: len(args) == 1 && args[0] == "--batch"}
+	worker := session{still: still, batch: len(args) == 1 && args[0] == "--batch"}
 	if !worker.batch {
 		identify := len(args) == 2 && args[0] == "--identify"
 		live := len(args) == 3 && args[0] == "--serve"
 		verify := len(args) >= 4 && args[0] == "--verify"
 		options := len(args) == 4 || len(args) == 6 && args[4] == "--image" || len(args) == 7 && args[4] == "--linked"
-		need(identify || live || verify && options, usage)
+		need(identify && !still || live || verify && options, usage)
 		a, _ := selectClaim(args[1], nil)
+		a.still = still
 		if !identify {
 			need(args[2] == a.claim.Claim, "the target or policy differs from the selected claim")
 		}

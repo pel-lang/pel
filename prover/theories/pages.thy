@@ -268,9 +268,9 @@ compute vm_machine = lay vm_code [vm_code_def, split_word_def];
 theorem vm_placed: !h p. aligned p /\ loaded vm_machine h p ==> placed vm_code h p
 proof
   unfold [vm_machine_def, vm_code_def]
-  repeat { apply place_word { compute [decode_def, reg_def, sext_def, word_def] } { simp } }
+  repeat { apply place_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] } { simp } }
   apply place_svc
-  repeat { apply place_word { compute [decode_def, reg_def, sext_def, word_def] } { simp } }
+  repeat { apply place_word { compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] } { simp } }
   intro; apply place_nil >> assumption
 qed
 

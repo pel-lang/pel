@@ -137,6 +137,8 @@ impl Row {
 type Model = Quick<Term, i128>;
 
 const MODELS: usize = 24;
+const ROWS: usize = 1600;
+const DENSE: usize = 400;
 
 enum Search {
     Found(Model),
@@ -150,6 +152,34 @@ pub(super) struct Memory {
     models: Vec<Arc<Model>>,
     fitting: Quick<u64, Vec<Arc<Model>>>,
     asked: Quick<u64, bool>,
+}
+
+impl Memory {
+    pub(super) fn forget(&mut self) {
+        self.models.clear();
+        self.fitting.clear();
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.asked.len()
+    }
+
+    pub(super) fn remember(&mut self, stored: Option<Vec<u8>>) -> usize {
+        for &[ref key @ .., found] in stored.iter().flat_map(|s| s.as_chunks::<9>().0) {
+            self.asked.insert(u64::from_le_bytes(*key), found == 1);
+        }
+        self.count()
+    }
+
+    pub(super) fn answers(&self) -> Vec<u8> {
+        let mut rows = self.asked.iter().collect::<Vec<_>>();
+        rows.sort_unstable();
+        let row = |(key, found): (&u64, &bool)| {
+            let key = key.to_le_bytes();
+            key.into_iter().chain([u8::from(*found)])
+        };
+        rows.into_iter().flat_map(row).collect()
+    }
 }
 
 impl Row {
@@ -167,6 +197,11 @@ impl Row {
 }
 
 impl Flow {
+    pub(super) fn halted(&self) -> bool {
+        let halt = self.halt.as_ref();
+        halt.is_some_and(|h| h.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     fn gap(&self, a: Term, b: Term) -> Option<Row> {
         if let Some(found) = self.memory.borrow().gaps.get(&(a, b)) {
             return found.clone();
@@ -457,6 +492,48 @@ impl Flow {
         out
     }
 
+    pub(super) fn onward(&mut self, to: Term, from: Term) -> Term {
+        let Some(row) = self.gap(from, to) else {
+            return self.term(Node::Sub(to, from));
+        };
+        let zero = self.constant(0);
+        let mut sides = [zero, zero];
+        let all = row.atoms.iter().map(|&(x, c)| (Some(x), c));
+        for (x, c) in all.chain([(None, row.constant)]) {
+            let Ok(times) = u64::try_from(c.unsigned_abs()) else {
+                return self.term(Node::Sub(to, from));
+            };
+            let times = self.constant(times);
+            let part = x.map_or(times, |x| self.term(Node::Mul(x, times)));
+            let side = &mut sides[usize::from(c < 0)];
+            *side = self.term(Node::Add(*side, part));
+        }
+        self.term(Node::Sub(sides[0], sides[1]))
+    }
+
+    pub(super) fn summands(&self, x: Term) -> Vec<Term> {
+        let row = self.row(x);
+        row.iter().flat_map(Row::keys).collect()
+    }
+
+    pub(super) fn singles(&mut self, x: Term) -> Vec<(Term, Term)> {
+        let Some(row) = self.row(x) else {
+            return Vec::new();
+        };
+        let ones = row.atoms.iter().filter(|a| a.1 == 1).map(|a| a.0);
+        let ones = ones.collect::<Vec<_>>();
+        let mut out = Vec::new();
+        for one in ones {
+            let mut rest = row.clone();
+            rest.atoms.retain(|a| a.0 != one);
+            if self.laned() || !rest.atoms.is_empty() || rest.constant > 0 {
+                let rest = self.divided(&rest, |c| (0, c), i128::MAX);
+                out.extend(rest.map(|(_, rest)| (one, rest)));
+            }
+        }
+        out
+    }
+
     pub(super) fn pooled(&mut self, x: Term, n: Term) -> Option<(Term, Term)> {
         let row = self.row(x)?;
         if row.constant < 0 || row.atoms.len() + usize::from(row.constant > 0) < 2 {
@@ -636,8 +713,20 @@ impl Flow {
                 return false;
             }
         }
+        let mut links = Vec::new();
+        for &Fact(a, op, b) in facts.iter().filter(|_| self.laned()) {
+            let mut row = Vec::new();
+            if op == Cmp::Ne && self.rows(Fact(a, Cmp::Le, b), &mut row).is_some() {
+                links.extend(row.iter().map(|r| r.keys().collect::<Vec<_>>()));
+            }
+        }
         loop {
-            let before = rows.len();
+            let before = rows.len() + atoms.len();
+            for link in &links {
+                if link.iter().any(|x| atoms.contains(x)) {
+                    atoms.extend(link);
+                }
+            }
             rest.retain(|row| {
                 let near = row.keys().any(|x| atoms.contains(&x));
                 if near {
@@ -646,7 +735,7 @@ impl Flow {
                 }
                 !near
             });
-            if rows.len() == before {
+            if rows.len() + atoms.len() == before {
                 break;
             }
         }
@@ -811,7 +900,11 @@ impl Flow {
             rows.sort_unstable();
             rows.dedup_by(|b, a| a.atoms == b.atoms);
             self.work.set(self.work.get() + rows.len());
-            if rows.len() > 400 || self.most.get().is_some_and(|most| self.work.get() > most) {
+            let many = rows.len() > DENSE && (rows.len() > ROWS || !self.laned());
+            if many
+                || self.most.get().is_some_and(|most| self.work.get() > most)
+                || crate::heap::over()
+            {
                 return None;
             }
             let equal = rows.iter().filter(|r| r.atoms[0].1 < 0).find_map(|row| {
@@ -842,6 +935,9 @@ impl Flow {
                 }
                 rows = next;
                 continue;
+            }
+            if rows.len() > DENSE {
+                return None;
             }
             let mut counts = BTreeMap::<Term, (usize, usize)>::new();
             for &(x, c) in rows.iter().flat_map(|r| &r.atoms) {

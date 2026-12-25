@@ -1,0 +1,79 @@
+use files;
+use numbers;
+
+spec fn argument_place(args: &[u8], n: usize, k: usize) -> usize {
+    if n == 0 { 0 } else {
+        if args[n - 1] == 0 && zeros(args, n) == k { n } else { argument_place(args, n - 1, k) }
+    }
+}
+
+spec fn argument_start(args: &[u8], k: usize) -> usize { argument_place(args, args.len(), k) }
+
+spec fn argument_end(args: &[u8], k: usize) -> usize { argument_place(args, args.len(), k + 1) - 1 }
+
+spec fn argument_value(args: &[u8], k: usize) -> usize {
+    let from = argument_start(args, k);
+    let to = argument_end(args, k);
+    value_of(args[from..to], to - from)
+}
+
+spec fn argument_is_number(args: &[u8], k: usize) -> bool {
+    let from = argument_start(args, k);
+    let to = argument_end(args, k);
+    k < zeros(args, args.len()) && from < to && numeric(args[from..to], to - from) && argument_value(args, k) <= MOST
+}
+
+lemma argument_found(args: &[u8], from: usize, n: usize, k: usize)
+    requires zeros(args, from) == k, from > 0 ==> args[from - 1] == 0
+    ensures from <= n ==> argument_place(args, n, k) == from && k <= zeros(args, n)
+{
+    induction n;
+}
+
+lemma not_numeric(s: &[u8], at: usize, n: usize)
+    requires digit(s[at]) == false
+    ensures at < n ==> numeric(s, n) == false
+{
+    induction n;
+}
+
+fn arguments(args: &[u8]) -> usize
+    ensures result == zeros(args, args.len())
+{
+    let mut n = 0;
+    for i in 0..args.len()
+        invariant n == zeros(args, i), n <= i
+    {
+        if args[i] == 0 { n = n + 1; }
+    }
+    return n;
+}
+
+fn number_argument(args: &[u8], k: usize) -> (usize, bool)
+    ensures result.1 == argument_is_number(args, k), result.1 == true ==> result.0 == argument_value(args, k)
+{
+    let (from, to) = argument(args, k);
+    if to >= args.len() {
+        assert zeros(args, args.len()) <= k;
+        return (0, false);
+    }
+    no_zeros(args, from, to);
+    argument_found(args, from, args.len(), k);
+    argument_found(args, to + 1, args.len(), k + 1);
+    assert argument_start(args, k) == from;
+    assert argument_end(args, k) == to;
+    let (size, value, fits) = read_number(args[from..to]);
+    if size < to - from {
+        not_numeric(args[from..to], size, to - from);
+        return (0, false);
+    }
+    if size == 0 { return (0, false); }
+    all_digits(args[from..to], to - from);
+    assert argument_end(args, k) - argument_start(args, k) == size;
+    if fits == false {
+        assert argument_value(args, k) > MOST;
+        return (0, false);
+    }
+    assert argument_value(args, k) == value;
+    return (value, true);
+}

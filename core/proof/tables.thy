@@ -1,21 +1,3 @@
-define readable_image R p image = permits R p (extent image);
-
-define conforms_data (allowed:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool)
-    (effect:(num -> num) -> (num -> num) -> mach -> bool) image =
-  !R W (r:num -> num) z c p (h:num -> num) nf vf.
-    aligned p ==> loaded image h p ==> p + extent image < WORD ==>
-    untouched W p (p + extent image) ==> readable_image R p image ==>
-    (r 30 < p \/ p + extent image <= r 30) ==>
-    allowed R W r h ==>
-    ?t. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) t /\
-        runs R W (Mach r z c p h nf vf) t /\ effect r h t;
-
-define certified_data preserve_from inputs effects laws image =
-  conforms_data inputs (\r h t. effects r h t /\ promises preserve_from laws r h t) image /\
-  (!R W r z c p h nf vf t.
-    invocation image R W r z c p h nf vf t ==> readable_image R p image ==> inputs R W r h ==>
-    runs R W (Mach r z c p h nf vf) t /\ effects r h t /\ promises preserve_from laws r h t);
-
 theorem certify_data: !inputs effects laws image preserve_from.
   (!R W r h t. inputs R W r h ==> entails (effects r h t) (promises preserve_from laws r h t)) ==>
   conforms_data inputs effects image ==>

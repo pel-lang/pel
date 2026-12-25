@@ -1,6 +1,7 @@
 use super::place::MARK;
 use super::{scan, Token};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 struct Item<'a> {
     kind: &'a str,
@@ -9,7 +10,7 @@ struct Item<'a> {
     outside: bool,
     inline: bool,
     rules: Vec<&'a str>,
-    tokens: std::ops::Range<usize>,
+    tokens: Range<usize>,
 }
 
 impl Item<'_> {
@@ -112,7 +113,7 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
             }
         }
         let mut own = rules.iter().copied().chain([name]);
-        if let Some(name) = own.find(|n| out.iter().any(|i| i.answers(n))) {
+        if let Some(name) = own.find(|n| kind != "io" && out.iter().any(|i| i.answers(n))) {
             return Err(format!("line {line}: duplicate name '{name}'"));
         }
         out.push(Item {
@@ -136,6 +137,7 @@ fn strange(rest: &[Token<'_>]) -> bool {
     let clause = [
         "requires",
         "ensures",
+        "releases",
         "decreases",
         "stack",
         "cleared",
@@ -174,6 +176,7 @@ impl<'a> Text<'a> {
     fn keep(
         &self,
         kept: &dyn Fn(usize) -> bool,
+        gone: &BTreeSet<usize>,
         renamed: &dyn Fn(usize) -> Option<&'a str>,
     ) -> String {
         let mut out = String::with_capacity(self.source.len());
@@ -189,7 +192,7 @@ impl<'a> Text<'a> {
             let end = last.2 + last.1.len();
             out.push_str(&self.source[from..start]);
             if kept(k) {
-                out.push_str(&self.piece(k, renamed));
+                out.push_str(&self.piece(k, gone, renamed));
             } else {
                 out.extend(self.source[start..end].chars().filter(|&c| c == '\n'));
             }
@@ -199,14 +202,26 @@ impl<'a> Text<'a> {
         out
     }
 
-    fn piece(&self, k: usize, renamed: &dyn Fn(usize) -> Option<&'a str>) -> String {
+    fn piece(
+        &self,
+        k: usize,
+        gone: &BTreeSet<usize>,
+        renamed: &dyn Fn(usize) -> Option<&'a str>,
+    ) -> String {
         let item = &self.items[k];
         let last = self.tokens[item.tokens.end - 1];
         let first = item.tokens.start + usize::from(item.public);
         let mut out = String::new();
         let mut at = self.tokens[first].2;
         for token in first..item.tokens.end {
-            if let Some(name) = renamed(token) {
+            if gone.contains(&token) {
+                let (_, word, place) = self.tokens[token];
+                let (_, before, start) = self.tokens[token - 1];
+                let (start, end) = (at.max(start + before.len()), place + word.len());
+                out.push_str(&self.source[at..start]);
+                out.extend(self.source[start..end].chars().filter(|&c| c == '\n'));
+                at = end;
+            } else if let Some(name) = renamed(token) {
                 let (_, old, place) = self.tokens[token];
                 out.push_str(&self.source[at..place]);
                 out.push_str(name);
@@ -216,13 +231,119 @@ impl<'a> Text<'a> {
         out + &self.source[at..last.2 + last.1.len()]
     }
 
+    fn past(&self, at: usize) -> Option<&'a str> {
+        let io = self.word(at) == "io" && self.word(at + 1) == "." && !self.field(at);
+        io.then(|| self.word(at + 2))
+    }
+
+    fn fields(&self, item: &Item) -> Vec<&'a str> {
+        let named = item.tokens.clone().filter(|&at| self.word(at + 1) == ":");
+        named.map(|at| self.word(at)).collect()
+    }
+
+    fn unsaid(
+        &self,
+        item: &Item,
+        lost: &BTreeSet<&str>,
+        proves: &dyn Fn(usize) -> bool,
+    ) -> (BTreeSet<usize>, Option<usize>) {
+        let mut out = BTreeSet::new();
+        let missing = |at: usize| self.past(at).is_some_and(|f| lost.contains(f));
+        let names = |all: &Range<usize>| all.clone().any(missing);
+        if item.kind != "fn" || lost.is_empty() || !names(&item.tokens) {
+            return (out, None);
+        }
+        let mut at = item.tokens.start;
+        while at < item.tokens.end {
+            let word = self.word(at);
+            if matches!(word, "requires" | "ensures" | "invariant") {
+                let (lines, end) = self.clauses(at + 1);
+                let (gone, kept) = lines.into_iter().partition::<Vec<_>, _>(&names);
+                for line in &gone {
+                    let mut fields = line.clone().filter_map(|at| self.past(at));
+                    if item.outside && (word == "requires" || fields.any(|f| !lost.contains(f))) {
+                        return (out, Some(line.start));
+                    }
+                }
+                if !gone.is_empty() {
+                    let stays = |at: &usize| kept.iter().any(|line| line.contains(at));
+                    out.extend((at..end).filter(|at| !stays(at)));
+                    if !kept.is_empty() {
+                        out.remove(&at);
+                        for line in &kept[..kept.len() - 1] {
+                            out.remove(&line.end);
+                        }
+                    }
+                }
+                at = end;
+            } else if at > item.tokens.start && matches!(self.word(at - 1), "{" | "}" | ";") {
+                let ends = |k: &usize| matches!(self.word(*k), ";" | "{" | "}");
+                let end = (at..item.tokens.end).find(ends).unwrap_or(at);
+                if self.word(end) == ";" && names(&(at..end)) && self.reasons(at..end, proves) {
+                    out.extend(at..=end);
+                    at = end;
+                }
+                at += 1;
+            } else {
+                at += 1;
+            }
+        }
+        let left = item
+            .tokens
+            .clone()
+            .find(|&at| missing(at) && !out.contains(&at));
+        (out, left)
+    }
+
+    fn reasons(&self, line: Range<usize>, proves: &dyn Fn(usize) -> bool) -> bool {
+        let call = match self.word(line.start) {
+            "assert" => return true,
+            "forall" => line.clone().find(|&at| self.word(at) == ":"),
+            _ => line.start.checked_sub(1),
+        };
+        let Some(call) = call.map(|at| at + 1).filter(|&at| self.called(at)) else {
+            return false;
+        };
+        let mut depth = 0;
+        let close = (call + 1..line.end).find(|&at| {
+            depth += i32::from(self.word(at) == "(") - i32::from(self.word(at) == ")");
+            depth == 0
+        });
+        close.is_some_and(|at| at + 1 == line.end) && proves(call)
+    }
+
+    fn clauses(&self, from: usize) -> (Vec<Range<usize>>, usize) {
+        let mut out = Vec::new();
+        let (mut start, mut at, mut depth) = (from, from, 0);
+        loop {
+            let word = self.word(at);
+            depth += i32::from(matches!(word, "(" | "[")) - i32::from(matches!(word, ")" | "]"));
+            let next = self.word(at + 1).chars().next();
+            let opens = next.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '('));
+            let ends = matches!(
+                word,
+                "" | "{" | "=" | ";" | "requires" | "ensures" | "invariant" | "decreases" | "stack"
+            ) || word == "releases" && opens;
+            if depth == 0 && (ends || word == ",") {
+                if start < at {
+                    out.push(start..at);
+                }
+                start = at + 1;
+            }
+            if ends {
+                return (out, at);
+            }
+            at += 1;
+        }
+    }
+
     fn mark(&self, item: &Item) -> Option<usize> {
         let head = item.tokens.clone().take_while(|&at| self.word(at) != "{");
         let mut rest = head.skip_while(|&at| self.word(at) != "stack").skip(1);
         let found = rest.find(|&at| {
             matches!(
                 self.word(at),
-                "cleared" | "requires" | "ensures" | "decreases"
+                "cleared" | "requires" | "ensures" | "releases" | "decreases"
             )
         });
         found.filter(|&at| item.kind == "fn" && self.word(at) == "cleared")
@@ -562,6 +683,33 @@ fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>
             }
         }
     }
+    let mut asked = BTreeSet::new();
+    for &k in &roots {
+        let all = main.items[k].tokens.clone();
+        let claim = all.take_while(|&at| main.word(at) != "{");
+        asked.extend(claim.filter_map(|at| main.past(at)));
+    }
+    let more = texts.iter().flat_map(|text| {
+        let blocks = text.items.iter().filter(|i| i.kind == "io").skip(1);
+        blocks.map(|item| text.fields(item))
+    });
+    let lost = more.filter(|all| !all.iter().any(|f| asked.contains(f)));
+    let lost = lost.flatten().collect::<BTreeSet<_>>();
+    let mut gone = Vec::new();
+    let mut refused = BTreeMap::<Place, usize>::new();
+    for (t, text) in texts.iter().enumerate() {
+        let proves = |at: usize| {
+            let found = resolve(&texts, t, at, false).ok().flatten();
+            found.is_some_and(|(u, k)| texts[u].items[k].kind == "lemma")
+        };
+        let mut all = BTreeSet::new();
+        for (k, item) in text.items.iter().enumerate() {
+            let (out, left) = text.unsaid(item, &lost, &proves);
+            all.extend(out);
+            refused.extend(left.map(|at| ((t, k), at)));
+        }
+        gone.push(all);
+    }
     let mut open = roots.into_iter().map(|k| (last, k)).collect::<Vec<_>>();
     let mut kept = open.iter().copied().collect::<BTreeSet<_>>();
     let mut links = BTreeMap::<Place, Place>::new();
@@ -577,13 +725,31 @@ fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>
         };
         let text = &texts[t];
         let item = &text.items[k];
+        if let Some(&at) = refused.get(&(t, k)) {
+            let line = text.tokens[at].0;
+            let e = format!(
+                "line {line}: this line needs a part of the history that the program does not name"
+            );
+            return Err(titled(text.name, e));
+        }
         let locals = text.locals(item);
-        for at in item.tokens.clone().filter(|&at| !text.label(item, at)) {
+        let said = |at: &usize| !text.label(item, *at) && !gone[t].contains(at);
+        for at in item.tokens.clone().filter(said) {
             let word = text.word(at);
             let found = resolve(&texts, t, at, locals.contains(word))?;
             match found {
                 Some(next) => {
                     links.insert((t, at), next);
+                    let near = &texts[next.0];
+                    if near.items[next.1].kind == "io" {
+                        for (k, item) in near.items.iter().enumerate() {
+                            if item.kind == "io"
+                                && near.fields(item).iter().all(|f| !lost.contains(f))
+                            {
+                                kept.insert((next.0, k));
+                            }
+                        }
+                    }
                     if kept.insert(next) {
                         open.push(next);
                     }
@@ -647,12 +813,12 @@ fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>
             for k in order {
                 let line = text.tokens[text.items[k].tokens.start].0;
                 out.push_str(&format!("{MARK}{line} {name}\n"));
-                out.push_str(&text.piece(k, &renamed));
+                out.push_str(&text.piece(k, &gone[t], &renamed));
                 out.push('\n');
             }
             continue;
         }
-        let part = text.keep(&|k| kept.contains(&(t, k)), &renamed);
+        let part = text.keep(&|k| kept.contains(&(t, k)), &gone[t], &renamed);
         if t < last {
             out.push_str(&squeezed(&part, text.name));
             continue;

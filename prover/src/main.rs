@@ -1,9 +1,13 @@
 use pel_hol::term::{Kind, Term};
-use pel_prover::{eprintln, library, println, units};
+use pel_prover::{eprintln, heap, library, println, units};
+mod pool;
 mod protocol;
 mod service;
 mod switch;
 use pel_prover::script::Script;
+
+#[global_allocator]
+static POOL: pool::Pool = pool::Pool;
 
 fn byte_list(t: &Term, reads: &mut std::collections::BTreeSet<(char, String)>) -> Result<Vec<u8>, String> {
     use pel_hol::thm::{events_from, Event};
@@ -253,11 +257,15 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
 fn execute(args: Vec<String>, cache: Option<&mut library::Cache>, prepared: Option<Prepared>, retirement: &mut Option<Script>) -> bool {
     let begun = (std::time::SystemTime::now(), std::time::Instant::now());
     let what = args.windows(2).find(|w| w[0] == "--save").map(|w| w[1].clone()).or_else(|| args.iter().find(|a| a.ends_with(".thy")).cloned()).unwrap_or_default();
+    heap::start();
     let got = run(args, cache, prepared, retirement);
     pel_prover::cert::finish(got.is_ok());
     pel_prover::stats::profile(&what, begun, got.is_ok());
     if let Err(e) = got {
         eprintln!("{e}");
+        if heap::gave() && !e.contains(heap::NAME) {
+            eprintln!("{}", heap::told());
+        }
         for text in pel_prover::tactic::furthest() {
             eprintln!("{text}");
         }
@@ -267,6 +275,10 @@ fn execute(args: Vec<String>, cache: Option<&mut library::Cache>, prepared: Opti
 }
 
 fn main() {
+    if let Err(e) = POOL.start(1) {
+        eprintln!("pel-prover: {e}");
+        std::process::exit(1);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stack = if cfg!(target_os = "linux") { 512 << 20 } else { 4 << 30 };
     if args.first().is_some_and(|arg| arg == "--switches") {
@@ -285,6 +297,7 @@ fn main() {
             eprintln!("pel-prover: expected --worker [--pipeline | --preload COUNT]");
             std::process::exit(1);
         };
+        heap::quiet();
         if let Err(e) = service::serve(stack, mode) {
             eprintln!("pel-prover: {e}");
             std::process::exit(1);

@@ -15,7 +15,8 @@ target/release/pel-accept --help
 There is a second implementation in Python. It needs only
 [submission.py](submission.py), [the Python kernel](../../hol/check.py)
 and the standard library. To check a linked executable, also copy
-[linked.py](linked.py) next to `submission.py`. Both implementations
+[linked.py](linked.py) next to `submission.py`, and for `--still`
+[still.py](still.py). Both implementations
 start from empty proof tables for a new invocation.
 
 ## Choose the statement
@@ -28,9 +29,13 @@ A profile is reusable across authors and builds.
 sh core/build.sh
 work=$(mktemp -d)
 example=core/examples/submit
-python3 -IB core/offer.py claim "$example/double.peli" "$work/claim"
+python3 -IB core/offer.py claim "$example/double.peli" "$work/claim" --callee
 python3 -IB core/check/submission.py --identify "$work/claim" --show
 ```
+
+`--callee` chooses the form that [a caller proved apart](#replacing-a-callee) can use: the code
+has no table and uses no stack that the contract does not name. Without it the claim accepts
+both, as `pel verify` does.
 
 Review the definitions and target before approving the profile. Here the
 input register holds a byte. The answer is twice that value. Memory stays
@@ -59,7 +64,7 @@ compiler. The packaging step removes the model and the recipient's contract.
 
 ```sh
 python3 -IB core/verify.py "$example/double.pel" --interface "$example/double.peli" \
-  --out "$work/build"
+  --callee --out "$work/build"
 python3 -IB core/offer.py pack "$work/build" "$work/compiled"
 ```
 
@@ -93,6 +98,14 @@ Pass `--image FILE` to compare with bytes already in hand. Both verifiers
 accept `--linked EXECUTABLE SYMBOL` to locate a function in an unstripped
 ARM64 Mach-O or ELF file and compare its bytes. Match the executable digest
 in the receipt to the file you use. Checking never runs the submitted code.
+
+Both also take `--still` as the first argument. They then refuse an image, before they read a
+proof, if one of its words would move the stack pointer or name `x18`. A signal or macOS can
+break such code although its proof is right, see
+[the reference](../../docs/reference.md#what-the-system-may-change-during-a-call). The rule
+looks at every word, also in tables. It leaves out instructions that the machine model does
+not know, because no proof can use them. `pel verify` asks for it with every package.
+With `stack 0` it refuses words that move the stack pointer in its own bundles too.
 
 ## Checking a series of submissions
 
@@ -292,7 +305,7 @@ can use the same route.
 
 ```sh
 python3 -IB core/verify.py "$src/copy_bytes.pel" \
-  --interface "$src/copy_bytes/interface.peli" --out "$work/copy"
+  --interface "$src/copy_bytes/interface.peli" --callee --out "$work/copy"
 python3 -IB core/offer.py pack "$work/copy" "$work/fast"
 python3 -IB "core/author/compose.py" "$work/read" "$work/caller" \
   "$work/fast" "$work/forward"
@@ -339,7 +352,8 @@ python3 -IB core/offer.py claim "$record" "$work/record-claim" --caller
 record_pin=$("$accept" --identify "$work/record-claim" |
   python3 -c 'import json, sys; print(json.load(sys.stdin)["Claim"])')
 
-python3 -IB core/verify.py "$src/try_encode.pel" --interface "$record" --out "$work/leaf-build"
+python3 -IB core/verify.py "$src/try_encode.pel" --interface "$record" --callee \
+  --out "$work/leaf-build"
 python3 -IB core/offer.py pack "$work/leaf-build" "$work/leaf-record"
 python3 -IB core/offer.py caller "$record" "$work/adapter"
 python3 -IB core/author/compose.py "$work/record-claim" "$work/adapter" \

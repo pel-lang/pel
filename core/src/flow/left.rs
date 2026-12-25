@@ -99,7 +99,7 @@ impl Flow {
         let mut own = Seen::default();
         self.look_claim(claim, &mut own);
         let now = own.states.iter().copied().max_by_key(|&m| self.age(m));
-        let voice = Voice { flow: self, now };
+        let voice = Voice::new(self, now);
         let (cause, least) = match entry {
             true => (Cause::Entry, 0),
             false => self.cause(claim, &voice),

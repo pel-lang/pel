@@ -8,11 +8,11 @@ theorem instructions: !h p. aligned p /\ loaded body h p ==>
 proof
   unfold [body_def]
   apply load_word
-  { compute [word_def, decode_def, reg_def, sext_def] }
+  { compute [understood_def, names18_def, names18_in_def, names18_at_def, word_def, decode_def, reg_def, sext_def] }
   apply load_word
-  { compute [word_def, decode_def, reg_def, sext_def] }
+  { compute [understood_def, names18_def, names18_in_def, names18_at_def, word_def, decode_def, reg_def, sext_def] }
   apply load_word
-  { compute [word_def, decode_def, reg_def, sext_def] }
+  { compute [understood_def, names18_def, names18_in_def, names18_at_def, word_def, decode_def, reg_def, sext_def] }
   apply load_nil
 qed
 

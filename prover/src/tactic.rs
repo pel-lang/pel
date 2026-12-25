@@ -993,6 +993,7 @@ impl Context {
     }
 
     fn whole(&self, g: &Goal, cmds: &[Cmd]) -> Res<Thm> {
+        crate::heap::begin();
         if !crate::cert::on() {
             return self.run(g, cmds);
         }
@@ -1318,6 +1319,9 @@ impl Context {
     fn step(&self, g: &Goal, cmd: &Cmd, k: Next) -> Res<Thm> {
         if let Some(e) = crate::quick::stopped() {
             return Err(e);
+        }
+        if crate::heap::over() {
+            return Err(crate::heap::told());
         }
         match cmd {
             Cmd::Then(a, b) => {
@@ -1741,7 +1745,8 @@ impl Context {
         if let Some((_, t)) = g.asms.iter().find(|(n, _)| n == name) {
             return Thm::assume(t);
         }
-        self.thms.get(name).cloned().ok_or_else(|| format!("unknown fact {name}"))
+        let known = self.thms.get(name).cloned();
+        known.or_else(|| crate::replay::definition(name)).ok_or_else(|| format!("unknown fact {name}"))
     }
 
     fn parse(&self, g: &Goal, text: &str, want: Option<&Type>) -> Res<Term> {

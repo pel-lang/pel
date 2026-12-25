@@ -322,7 +322,16 @@ impl Context {
             for c in cs {
                 tried.push(c.clone());
                 let neg = unary("~", &c)?;
+                let mut few = g.clone();
+                let vars = |t: &Term| {
+                    let mut out = vec![];
+                    t.free_vars(&mut out);
+                    out
+                };
+                let own = vars(&c);
+                few.asms.retain(|(_, t)| vars(t).iter().all(|v| own.contains(v)));
                 let got = self.disj_guard(g, &c)
+                    .or_else(|| [&c, &neg].iter().find_map(|t| self.script(&few, t, "arith").ok()))
                     .or_else(|| ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &c, s).ok()))
                     .or_else(|| ["arith", "diffs; arith"].iter().find_map(|s| self.script(g, &neg, s).ok()));
                 if let Some(th) = got {

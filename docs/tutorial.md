@@ -53,8 +53,8 @@ encode: not proved
       s.len() <= out.len()
       i <= s.len()
       i < s.len()
-      forall j in 0..i: out[j * 2] == DIGITS(old(s[j]) / 16)
-      forall j in 0..i: out[j * 2 + 1] == DIGITS(old(s[j]) % 16)
+      forall j in 0..i: out[j * 2] == DIGITS(s[j] / 16)
+      forall j in 0..i: out[j * 2 + 1] == DIGITS(s[j] % 16)
 ```
 
 The condition kept the writes inside `out`. Pel names the first step that no longer follows, not the

@@ -1,0 +1,793 @@
+pub fn copy_u64(d: &mut [u64], s: &[u64]) -> usize
+    requires d.len() == s.len()
+    ensures result == s.len(), forall j in 0..s.len(): d[j] == s[j]
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 2
+        invariant i <= n, forall j in 0..i: d[j] == s[j]
+    {
+        let v = s.read_u64x2(i);
+        d.write_u64x2(i, v);
+        i = i + 2;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: d[j] == s[j]
+    {
+        d[i] = s[i];
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn find_u16(s: &[u16], x: u16) -> usize
+    ensures result <= s.len(), forall j in 0..result: s[j] != x, result < s.len() ==> s[result] == x
+{
+    let n = s.len();
+    let k = u16x8::splat(x);
+    let mut i = 0;
+    while n - i >= 8
+        invariant i <= n, forall j in 0..i: s[j] != x
+    {
+        let at = s.read_u16x8(i).eq(k).first();
+        if at < 8 { return i + at; }
+        i = i + 8;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: s[j] != x
+    {
+        if s[i] == x { return i; }
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn differ(a: &[u8], b: &[u8]) -> usize
+    requires a.len() == b.len()
+    ensures result <= a.len(), forall j in 0..result: a[j] == b[j], result < a.len() ==> a[result] != b[result]
+{
+    let n = a.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, forall j in 0..i: a[j] == b[j]
+    {
+        let at = (a.read_u8x16(i) ^ b.read_u8x16(i)).first();
+        if at < 16 { return i + at; }
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: a[j] == b[j]
+    {
+        if a[i] != b[i] { return i; }
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn clamp_u8(d: &mut [u8], s: &[u8], most: u8) -> usize
+    requires d.len() == s.len()
+    ensures result == s.len(), forall j in 0..s.len(): s[j] > most ==> d[j] == most, forall j in 0..s.len(): s[j] <= most ==> d[j] == s[j]
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, forall j in 0..i: s[j] > most ==> d[j] == most, forall j in 0..i: s[j] <= most ==> d[j] == s[j]
+    {
+        let v = s.read_u8x16(i);
+        d.write_u8x16(i, v.gt(most).select(most, v));
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: s[j] > most ==> d[j] == most, forall j in 0..i: s[j] <= most ==> d[j] == s[j]
+    {
+        let x = s[i];
+        if x > most { d[i] = most; } else { d[i] = x; }
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn either(s: &[u8], lo: u8, hi: u8) -> usize
+    ensures result <= s.len(), forall j in 0..result: s[j] != lo && s[j] != hi, result < s.len() ==> s[result] == lo || s[result] == hi
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, forall j in 0..i: s[j] != lo && s[j] != hi
+    {
+        let v = s.read_u8x16(i);
+        let at = (v.eq(lo) | v.eq(hi)).first();
+        if at < 16 { return i + at; }
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: s[j] != lo && s[j] != hi
+    {
+        if s[i] == lo || s[i] == hi { return i; }
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn lower(d: &mut [u8], s: &[u8], a: u8) -> usize
+    requires d.len() == s.len()
+    ensures result == s.len(), forall j in 0..s.len(): s[j] >= 65 ==> s[j] <= 90 ==> d[j] == s[j] + 32, forall j in 0..s.len(): s[j] < 65 ==> d[j] == s[j], forall j in 0..s.len(): s[j] > 90 ==> d[j] == s[j]
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, forall j in 0..i: s[j] >= 65 ==> s[j] <= 90 ==> d[j] == s[j] + 32, forall j in 0..i: s[j] < 65 ==> d[j] == s[j], forall j in 0..i: s[j] > 90 ==> d[j] == s[j]
+    {
+        let v = s.read_u8x16(i);
+        d.write_u8x16(i, (v.wrapping_sub(65)).le(25).select(v.wrapping_add(32), v));
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: s[j] >= 65 ==> s[j] <= 90 ==> d[j] == s[j] + 32, forall j in 0..i: s[j] < 65 ==> d[j] == s[j], forall j in 0..i: s[j] > 90 ==> d[j] == s[j]
+    {
+        let x = s[i];
+        if x >= 65 && x <= 90 { d[i] = x + 32; } else { d[i] = x; }
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn mul_u16(d: &mut [u16], s: &[u16], a: u16) -> usize
+    requires d.len() == s.len()
+    ensures result == s.len(), forall j in 0..s.len(): d[j] == s[j].wrapping_mul(a) as u16
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 8
+        invariant i <= n, forall j in 0..i: d[j] == s[j].wrapping_mul(a) as u16
+    {
+        let v = s.read_u16x8(i);
+        d.write_u16x8(i, v.wrapping_mul(a));
+        i = i + 8;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: d[j] == s[j].wrapping_mul(a) as u16
+    {
+        let x = s[i];
+        d[i] = x.wrapping_mul(a) as u16;
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn sub_u64(d: &mut [u64], s: &[u64], a: u64) -> usize
+    requires d.len() == s.len()
+    ensures result == s.len(), forall j in 0..s.len(): d[j] == s[j].wrapping_sub(a)
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 2
+        invariant i <= n, forall j in 0..i: d[j] == s[j].wrapping_sub(a)
+    {
+        let v = s.read_u64x2(i);
+        d.write_u64x2(i, v.wrapping_sub(a));
+        i = i + 2;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: d[j] == s[j].wrapping_sub(a)
+    {
+        let x = s[i];
+        d[i] = x.wrapping_sub(a);
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn shl_u32(d: &mut [u32], s: &[u32], a: u32) -> usize
+    requires d.len() == s.len()
+    ensures result == s.len(), forall j in 0..s.len(): d[j] == (s[j] << 3) as u32
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 4
+        invariant i <= n, forall j in 0..i: d[j] == (s[j] << 3) as u32
+    {
+        let v = s.read_u32x4(i);
+        d.write_u32x4(i, v << 3);
+        i = i + 4;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: d[j] == (s[j] << 3) as u32
+    {
+        let x = s[i];
+        d[i] = (x << 3) as u32;
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn shr_u8(d: &mut [u8], s: &[u8], a: u8) -> usize
+    requires d.len() == s.len()
+    ensures result == s.len(), forall j in 0..s.len(): d[j] == s[j] >> 3
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, forall j in 0..i: d[j] == s[j] >> 3
+    {
+        let v = s.read_u8x16(i);
+        d.write_u8x16(i, v >> 3);
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: d[j] == s[j] >> 3
+    {
+        let x = s[i];
+        d[i] = x >> 3;
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn take_u8(d: &mut [u8], s: &[u8], a: u8) -> usize
+    requires d.len() == s.len(), s.len() == 16
+    ensures result == 0, d[0] == s[0] ^ a, d[1] == s[15] ^ a
+{
+    let v = s.read_u8x16(0) ^ u8x16::splat(a);
+    d[0] = v[0];
+    d[1] = v[15];
+    return 0;
+}
+
+pub fn take_u64(d: &mut [u64], s: &[u64], a: u64) -> usize
+    requires d.len() == s.len(), s.len() == 2
+    ensures result == 0, d[0] == s[0] ^ a, d[1] == s[1] ^ a
+{
+    let v = s.read_u64x2(0) ^ u64x2::splat(a);
+    d[0] = v[0];
+    d[1] = v[1];
+    return 0;
+}
+
+spec fn total(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+}
+
+pub fn total_u8(s: &[u8]) -> usize
+    requires s.len() <= 1000000
+    ensures result == total(s, s.len())
+{
+    let n = s.len();
+    let mut i = 0;
+    let mut sum = 0;
+    while n - i >= 16
+        invariant i <= n, sum == total(s, i), sum <= i * 255
+    {
+        sum = sum + s.read_u8x16(i).sum();
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, sum == total(s, i), sum <= i * 255
+    {
+        sum = sum + s[i];
+        i = i + 1;
+    }
+    return sum;
+}
+
+spec fn equal(s: &[u8], x: u8, n: usize) -> usize {
+    if n == 0 { 0 } else { equal(s, x, n - 1) + if s[n - 1] == x { 1 } else { 0 } }
+}
+
+pub fn count_eq(s: &[u8], x: u8) -> usize
+    requires s.len() <= 1000000
+    ensures result == equal(s, x, s.len())
+{
+    let n = s.len();
+    let mut i = 0;
+    let mut sum = 0;
+    while n - i >= 16
+        invariant i <= n, sum == equal(s, x, i), sum <= i
+    {
+        sum = sum + (s.read_u8x16(i).eq(x) >> 7).sum();
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, sum == equal(s, x, i), sum <= i
+    {
+        if s[i] == x { sum = sum + 1; }
+        i = i + 1;
+    }
+    return sum;
+}
+
+pub fn swap(d: &mut [u8], s: &[u8], a: u8, b: u8) -> usize
+    requires d.len() == s.len()
+    ensures result == s.len(), forall j in 0..s.len(): s[j] == a ==> d[j] == b, forall j in 0..s.len(): s[j] != a ==> d[j] == s[j]
+{
+    let n = s.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, forall j in 0..i: s[j] == a ==> d[j] == b, forall j in 0..i: s[j] != a ==> d[j] == s[j]
+    {
+        let v = s.read_u8x16(i);
+        d.write_u8x16(i, v.eq(a).select(b, v));
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: s[j] == a ==> d[j] == b, forall j in 0..i: s[j] != a ==> d[j] == s[j]
+    {
+        let x = s[i];
+        if x == a { d[i] = b; } else { d[i] = x; }
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn fill(d: &mut [u8], x: u8) -> usize
+    ensures result == d.len(), forall j in 0..d.len(): d[j] == x
+{
+    let n = d.len();
+    let k = u8x16::splat(x);
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, forall j in 0..i: d[j] == x
+    {
+        d.write_u8x16(i, k);
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: d[j] == x
+    {
+        d[i] = x;
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn lane_u16(s: &[u16]) -> usize
+    requires s.len() >= 16
+    ensures result == s[4]
+{
+    let v = s.read_u16x8(3);
+    return v[1];
+}
+
+pub fn lane_u64(s: &[u64]) -> usize
+    requires s.len() >= 16
+    ensures result == s[3]
+{
+    let v = s.read_u64x2(3);
+    return v[0];
+}
+
+spec fn equals(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { equals(a, b, n - 1) && a[n - 1] == b[n - 1] }
+}
+
+lemma unequal(a: &[u8], b: &[u8], i: usize, n: usize)
+    requires i < n, a[i] != b[i]
+    ensures equals(a, b, n) == false
+{
+    induction n;
+}
+
+pub fn same(a: &[u8], b: &[u8]) -> bool
+    requires a.len() == b.len()
+    ensures result == equals(a, b, a.len())
+{
+    let n = a.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, equals(a, b, i) == true
+    {
+        let v = a.read_u8x16(i);
+        let w = b.read_u8x16(i);
+        let at = (v ^ w).first();
+        if at < 16 { unequal(a, b, i + at, n); return false; }
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, equals(a, b, i) == true
+    {
+        if a[i] != b[i] { unequal(a, b, i, n); return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+spec fn small(c: usize) -> usize { if b'A' <= c && c <= b'Z' { c + 32 } else { c } }
+
+spec fn alike(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { alike(a, b, n - 1) && small(a[n - 1]) == small(b[n - 1]) }
+}
+
+fn folded(c: usize) -> usize
+    requires c < 256
+    ensures result == small(c)
+{
+    if b'A' <= c && c <= b'Z' { return c + 32; }
+    return c;
+}
+
+lemma unlike(a: &[u8], b: &[u8], i: usize, n: usize)
+    requires i < n, small(a[i]) != small(b[i])
+    ensures alike(a, b, n) == false
+{
+    induction n;
+}
+
+pub fn fold(a: &[u8], b: &[u8]) -> bool
+    requires a.len() == b.len()
+    ensures result == alike(a, b, a.len())
+{
+    let n = a.len();
+    let mut i = 0;
+    while n - i >= 16
+        invariant i <= n, alike(a, b, i) == true
+    {
+        let v = a.read_u8x16(i);
+        let w = b.read_u8x16(i);
+        let x = (v.wrapping_sub(65).le(25)).select(v.wrapping_add(32), v);
+        let y = (w.wrapping_sub(65).le(25)).select(w.wrapping_add(32), w);
+        let at = (x ^ y).first();
+        if at < 16 { unlike(a, b, i + at, n); return false; }
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, alike(a, b, i) == true
+    {
+        if folded(a[i]) != folded(b[i]) { unlike(a, b, i, n); return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+const WIDE: usize = 1 << 32;
+
+spec fn row(rows: &[u8], k: usize) -> usize { rows.read_u16_le(2 * k) }
+
+pub fn filter(rows: &mut [u8], col: &[u8], count: usize, low: u64, bias: u64) -> usize
+    requires 2 * count <= rows.len(), count <= col.len(), count <= 65536, WIDE <= bias, bias < 2 * WIDE
+    ensures result <= count, forall k in 0..result: row(rows, k) < count
+{
+    let from = u8x16::splat((low & 255) as u8);
+    let span = u8x16::splat((bias & 255) as u8);
+    let mut n = 0;
+    let mut i = 0;
+    while i + 15 < count
+        invariant n <= i, i <= count, forall k in 0..n: row(rows, k) < count
+    {
+        let m = col.read_u8x16(i).wrapping_add(from).le(span) >> 7;
+        let p0 = m[0] + m[1];
+        let q0 = p0 + m[2];
+        rows.write_u16_le(2 * n, i);
+        rows.write_u16_le(2 * (n + m[0]), i + 1);
+        rows.write_u16_le(2 * (n + p0), i + 2);
+        rows.write_u16_le(2 * (n + q0), i + 3);
+        n = n + (q0 + m[3]);
+        let p4 = m[4] + m[5];
+        let q4 = p4 + m[6];
+        rows.write_u16_le(2 * n, i + 4);
+        rows.write_u16_le(2 * (n + m[4]), i + 5);
+        rows.write_u16_le(2 * (n + p4), i + 6);
+        rows.write_u16_le(2 * (n + q4), i + 7);
+        n = n + (q4 + m[7]);
+        let p8 = m[8] + m[9];
+        let q8 = p8 + m[10];
+        rows.write_u16_le(2 * n, i + 8);
+        rows.write_u16_le(2 * (n + m[8]), i + 9);
+        rows.write_u16_le(2 * (n + p8), i + 10);
+        rows.write_u16_le(2 * (n + q8), i + 11);
+        n = n + (q8 + m[11]);
+        let p12 = m[12] + m[13];
+        let q12 = p12 + m[14];
+        rows.write_u16_le(2 * n, i + 12);
+        rows.write_u16_le(2 * (n + m[12]), i + 13);
+        rows.write_u16_le(2 * (n + p12), i + 14);
+        rows.write_u16_le(2 * (n + q12), i + 15);
+        n = n + (q12 + m[15]);
+        i = i + 16;
+    }
+    while i < count
+        invariant n <= i, i <= count, forall k in 0..n: row(rows, k) < count
+    {
+        rows.write_u16_le(2 * n, i);
+        n = n + (bias - (col[i].wrapping_add(low) & 255) >> 32);
+        i = i + 1;
+    }
+    return n;
+}
+
+spec fn above(s: &[u8], x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if s[n - 1] >= x { above(s, x, n - 1) + s[n - 1] } else { above(s, x, n - 1) }
+}
+
+pub fn sum_where(s: &[u8], x: u8) -> usize
+    requires s.len() <= 1000000
+    ensures result == above(s, x, s.len())
+{
+    let n = s.len();
+    let mut i = 0;
+    let mut sum = 0;
+    while n - i >= 16
+        invariant i <= n, sum == above(s, x, i), sum <= i * 255
+    {
+        let v = s.read_u8x16(i);
+        sum = sum + (v.ge(x) & v).sum();
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, sum == above(s, x, i), sum <= i * 255
+    {
+        if s[i] >= x { sum = sum + s[i]; }
+        i = i + 1;
+    }
+    return sum;
+}
+
+pub fn sum_value(s: &[u8], x: u8) -> usize
+    requires s.len() <= 1000000
+    ensures result == above(s, x, s.len())
+{
+    let n = s.len();
+    let mut i = 0;
+    let mut sum = 0;
+    while n - i >= 16
+        invariant i <= n, sum == above(s, x, i), sum <= i * 255
+    {
+        let v = s.read_u8x16(i);
+        sum = sum + v.ge(x).select(v, 0).sum();
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, sum == above(s, x, i), sum <= i * 255
+    {
+        if s[i] >= x { sum = sum + s[i]; }
+        i = i + 1;
+    }
+    return sum;
+}
+
+spec fn digits(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if s[n - 1] >= 48 && s[n - 1] <= 57 { digits(s, n - 1) + 1 } else { digits(s, n - 1) }
+}
+
+pub fn count_digits(s: &[u8]) -> usize
+    requires s.len() <= 1000000
+    ensures result == digits(s, s.len())
+{
+    let n = s.len();
+    let mut i = 0;
+    let mut sum = 0;
+    while n - i >= 16
+        invariant i <= n, sum == digits(s, i), sum <= i
+    {
+        sum = sum + (s.read_u8x16(i).wrapping_sub(48).le(9) >> 7).sum();
+        i = i + 16;
+    }
+    while i < n
+        invariant i <= n, sum == digits(s, i), sum <= i
+    {
+        if s[i] >= 48 && s[i] <= 57 { sum = sum + 1; }
+        i = i + 1;
+    }
+    return sum;
+}
+
+pub fn add_product(x: &mut [u32], y: &[u32], z: &[u32]) -> usize
+    requires y.len() == x.len(), z.len() == x.len()
+    ensures forall j in 0..x.len(): x[j] == (old(x[j]) + y[j] * z[j]) % 4294967296
+{
+    let mut i = 0;
+    while x.len() - i >= 4
+        invariant i <= x.len(), forall j in 0..i: x[j] == (old(x[j]) + y[j] * z[j]) % 4294967296, forall j in i..x.len(): x[j] == old(x[j])
+    {
+        x.write_u32x4(i, x.read_u32x4(i).wrapping_add(y.read_u32x4(i).wrapping_mul(z.read_u32x4(i))));
+        i = i + 4;
+    }
+    while i < x.len()
+        invariant i <= x.len(), forall j in 0..i: x[j] == (old(x[j]) + y[j] * z[j]) % 4294967296, forall j in i..x.len(): x[j] == old(x[j])
+    {
+        x[i] = (x[i] + y[i] * z[i]) % 4294967296;
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn sub_product(x: &mut [u32], y: &[u32], z: &[u32]) -> usize
+    requires y.len() == x.len(), z.len() == x.len()
+    ensures forall j in 0..x.len(): x[j] == (old(x[j]) + 4294967296 - y[j] * z[j] % 4294967296) % 4294967296
+{
+    let mut i = 0;
+    while x.len() - i >= 4
+        invariant i <= x.len(), forall j in 0..i: x[j] == (old(x[j]) + 4294967296 - y[j] * z[j] % 4294967296) % 4294967296, forall j in i..x.len(): x[j] == old(x[j])
+    {
+        x.write_u32x4(i, x.read_u32x4(i).wrapping_sub(y.read_u32x4(i).wrapping_mul(z.read_u32x4(i))));
+        i = i + 4;
+    }
+    while i < x.len()
+        invariant i <= x.len(), forall j in 0..i: x[j] == (old(x[j]) + 4294967296 - y[j] * z[j] % 4294967296) % 4294967296, forall j in i..x.len(): x[j] == old(x[j])
+    {
+        x[i] = (x[i] + 4294967296 - y[i] * z[i] % 4294967296) % 4294967296;
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn add_row(x: &mut [u32], y: &[u32], z: &[u32]) -> usize
+    requires x.len() >= 8, y.len() >= 8, z.len() >= 4
+    ensures forall j in 0..4: x[j] == (old(x[j]) + y[j] * z[3]) % 4294967296,
+        forall j in 4..8: x[j] == (old(x[j]) + y[j] * z[2]) % 4294967296
+{
+    let f = z.read_u32x4(0);
+    let v = x.read_u32x4(0);
+    let w = x.read_u32x4(4);
+    x.write_u32x4(0, v.wrapping_add(y.read_u32x4(0).wrapping_mul(f[3])));
+    x.write_u32x4(4, y.read_u32x4(4).wrapping_mul(f[2]).wrapping_add(w));
+    return 0;
+}
+
+pub fn sub_row(x: &mut [u32], y: &[u32], z: &[u32]) -> usize
+    requires x.len() >= 8, y.len() >= 8, z.len() >= 4
+    ensures forall j in 0..4: x[j] == (old(x[j]) + 4294967296 - y[j] * z[1] % 4294967296) % 4294967296,
+        forall j in 4..8: x[j] == y[j] * z[0] % 4294967296
+{
+    let f = z.read_u32x4(0);
+    x.write_u32x4(0, x.read_u32x4(0).wrapping_sub(y.read_u32x4(0).wrapping_mul(f[1])));
+    x.write_u32x4(4, y.read_u32x4(4).wrapping_mul(f[0]));
+    return 0;
+}
+
+spec fn smaller(a: usize, b: usize) -> usize { if a < b { a } else { b } }
+
+pub fn least_u8(x: &mut [u8], y: &[u8]) -> usize
+    requires y.len() == x.len()
+    ensures forall j in 0..x.len(): x[j] == smaller(old(x[j]), y[j])
+{
+    let mut i = 0;
+    while x.len() - i >= 16
+        invariant i <= x.len(), forall j in 0..i: x[j] == smaller(old(x[j]), y[j]), forall j in i..x.len(): x[j] == old(x[j])
+    {
+        x.write_u8x16(i, x.read_u8x16(i).min(y.read_u8x16(i)));
+        i = i + 16;
+    }
+    while i < x.len()
+        invariant i <= x.len(), forall j in 0..i: x[j] == smaller(old(x[j]), y[j]), forall j in i..x.len(): x[j] == old(x[j])
+    {
+        if x[i] > y[i] { x[i] = y[i]; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+spec fn larger(a: usize, b: usize) -> usize { if a < b { b } else { a } }
+
+pub fn most_u16(x: &mut [u16], y: &[u16]) -> usize
+    requires y.len() == x.len()
+    ensures forall j in 0..x.len(): x[j] == larger(old(x[j]), y[j])
+{
+    let mut i = 0;
+    while x.len() - i >= 8
+        invariant i <= x.len(), forall j in 0..i: x[j] == larger(old(x[j]), y[j]), forall j in i..x.len(): x[j] == old(x[j])
+    {
+        x.write_u16x8(i, x.read_u16x8(i).max(y.read_u16x8(i)));
+        i = i + 8;
+    }
+    while i < x.len()
+        invariant i <= x.len(), forall j in 0..i: x[j] == larger(old(x[j]), y[j]), forall j in i..x.len(): x[j] == old(x[j])
+    {
+        if x[i] < y[i] { x[i] = y[i]; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn least_u32(x: &mut [u32], y: &[u32]) -> usize
+    requires y.len() == x.len()
+    ensures forall j in 0..x.len(): x[j] == smaller(old(x[j]), y[j])
+{
+    let mut i = 0;
+    while x.len() - i >= 4
+        invariant i <= x.len(), forall j in 0..i: x[j] == smaller(old(x[j]), y[j]), forall j in i..x.len(): x[j] == old(x[j])
+    {
+        x.write_u32x4(i, x.read_u32x4(i).min(y.read_u32x4(i)));
+        i = i + 4;
+    }
+    while i < x.len()
+        invariant i <= x.len(), forall j in 0..i: x[j] == smaller(old(x[j]), y[j]), forall j in i..x.len(): x[j] == old(x[j])
+    {
+        if x[i] > y[i] { x[i] = y[i]; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+spec fn dotted(a: &[u32], p: &[u32], c: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { dotted(a, p, c, n - 1) + a[n - 1] * p[4 * (n - 1) + c] }
+}
+
+pub fn row_product(out: &mut [u32], a: &[u32], p: &[u32], n: usize) -> usize
+    requires n <= 56, a.len() >= n, p.len() >= 4 * n, out.len() >= 4
+    ensures forall c in 0..4: out[c] == dotted(a, p, c, n) % 4294967296
+{
+    let mut w = u32x4::splat(0);
+    let mut k = 0;
+    while n - k >= 4
+        invariant k <= n, forall c in 0..4: w[c] == dotted(a, p, c, k) % 4294967296
+    {
+        let x = a.read_u32x4(k);
+        w = w.wrapping_add(p.read_u32x4(4 * k + 0).wrapping_mul(x[0]));
+        w = w.wrapping_add(p.read_u32x4(4 * k + 4).wrapping_mul(x[1]));
+        w = w.wrapping_add(p.read_u32x4(4 * k + 8).wrapping_mul(x[2]));
+        w = w.wrapping_add(p.read_u32x4(4 * k + 12).wrapping_mul(x[3]));
+        k = k + 4;
+    }
+    while k < n
+        invariant k <= n, forall c in 0..4: w[c] == dotted(a, p, c, k) % 4294967296
+    {
+        w = w.wrapping_add(p.read_u32x4(4 * k).wrapping_mul(a[k]));
+        k = k + 1;
+    }
+    out.write_u32x4(0, w);
+    return 0;
+}
+
+struct Row { w0: u32x4, w1: u32x4 }
+
+spec fn crossed(a: &[u32], p: &[u32], at: usize, c: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { crossed(a, p, at, c, n - 1) + a[at + n - 1] * p[8 * (n - 1) + c] }
+}
+
+inline fn row_at(p: &[u32], at: usize) -> Row {
+    return Row { w0: p.read_u32x4(at), w1: p.read_u32x4(at + 4) };
+}
+
+inline fn more(s: Row, b: Row, x: u32) -> Row {
+    return Row { w0: s.w0.wrapping_add(b.w0.wrapping_mul(x)), w1: s.w1.wrapping_add(b.w1.wrapping_mul(x)) };
+}
+
+pub fn rows_product(out: &mut [u32], a: &[u32], sa: usize, p: &[u32], n: usize) -> usize
+    requires n <= 56, p.len() >= 8 * n, sa + n <= a.len(), out.len() >= 16
+    ensures forall c in 0..8: out[c] == crossed(a, p, 0, c, n) % 4294967296, forall c in 0..8: out[8 + c] == crossed(a, p, sa, c, n) % 4294967296
+{
+    let zero = u32x4::splat(0);
+    let mut r0 = Row { w0: zero, w1: zero };
+    let mut r1 = r0;
+    let mut k = 0;
+    while n - k >= 4
+        invariant k <= n,
+            forall c in 0..4: r0.w0[c] == crossed(a, p, 0, c, k) % 4294967296,
+            forall c in 0..4: r0.w1[c] == crossed(a, p, 0, 4 + c, k) % 4294967296,
+            forall c in 0..4: r1.w0[c] == crossed(a, p, sa, c, k) % 4294967296,
+            forall c in 0..4: r1.w1[c] == crossed(a, p, sa, 4 + c, k) % 4294967296
+    {
+        let x0 = a.read_u32x4(k);
+        let x1 = a.read_u32x4(sa + k);
+        let b0 = row_at(p, 8 * k);
+        r0 = more(r0, b0, x0[0]);
+        r1 = more(r1, b0, x1[0]);
+        let b1 = row_at(p, 8 * k + 8);
+        r0 = more(r0, b1, x0[1]);
+        r1 = more(r1, b1, x1[1]);
+        let b2 = row_at(p, 8 * k + 16);
+        r0 = more(r0, b2, x0[2]);
+        r1 = more(r1, b2, x1[2]);
+        let b3 = row_at(p, 8 * k + 24);
+        r0 = more(r0, b3, x0[3]);
+        r1 = more(r1, b3, x1[3]);
+        k = k + 4;
+    }
+    while k < n
+        invariant k <= n,
+            forall c in 0..4: r0.w0[c] == crossed(a, p, 0, c, k) % 4294967296,
+            forall c in 0..4: r0.w1[c] == crossed(a, p, 0, 4 + c, k) % 4294967296,
+            forall c in 0..4: r1.w0[c] == crossed(a, p, sa, c, k) % 4294967296,
+            forall c in 0..4: r1.w1[c] == crossed(a, p, sa, 4 + c, k) % 4294967296
+    {
+        let b = row_at(p, 8 * k);
+        r0 = more(r0, b, a[k]);
+        r1 = more(r1, b, a[sa + k]);
+        k = k + 1;
+    }
+    out.write_u32x4(0, r0.w0);
+    out.write_u32x4(4, r0.w1);
+    out.write_u32x4(8, r1.w0);
+    out.write_u32x4(12, r1.w1);
+    return 0;
+}

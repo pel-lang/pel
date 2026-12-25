@@ -31,7 +31,7 @@ def theories(names):
 
 def page(system="macos", code=b""):
     """What a stranger reads: the rules, the reading of a line, and the promise."""
-    text = theories(READ) + b"\n" + (CHECKER / PAGES[system]).read_bytes()
+    text = b"\n".join((theories(READ), (CHECKER / "sha256.thy").read_bytes(), (CHECKER / PAGES[system]).read_bytes()))
     return text if system == "macos" else text + b"\n" + before(code)
 
 
@@ -42,14 +42,20 @@ def proof(system="macos", code=b""):
         old = rf"\bspec_{name}(?=\b|_def\b)".encode()
         text = re.sub(old, f"spec_{name}_in_{module}".encode(), text)
     if system == "macos":
-        return apart(text + b"\n" + (CHECKER / "join.thy").read_bytes())
-    arrive, start, end = ((CHECKER / f"process/{name}.thy").read_bytes() for name in ("arrive", "start", "end"))
-    return apart(b"\n".join((text, arrive, start, started(code), end)))
+        return apart(b"\n".join((text, (CHECKER / "process/names.thy").read_bytes(), (CHECKER / "process/hash.thy").read_bytes(), (CHECKER / "join.thy").read_bytes())), page(system))
+    names, hash, arrive, start, end = ((CHECKER / f"process/{name}.thy").read_bytes() for name in ("names", "hash", "arrive", "start", "end"))
+    return apart(b"\n".join((text, names, hash, arrive, start, started(code), end)), page(system, code))
 
 
-def apart(text):
+def made(text):
+    return {name for found in re.findall(MADE, text, re.M) for name in found if name}
+
+
+def apart(text, read):
     """The proof under names of its own: the proof of the image has many names too."""
-    names = {name for found in re.findall(MADE, text, re.M) for name in found if name} - KNOWN
+    names = made(text) - KNOWN
+    if both := names & made(read):
+        raise ValueError(f"the page and its proof both have {sorted(both)}")
     whole = re.compile(rb"\b(\w+?)((?:_def|_exists|_induct|_cases|_rule\d+)?)\b")
 
     def own(found):

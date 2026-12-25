@@ -27,8 +27,14 @@ pub(super) fn up(x: &str) -> String {
 
 const ORDER: &str = "define up a = MOD (a + 9223372036854775808) 18446744073709551616;\n";
 
+const TURNED: &str = " + 9223372036854775808) 18446744073709551616)";
+
+pub(crate) fn ordered(text: &str) -> bool {
+    shown(text) != text
+}
+
 fn shown(text: &str) -> String {
-    let end = " + 9223372036854775808) 18446744073709551616)";
+    let end = TURNED;
     let mut out = String::new();
     for (i, c) in text.char_indices() {
         out.push(c);

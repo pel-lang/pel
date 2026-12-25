@@ -1,5 +1,5 @@
 use super::record::Shape;
-use super::{Condition, Expr, Op, Parser};
+use super::{Condition, Expr, Lane, Op, Parser};
 use crate::model::{Cmp, Part, Size, Width};
 
 const TOP: u64 = 1 << 63;
@@ -198,6 +198,7 @@ impl Parser<'_> {
         match e {
             Expr::Num(_) => Sign::Any,
             Expr::Binary(op, ..) if op.signed() => Sign::Signed,
+            Expr::Lane(Lane::SumSigned, _) => Sign::Signed,
             Expr::Old(e) => self.sign(e),
             e => match self.width(e) {
                 Some(Width::Signed(_)) => Sign::Signed,
@@ -323,6 +324,9 @@ impl Parser<'_> {
     }
 
     pub(super) fn contrast(&self, a: Expr, op: Cmp, b: Expr) -> Result<Condition, String> {
+        if let Some(c) = self.alike(&a, op, &b)? {
+            return Ok(c);
+        }
         let plain = |e: &Expr| matches!(e, Expr::Record(..) | Expr::Slice(..) | Expr::Find(..));
         if plain(&a) || plain(&b) || !self.both(&a, &b)? {
             return Ok(Condition(a, op, b));

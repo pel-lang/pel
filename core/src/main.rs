@@ -1,26 +1,45 @@
 use pel_core::arm::Insn;
 use pel_core::flow::Unit;
+use pel_core::heap;
 use pel_core::model::Model;
 use pel_core::narrow::Narrow;
 use pel_core::parse::place::{excerpt, placed, Places, MARK};
 use pel_core::Goal;
 use std::{env, fs, io::Write, path::Path, process::ExitCode};
 
+#[path = "../../prover/src/pool.rs"]
+mod pool;
+
+#[global_allocator]
+static POOL: pool::Pool = pool::Pool;
+
 fn save(out: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
     let mut all = files.iter();
     all.try_for_each(|(name, data)| fs::write(out.join(name), data).map_err(|e| e.to_string()))
 }
 
-fn picture(unit: &Unit, out: &Path) -> Result<(), String> {
+fn picture(unit: &Unit, source: &str, out: &Path) -> Result<(), String> {
     let listing = unit.listing.as_bytes();
-    save(out, &[("body.bin", &unit.image), ("body.txt", listing)])
+    let facts = Places::of(source).table(&unit.facts, '\t', 0);
+    let facts = facts.as_bytes();
+    let files = [
+        ("body.bin", &unit.image[..]),
+        ("body.txt", listing),
+        ("facts.txt", facts),
+    ];
+    save(out, &files)
 }
 
 fn instructions(code: &[Insn], out: &Path) -> Result<Vec<u8>, String> {
     let bytes = pel_core::arm::bytes(code);
     let listing = code.iter().map(|i| i.term() + "\n").collect::<String>();
     let listing = listing.as_bytes();
-    save(out, &[("body.bin", &bytes), ("body.txt", listing)])?;
+    let files = [
+        ("body.bin", &bytes[..]),
+        ("body.txt", listing),
+        ("facts.txt", &[]),
+    ];
+    save(out, &files)?;
     Ok(bytes)
 }
 
@@ -109,10 +128,14 @@ fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    let argv = env::args().collect::<Vec<_>>();
+    let mut argv = env::args().collect::<Vec<_>>();
     if argv.get(1).is_some_and(|word| word == "switches") {
         print!("{}", pel_core::switch::told());
         return Ok(());
+    }
+    if argv.get(1).is_some_and(|a| a == "--without") && argv.len() > 2 {
+        pel_core::flow::facts::without(&argv[2])?;
+        argv.drain(1..3);
     }
     if let [_, action, level, source, out, rest @ ..] = argv.as_slice() {
         if action == "caller" {
@@ -186,6 +209,7 @@ fn run() -> Result<(), String> {
             _ => None,
         };
         if let Some(goal) = goal {
+            POOL.start(pel_core::flow::workers())?;
             if let [folder, again @ ..] = stored {
                 pel_core::flow::cache::open(Path::new(folder), again);
             }
@@ -217,6 +241,7 @@ fn run() -> Result<(), String> {
             _ => None,
         };
         if let Some(goal) = goal {
+            POOL.start(pel_core::flow::workers())?;
             if let [folder, again @ ..] = stored {
                 pel_core::flow::cache::open(Path::new(folder), again);
             }
@@ -227,7 +252,7 @@ fn run() -> Result<(), String> {
                 pel_core::Route::Graph(unit) => {
                     outline(&unit, out)?;
                     certificate(&unit, out)?;
-                    picture(&unit, out)
+                    picture(&unit, &source, out)
                 }
                 pel_core::Route::Tree(model) => {
                     let code = pel_core::module::Program::parse(&source, &[])?.compile()?;
@@ -297,12 +322,22 @@ fn run() -> Result<(), String> {
         action.as_str(),
         "compile" | "compile-scalar" | "compile-checked" | "compile-needed"
     );
-    if !callers.is_empty() && !compile {
+    if !callers.is_empty() && !compile && action != "page" {
         return Err("unexpected arguments".into());
     }
     let out = Path::new(out);
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let src = fs::read_to_string(input).map_err(|e| e.to_string())?;
+    if action == "page" {
+        let source = callers.first().map(fs::read_to_string).transpose();
+        let source = source.map_err(|e| e.to_string())?;
+        let (policy, proof) = pel_core::page(&src, source.as_deref())?;
+        fs::write(out.join("policy.thy"), policy).map_err(|e| e.to_string())?;
+        if let Some(proof) = proof {
+            fs::write(out.join("client.thy"), proof).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
     if matches!(action.as_str(), "interface" | "implement") {
         let declaration = pel_core::declaration(&src)?;
         let (policy, proof) = declaration.interface(action == "implement")?;
@@ -331,7 +366,7 @@ fn run() -> Result<(), String> {
                 save(out, &files.map(|(name, text)| (name, text.as_bytes())))?;
             }
             if compile {
-                return picture(&unit, out);
+                return picture(&unit, &src, out);
             }
             return outline(&unit, out);
         }
@@ -384,7 +419,15 @@ fn main() -> ExitCode {
                 .nth(1)
                 .is_some_and(|a| a == "select" || a == "lemmas");
             let e = if whole { e } else { placed(&texts, e) };
-            eprintln!("{}", places.told(&e));
+            let told = places.told(&e);
+            eprintln!(
+                "{}",
+                if heap::gave() {
+                    heap::cause(&told)
+                } else {
+                    told
+                }
+            );
             ExitCode::FAILURE
         }
     }

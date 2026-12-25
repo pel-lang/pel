@@ -9,19 +9,23 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fastest
 import program
 import switches
 import unneeded as needless
-from contract import functions
-from verify import ROOT, SYSTEM, Rejected, Session, declare, digest, imports, shared_cache, used_files
+from contract import STACK, functions
+from check import still
+from verify import ROOT, SYSTEM, Rejected, Session, build_native, compiled, declare, digest, imports, shared_cache, used_files
 
 BIN = ROOT / "target/release"
 TOOLS = ("pel-core", "pel-prover", "pel-receive")
+BREAKS = "a signal or the system can break such code"
 ABOUT = """Pel compiles programs to ARM64 machine code and proves what the code does.
 
   pel build FILE            make the program
@@ -31,6 +35,8 @@ ABOUT = """Pel compiles programs to ARM64 machine code and proves what the code 
 
 'pel COMMAND --help' shows the options and an example.
 To call Pel functions from another language: pel build --library FILE"""
+
+WITHOUT = "do not use these facts to make loops faster: readable, writable, order, range, released or vectors, with commas between them"
 
 
 class Told(Exception):
@@ -147,7 +153,8 @@ def unneeded(args):
         reason = f"'{failed}' is not proved. First: pel check {args.file}" if why else f"no proof within {args.seconds} s, give it more with --seconds"
         raise Told(reason)
     gone = {p.key for p in made.gone}
-    alone = [] if done else [p for p in made.alone if p.key not in gone]
+    alone = {p.key: p for p in made.alone if p.key not in gone}.values()
+    alone = sorted(alone, key=lambda p: p.start)
     idle = source.idle()
     if args.json:
 
@@ -169,12 +176,13 @@ def unneeded(args):
     if made.gone:
         print(f"{len(made.gone)} are not needed. Without all of them together, the claims of the file are proved as before, for the same machine code:")
         show(made.gone)
+    if alone:
+        together = "but not together with the others" if done else "not shown together"
+        print(f"{len(alone)} more may not be needed. Each one alone can go, {together}:")
+        show(alone)
     if not done:
-        if alone:
-            print(f"{len(alone)} more may not be needed. Each one alone can go, not shown together:")
-            show(alone)
         print(f"stopped after {args.seconds} s, --seconds gives it more")
-    elif not made.gone:
+    elif not made.gone and not alone:
         print("all of them are needed")
     if idle:
         print(f"no function uses these lemmas: {', '.join(idle)}")
@@ -187,7 +195,8 @@ VALID = "A slice is valid if the caller gives a pointer and the number of elemen
 
 def discovered(rows):
     for line, name, text in rows:
-        print(f"  line {line}, {name}: found invariant {text}", flush=True)
+        kind = "" if text.startswith("lemma ") else "invariant "
+        print(f"  line {line}, {name}: found {kind}{text}", flush=True)
 
 
 def check(args):
@@ -209,7 +218,9 @@ def check(args):
     with Session(BIN, ROOT / "prover/theories", checker) as session:
         failed = proofs(args, session, *asked)
     if args.out and not failed and not args.json:
-        print(f"wrote {args.out}, check it with: pel verify {args.out} {args.contract or args.file}")
+        contract = args.contract or args.write_contract
+        own = "" if contract or len(public(args.file)) < 2 else f" {asked[3][0]}"
+        print(f"wrote {args.out}, check it with: pel verify {args.out} {contract or args.file}{own}")
     return 1 if failed else 0
 
 
@@ -258,14 +269,47 @@ def wanted(args):
             raise Told(f"'{name}' is private, so no claim can name it: write 'pub fn' to hand its proof on")
     if args.out and len(names) != 1:
         raise Told(f"--out takes one function, choose: {', '.join(names)}")
+    if args.write_contract:
+        if args.contract:
+            raise Told("choose --contract or --write-contract")
+        if len(names) != 1:
+            raise Told(f"--write-contract takes one function, choose: {', '.join(names)}")
+        if args.write_contract.suffix != ".peli":
+            raise Told("the name of a contract file ends in .peli")
     if args.contract and len(names) != 1:
         raise Told(f"--contract takes one function, choose: {', '.join(names)}")
     contract = declare([], read(args.contract)) if args.contract else None
     return source, known, used, names, contract
 
 
+def together(helpers, whole):
+    few = helpers if whole else helpers[:8]
+    more = f" and {len(helpers) - len(few)} more (--verbose names them)" if len(few) < len(helpers) else ""
+    if helpers:
+        print(f"  checked with it: {', '.join(few)}{more}", flush=True)
+
+
+def within(text, own):
+    text = re.sub(r"//[^\n]*", "", text)
+    made = set(re.findall(r"^(?:pub )?fn (\w+)", text, re.M))
+    called = re.findall(r"\b(\w+)\(", text)
+    made |= {name for name in re.findall(r"^inline fn (\w+)", text, re.M) if called.count(name) > 1}
+    return [name for name in own if name in made]
+
+
+def written(args, source, name):
+    text = functions(source.decode(), private=True)[name].page()
+    path = args.write_contract
+    if path.exists() and path.read_text() != text:
+        raise Told(f"{path} exists and says something else: prove it with --contract, or remove it to write a new one")
+    return declare([], text.encode())
+
+
 def proofs(args, session, source, known, used, names, contract):
     reports, failed = [], 0
+    whole = re.sub(r"//[^\n]*", "", source.decode())
+    own = re.findall(r"^(?:pub |inline )?fn (\w+)\b(?!\s*\([^{]*;)", whole, re.M)
+    reached = set()
     contracts = told_by(args.file)
     session.weakened, session.chosen, session.stored = [], False, [0, 0]
     watched = sys.stderr.isatty() and not args.json
@@ -274,14 +318,28 @@ def proofs(args, session, source, known, used, names, contract):
         if watched:
             print(f"\r\x1b[K{text}", end="", file=sys.stderr, flush=True)
 
+    def suspected(line, reason, text):
+        width = shutil.get_terminal_size().columns - 1
+        show(f"no proof yet for line {line}: {text}; still searching ..."[:width])
+
+    if watched:
+        session.compiler.early = suspected
     session.heard = lambda seconds: show(f"the prover has a proof ({seconds:.1f} s), the checker reads it ...")
+    session.without = args.without
     extra, idle = session.lemmas(source, used)
     for name in names:
         label = name or next(iter(contracts), args.file.stem)
         show(f"{label} ...")
         try:
             chosen = session.choose(source, name, used) if name else source
-            receipt = session.check(chosen, None, args.out, interface=contract, compact=bool(contract))
+            helpers = within(chosen.decode(), own)
+            reached.update(helpers)
+            helpers = [each for each in helpers if each != label]
+            if args.write_contract:
+                contract = written(args, chosen, label)
+            receipt = session.check(chosen, None, args.out, interface=contract, compact=bool(contract and args.out))
+            if args.write_contract:
+                args.write_contract.write_bytes(contract)
             show()
         except Rejected as e:
             show()
@@ -293,22 +351,28 @@ def proofs(args, session, source, known, used, names, contract):
                 print(indent(text if e.internal else text + holder(args.file, text, name)), flush=True)
             continue
         rows = session.found if args.found else []
-        more = {"found": [dict(zip(("line", "function", "invariant"), row)) for row in rows]} if args.found else {}
+        kinds = ("lemma" if text.startswith("lemma ") else "invariant" for _, _, text in rows)
+        more = {"found": [{"line": row[0], "function": row[1], kind: row[2]} for kind, row in zip(kinds, rows)]} if args.found else {}
         if name and not known[name].public:
-            reports.append({"function": name, "proved": True, "private": True} | more)
+            reports.append({"function": name, "proved": True, "private": True, "with": helpers} | more)
             if not args.json:
                 print(f"{name}: proved ({receipt['TotalMs'] / 1000:.1f} s)", flush=True)
+                together(helpers, args.verbose)
                 discovered(rows)
             continue
-        reports.append({"function": label, "proved": True, "receipt": receipt} | more)
+        reports.append({"function": label, "proved": True, "with": helpers, "receipt": receipt} | more)
         if not args.json:
             seconds = receipt["TotalMs"] / 1000
             print(f"{label}: proved, {size(receipt['Bytes'])} of machine code ({seconds:.1f} s)", flush=True)
+            print(f"  image {receipt['Image']}", flush=True)
+            together(helpers, args.verbose)
             discovered(rows)
             if args.python:
                 print("  both checkers accepted the proof, the one in Go and the one in Python", flush=True)
-            if label in contracts:
-                print(indent(contracts[label].told(args.verbose)), flush=True)
+            page = args.contract or args.write_contract
+            told = next(iter(told_by(page).values()), None) if page else contracts.get(label)
+            if told:
+                print(indent(told.told(args.verbose, STACK if page else None)), flush=True)
     if not args.json and any("private" in r for r in reports):
         print("A private function keeps its contract, but no claim names it: write 'pub fn' to hand its proof on.")
     if not args.json and any("receipt" in r and contracts[r["function"]].slices for r in reports if r["function"] in contracts):
@@ -322,6 +386,9 @@ def proofs(args, session, source, known, used, names, contract):
             print(f"lemmas: not proved\n{indent(shorten(e, args.verbose))}", file=sys.stderr)
     elif idle:
         print(f"note: no function uses these lemmas, so they are not proved: {', '.join(idle)}. Use --lemmas", file=sys.stderr)
+    missed = [name for name in own if name not in reached]
+    if missed and not args.function:
+        print(f"note: not checked, because no public function calls them: {', '.join(missed)}", file=sys.stderr)
     for note in session.weakened:
         print(f"note: {note}; this is a gap in the prover", file=sys.stderr)
     if session.chosen:
@@ -342,7 +409,7 @@ def rooms(pairs):
     return made
 
 
-def build_object(path, name, system, out, checks):
+def build_object(path, name, system, out, checks, without="", facts=False):
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
         chosen = path
@@ -350,16 +417,22 @@ def build_object(path, name, system, out, checks):
             command = [BIN / "pel-core", "select", path, name, folder, *used_files(path, system)]
             subprocess.run(command, check=True, capture_output=True)
             chosen = folder / "chosen.pel"
-        mode = f"compile-{checks}" if checks else "compile"
-        subprocess.run([BIN / "pel-core", mode, chosen, folder], check=True, capture_output=True)
+        if checks:
+            command = [BIN / "pel-core", f"compile-{checks}", chosen, folder]
+            subprocess.run(command, check=True, capture_output=True)
+        else:
+            print(compiled(BIN / "pel-core", chosen, folder, without))
+            if facts:
+                program.shown(folder / "facts.txt")
         with (folder / "body.bin").open("rb") as body:
             command = [BIN / "pel-receive", "--object", system, name]
             out.write_bytes(subprocess.run(command, stdin=body, check=True, capture_output=True).stdout)
+        return (folder / "checks.txt").read_text() if checks else ""
 
 
-def make(args, name, out):
+def make(args, name, out, say=None):
     try:
-        found = program.build(args.file, name, args.system, out, rooms(args.room), args.checks, True)
+        found = program.build(args.file, name, args.system, out, rooms(args.room), args.checks, True, say, getattr(args, "without", ""), getattr(args, "facts", False))
     except program.Unfit as e:
         refused, missing = e.args
         lines = [f"found no sizes for the buffers of {name}", f"  {refused}"]
@@ -389,7 +462,9 @@ def library(args):
     head = out.with_suffix(".h")
     if head == out:
         raise Told("the header gets the ending .h, choose another name with --out")
-    build_object(args.file, name, args.system, out, args.checks)
+    found = build_object(args.file, name, args.system, out, args.checks, args.without, args.facts)
+    if found:
+        program.told(found)
     print(f"wrote the object file {out}")
     try:
         head.write_text(contracts[name].header())
@@ -401,8 +476,85 @@ def library(args):
     return name
 
 
+def body(source, how, folder):
+    chosen = folder / "variant.pel"
+    chosen.write_bytes(source)
+    done = subprocess.run([BIN / "pel-core", how, chosen, folder], capture_output=True, text=True, env=switches.environment(BIN))
+    if done.returncode:
+        raise Told(done.stderr.strip())
+    return (folder / "body.bin").read_bytes()
+
+
+def quickest(args):
+    if args.checks or args.room or args.system != SYSTEM:
+        raise Told("--fastest measures the code on this machine, without --checks, --room and --system")
+    contracts = told_by(args.file)
+    name = picked(args, list(contracts), "build --library")
+    out = args.out or Path(name + ".o")
+    if out.suffix != ".o":
+        raise Told("with --fastest the name of the object file ends in .o")
+    page, bundle, note = out.with_suffix(".peli"), out.with_suffix(".proof"), out.with_suffix(".chosen")
+    if bundle.exists():
+        raise Told(f"{bundle} exists, remove it or choose another name with --out")
+    files = [args.file, *args.variant]
+    texts = [read(path) for file in files for path in (file, *used_files(file, SYSTEM))]
+    inputs = fastest.packed(args.fastest, contracts[name].parameters)
+    key = fastest.key(texts, inputs, SYSTEM)
+    with Session(BIN, ROOT / "prover/theories") as session, tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        sources = {Path(file).name: session.choose(read(file), name, imports(file)) for file in files}
+        if len(sources) != len(files):
+            raise Told("the files need different names")
+        usual = sources[args.file.name]
+        contract = functions(usual.decode(), private=True)[name].page().encode()
+        before = json.loads(note.read_text()) if note.exists() else {}
+        if before.get("key") == key:
+            tried = [before]
+            print(f"{note} names the code for these sources and inputs: {before['name']}")
+        else:
+            made = {}
+            for variant in fastest.variants(files, switches.names(BIN)):
+                with fastest.setting(variant["off"]):
+                    made.setdefault(body(sources[variant["file"]], "compile", folder), variant)
+            images = list(made)
+            frame = fastest.Frame(folder, BIN / "pel-receive", SYSTEM, inputs)
+            times = fastest.measure(frame, images, body(usual, "compile-checked", folder))
+            first, shares = fastest.order(times)
+            tried = [made[images[k]] | {"image": digest(images[k]), "times": times[k], "usual": times[0]} for k in first]
+            print(f"{name}: measured {len(times)} codes")
+            for k in sorted(shares, key=shares.get):
+                print(f"  {shares[k]:.2f} of the usual time, {size(len(images[k]))}: {made[images[k]]['name']}")
+        for variant in tried:
+            with fastest.setting(variant["off"]):
+                try:
+                    receipt = session.check(sources[variant["file"]], None, bundle, interface=declare([], contract), compact=True)
+                except Rejected as e:
+                    print(f"  no proof: {variant['name']}: {shorten(e, False).splitlines()[0]}")
+                    continue
+            if receipt["Image"] == variant["image"]:
+                break
+            shutil.rmtree(bundle)
+            print(f"  the proved code is not the measured one: {variant['name']}")
+        else:
+            raise Told(f"none of these codes of {name} has a proof" + (f", remove {note} to measure again" if tried == [before] else ""))
+        page.write_bytes(contract)
+        note.write_text(json.dumps(variant | {"key": key}, indent=2) + "\n")
+        command = [BIN / "pel-receive", "--object", SYSTEM, name]
+        out.write_bytes(subprocess.run(command, input=(bundle / "body.bin").read_bytes(), check=True, capture_output=True).stdout)
+        out.with_suffix(".h").write_text(contracts[name].header())
+    print(f"chosen and proved: {variant['name']}")
+    print(f"wrote {out}, {out.with_suffix('.h')}, {page} and {bundle}, check them with: pel verify {bundle} {page}")
+    return 0
+
+
 def build(args):
     ready()
+    if args.variant and not args.fastest:
+        raise Told("--variant belongs to --fastest")
+    if args.fastest:
+        if not args.library:
+            raise Told("--fastest takes a function for other languages: add --library")
+        return quickest(args)
     if args.library:
         name = library(args)
     else:
@@ -415,7 +567,7 @@ def build(args):
             raise Told(f"{out} is a folder, choose another name with --out")
         if out.exists() and out.samefile(args.file):
             raise Told(f"{out} is the source, choose another name with --out")
-        make(args, name, out)
+        make(args, name, out, print)
         print(f"wrote the program {out}")
     print(f"this proves nothing, for a proof: pel check {args.file} {name}")
     return 0
@@ -452,6 +604,50 @@ def placed(path, sha, bundle, image):
     return {"path": str(path), "at": whole.index(code)}
 
 
+def called(session, args, name, given):
+    try:
+        if (args.bundle / "000.holproof").is_file():
+            submitted(args, name)
+        else:
+            session.receive(linked=(args.program, name), **given)
+        return True
+    except Rejected as e:
+        named = re.search(rb"\0_?" + name.encode() + rb"\0", read(args.program))
+        if re.search("missing or ambiguous linked symbol", e.whole) and not named:
+            return False
+        if re.search("one ELF symbol table|expected an unstripped", e.whole):
+            return None
+        if re.search("linked bytes differ|expected an ELF function", e.whole):
+            raise Told(f"a function '{name}' in {args.program} is other code than the proved one") from None
+        reason = e.whole.strip().splitlines()[-1]
+        raise Told(f"cannot tell that '{name}' in {args.program} is the proved code: {reason}") from None
+
+
+def submitted(args, name=None):
+    if args.file.suffix != ".peli" or args.image or args.records:
+        raise Told(f"{args.bundle} was not made by 'pel check': it takes a contract file (.peli) and neither --image nor --records")
+    if any(contract.stack != "0" for contract in told_by(args.file).values()):
+        raise Told(f"write 'stack 0' in {args.file}: a proof from other tools is only taken for code that leaves the stack alone")
+    accept = BIN / "pel-accept"
+    with tempfile.TemporaryDirectory() as folder:
+        claim = Path(folder) / "claim"
+        made = subprocess.run([sys.executable, "-IB", ROOT / "core/offer.py", "claim", args.file, claim, "--bin", BIN], capture_output=True, text=True)
+        if made.returncode:
+            raise Told((made.stderr.strip().splitlines() or ["cannot read the contract"])[-1])
+        pin = json.loads(subprocess.run([accept, "--identify", claim], capture_output=True, check=True).stdout)["Claim"]
+        tools = [[accept]] + [[sys.executable, "-IB", ROOT / "core/check/submission.py"]] * args.python
+        for tool in tools:
+            linked = ["--linked", args.program, name] if name else []
+            done = subprocess.run([*tool, "--still", "--verify", claim, pin, args.bundle, *linked], capture_output=True, text=True)
+            said = json.loads(done.stdout) if done.returncode == 0 else {}
+            if not said.get("Accepted"):
+                told = (done.stderr or done.stdout).strip()
+                found = re.search(r"the word at byte \d+ .*", told)
+                reason = f"{found[0]}: {BREAKS}" if found else "the proof does not prove this contract, or it is damaged"
+                raise Rejected(reason, told)
+    return said
+
+
 def verify(args):
     ready()
     if not (args.bundle / "body.bin").is_file():
@@ -462,13 +658,22 @@ def verify(args):
     interface = declare([], text) if contract else None
     image = read(args.image) if args.image else None
     name = None
-    with Session(BIN, ROOT / "prover/theories", ROOT / "hol/check.py" if args.python else None) as session:
+    with Session(BIN, ROOT / "prover/theories", ROOT / "hol/check.py" if args.python else None, build_native(BIN, True) if args.records else None) as session:
         if source is not None and public(args.file):
             names = list(public(args.file))
             name = picked(args, names, "verify BUNDLE")
             source = session.choose(source, name, imports(args.file))
+        given = {"source": source, "bundle": args.bundle, "image": image, "interface": interface}
+        known = told_by(args.file)
+        own = name or next(iter(known), None)
+        chosen = known.get(own)
+        code = args.image or args.bundle / "body.bin"
+        data = read(code)
+        moved = still.moved(data)
         try:
-            receipt = session.receive(source, args.bundle, image=image, interface=interface)
+            if contract and chosen and chosen.stack == "0" and moved:
+                raise Rejected(f"{moved}: {BREAKS}")
+            receipt = submitted(args) if (args.bundle / "000.holproof").is_file() else session.receive(**given)
         except Rejected as e:
             if not args.json:
                 print(f"refused: {args.bundle} does not prove {args.file}")
@@ -476,21 +681,32 @@ def verify(args):
                 return 1
             print(json.dumps({"accepted": False, "reason": str(e)}, indent=2))
             return 1
-        built = placed(args.program, receipt["Image"], args.bundle, args.image) if args.program else None
+        built = None
+        if digest(data) != receipt["Image"]:
+            raise Told(f"{code} changed while it was read")
+        if args.program:
+            built = placed(args.program, receipt["Image"], args.bundle, args.image)
+            found = called(session, args, own, given) if own else False
+            built["name"] = own if found else None
     if args.json:
         print(json.dumps({"accepted": True, "receipt": receipt} | ({"program": built} if built else {}), indent=2))
         return 0
-    code = args.image or args.bundle / "body.bin"
     print(f"accepted: {code}, {size(receipt['Bytes'])}, SHA-256 {receipt['Image']}")
     if args.python:
         print("  both checkers accepted the proof, the one in Go and the one in Python")
-    chosen = told_by(args.file).get(name) if name else next(iter(told_by(args.file).values()), None)
+    if args.records:
+        print("  the checker written in Pel accepted it too")
     if chosen:
-        print(indent(chosen.told(args.verbose)))
+        print(indent(chosen.told(args.verbose, STACK if contract else None, moved)))
         if chosen.slices:
             print(VALID)
     if built:
-        print(f"{args.program} contains exactly this code, once, at byte {built['at']}")
+        if built["name"]:
+            print(f"the function '{own}' in {args.program} is exactly this code, at byte {built['at']}")
+        else:
+            print(f"{args.program} contains exactly this code, once, at byte {built['at']}")
+            reason = "names are only looked up in executables with a symbol table" if found is None else f"no function there has the name '{own}'"
+            print(f"  {reason}, so it is not said which function this is")
         print("  the rest of the file, with the code that starts the program, is not proved")
     return 0
 
@@ -509,11 +725,16 @@ def parser():
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="?")
     p.add_argument("-o", "--out", type=Path, help="the name of the executable")
+    p.add_argument("--fastest", type=Path, metavar="INPUTS.json", help="with --library: measure several codes on these inputs and write the fastest one that has a proof")
+    p.add_argument("--variant", type=Path, action="append", default=[], metavar="FILE", help="with --fastest: another file with a function of this name that keeps the same contract")
     p.add_argument("--library", action="store_true", help="make an object file and a C header from one public function instead, for callers in other languages")
     p.add_argument("--system", choices=("linux", "macos"), default=SYSTEM)
     p.add_argument("--room", action="append", default=[], metavar="NAME=BYTES", help="the size of a buffer that the program gets, 16 MiB or what its conditions ask for if not given")
     p.add_argument("--checks", action="store_const", const="checked", help="stop at a wrong index, an overflow or a broken condition and name the line")
     p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
+
+    p.add_argument("--facts", action="store_true", help="show what made the code faster and with which facts, or why a loop goes one by one")
+    p.add_argument("--without", default="", metavar="FACT", help=WITHOUT)
 
     p = command("run", run, "Build a program and start it. This does not prove anything.", ["pel run core/examples/notes.pel -- notes.log"])
     p.add_argument("file", type=Path)
@@ -528,15 +749,17 @@ def parser():
     p.add_argument("function", nargs="*", help="only these functions")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="prove this contract too, so that a recipient needs no source")
+    p.add_argument("--write-contract", type=Path, metavar="FILE.peli", help="write the contract of the function to this file and prove it")
     p.add_argument("--python", action="store_true", help="also check the proof with the second checker, written in Python")
     p.add_argument("--lemmas", action="store_true", help="also prove the lemmas that no function uses")
     p.add_argument("--watch", action="store_true", help="stay open and check again each time the file is saved, which is faster than a new start")
     p.add_argument("--unneeded", action="store_true", help="find the help that the proofs do not need: asserts, invariants, lemma calls, clauses of lemmas and of functions that others call")
-    p.add_argument("--found", action="store_true", help="show the invariants that the compiler found by itself")
+    p.add_argument("--found", action="store_true", help="show the invariants and lemmas that the compiler found by itself")
     p.add_argument("--find", type=int, metavar="N", help="look N times as long for invariants, 0 does not look for any")
     p.add_argument("--seconds", type=int, default=60, help="the time for --unneeded, 60 if not given")
     p.add_argument("--jobs", type=int, help="how many proofs --unneeded tries at the same time")
     p.add_argument("--verbose", action="store_true", help="show the step of the proof that failed")
+    p.add_argument("--without", default="", metavar="FACT", help=WITHOUT)
     p.add_argument("--json", action="store_true")
 
     p = command("verify", verify, "Check a proof that somebody else made. FILE is your own copy of what you expect: a contract (.peli) or the source (.pel).", ["pel check core/examples/copy_bytes.pel --contract core/examples/copy_bytes/interface.peli --out copy", "pel verify copy core/examples/copy_bytes/interface.peli", "pel verify bundle tool.pel --program ./tool"])
@@ -544,6 +767,7 @@ def parser():
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="?", help="the function, if the source has several")
     p.add_argument("--program", type=Path, metavar="FILE", help="also check that this executable contains the proved code")
+    p.add_argument("--records", action="store_true", help="also check the proof with the checker written in Pel")
     p.add_argument("--image", type=Path, help="check these bytes of machine code instead of the ones in the bundle")
     p.add_argument("--python", action="store_true", help="also check the proof with the second checker, written in Python")
     p.add_argument("--verbose", action="store_true")
@@ -576,7 +800,7 @@ if __name__ == "__main__":
         finally:
             sys.stdout.flush()
         sys.exit(code)
-    except (Told, switches.Unknown) as e:
+    except (Told, fastest.Unfit, switches.Unknown) as e:
         sys.exit(f"pel: {e}")
     except Rejected as e:
         sys.exit("pel: " + shorten(e, False))

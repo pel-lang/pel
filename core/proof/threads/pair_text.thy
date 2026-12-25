@@ -7,88 +7,88 @@ theorem late_end: !k n m. n <= k ==> k <= m ==> m < n ==> F
 proof intro; arith qed
 
 theorem text_here: !hi h p a b c d i w. aligned p ==> 4096 <= p ==> p + 4 <= hi ==> h p = a ==> h (p + 1) = b ==> h (p + 2) = c ==> h (p + 3) = d ==>
-  decode (word a b c d) = i ==> order (word a b c d) = w ==>
+  understood (word a b c d) = i ==> order (word a b c d) = w ==>
   within 4096 hi (fetch h) p = i /\ text_act 4096 hi h one_door p = w
 proof
   intro; unfold [within_def, text_act_def, fetch_def]
   have r "4096 <= p /\ p + 4 <= hi" { split >> assumption }; have e1 "aligned p" { assumption }; have e2 "h p = a" { assumption }; have e3 "h (p + 1) = b" { assumption }; have e4 "h (p + 2) = c" { assumption }; have e5 "h (p + 3) = d" { assumption }
-  have e6 "decode (word a b c d) = i" { assumption }; have e7 "order (word a b c d) = w" { assumption }
+  have e6 "understood (word a b c d) = i" { assumption }; have e7 "order (word a b c d) = w" { assumption }
   rewrite [r, e1, cond_true, e2, e3, e4, e5, e6, e7]; split >> simp
 qed
 
-theorem pair_4096: decode (word 33 105 37 56) = Strb 1 9 5 /\ order (word 33 105 37 56) = Quiet
+theorem pair_4096: understood (word 33 105 37 56) = Strb 1 9 5 /\ order (word 33 105 37 56) = Quiet
 proof
-  have w "word 33 105 37 56 = 941975841" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 33 105 37 56 = 941975841" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4100: decode (word 98 252 159 200) = Undefined /\ order (word 98 252 159 200) = Last 8 T 2 3
+theorem pair_4100: understood (word 98 252 159 200) = Undefined /\ order (word 98 252 159 200) = Last 8 T 2 3
 proof
-  have w "word 98 252 159 200 = 3365928034" { unfold [word_def]; arith }; rewrite [w]; split { apply stops_stlr; arith } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 98 252 159 200 = 3365928034" { unfold [word_def]; arith }; rewrite [w]; split { apply understood_none; apply stops_stlr; arith } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4104: decode (word 196 192 191 248) = Undefined /\ order (word 196 192 191 248) = First 8 1 4 6
+theorem pair_4104: understood (word 196 192 191 248) = Undefined /\ order (word 196 192 191 248) = First 8 1 4 6
 proof
-  have w "word 196 192 191 248 = 4173316292" { unfold [word_def]; arith }; rewrite [w]; split { apply stops_ldapr; arith } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 196 192 191 248 = 4173316292" { unfold [word_def]; arith }; rewrite [w]; split { apply understood_none; apply stops_ldapr; arith } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4108: decode (word 132 0 2 203) = Sub 4 4 2 /\ order (word 132 0 2 203) = Quiet
+theorem pair_4108: understood (word 132 0 2 203) = Sub 4 4 2 /\ order (word 132 0 2 203) = Quiet
 proof
-  have w "word 132 0 2 203 = 3405906052" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 132 0 2 203 = 3405906052" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4112: decode (word 196 255 255 181) = Ext (Cbr 1 1 4 18446744073709551608) /\ order (word 196 255 255 181) = Quiet
+theorem pair_4112: understood (word 196 255 255 181) = Ext (Cbr 1 1 4 18446744073709551608) /\ order (word 196 255 255 181) = Quiet
 proof
-  have w "word 196 255 255 181 = 3053453252" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 196 255 255 181 = 3053453252" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4116: decode (word 32 105 103 56) = Ldrb 0 9 7 /\ order (word 32 105 103 56) = Quiet
+theorem pair_4116: understood (word 32 105 103 56) = Ldrb 0 9 7 /\ order (word 32 105 103 56) = Quiet
 proof
-  have w "word 32 105 103 56 = 946301216" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 32 105 103 56 = 946301216" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4120: decode (word 192 3 95 214) = Ret /\ order (word 192 3 95 214) = Quiet
+theorem pair_4120: understood (word 192 3 95 214) = Ret /\ order (word 192 3 95 214) = Quiet
 proof
-  have w "word 192 3 95 214 = 3596551104" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 192 3 95 214 = 3596551104" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4124: decode (word 100 192 191 248) = Undefined /\ order (word 100 192 191 248) = First 8 1 4 3
+theorem pair_4124: understood (word 100 192 191 248) = Undefined /\ order (word 100 192 191 248) = First 8 1 4 3
 proof
-  have w "word 100 192 191 248 = 4173316196" { unfold [word_def]; arith }; rewrite [w]; split { apply stops_ldapr; arith } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 100 192 191 248 = 4173316196" { unfold [word_def]; arith }; rewrite [w]; split { apply understood_none; apply stops_ldapr; arith } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4128: decode (word 132 0 2 203) = Sub 4 4 2 /\ order (word 132 0 2 203) = Quiet
+theorem pair_4128: understood (word 132 0 2 203) = Sub 4 4 2 /\ order (word 132 0 2 203) = Quiet
 proof
-  have w "word 132 0 2 203 = 3405906052" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 132 0 2 203 = 3405906052" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4132: decode (word 196 255 255 181) = Ext (Cbr 1 1 4 18446744073709551608) /\ order (word 196 255 255 181) = Quiet
+theorem pair_4132: understood (word 196 255 255 181) = Ext (Cbr 1 1 4 18446744073709551608) /\ order (word 196 255 255 181) = Quiet
 proof
-  have w "word 196 255 255 181 = 3053453252" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 196 255 255 181 = 3053453252" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4136: decode (word 32 105 101 56) = Ldrb 0 9 5 /\ order (word 32 105 101 56) = Quiet
+theorem pair_4136: understood (word 32 105 101 56) = Ldrb 0 9 5 /\ order (word 32 105 101 56) = Quiet
 proof
-  have w "word 32 105 101 56 = 946170144" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 32 105 101 56 = 946170144" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4140: decode (word 0 4 0 145) = Addi 0 0 1 /\ order (word 0 4 0 145) = Quiet
+theorem pair_4140: understood (word 0 4 0 145) = Addi 0 0 1 /\ order (word 0 4 0 145) = Quiet
 proof
-  have w "word 0 4 0 145 = 2432697344" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 0 4 0 145 = 2432697344" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4144: decode (word 32 105 39 56) = Strb 0 9 7 /\ order (word 32 105 39 56) = Quiet
+theorem pair_4144: understood (word 32 105 39 56) = Strb 0 9 7 /\ order (word 32 105 39 56) = Quiet
 proof
-  have w "word 32 105 39 56 = 942106912" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 32 105 39 56 = 942106912" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4148: decode (word 194 252 159 200) = Undefined /\ order (word 194 252 159 200) = Last 8 T 2 6
+theorem pair_4148: understood (word 194 252 159 200) = Undefined /\ order (word 194 252 159 200) = Last 8 T 2 6
 proof
-  have w "word 194 252 159 200 = 3365928130" { unfold [word_def]; arith }; rewrite [w]; split { apply stops_stlr; arith } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 194 252 159 200 = 3365928130" { unfold [word_def]; arith }; rewrite [w]; split { apply understood_none; apply stops_stlr; arith } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
-theorem pair_4152: decode (word 192 3 95 214) = Ret /\ order (word 192 3 95 214) = Quiet
+theorem pair_4152: understood (word 192 3 95 214) = Ret /\ order (word 192 3 95 214) = Quiet
 proof
-  have w "word 192 3 95 214 = 3596551104" { unfold [word_def]; arith }; rewrite [w]; split { simp [decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp }
+  have w "word 192 3 95 214 = 3596551104" { unfold [word_def]; arith }; rewrite [w]; split { simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def] } { unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }
 qed
 
 theorem pair_raw: !h. loaded pair_bytes h 4096 ==> (h 4096 = 33) /\ (h 4097 = 105) /\ (h 4098 = 37) /\ (h 4099 = 56) /\ (h 4100 = 98) /\ (h 4101 = 252) /\ (h 4102 = 159) /\ (h 4103 = 200) /\ (h 4104 = 196) /\ (h 4105 = 192) /\ (h 4106 = 191) /\ (h 4107 = 248) /\ (h 4108 = 132) /\ (h 4109 = 0) /\ (h 4110 = 2) /\ (h 4111 = 203) /\ (h 4112 = 196) /\ (h 4113 = 255) /\ (h 4114 = 255) /\ (h 4115 = 181) /\ (h 4116 = 32) /\ (h 4117 = 105) /\ (h 4118 = 103) /\ (h 4119 = 56) /\ (h 4120 = 192) /\ (h 4121 = 3) /\ (h 4122 = 95) /\ (h 4123 = 214) /\ (h 4124 = 100) /\ (h 4125 = 192) /\ (h 4126 = 191) /\ (h 4127 = 248) /\ (h 4128 = 132) /\ (h 4129 = 0) /\ (h 4130 = 2) /\ (h 4131 = 203) /\ (h 4132 = 196) /\ (h 4133 = 255) /\ (h 4134 = 255) /\ (h 4135 = 181) /\ (h 4136 = 32) /\ (h 4137 = 105) /\ (h 4138 = 101) /\ (h 4139 = 56) /\ (h 4140 = 0) /\ (h 4141 = 4) /\ (h 4142 = 0) /\ (h 4143 = 145) /\ (h 4144 = 32) /\ (h 4145 = 105) /\ (h 4146 = 39) /\ (h 4147 = 56) /\ (h 4148 = 194) /\ (h 4149 = 252) /\ (h 4150 = 159) /\ (h 4151 = 200) /\ (h 4152 = 192) /\ (h 4153 = 3) /\ (h 4154 = 95) /\ (h 4155 = 214)

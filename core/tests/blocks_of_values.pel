@@ -1,0 +1,179 @@
+spec fn low(c: usize) -> usize { if b'A' <= c && c <= b'Z' { c + 32 } else { c } }
+
+fn lower(c: usize) -> usize
+    requires c < 256
+    ensures result == low(c), result < 256
+{
+    if b'A' <= c && c <= b'Z' { return c + 32; }
+    return c;
+}
+
+pub fn low_copy(out: &mut [u8], s: &[u8]) -> usize
+    requires out.len() == s.len()
+    ensures forall j in 0..s.len(): out[j] == low(s[j])
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == low(s[j])
+    { out[i] = lower(s[i]); }
+    return 0;
+}
+
+pub fn put(out: &mut [u8], s: &[u8]) -> usize
+    requires out.len() == s.len()
+    ensures forall j in 0..s.len(): out[j] == s[j] ^ 32
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == s[j] ^ 32
+    { out[i] = s[i] ^ 32; }
+    return 0;
+}
+
+pub fn fill(out: &mut [u16], x: u16, from: usize, to: usize) -> usize
+    requires from <= to, to <= out.len()
+    ensures forall j in from..to: out[j] == x
+{
+    for i in from..to
+        invariant forall j in from..i: out[j] == x
+    { out[i] = x; }
+    return to - from;
+}
+
+pub fn letter(s: &[u8]) -> usize
+    ensures result <= s.len(), forall j in 0..result: !(b'a' <= s[j] && s[j] <= b'z'),
+        result < s.len() ==> b'a' <= s[result] && s[result] <= b'z'
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: !(b'a' <= s[j] && s[j] <= b'z')
+    { if b'a' <= s[i] && s[i] <= b'z' { return i; } }
+    return s.len();
+}
+
+pub fn differ(a: &[u32], b: &[u32]) -> usize
+    requires a.len() == b.len()
+    ensures result <= a.len(), forall j in 0..result: a[j] == b[j],
+        result < a.len() ==> a[result] != b[result]
+{
+    for i in 0..a.len()
+        invariant forall j in 0..i: a[j] == b[j]
+    { if a[i] != b[i] { return i; } }
+    return a.len();
+}
+
+pub fn mix(out: &mut [u32], a: &[u32], b: &[u32], k: u32) -> usize
+    requires a.len() == b.len(), out.len() == a.len()
+    ensures forall j in 0..a.len(): out[j] == a[j] & b[j] ^ k
+{
+    for i in 0..a.len()
+        invariant forall j in 0..i: out[j] == a[j] & b[j] ^ k
+    { out[i] = a[i] & b[i] ^ k; }
+    return 0;
+}
+
+pub fn total(s: &[u16]) -> usize
+    requires s.len() < 1000000
+    ensures result <= s.len() * 65535
+{
+    let mut n = 0;
+    for i in 0..s.len()
+        invariant n <= i * 65535
+    { n += s[i]; }
+    return n;
+}
+
+pub fn text_end(s: &[u8], from: usize) -> usize
+    requires from <= s.len()
+    ensures from <= result, result <= s.len(), forall j in from..result: s[j] != 0,
+        result < s.len() ==> s[result] == 0
+{
+    let mut k = from;
+    while k < s.len()
+        invariant from <= k, k <= s.len(), forall j in from..k: s[j] != 0
+    {
+        if s[k] == 0 { return k; }
+        k += 1;
+    }
+    return k;
+}
+
+spec fn small(c: usize) -> usize { if b'A' <= c && c <= b'Z' { c + 32 } else { c } }
+
+spec fn alike(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { alike(a, b, n - 1) && small(a[n - 1]) == small(b[n - 1]) }
+}
+
+fn lowered(c: usize) -> usize
+    requires c < 256
+    ensures result == small(c)
+{
+    if b'A' <= c && c <= b'Z' { return c + 32; }
+    return c;
+}
+
+lemma unlike(a: &[u8], b: &[u8], i: usize, n: usize)
+    requires i < n, small(a[i]) != small(b[i])
+    ensures alike(a, b, n) == false
+{
+    induction n;
+}
+
+pub fn fold(a: &[u8], b: &[u8]) -> bool
+    requires a.len() == b.len()
+    ensures result == alike(a, b, a.len())
+{
+    for i in 0..a.len()
+        invariant alike(a, b, i) == true
+    {
+        if lowered(a[i]) != lowered(b[i]) {
+            unlike(a, b, i, a.len());
+            return false;
+        }
+    }
+    return true;
+}
+
+spec fn starts(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { starts(s, n - 1) + if s[n - 1] / 64 == 2 { 0 } else { 1 } }
+}
+
+pub fn count_starts(s: &[u8]) -> usize
+    ensures result == starts(s, s.len())
+{
+    let mut count = 0;
+    for i in 0..s.len()
+        invariant count == starts(s, i), count <= i
+    {
+        if s[i] >> 6 != 2 { count += 1; }
+    }
+    return count;
+}
+
+spec fn blanks(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if s[n - 1] == 32 { blanks(s, n - 1) + 1 } else { blanks(s, n - 1) }
+    }
+}
+
+fn count_blanks(s: &[u8]) -> usize
+    ensures result == blanks(s, s.len())
+{
+    let mut count = 0;
+    for i in 0..s.len()
+        invariant count == blanks(s, i), count <= i
+    {
+        if s[i] == 32 { count += 1; }
+    }
+    return count;
+}
+
+pub fn has_blanks(s: &[u8]) -> bool
+    ensures result == (blanks(s, s.len()) != 0)
+{
+    return count_blanks(s) != 0;
+}
+
+pub fn earlier(s: &[u8], k: usize) -> usize
+    requires k < s.len()
+    ensures result <= k
+{
+    return s.find(s[k]);
+}

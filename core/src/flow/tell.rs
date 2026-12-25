@@ -1,8 +1,9 @@
 use super::solve::Known;
 use super::spec::{Actual, Tree, FORMAL};
 use super::{Claim, Fact, Flow, Logic, Node, Term};
-use crate::model::{Cmp, Region, Size};
+use crate::model::{Cmp, Region, Size, GHOST};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write;
 
 const MOST: usize = 8;
 
@@ -15,6 +16,7 @@ pub(super) struct Titles {
     pub fields: HashMap<Fact, String>,
     pub exits: Vec<(usize, usize)>,
     pub steps: BTreeMap<usize, Vec<String>>,
+    pub steady: BTreeSet<usize>,
 }
 
 impl Titles {
@@ -45,30 +47,38 @@ impl Flow {
         self.look_claim(goal, &mut own);
         let now = own.states.iter().copied().max_by_key(|&m| self.age(m));
         let now = known.live.last().copied().or(now);
-        let voice = Voice { flow: self, now };
+        let voice = Voice::new(self, now);
         let globals = base.iter().map(|&f| Claim::from(f)).collect::<Vec<_>>();
         let mut all = Vec::new();
         for claim in globals.iter().chain(&known.claims) {
             let mut seen = Seen::default();
             self.look_claim(claim, &mut seen);
+            if seen.specs.iter().any(|&k| self.specs[k].locates()) {
+                continue;
+            }
             let score = 4 * seen.specs.intersection(&own.specs).count()
                 + 2 * seen.cells.intersection(&own.cells).count()
                 + seen.names.intersection(&own.names).count();
             let text = voice.claim(claim);
-            if score > 0 && !self.obvious(claim) && !all.iter().any(|(_, _, t)| *t == text) {
-                all.push((score, all.len(), text));
+            if score > 0 && !self.obvious(claim) && !all.iter().any(|(_, _, t, _)| *t == text) {
+                all.push((score, all.len(), text, seen.terms));
             }
         }
-        all.sort_by_key(|&(score, at, _)| (std::cmp::Reverse(score), at));
+        all.sort_by_key(|&(score, at, ..)| (std::cmp::Reverse(score), at));
         all.truncate(MOST);
         all.sort_by_key(|x| x.1);
         let mut out = voice.claim(goal);
         if let Some(field) = self.titles.fields.get(&goal.goal) {
             out = format!("{field} needs {out}");
         }
-        for (_, _, text) in all {
+        let mut terms = std::mem::take(&mut own.terms);
+        for (_, _, text, more) in all {
             out.push('\u{1f}');
             out.push_str(&text);
+            terms.extend(more);
+        }
+        if let Some(text) = voice.twin(&terms) {
+            write!(out, "\u{1f}hint: `{text}` stands for two different values above, at two moments or of two variables").unwrap();
         }
         for hint in self.hints(known, &own, &voice) {
             out.push_str("\u{1f}hint: ");
@@ -83,12 +93,17 @@ impl Flow {
 
     pub(super) fn restated(&self, known: &Known, goal: &Claim) -> String {
         let now = known.live.last().copied();
-        let mut out = Voice { flow: self, now }.claim(goal);
+        let mut out = Voice::new(self, now).claim(goal);
         for hint in self.legend(&out) {
             out.push_str("\u{1f}hint: ");
             out.push_str(&hint);
         }
         out.replace(['\t', '\n'], " ")
+    }
+
+    pub(super) fn claimed(&self, claim: &Claim) -> String {
+        let now = None;
+        Voice { flow: self, now }.claim(claim)
     }
 
     fn legend(&self, text: &str) -> Vec<String> {
@@ -100,8 +115,9 @@ impl Flow {
             let line = &rest[..rest.find(|c| !letter(c)).unwrap_or(rest.len())];
             let own = format!("{name}@{line}");
             let result = self.titles.values.iter().any(|(_, t)| *t == own);
+            let quoted = text[..at - name.len()].ends_with('\'');
             let told = match mark {
-                _ if name.is_empty() => continue,
+                _ if name.is_empty() || mark == "'" && quoted => continue,
                 "'" => format!("{name}' means '{name}' at another moment, between two writes"),
                 _ if line.is_empty() => continue,
                 _ if name == "value" => {
@@ -118,11 +134,15 @@ impl Flow {
     }
 
     pub(super) fn spelled(&self, x: Term) -> String {
-        let voice = Voice {
-            flow: self,
-            now: None,
-        };
-        voice.term(x, false)
+        Voice::new(self, None).term(x, false)
+    }
+
+    pub(super) fn voiced(&self, known: &Known, claim: &Claim) -> String {
+        Voice::new(self, known.live.last().copied()).claim(claim)
+    }
+
+    pub(super) fn clear(&self, claim: &Claim) -> String {
+        Voice::new(self, None).claim(claim)
     }
 
     pub(super) fn doubtful(&self) -> BTreeMap<usize, usize> {
@@ -186,10 +206,7 @@ impl Flow {
             let x = self.ids.get(&Node::Param(p)).copied()?;
             near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
         }
-        let voice = Voice {
-            flow: self,
-            now: known.live.last().copied(),
-        };
+        let voice = Voice::new(self, known.live.last().copied());
         let gap = |&&(a, b): &&(Term, Term)| !self.entails(&near, Fact(b, Cmp::Le, a));
         let why = if let Some(&(a, b)) = own.gaps.iter().find(gap) {
             let [a, b] = [a, b].map(|x| voice.term(x, true));
@@ -237,7 +254,17 @@ impl Flow {
                 continue;
             }
             let def = &self.specs[k];
-            let name = def.name.trim_start_matches("spec_");
+            let name = match def.equates() || def.locates() {
+                true => "==",
+                false => def.name.trim_start_matches("spec_"),
+            };
+            if self
+                .lemmas
+                .iter()
+                .any(|l| l.keeps.is_some_and(|w| w.0 == k))
+            {
+                continue;
+            }
             if def.reach.is_none() && def.carry.near.is_none() {
                 out.push(format!("'{name}' (line {}) reads places the compiler cannot bound, so a write does not keep its value; state a lemma", def.line));
                 continue;
@@ -292,14 +319,17 @@ impl Flow {
         match self.node(x) {
             Node::Arg(_) | Node::Param(_) | Node::Answer(_) => {
                 out.names.insert(x);
+                out.terms.insert(x);
             }
             Node::Load(memory, region, index, _) | Node::Scan(memory, region, index, ..) => {
+                out.terms.insert(x);
                 out.states.insert(memory);
                 out.cells.insert(region.0);
                 self.look(index, out);
             }
             Node::Spec(k, list) => {
                 out.specs.insert(k);
+                out.terms.insert(x);
                 for actual in &self.lists[list] {
                     match *actual {
                         Actual::Scalar(y) => self.look(y, out),
@@ -362,15 +392,50 @@ pub(super) struct Seen {
     cells: BTreeSet<usize>,
     specs: BTreeSet<usize>,
     pub states: BTreeSet<Term>,
+    terms: BTreeSet<Term>,
     reads: BTreeSet<(usize, Term)>,
 }
 
 pub(super) struct Voice<'a> {
-    pub flow: &'a Flow,
-    pub now: Option<Term>,
+    flow: &'a Flow,
+    now: Option<Term>,
 }
 
-impl Voice<'_> {
+impl<'a> Voice<'a> {
+    pub fn new(flow: &'a Flow, now: Option<Term>) -> Self {
+        Self { flow, now }
+    }
+
+    fn twin(&self, terms: &BTreeSet<Term>) -> Option<String> {
+        let mut told = BTreeSet::new();
+        let bound = self.flow.titles.bound();
+        let texts = terms.iter().map(|&x| self.term(x, false));
+        let mut texts =
+            texts.filter(|t| !t.split(|c: char| !c.is_alphanumeric()).any(|w| w == bound));
+        texts.find(|text| !told.insert(text.clone()))
+    }
+
+    fn part(&self, name: &str, region: Region, start: Term, len: Term) -> String {
+        let unit = self.flow.unit(region).stride;
+        let zero = self.flow.number(start) == Some(0);
+        let fixed = self.flow.fixed.get(&region.0);
+        let whole = match fixed {
+            Some(&n) => self.flow.number(len) == Some(n),
+            None => self.flow.node(len) == Node::Arg(region.length()),
+        };
+        if zero && whole {
+            return name.into();
+        }
+        let from = self.flow.ratio(start, unit, self);
+        let from = from.unwrap_or_else(|| self.term(start, false));
+        let to = match self.flow.node(len) {
+            _ if zero => self.term(len, false),
+            Node::Sub(to, by) if by == start => self.term(to, false),
+            _ => format!("{from} + {}", self.term(len, false)),
+        };
+        format!("{name}[{from}..{to}]")
+    }
+
     fn moment(&self, memory: Term) -> String {
         match self.flow.node(memory) {
             Node::Memory => "on entry".into(),
@@ -393,7 +458,10 @@ impl Voice<'_> {
         };
         let mark = match self.flow.node(memory) {
             _ if region.shade() || Some(memory) == self.now => return (name, false),
-            Node::Memory => return (name, self.now.is_some()),
+            Node::Memory => {
+                let old = self.now.is_some() && !titles.steady.contains(&region.0);
+                return (name, old);
+            }
             Node::Param(p) => match titles.states.get(&p) {
                 Some((line, _)) => format!("@{line}"),
                 None => "'".into(),
@@ -426,7 +494,25 @@ impl Voice<'_> {
         }
     }
 
+    fn equal(&self, list: usize, op: &str) -> String {
+        let sides = self.flow.lists[list].iter().map(|actual| match *actual {
+            Actual::Scalar(x) => self.term(x, false),
+            Actual::Slice(memory, region, start, len) => {
+                let (name, old) = self.slice(memory, region);
+                let text = self.part(&name, region, start, len);
+                match old {
+                    true => format!("old({text})"),
+                    false => text,
+                }
+            }
+        });
+        sides.collect::<Vec<_>>().join(&format!(" {op} "))
+    }
+
     fn applied(&self, k: usize, list: usize) -> String {
+        if self.flow.specs[k].equates() {
+            return format!("({})", self.equal(list, "=="));
+        }
         let mut past = false;
         let mut words = Vec::new();
         for actual in &self.flow.lists[list] {
@@ -435,14 +521,7 @@ impl Voice<'_> {
                 Actual::Slice(memory, region, start, len) => {
                     let (name, old) = self.slice(memory, region);
                     past |= old;
-                    let unit = self.flow.unit(region).stride;
-                    if self.flow.number(start) == Some(0) {
-                        name
-                    } else {
-                        let at = self.flow.ratio(start, unit, self);
-                        let at = at.unwrap_or_else(|| self.term(start, false));
-                        format!("{name}[{at}..][..{}]", self.term(len, false))
-                    }
+                    self.part(&name, region, start, len)
                 }
             });
         }
@@ -481,6 +560,9 @@ impl Voice<'_> {
                 _ => self.flow.titles.bound(),
             },
             Node::Answer(0) => "result".into(),
+            Node::Answer(k) if k >= GHOST && titles.args.contains_key(&k) => {
+                titles.args[&k].clone()
+            }
             Node::Answer(k) => format!("result.{k}"),
             Node::Load(memory, region, index, size) => self.load(memory, region, index, size),
             Node::Spec(k, list) => self.applied(k, list),
@@ -536,6 +618,16 @@ impl Voice<'_> {
     }
 
     fn fact(&self, Fact(a, op, b): Fact) -> String {
+        for (x, y) in [(a, b), (b, a)] {
+            let (Node::Spec(k, list), Some(n @ 0..=1)) = (self.flow.node(x), self.flow.number(y))
+            else {
+                continue;
+            };
+            if self.flow.specs[k].equates() && matches!(op, Cmp::Eq | Cmp::Ne) {
+                let same = (n == 1) == (op == Cmp::Eq);
+                return self.equal(list, if same { "==" } else { "!=" });
+            }
+        }
         let op = match op {
             Cmp::Eq => "==",
             Cmp::Ne => "!=",

@@ -46,15 +46,15 @@ if name == "pair":
 for i, w in enumerate(words):
     p, x = places[i], " ".join(map(str, raw[4 * i : 4 * i + 4]))
     how = (
-        "simp [decode_def, reg_def, sext_def]"
+        "simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def]"
         if p not in act
-        else "apply stops_ldapr; arith"
+        else "apply understood_none; apply stops_ldapr; arith"
         if act[p].startswith("First")
-        else "apply stops_stlr; arith"
+        else "apply understood_none; apply stops_stlr; arith"
     )
-    o += f"""theorem {name}_{p}: decode (word {x}) = {code.get(p, "Undefined")} /\\ order (word {x}) = {act.get(p, "Quiet")}
+    o += f"""theorem {name}_{p}: understood (word {x}) = {code.get(p, "Undefined")} /\\ order (word {x}) = {act.get(p, "Quiet")}
 proof
-  have w "word {x} = {w}" {{ unfold [word_def]; arith }}; rewrite [w]; split {{ {how} }} {{ unfold [order_def, is_ldapr_def, is_stlr_def]; simp }}
+  have w "word {x} = {w}" {{ unfold [word_def]; arith }}; rewrite [w]; split {{ {how} }} {{ unfold [order_def, is_ldapr_def, is_stlr_def]; simp [names18_def, names18_in_def, names18_at_def] }}
 qed
 
 """
