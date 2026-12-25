@@ -17,6 +17,8 @@ pub(super) struct Titles {
     pub exits: Vec<(usize, usize)>,
     pub steps: BTreeMap<usize, Vec<String>>,
     pub steady: BTreeSet<usize>,
+    pub turn: Option<String>,
+    pub roles: BTreeMap<usize, Vec<String>>,
 }
 
 impl Titles {
@@ -525,8 +527,20 @@ impl<'a> Voice<'a> {
                 }
             });
         }
-        let name = self.flow.specs[k].name.trim_start_matches("spec_");
-        let text = format!("{name}({})", words.join(", "));
+        let def = &self.flow.specs[k];
+        let name = def.name.trim_start_matches("spec_");
+        let field = match self.flow.lists[list].last() {
+            Some(Actual::Scalar(x)) => match self.flow.node(*x) {
+                Node::Num(at) => def.fields.get(at as usize),
+                _ => None,
+            },
+            _ => None,
+        };
+        let part = field.map_or(String::new(), |f| format!(".{}", f.0));
+        if field.is_some() {
+            words.pop();
+        }
+        let text = format!("{name}({}){part}", words.join(", "));
         if past {
             format!("old({text})")
         } else {

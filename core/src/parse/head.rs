@@ -1,0 +1,148 @@
+use super::{scan, scope, Parser, Token};
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+const KINDS: [&str; 5] = ["decreases", "requires", "example", "ensures", "releases"];
+
+#[derive(Clone, Default)]
+pub(crate) struct Head {
+    pub name: String,
+    pub own: Range<usize>,
+    pub parameters: Vec<Range<usize>>,
+    pub results: Vec<Range<usize>>,
+    pub stack: Option<Range<usize>>,
+    pub clauses: Vec<(&'static str, Range<usize>)>,
+    words: Vec<String>,
+    closed: bool,
+}
+
+impl Head {
+    fn parts(&mut self) -> impl Iterator<Item = &mut Range<usize>> {
+        let clauses = self.clauses.iter_mut().map(|c| &mut c.1);
+        let parts = self.parameters.iter_mut().chain(&mut self.results);
+        parts.chain(&mut self.stack).chain(clauses)
+    }
+
+    fn moved(mut self, from: usize, to: usize) -> Self {
+        let place = |r: &Range<usize>| r.start - from + to..r.end - from + to;
+        for part in self.parts() {
+            *part = place(part);
+        }
+        self.own = place(&self.own);
+        self
+    }
+
+    fn left(&self, word: &dyn Fn(usize) -> String) -> Option<usize> {
+        let mut own = self.clone();
+        let mut parts = own.parts().map(|r| r.clone()).collect::<Vec<_>>();
+        parts.sort_by_key(|r| r.start);
+        let mut parts = parts.into_iter().peekable();
+        let mut at = self.own.start + 2;
+        while at < self.own.end {
+            if let Some(part) = parts.next_if(|r| r.start == at && r.end > at) {
+                at = part.end;
+                continue;
+            }
+            let sign = matches!(&*word(at), "(" | ")" | "," | "->" | "with" | "io" | "stack");
+            if !sign && word(at) != "cleared" && !KINDS.contains(&&*word(at)) {
+                return Some(at);
+            }
+            at += 1;
+        }
+        parts.next().map(|r| r.start)
+    }
+}
+
+impl Parser<'_> {
+    pub(super) fn heading(&mut self, name: &str) {
+        self.heads.push(Head {
+            name: name.into(),
+            own: self.pos - 2..self.pos,
+            ..Head::default()
+        });
+    }
+
+    pub(super) fn noted(&mut self, note: impl FnOnce(&mut Head)) {
+        if let Some(head) = self.heads.last_mut().filter(|h| !h.closed) {
+            note(head);
+        }
+    }
+
+    pub(super) fn headed(&mut self, end: usize) {
+        let from = self.heads.last().map_or(end, |h| h.own.start);
+        let words = self.tokens[from..end].iter().map(|t| t.1.to_string());
+        let words = words.collect();
+        self.noted(|head| {
+            head.own.end = end;
+            head.words = words;
+            head.closed = true;
+        });
+    }
+
+    pub(super) fn clause(&mut self, kind: &str, from: usize) {
+        let part = from..self.pos;
+        if let Some(kind) = KINDS.into_iter().find(|k| *k == kind) {
+            self.noted(|head| head.clauses.push((kind, part)));
+        }
+    }
+}
+
+pub(crate) struct Told {
+    pub heads: Vec<Head>,
+    pub tables: Vec<String>,
+}
+
+pub(crate) fn told(src: &str, declaration: bool) -> Result<Told, String> {
+    let renamed = match declaration {
+        true => None,
+        false => scope::renamed(src)?,
+    };
+    let text = renamed.as_deref().unwrap_or(src);
+    let (found, heads) = super::equal::headed(text, declaration)?;
+    let own = scan(src)?;
+    let mut places = BTreeMap::new();
+    for (k, w) in own.windows(2).enumerate() {
+        let before = k.checked_sub(1).map_or("", |k| own[k].1);
+        if w[0].1 == "fn" && before != "spec" {
+            places.entry(w[1].1).or_insert(k);
+        }
+    }
+    let heads = heads.into_iter().map(|head| {
+        let line = |at: usize| own.get(at).map_or(0, |t| t.0);
+        let to = places.get(&*head.name).copied();
+        let to = to.ok_or("a function without a head")?;
+        let (name, from) = (head.name.clone(), head.own.start);
+        let lost = |at: usize| {
+            format!(
+                "line {}: the contract of '{}' cannot be printed: it goes on at '{}'",
+                line(at),
+                name,
+                own.get(at).map_or("", |t| t.1)
+            )
+        };
+        let head = head.moved(from, to);
+        let same = |(a, b): (&Token, &String)| {
+            a.1 == b || b.strip_prefix(a.1).is_some_and(|x| x.starts_with('_'))
+        };
+        let mine = own.get(head.own.clone()).ok_or_else(|| lost(to))?;
+        if let Some(k) = mine.iter().zip(&head.words).position(|pair| !same(pair)) {
+            return Err(lost(to + k));
+        }
+        let next = own.get(head.own.end).map_or("", |t| t.1);
+        if !matches!(next, "{" | ";" | "=") {
+            return Err(lost(head.own.end));
+        }
+        let word = |at: usize| own[at].1.to_string();
+        match head.left(&word) {
+            Some(at) => Err(lost(at)),
+            None => Ok(head),
+        }
+    });
+    let all = found.helpers.iter().chain([&found]);
+    let tables = all.filter(|f| !f.tables.is_empty());
+    let tables = tables.map(|f| f.name.clone());
+    Ok(Told {
+        heads: heads.collect::<Result<_, String>>()?,
+        tables: tables.collect(),
+    })
+}

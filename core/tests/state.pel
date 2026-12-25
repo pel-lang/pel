@@ -1,0 +1,47 @@
+spec fn mark(c: usize) -> bool { c == b',' || c == b'\n' }
+spec fn digit(c: usize) -> bool { b'0' <= c && c <= b'9' }
+spec fn commas(s: &[u8], i: usize) -> usize {
+    if i == 0 { 0 } else { if s[i - 1] == b',' { commas(s, i - 1) + 1 } else { commas(s, i - 1) } }
+}
+spec fn open(s: &[u8], i: usize) -> bool { if i == 0 { false } else { mark(s[i - 1]) == false } }
+spec fn plain(s: &[u8], i: usize) -> bool {
+    if i == 0 { true } else { mark(s[i - 1]) == true || plain(s, i - 1) == true && digit(s[i - 1]) == true }
+}
+spec fn number(s: &[u8], i: usize) -> usize {
+    if i == 0 { 0 } else { if mark(s[i - 1]) { 0 } else { number(s, i - 1) * 10 + (s[i - 1] - b'0') } }
+}
+spec fn good(s: &[u8], i: usize) -> bool { open(s, i) == true && plain(s, i) == true }
+spec fn start(mode: usize, count: usize, last: usize) -> bool { if last == 7 { mode == 0 && count == 8 } else { mode == 0 && count == last + 1 } }
+spec fn right(s: &[u8], i: usize, mode: usize, value: usize, count: usize) -> bool {
+    count == commas(s, i)
+        && (mode == 0 ==> open(s, i) == false)
+        && (mode == 1 ==> good(s, i) == true && value == number(s, i))
+        && (mode == 2 ==> open(s, i) == true && plain(s, i) == false)
+}
+struct State { mode: usize, value: usize, count: usize }
+fn next(last: usize) -> State
+    requires last < 1000
+    ensures start(result.mode, result.count, last) == true
+{ return State { mode: 0, value: 0, count: last + 1 }; }
+pub fn read(s: &[u8]) -> usize
+    requires s.len() < 1000
+    ensures result == 1 ==> good(s, s.len()) == true, result == 0 ==> open(s, s.len()) == false
+{
+    let mut t = State { mode: 0, value: 0, count: 0 };
+    for i in 0..s.len()
+        invariant right(s, i, t.mode, t.value, t.count) == true, t.mode <= 2, t.count <= i, t.mode == 1 ==> t.value < 100
+    {
+        let c = s[i];
+        if c == b',' {
+            if t.mode == 1 { t = next(t.count); } else if t.mode == 2 { t = next(t.count); } else { t = next(t.count); }
+            continue;
+        }
+        if c == b'\n' { t.mode = 0; continue; }
+        if t.mode == 2 { continue; }
+        if c < b'0' || c > b'9' { t.mode = 2; continue; }
+        if t.mode == 0 { t = State { mode: 1, value: c - b'0', ..t }; continue; }
+        if t.value > 8 { t.mode = 3; return 5; }
+        t.value = t.value * 10 + (c - b'0');
+    }
+    return t.mode;
+}

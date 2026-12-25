@@ -119,6 +119,20 @@ impl Row {
         atoms.then_with(|| self.constant.cmp(&other.constant.wrapping_neg()))
     }
 
+    fn tighten_all(&mut self) {
+        let parts = self.atoms.iter().map(|a| a.1).chain([self.constant]);
+        let common = parts.fold(0_i128, |mut a, mut b| {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a.abs()
+        });
+        if common > 1 {
+            self.atoms.iter_mut().for_each(|a| a.1 /= common);
+            self.constant /= common;
+        }
+    }
+
     fn tighten(&mut self) {
         let gcd = |mut a: i128, mut b: i128| {
             while b != 0 {
@@ -638,6 +652,37 @@ impl Flow {
             }
             Cmp::Ne => Some(()),
         }
+    }
+
+    pub(super) fn balances(&self, facts: &[Fact], Fact(a, op, b): Fact) -> bool {
+        if op != Cmp::Eq {
+            return false;
+        }
+        let Some(mut goal) = self.gap(a, b) else {
+            return false;
+        };
+        let equal = facts.iter().filter(|f| f.1 == Cmp::Eq);
+        let mut rows = equal.filter_map(|f| self.gap(f.0, f.2)).collect::<Vec<_>>();
+        while let Some(mut row) = rows.pop() {
+            row.tighten_all();
+            let Some(&(x, n)) = row.atoms.iter().min_by_key(|a| a.1.unsigned_abs()) else {
+                continue;
+            };
+            let clear = |other: &Row| -> Option<Row> {
+                let Some(m) = other.atoms.iter().find(|a| a.0 == x).map(|a| a.1) else {
+                    return Some(other.clone());
+                };
+                let mut out = other.join(n, &row, m.checked_neg()?)?;
+                out.tighten_all();
+                Some(out)
+            };
+            let Some(next) = clear(&goal) else {
+                return false;
+            };
+            goal = next;
+            rows = rows.iter().filter_map(clear).collect();
+        }
+        goal.atoms.is_empty() && goal.constant == 0
     }
 
     pub(super) fn entails(&self, facts: &[Fact], goal: Fact) -> bool {

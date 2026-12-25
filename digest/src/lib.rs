@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod parent;
 pub mod reads;
 pub mod store;
 

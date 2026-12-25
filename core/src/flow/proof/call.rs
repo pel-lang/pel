@@ -5,7 +5,7 @@ use crate::flow::solve::{Known, Solver};
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Claim, End, Fact, Item, Names, Node, Slot, Term};
 use crate::model::{Cmp, Reason, Region, Size, GHOST};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 pub(super) fn turning(raw: &Claim, real: &Claim, count: usize) -> String {
@@ -25,6 +25,22 @@ pub(super) fn reached(raw: &Claim, real: &Claim, count: usize) -> String {
 pub(super) fn swapped(count: usize) -> String {
     let names = (0..count).map(|i| format!("swap{i}"));
     names.collect::<Vec<_>>().join(", ")
+}
+
+fn cleared(text: &str) -> Option<String> {
+    let mut parts = text.split(" * 0").collect::<Vec<_>>();
+    parts.pop();
+    let digit = |c: char| c.is_ascii_digit();
+    let ends = parts.iter().filter_map(|part| {
+        let rest = part.trim_end_matches(digit);
+        (rest.ends_with('(') && rest.len() < part.len()).then(|| &part[rest.len()..])
+    });
+    let ends = ends.collect::<BTreeSet<_>>();
+    let known = ends.iter().enumerate();
+    let known = known.map(|(i, n)| format!("have zero{i} \"{n} * 0 = 0\" {{ arith }}; "));
+    let names = (0..ends.len()).map(|i| format!("zero{i}"));
+    let names = names.collect::<Vec<_>>().join(", ");
+    (!ends.is_empty()).then(|| format!("{}rewrite [{names}]", known.collect::<String>()))
 }
 
 impl Writer<'_> {
@@ -92,7 +108,15 @@ impl Writer<'_> {
                 }
                 continue;
             }
-            let mut before = self.recalled(held, &mut facts, Fact(to, Cmp::Eq, to), names);
+            let mut before = self.recalled(held, &mut facts, Fact(to, Cmp::Eq, to), names, false);
+            if let Node::Load(_, region, index, size) = self.flow.node(to) {
+                let width = self.flow.constant(size.bytes());
+                let end = self.flow.term(Node::Add(index, width));
+                let inside = Fact(end, Cmp::Le, self.flow.extent(region));
+                if !self.flow.entails(&facts, inside) {
+                    before.push_str(&self.recalled(held, &mut facts, inside, names, true));
+                }
+            }
             if let (Node::Spec(k, a), Node::Spec(_, b)) = (self.flow.node(from), self.flow.node(to))
             {
                 if let Some(why) = self.flow.unframed(k, a, &facts) {
@@ -222,9 +246,10 @@ impl Writer<'_> {
         near: &mut Vec<Fact>,
         goal: Fact,
         names: Names,
+        wide: bool,
     ) -> String {
         let mut out = String::new();
-        for (k, x, fact) in Solver::new(self.flow).instances(held, near, goal) {
+        for (k, x, fact) in Solver::new(self.flow).instances(held, near, goal, wide) {
             if self.flow.entails(near, fact) {
                 continue;
             }
@@ -258,6 +283,49 @@ impl Writer<'_> {
         }
     }
 
+    fn ordered(&mut self, near: &mut Vec<Fact>, goal: Fact, names: Names) -> String {
+        let (mut own, mut all) = (Vec::new(), Vec::new());
+        for x in [goal.0, goal.2] {
+            self.flow.subterms(x, &mut own);
+        }
+        for f in near.clone() {
+            self.flow.subterms(f.0, &mut all);
+            self.flow.subterms(f.2, &mut all);
+        }
+        let mut pairs = BTreeSet::new();
+        for &x in &own {
+            let Node::Mul(a, s) = self.flow.node(x) else {
+                continue;
+            };
+            if self.flow.number(a).or(self.flow.number(s)).is_some() {
+                continue;
+            }
+            for &y in &all {
+                if let Node::Mul(b, t) = self.flow.node(y) {
+                    if x != y && s == t && self.flow.entails(near, Fact(a, Cmp::Le, b)) {
+                        pairs.insert((x, y));
+                    }
+                }
+            }
+        }
+        let mut out = String::new();
+        for (x, y) in pairs {
+            let (Node::Mul(a, s), Node::Mul(b, _)) = (self.flow.node(x), self.flow.node(y)) else {
+                continue;
+            };
+            let fact = Fact(x, Cmp::Le, y);
+            if self.flow.entails(near, fact) {
+                continue;
+            }
+            near.push(fact);
+            let part = self.flow.state(fact, names);
+            let under = self.flow.state(Fact(a, Cmp::Le, b), names);
+            let [a, b, s] = [a, b, s].map(|x| self.flow.show(x, names));
+            write!(out, "have under \"{under}\" {{ {TRY} }}; have known \"{part}\" {{ note step arith_le_mul \"{s}\" \"{a}\" \"{b}\"; have more \"{s} * {a} <= {s} * {b}\" {{ apply step; assumption }}; have first \"{s} * {a} = {a} * {s}\" {{ apply arith_mult_comm }}; have last \"{s} * {b} = {b} * {s}\" {{ apply arith_mult_comm }}; unfold_at more [first, last]; {TRY} }}; ").unwrap();
+        }
+        out
+    }
+
     fn supplied(
         &mut self,
         k: usize,
@@ -286,10 +354,16 @@ impl Writer<'_> {
                 near = [&outer[..], &own].concat();
             }
             if !self.flow.entails(&near, real.goal) {
-                last = self.recalled(held, &mut near, real.goal, names);
+                last = self.recalled(held, &mut near, real.goal, names, false);
             }
             if !self.flow.entails(&near, real.goal) {
                 last.push_str(&self.granted(held, &mut near, names));
+            }
+            if !self.flow.entails(&near, real.goal) {
+                last.push_str(&self.recalled(held, &mut near, real.goal, names, true));
+            }
+            if !self.flow.entails(&near, real.goal) {
+                last.push_str(&self.ordered(&mut near, real.goal, names));
             }
             if !self.flow.entails(&near, real.goal) {
                 return Ok(None);
@@ -363,6 +437,53 @@ impl Writer<'_> {
         if from != real && !out.contains(&(from, real)) {
             out.push((from, real));
         }
+    }
+
+    fn shortened(&mut self, args: &[Term], goal: Fact) -> String {
+        let masks = args.iter().filter_map(|&x| self.flow.number(x));
+        let masks = masks.filter(|m| *m != u64::MAX && (m + 1).is_power_of_two());
+        let masks = masks.collect::<BTreeSet<_>>();
+        if masks.is_empty() {
+            return String::new();
+        }
+        let mut names = Vec::new();
+        let mut known = String::new();
+        for (i, m) in masks.into_iter().enumerate() {
+            let (c, k) = (m + 1, (m + 1).trailing_zeros());
+            let low = format!("have low \"BAND a {m} = MOD a {c}\" {{ apply mask_low \"a\" \"{k}\" {{ simp [pow2_num] }} {{ simp }} {{ simp }} }}");
+            let (rule, end) = match m {
+                0 => (
+                    "0".into(),
+                    "have one \"MOD a 1 = 0\" { arith }; rewrite [low, one]",
+                ),
+                _ => (format!("MOD a {c}"), "assumption"),
+            };
+            write!(
+                known,
+                "have mask{i} \"!a. BAND a {m} = {rule}\" {{ intro; {low}; {end} }}; "
+            )
+            .unwrap();
+            names.push(format!("mask{i}"));
+        }
+        let first = names.join(", ");
+        let mut all = Vec::new();
+        self.flow.subterms(goal.0, &mut all);
+        self.flow.subterms(goal.2, &mut all);
+        let last = all.into_iter().filter_map(|x| match self.flow.node(x) {
+            Node::Add(_, n) => self.flow.number(n),
+            _ => None,
+        });
+        let mut turned = String::new();
+        for (i, n) in last.collect::<BTreeSet<_>>().into_iter().enumerate() {
+            write!(
+                turned,
+                "have turn{i} \"!a. {n} + a = a + {n}\" {{ intro; arith }}; "
+            )
+            .unwrap();
+            names.push(format!("turn{i}"));
+        }
+        let all = names.join(", ");
+        format!(" | {{ {known}{{ {{ simp [{first}, add_assoc] >> {TRY} }} | {{ {turned}simp_at part [{all}]; {TRY} }} }} }}")
     }
 
     pub(super) fn cross(
@@ -858,7 +979,12 @@ impl Writer<'_> {
                 break;
             };
             let from = callee.flow.announce(raw, &there);
-            line(format!("have raw{i} \"{from}\" {{ {TRY} }}"));
+            line(match cleared(&from) {
+                Some(rest) => {
+                    format!("have raw{i} \"{from}\" {{ {{ {TRY} | {{ {rest} >> assumption }} }} }}")
+                }
+                None => format!("have raw{i} \"{from}\" {{ {TRY} }}"),
+            });
             let promise = callee.flow.clear(raw);
             let swaps = self.swaps(shifted, claim, &gained, &here)?;
             let mark = self.flow.mark();
@@ -876,7 +1002,11 @@ impl Writer<'_> {
             };
             let given = bound.map_or(String::new(), |b| format!(" \"{}\"", plain(Slot::Param(b))));
             let part = callee.flow.state(raw.goal, &there);
-            let flat = format!("{{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}");
+            let masked = match from.contains("BAND") {
+                true => self.shortened(&args, shifted.goal),
+                false => String::new(),
+            };
+            let flat = format!("{{ {TRY} | {{ simp [add_assoc] >> {TRY} }}{masked} }}");
             if from != text {
                 line(if claim.is_plain() {
                     format!("have stated{i} \"{text}\" {{ {flat} }}")

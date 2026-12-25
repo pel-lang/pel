@@ -7,17 +7,20 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-const SEARCH: [(&str, &str); 21] = [
+const SEARCH: [(&str, &str); 26] = [
     ("act.rs", include_str!("act.rs")),
+    ("alone.rs", include_str!("alone.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
     ("cache.rs", include_str!("cache.rs")),
     ("carry.rs", include_str!("carry.rs")),
     ("carry/range.rs", include_str!("carry/range.rs")),
+    ("climb.rs", include_str!("climb.rs")),
     ("closed.rs", include_str!("closed.rs")),
     ("facts.rs", include_str!("facts.rs")),
     ("infer.rs", include_str!("infer.rs")),
     ("least.rs", include_str!("least.rs")),
     ("linear.rs", include_str!("linear.rs")),
+    ("parts.rs", include_str!("parts.rs")),
     ("ring.rs", include_str!("ring.rs")),
     ("rounds.rs", include_str!("rounds.rs")),
     ("sample.rs", include_str!("sample.rs")),
@@ -25,13 +28,17 @@ const SEARCH: [(&str, &str); 21] = [
     ("signed.rs", include_str!("signed.rs")),
     ("solve.rs", include_str!("solve.rs")),
     ("solve/lane.rs", include_str!("solve/lane.rs")),
+    ("solve/sum.rs", include_str!("solve/sum.rs")),
+    ("solve/zip.rs", include_str!("solve/zip.rs")),
     ("spec.rs", include_str!("spec.rs")),
     ("tell.rs", include_str!("tell.rs")),
     ("flow.rs", include_str!("../flow.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const REST: [(&str, &str); 41] = [
+const REST: [(&str, &str); 45] = [
+    ("adopt.rs", include_str!("adopt.rs")),
     ("blocks.rs", include_str!("blocks.rs")),
+    ("blocks/records.rs", include_str!("blocks/records.rs")),
     ("build.rs", include_str!("build.rs")),
     ("checks.rs", include_str!("checks.rs")),
     ("data.rs", include_str!("data.rs")),
@@ -44,12 +51,14 @@ const REST: [(&str, &str); 41] = [
     ("lane.rs", include_str!("lane.rs")),
     ("left.rs", include_str!("left.rs")),
     ("merge.rs", include_str!("merge.rs")),
+    ("order.rs", include_str!("order.rs")),
     ("prefix.rs", include_str!("prefix.rs")),
     ("proof.rs", include_str!("proof.rs")),
     ("proof/array.rs", include_str!("proof/array.rs")),
     ("proof/blend.rs", include_str!("proof/blend.rs")),
     ("proof/call.rs", include_str!("proof/call.rs")),
     ("proof/crew.rs", include_str!("proof/crew.rs")),
+    ("proof/foreign.rs", include_str!("proof/foreign.rs")),
     ("proof/frame.rs", include_str!("proof/frame.rs")),
     ("proof/glide.rs", include_str!("proof/glide.rs")),
     ("proof/local.rs", include_str!("proof/local.rs")),
@@ -180,18 +189,35 @@ pub(super) struct Question {
     next: usize,
 }
 
+pub(super) type Answer = (usize, Option<String>);
+
 #[derive(Default)]
-pub(super) struct Memo(Mutex<HashMap<[u8; 16], Vec<u8>>>);
+pub(super) struct Memo {
+    known: Mutex<HashMap<Key, Vec<u8>>>,
+    spent: Mutex<HashMap<Key, usize>>,
+}
 
 impl Memo {
-    pub(super) fn recall(&self, question: &Question) -> Option<Option<String>> {
-        question.decode(self.0.lock().expect("goals").get(&question.key)?)
+    pub(super) fn recall(&self, question: &Question) -> Option<Answer> {
+        question.decode(self.known.lock().expect("goals").get(&question.key)?)
     }
 
-    pub(super) fn learn(&self, question: &Question, answer: Option<&str>) {
+    pub(super) fn learn(&self, question: &Question, answer: (usize, Option<&str>)) {
         if let Some(body) = question.encode(answer) {
-            self.0.lock().expect("goals").insert(question.key, body);
+            self.known.lock().expect("goals").insert(question.key, body);
         }
+    }
+
+    pub(super) fn spend(&self, question: &Question, purse: usize) {
+        self.spent
+            .lock()
+            .expect("goals")
+            .insert(question.key, purse);
+    }
+
+    pub(super) fn poor(&self, question: &Question, purse: usize) -> bool {
+        let spent = self.spent.lock().expect("goals");
+        spent.get(&question.key).is_some_and(|&n| purse <= n)
     }
 }
 
@@ -201,6 +227,7 @@ impl Question {
         specs: &HashMap<String, [u8; 32]>,
         flow: &Flow,
         (known, base, goal): (&Known, &[Fact], &Claim),
+        order: &[u8],
     ) -> Self {
         let names: Names = &plain;
         let mut text = known.texts(flow, names).join("\n");
@@ -232,6 +259,7 @@ impl Question {
         let params = seen.into_iter().collect::<Vec<_>>();
         let mut hash = Hash::new();
         hash.field(salt);
+        hash.field(order);
         let mut body = String::with_capacity(text.len());
         parameters(&text, |before, p| {
             body.push_str(before);
@@ -259,11 +287,12 @@ impl Question {
         }
     }
 
-    fn encode(&self, answer: Option<&str>) -> Option<Vec<u8>> {
+    fn encode(&self, (cost, answer): (usize, Option<&str>)) -> Option<Vec<u8>> {
+        let mut out = format!("{cost} ");
         let Some(script) = answer else {
-            return Some(vec![0]);
+            return Some(out.into_bytes());
         };
-        let mut out = String::from("\u{1}");
+        out.push('\u{1}');
         let mut whole = true;
         parameters(script, |before, p| {
             out.push_str(before);
@@ -279,11 +308,13 @@ impl Question {
         whole.then(|| out.into_bytes())
     }
 
-    fn decode(&self, body: &[u8]) -> Option<Option<String>> {
-        if body == [0] {
-            return Some(None);
+    fn decode(&self, body: &[u8]) -> Option<Answer> {
+        let (cost, text) = std::str::from_utf8(body).ok()?.split_once(' ')?;
+        let cost = cost.parse().ok()?;
+        if text.is_empty() {
+            return Some((cost, None));
         }
-        let text = std::str::from_utf8(body).ok()?.strip_prefix('\u{1}')?;
+        let text = text.strip_prefix('\u{1}')?;
         let mut pieces = text.split('\u{1}');
         let mut out = pieces.next()?.to_string();
         for piece in pieces {
@@ -294,7 +325,7 @@ impl Question {
             };
             write!(out, "v{p}{rest}").ok()?;
         }
-        Some(Some(out))
+        Some((cost, Some(out)))
     }
 }
 
@@ -318,7 +349,7 @@ impl Session {
         &self.salt
     }
 
-    pub fn recall(&self, question: &Question, owner: &str) -> Option<Option<String>> {
+    pub fn recall(&self, question: &Question, owner: &str) -> Option<Answer> {
         self.counts.lock().expect("goals").1 += 1;
         if self.again.contains(owner) || self.again.contains("*") {
             return None;
@@ -331,9 +362,9 @@ impl Session {
         Some(answer)
     }
 
-    pub(super) fn learn(&self, question: &Question, answer: Option<&str>) {
+    pub(super) fn learn(&self, question: &Question, answer: (usize, Option<&str>)) {
         if let Some(body) = question.encode(answer) {
-            let script = answer.is_some_and(|s| !s.starts_with('\u{6}'));
+            let script = answer.1.is_some_and(|s| !s.starts_with('\u{6}'));
             let key = if script {
                 question.key
             } else {
@@ -504,17 +535,18 @@ mod tests {
             }
         };
         let first = session(&[], "a", "b");
-        first.learn(&ask(&first, "found"), Some("arith"));
-        first.learn(&ask(&first, "failed"), None);
-        first.learn(&ask(&first, "stopped"), Some("\u{6}"));
+        first.learn(&ask(&first, "found"), (7, Some("arith")));
+        first.learn(&ask(&first, "failed"), (8, None));
+        first.learn(&ask(&first, "stopped"), (9, Some("\u{6}")));
         first.store.save().unwrap();
         let recall = |frames: &[String], search, rest| {
             let s = session(frames, search, rest);
             ["found", "failed", "stopped"].map(|name| s.recall(&ask(&s, name), "f"))
         };
-        let found = Some(Some("arith".to_string()));
-        let stopped = Some(Some("\u{6}".to_string()));
-        assert_eq!(recall(&[], "a", "b"), [found.clone(), Some(None), stopped]);
+        let found = Some((7, Some("arith".to_string())));
+        let stopped = Some((9, Some("\u{6}".to_string())));
+        let failed = Some((8, None));
+        assert_eq!(recall(&[], "a", "b"), [found.clone(), failed, stopped]);
         assert_eq!(recall(&[], "a", "c"), [found, None, None]);
         assert_eq!(recall(&[], "c", "b"), [None, None, None]);
         assert_eq!(
@@ -533,12 +565,16 @@ mod tests {
         };
         let (left, right) = (ask(&[3, 7], 9), ask(&[4, 12], 20));
         let body = left
-            .encode(Some("have x \"v3 < v7\"; !v9. v9 vf v7x"))
+            .encode((5, Some("have x \"v3 < v7\"; !v9. v9 vf v7x")))
             .unwrap();
         let found = right.decode(&body).unwrap();
-        assert_eq!(found.unwrap(), "have x \"v4 < v12\"; !v20. v20 vf v7x");
-        assert_eq!(left.encode(Some("v5")), None);
-        assert_eq!(right.decode(&left.encode(None).unwrap()), Some(None));
-        assert_eq!(right.decode(b"\x01\x019\x02"), None);
+        assert_eq!(found.0, 5);
+        assert_eq!(found.1.unwrap(), "have x \"v4 < v12\"; !v20. v20 vf v7x");
+        assert_eq!(left.encode((5, Some("v5"))), None);
+        assert_eq!(
+            right.decode(&left.encode((6, None)).unwrap()),
+            Some((6, None))
+        );
+        assert_eq!(right.decode(b"5 \x01\x019\x02"), None);
     }
 }

@@ -128,6 +128,42 @@ pub(super) enum Tree {
     Test(Fact, Box<Tree>, Box<Tree>),
 }
 
+impl super::Flow {
+    pub(super) fn reached(&mut self, x: Term, out: &mut BTreeSet<usize>) {
+        let Node::Spec(k, _) = self.node(x) else {
+            return;
+        };
+        if out.insert(k) {
+            let mut all = Vec::new();
+            for x in self.specs[k].step.terms() {
+                self.subterms(x, &mut all);
+            }
+            for x in all {
+                self.reached(x, out);
+            }
+        }
+    }
+
+    pub(super) fn opens(&mut self, x: Term, shut: &mut BTreeMap<usize, bool>) -> bool {
+        let Node::Spec(k, _) = self.node(x) else {
+            return true;
+        };
+        if let Some(&known) = shut.get(&k) {
+            return known;
+        }
+        shut.insert(k, false);
+        let def = self.specs[k].clone();
+        let mut all = Vec::new();
+        for x in def.step.terms() {
+            self.subterms(x, &mut all);
+        }
+        let open = def.descent.is_none() && !def.least();
+        let open = open && all.iter().all(|&x| self.opens(x, shut));
+        shut.insert(k, open);
+        open
+    }
+}
+
 impl Tree {
     pub fn terms(&self) -> Vec<Term> {
         match self {
@@ -243,6 +279,7 @@ pub struct Definition {
     pub name: String,
     pub kinds: Vec<Kind>,
     pub result: Width,
+    pub fields: Vec<(String, Width)>,
     pub words: usize,
     pub descent: Option<usize>,
     pub(super) reach: Option<Vec<(usize, Term)>>,
@@ -252,6 +289,7 @@ pub struct Definition {
     pub(super) step: Tree,
     pub(super) carry: Carry,
     pub(super) rules: Vec<Proved>,
+    pub(super) fine: bool,
     pub(super) line: usize,
 }
 
@@ -407,14 +445,23 @@ pub(super) fn calls(e: &Expr, name: usize) -> bool {
 pub(super) fn recursive(body: &Body, name: usize) -> bool {
     match body {
         Body::Leaf(e) => calls(e, name),
+        Body::Fields(all) => all.iter().any(|b| recursive(b, name)),
         Body::Let(_, e, rest) => calls(e, name) || recursive(rest, name),
         Body::If(g, a, b) => itself(g, name) || recursive(a, name) || recursive(b, name),
     }
 }
 
+const WRONG: &str = "incorrect return type";
+
+struct Answer {
+    width: Width,
+    fields: Vec<(String, Width)>,
+    place: Term,
+}
+
 enum Weight {
     Fixed(u64),
-    Value(Term),
+    Value(Vec<Term>),
 }
 
 impl Flow {
@@ -664,6 +711,7 @@ impl Flow {
             },
             kinds,
             result: spec.result,
+            fields: spec.fields.clone(),
             words,
             descent: None,
             reach: None,
@@ -673,6 +721,7 @@ impl Flow {
             step: Tree::Leaf(zero),
             carry: Carry::default(),
             rules: Vec::new(),
+            fine: spec.fine,
             line: spec.line,
         };
         if !spec.rules.is_empty() {
@@ -685,8 +734,16 @@ impl Flow {
             found.rules = rules?;
             return Ok(found);
         }
+        let place = places
+            .last()
+            .map_or(zero, |k| self.term(Node::Arg(FORMAL + k)));
+        let answer = Answer {
+            width: spec.result,
+            fields: found.fields.clone(),
+            place,
+        };
         if !recursive(&spec.body, index) {
-            found.step = self.body(&env, &spec.body, spec.result, None)?;
+            found.step = self.body(&env, &spec.body, &answer, None)?;
             found.reach = self.reach(index, &found);
             found.lens = self.lens(index, &found);
             self.carry(index, &mut found);
@@ -710,7 +767,7 @@ impl Flow {
         found.descent = Some(word);
         let mut first = env.clone();
         first.scalars.insert(n.clone(), (zero, None));
-        found.base = Some(self.body(&first, base, spec.result, None)?);
+        found.base = Some(self.body(&first, base, &answer, None)?);
         let one = self.constant(1);
         let before = self.term(Node::Arg(FORMAL + word));
         let whole = self.term(Node::Add(before, one));
@@ -720,7 +777,7 @@ impl Flow {
             this: index,
             descent: Some(at),
         };
-        let step = self.body(&env, step, spec.result, Some(&scope));
+        let step = self.body(&env, step, &answer, Some(&scope));
         self.specs.pop();
         found.step = step?;
         found.reach = self.reach(index, &found);
@@ -1189,15 +1246,40 @@ impl Flow {
         &mut self,
         env: &Env,
         body: &Body,
-        result: Width,
+        result: &Answer,
         scope: Option<&Scope>,
     ) -> Result<Tree, String> {
         match body {
+            Body::Fields(all) => {
+                let mut tree = None;
+                for (k, (own, (name, width))) in all.iter().zip(&result.fields).enumerate().rev() {
+                    let width = *width;
+                    let answer = Answer {
+                        width,
+                        fields: Vec::new(),
+                        place: result.place,
+                    };
+                    let own = self.body(env, own, &answer, scope);
+                    let own = own.map_err(|e| match e == WRONG {
+                        true => format!("incorrect type for the field '{name}'"),
+                        false => e,
+                    })?;
+                    let place = self.constant(k as u64);
+                    tree = Some(match tree {
+                        Some(rest) => {
+                            let test = Fact(result.place, Cmp::Eq, place);
+                            Tree::Test(test, Box::new(own), Box::new(rest))
+                        }
+                        None => own,
+                    });
+                }
+                tree.ok_or_else(|| "expected a field".into())
+            }
             Body::Leaf(e) => {
                 self.descends(env, e, scope)?;
                 let (x, found) = self.translate(env, e)?;
-                if found != tag(result) {
-                    return Err("incorrect return type".into());
+                if found != tag(result.width) {
+                    return Err(WRONG.into());
                 }
                 Ok(Tree::Leaf(x))
             }
@@ -1215,6 +1297,9 @@ impl Flow {
                 let yes = self.body(env, yes, result, scope)?;
                 let no = self.body(env, no, result, scope)?;
                 let tree = self.decide(env, guard, yes, no, scope)?;
+                if !result.fields.is_empty() && tree.count() > 64 {
+                    return Err("a definition that returns a struct has at most 64 cases, counted for each field; give a part of it a name of its own".into());
+                }
                 if tree.count() > 4096 {
                     return Err("too many cases in a specification function".into());
                 }
@@ -1405,6 +1490,9 @@ impl Flow {
             Expr::At(name, index, Part::Element) if env.lanes(name).is_some() => {
                 let (x, size) = env.lanes(name).expect("a vector");
                 let index = self.natural(env, index)?;
+                if let Some(k) = self.number(index).filter(|&k| k >= 16 / size.bytes()) {
+                    return Err(super::act::missing(size, k));
+                }
                 Node::Lane(Act::At, size, [x, index, self.constant(0)])
             }
             Expr::At(name, index, part) => {
@@ -1426,7 +1514,12 @@ impl Flow {
             Expr::Spec(k, args) => {
                 let kinds = self.specs[*k].kinds.clone();
                 let list = self.actuals(env, &kinds, args)?;
-                let result = tag(self.specs[*k].result);
+                let def = &self.specs[*k];
+                let field = match args.last() {
+                    Some(Expr::Num(at)) => def.fields.get(*at as usize),
+                    _ => None,
+                };
+                let result = tag(field.map_or(def.result, |f| f.1));
                 return Ok((self.term(Node::Spec(*k, list)), result));
             }
             Expr::Predicate(c) => {
@@ -1663,6 +1756,9 @@ impl Flow {
             if let Some((text, _)) = &carry.whole {
                 write!(out, "\nwhole {text}").unwrap();
             }
+            if let Some(tests) = &carry.tests {
+                write!(out, "\ntests {}", tests.text).unwrap();
+            }
             for (word, text) in &carry.moves {
                 write!(out, "\nmoves {word} {text}").unwrap();
             }
@@ -1882,6 +1978,9 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             if let Some((whole, _)) = &carry.whole {
                 spare(&mut out, &format!("{name}_whole"), whole);
             }
+            if let Some(tests) = carry.tests.as_ref().filter(|t| !t.text.is_empty()) {
+                spare(&mut out, &format!("{name}_tests"), &tests.text);
+            }
             spare(&mut out, &format!("{name}_near"), &near);
             for (word, text) in &carry.moves {
                 spare(&mut out, &format!("{name}_move{word}"), text);
@@ -1891,10 +1990,23 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
         out
     }
 
+    fn added(&self, x: Term, out: &mut Vec<Term>) {
+        match self.node(x) {
+            Node::Add(a, b) => {
+                self.added(a, out);
+                self.added(b, out);
+            }
+            _ => out.push(x),
+        }
+    }
+
     fn more(&self, x: Term, low: Term) -> Option<Weight> {
-        if let Node::Add(a, b) = self.node(x) {
-            if a == low && self.number(b).is_none() {
-                return Some(Weight::Value(b));
+        let mut rest = Vec::new();
+        self.added(x, &mut rest);
+        if let Some(at) = rest.iter().position(|&part| part == low) {
+            rest.remove(at);
+            if rest.iter().any(|&part| self.number(part).is_none()) {
+                return Some(Weight::Value(rest));
             }
         }
         let parts = |x: Term| match self.node(x) {
@@ -1947,7 +2059,13 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
         let part = match step {
             Weight::Fixed(1) => bits,
             Weight::Fixed(n) => format!("({bits} * {n})"),
-            Weight::Value(x) => format!("({bits} * {})", self.show(x, &super::plain)),
+            Weight::Value(parts) => {
+                let parts = parts.iter().map(|&x| self.show(x, &super::plain));
+                format!(
+                    "({bits} * {})",
+                    parts.reduce(|a, b| format!("({a} + {b})"))?
+                )
+            }
         };
         let text = match self.number(low) {
             Some(0) => part,
@@ -2013,7 +2131,9 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
         }
         let step = match step {
             Weight::Fixed(n) => self.constant(n),
-            Weight::Value(x) => x,
+            Weight::Value(parts) => parts
+                .into_iter()
+                .reduce(|a, b| self.term(Node::Add(a, b)))?,
         };
         let part = self.term(Node::Mul(bits?, step));
         Some(match self.number(low) {

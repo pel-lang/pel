@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 const MOST: usize = 96;
+pub(super) const WAYS: u64 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Work {
@@ -23,6 +24,9 @@ pub(super) enum Value {
     Carried(usize),
     Steady(Term),
     Load(Term),
+    Look(Term, u64, Rc<Value>),
+    Signed(Rc<Value>),
+    Round(Rc<Value>),
     Make(Work, Rc<Value>, Rc<Value>, Size),
     Pick(Rc<Test>, Rc<Value>, Rc<Value>),
 }
@@ -179,11 +183,13 @@ impl Value {
         Some(match &**self {
             Self::Number(_) => self.clone(),
             Self::Given(j) => given.get(*j)?.clone(),
-            Self::Steady(_) | Self::Load(_) | Self::Carried(_) => return None,
+            Self::Steady(_) | Self::Load(_) | Self::Look(..) | Self::Carried(_) => return None,
             Self::Make(op, a, b, size) => {
                 Self::Make(*op, a.place(given)?, b.place(given)?, *size).into()
             }
             Self::Pick(c, a, b) => Self::pick(&c.place(given)?, a.place(given)?, b.place(given)?),
+            Self::Signed(x) => Self::Signed(x.place(given)?).into(),
+            Self::Round(x) => Self::Round(x.place(given)?).into(),
         })
     }
 }
@@ -193,6 +199,7 @@ impl Value {
         let free = |x: &Rc<Self>| (!x.carries()).then(|| x.clone());
         match &**self {
             Self::Carried(p) => (*p == own).then(|| Self::Number(0).into()),
+            Self::Round(x) => x.gain(own),
             Self::Make(Work::Add, a, b, _) => {
                 let (a, b) = match a.carries() {
                     true => (a, b),
@@ -238,6 +245,7 @@ impl Value {
     pub fn carries(&self) -> bool {
         match self {
             Self::Carried(_) => true,
+            Self::Signed(x) | Self::Round(x) | Self::Look(_, _, x) => x.carries(),
             Self::Make(_, a, b, _) => a.carries() || b.carries(),
             Self::Pick(c, a, b) => c.carries() || a.carries() || b.carries(),
             _ => false,
@@ -245,7 +253,43 @@ impl Value {
     }
 }
 
+impl Value {
+    pub fn rounds(&self) -> bool {
+        match self {
+            Self::Round(_) => true,
+            Self::Pick(_, a, b) => a.rounds() || b.rounds(),
+            _ => false,
+        }
+    }
+
+    pub fn has_sign(&self) -> bool {
+        match self {
+            Self::Signed(_) => true,
+            Self::Round(x) | Self::Look(_, _, x) => x.has_sign(),
+            Self::Make(_, a, b, _) => a.has_sign() || b.has_sign(),
+            Self::Pick(c, a, b) => c.has_sign() || a.has_sign() || b.has_sign(),
+            _ => false,
+        }
+    }
+
+    pub fn all_signed(&self) -> bool {
+        match self {
+            Self::Signed(_) | Self::Number(0) => true,
+            Self::Pick(c, a, b) => !c.has_sign() && a.all_signed() && b.all_signed(),
+            _ => false,
+        }
+    }
+}
+
 impl Test {
+    pub fn has_sign(&self) -> bool {
+        match self {
+            Self::Yes | Self::No => false,
+            Self::Compare(a, _, b) => a.has_sign() || b.has_sign(),
+            Self::Both(a, b) | Self::Either(a, b) => a.has_sign() || b.has_sign(),
+        }
+    }
+
     pub fn read_as(&self, size: Size, read: u64) -> Option<bool> {
         Some(match self {
             Self::Yes => true,
@@ -370,14 +414,29 @@ impl Flow {
         self.walk(&mut walk, first, &state)?.given()
     }
 
+    fn roof(&self, x: Term) -> Option<u64> {
+        match self.node(x) {
+            Node::Num(n) => Some(n),
+            Node::Load(.., size) => u64::try_from(size.limit() - 1).ok(),
+            Node::Add(a, b) => self.roof(a)?.checked_add(self.roof(b)?),
+            Node::Mul(a, b) => self.roof(a)?.checked_mul(self.roof(b)?),
+            Node::Sub(a, _) => self.roof(a),
+            Node::Div(a, b) => self.roof(a)?.checked_div(self.number(b)?),
+            Node::Mod(a, b) => Some(self.roof(a)?.min(self.number(b)?.checked_sub(1)?)),
+            _ => None,
+        }
+    }
+
     fn lane_room(&self, block: usize, x: Term) -> Size {
         let mut known = self.globals.clone();
         known.extend(self.facts_after(block));
         let sizes = [Size::Byte, Size::Half, Size::Word];
+        let roof = self.roof(x);
         let fits = |size: &Size| {
-            let most = u64::try_from(size.limit() - 1).expect("a small size");
-            let most = self.ids.get(&Node::Num(most));
-            most.is_some_and(|&most| self.entails(&known, Fact(x, Cmp::Le, most)))
+            let limit = u64::try_from(size.limit() - 1).expect("a small size");
+            let most = self.ids.get(&Node::Num(limit));
+            let shown = |&most: &Term| self.entails(&known, Fact(x, Cmp::Le, most));
+            roof.is_some_and(|roof| roof <= limit) || most.is_some_and(shown)
         };
         sizes.into_iter().find(fits).unwrap_or(Size::Double)
     }
@@ -428,11 +487,33 @@ impl Flow {
                 if still && here && good {
                     return Some(Value::Load(x).into());
                 }
+                if let Some(count) = self.looks_up(block, x).filter(|_| still) {
+                    let index = self.seen_as(walk, block, at, state)?;
+                    return Some(Value::Look(x, count, index).into());
+                }
                 let text = self.spelled(x);
                 return walk.refuse(match still {
                     true => format!("the place of '{text}' depends on a value that was read"),
                     false => format!("'{text}' can be a value that an earlier turn wrote"),
                 });
+            }
+            Node::Bits(Logic::Extend, a, b) => {
+                let bits = self.number(b);
+                let Node::Load(_, _, _, size) = self.node(a) else {
+                    return walk.refuse("a signed value is not read from a slice");
+                };
+                if bits != Some(8 * size.bytes()) {
+                    return walk.refuse("a signed value has another size than its element");
+                }
+                let a = self.seen_as(walk, block, a, state)?;
+                return Some(Value::Signed(a).into());
+            }
+            Node::Wrap(a) => {
+                let a = self.seen_as(walk, block, a, state)?;
+                return match &*a {
+                    Value::Make(Work::Add, ..) if a.carries() => Some(Value::Round(a).into()),
+                    _ => walk.refuse("a value wraps around inside a turn"),
+                };
             }
             Node::Bits(Logic::And, a, b) => (Work::And, a, b),
             Node::Bits(Logic::Or, a, b) => (Work::Or, a, b),
@@ -468,6 +549,20 @@ impl Flow {
         let a = self.seen_as(walk, block, a, state)?;
         let b = self.seen_as(walk, block, b, state)?;
         Some(Value::Make(op, a, b, size).into())
+    }
+
+    fn looks_up(&mut self, block: usize, x: Term) -> Option<u64> {
+        let Node::Load(_, region, at, Size::Byte) = self.node(x) else {
+            return None;
+        };
+        let room = self.room_of(region);
+        let mut known = self.globals.clone();
+        known.extend(self.facts_after(block));
+        [WAYS, 2 * WAYS, 4 * WAYS].into_iter().find(|&n| {
+            let count = self.constant(n);
+            self.entails(&known, Fact(count, Cmp::Le, room))
+                && self.entails(&known, Fact(at, Cmp::Lt, count))
+        })
     }
 
     fn held_over(&self, walk: &Walk, p: usize) -> bool {

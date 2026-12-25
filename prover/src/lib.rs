@@ -22,6 +22,7 @@ pub mod script;
 pub mod simp;
 pub mod simplex;
 pub mod stats;
+mod swift;
 pub mod syntax;
 pub mod tactic;
 pub mod units;

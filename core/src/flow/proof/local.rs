@@ -215,7 +215,11 @@ pub(super) fn code(parts: &[Part], index: usize, tag: usize, tags: &[usize]) -> 
         every.push((k, calls));
     }
     let mut term = "rest".to_string();
-    for &k in part.code.placed.iter().rev() {
+    for op in part.code.flat.iter().rev() {
+        term = format!("Cons ({}) ({term})", op.term());
+    }
+    let placed = part.code.placed.iter().rev();
+    for &k in placed.filter(|_| part.code.flat.is_empty()) {
         let segment = &part.code.segments[&k];
         for (i, op) in segment.code.iter().enumerate().rev() {
             let text = match op {
@@ -411,6 +415,11 @@ qed
             Some(kernel) => system::header(&data.list(parts), kernel, data),
             None => match parts.iter().find_map(crew::shape) {
                 Some(shape) => crew::header(&data.list(parts), shape, data),
+                None if !parts[0].code.flat.is_empty() && data.name() == "body" => {
+                    let words = parts[0].code.flat.iter().map(|op| op.encode());
+                    let bytes = words.flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+                    format!("define body = {};\n", super::super::data::literal(&bytes))
+                }
                 None => data.header(&defs),
             },
         },
@@ -613,6 +622,18 @@ impl Writer<'_> {
             true => "(veil H G h)",
             false => "h",
         };
+        if !self.code.raw.is_empty() {
+            let raw = &self.code.raw;
+            let other = raw.iter().map(|x| format!("~(j = {})", x.1));
+            let other = other.collect::<Vec<_>>().join(" /\\ ");
+            let low = raw.iter().map(|(_, r, n)| {
+                format!(" /\\ MOD (s {r}) {} = r {r} /\\ s {r} < WORD", 1u64 << n)
+            });
+            let low = low.collect::<String>();
+            writeln!(self.out, "define seated (s:num -> num) (r:num -> num) = (!j. {other} ==> s j = r j){low};\n\ntheorem seated_at: !s r j. seated s r ==> {other} ==> s j = r j\nproof intro; unfold_at h1 [seated_def]; cases h1; have all \"!j. {other} ==> s j = r j\" {{ assumption }}; apply all; assumption qed\n").unwrap();
+            writeln!(self.out, "define meets{tag} (f:num -> instr) e = !R W (r:num -> num) (s:num -> num) z c (h:num -> num) nf vf. {admitted} R W r h ==> seated s r ==> returns f R W (Mach s z c e h nf vf) {goal};").unwrap();
+            return;
+        }
         writeln!(self.out, "define meets{tag}{} (f:num -> instr) e = !R W{ghosts} (r:num -> num) z c (h:num -> num) nf vf. {admitted} R W r h ==>{} returns f R W (Mach r z c e {memory} nf vf) {goal};", typed(&self.leading()), self.manned("r").map_or(String::new(), |m| format!(" {m} ==>"))).unwrap();
     }
 

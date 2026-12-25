@@ -1,4 +1,4 @@
-use super::act::Act;
+use super::act::{missing, Act};
 use super::build::{Builder, Cursor};
 use super::spec::Tag;
 use super::{Fact, Flow, Item, Node, Region, Term};
@@ -20,6 +20,8 @@ pub(super) struct Form {
     pub make: Make,
 }
 
+const UNKNOWN: &str = "the index of a lane must be known when compiling; to choose a lane at run time, read the element from the slice instead";
+
 impl Act {
     fn trio(self) -> Option<Trio> {
         Some(match self {
@@ -39,6 +41,7 @@ impl Act {
             Self::Odd => Trio::Odd,
             Self::ZipLow => Trio::ZipLow,
             Self::ZipHigh => Trio::ZipHigh,
+            Self::Look => Trio::Look,
             _ => return None,
         })
     }
@@ -297,8 +300,10 @@ impl Builder<'_> {
     ) -> Result<(Term, Tag), String> {
         let size = self.vector(s, name).ok_or("expected a vector")?;
         let index = self.scalar(s, index)?;
-        let index = self.flow.number(index).filter(|&i| i < 16 / size.bytes());
-        let index = index.ok_or("a lane needs a constant index below the number of lanes")?;
+        let index = self.flow.number(index).ok_or(UNKNOWN)?;
+        if index >= 16 / size.bytes() {
+            return Err(missing(size, index));
+        }
         let x = s.names[name].term;
         let index = self.flow.constant(index);
         Ok(self.act(s, Act::At, size, &[x, index]))

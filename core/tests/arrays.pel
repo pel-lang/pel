@@ -1,0 +1,78 @@
+struct Pair { low: u32, high: u32 }
+struct Table { rows: [[u32; 2]; 2], count: usize }
+
+pub fn pairs(s: &[u32], out: &mut [u32]) -> usize
+    requires s.len() == 16, out.len() == 4
+    ensures forall r in 0..4: out[r] == (s[4 * r] + s[4 * r + 1]) % 4294967296
+{
+    let mut t = [[0; 2]; 4];
+    inline for r in 0..4 {
+        inline for k in 0..2 {
+            let x = s[4 * r + k];
+            t[r][k] = x;
+        }
+    }
+    inline for r in 0..4 {
+        out[r] = t[r][0].wrapping_add(t[r][1]) as u32;
+    }
+    return 0;
+}
+
+pub fn lanes(s: &[u32], out: &mut [u32], n: usize) -> usize
+    requires s.len() == 8 * n, out.len() == 8
+    ensures forall r in 0..2, c in 0..4: out[4 * r + c] == total(s, 4 * r + c, n) % 4294967296
+{
+    let mut acc = [u32x4::splat(0); 2];
+    let mut i = 0;
+    while i < n
+        invariant i <= n, forall r in 0..2, c in 0..4: acc[r][c] == total(s, 4 * r + c, i) % 4294967296
+    {
+        inline for r in 0..2 {
+            acc[r] = acc[r].wrapping_add(s.read_u32x4(8 * i + 4 * r));
+        }
+        i = i + 1;
+    }
+    inline for r in 0..2 { out.write_u32x4(4 * r, acc[r]); }
+    return 0;
+}
+
+pub fn typed(s: &[u32]) -> usize
+    requires s.len() == 16
+    ensures result == s[2]
+{
+    let t: [[u32; 2]; 2] = [[s[0], s[1]], [s[2], s[3]]];
+    let u = t[1];
+    return u[0];
+}
+
+pub fn records(s: &[u32]) -> usize
+    requires s.len() == 4
+    ensures result == s[0] + s[3]
+{
+    let t = [Pair { low: s[0], high: s[1] }, Pair { low: s[2], high: s[3] }];
+    return t[0].low + t[1].high;
+}
+
+inline fn turned(t: [[u32; 2]; 2]) -> [[u32; 2]; 2] {
+    return [[t[0][0], t[1][0]], [t[0][1], t[1][1]]];
+}
+
+pub fn inside(s: &[u32]) -> usize
+    requires s.len() == 4
+    ensures result == s[2] + 7
+{
+    let t = Table { rows: [[s[0], s[1]], [s[2], s[3]]], count: 7 };
+    let u = turned(t.rows);
+    return u[0][1] + t.count;
+}
+
+pub fn grid(s: &[u32], n: usize) -> usize
+    requires s.len() == 2 * n, forall r in 0..2, j in 0..n: s[r * n + j] < 10
+    ensures result == n
+{
+    return n;
+}
+
+spec fn total(s: &[u32], c: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { total(s, c, n - 1) + s[8 * (n - 1) + c] }
+}

@@ -62,7 +62,7 @@ pub fn item(s: &mut Script, word: &str, p: &mut Parser) -> Res<()> {
 fn clauses(p: &mut Parser) -> Res<(String, Term)> {
     let name = p.id()?;
     p.need(":")?;
-    let t = p.parse_term(&[], Some(&Type::bool()))?;
+    let t = p.statement()?;
     p.need(";")?;
     Ok((name, t))
 }

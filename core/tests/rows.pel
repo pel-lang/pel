@@ -1,0 +1,169 @@
+const DEPTH: usize = 56;
+const WIDTH: usize = 16;
+
+lemma ordered(a: usize, b: usize, c: usize)
+    requires a <= b
+    ensures a * c <= b * c
+{
+}
+
+lemma whole(t: usize, s: usize)
+    requires 1 <= s
+    ensures t == t / s * s + t % s, t % s < s
+{
+}
+
+lemma placed(t: usize, s: usize, i: usize)
+    requires 1 <= s
+    ensures t / s < i ==> t < i * s, t < i * s ==> t / s < i
+{
+    whole(t, s);
+    if t / s < i {
+        ordered(t / s + 1, i, s);
+    } else {
+        ordered(i, t / s, s);
+    }
+}
+
+pub fn clear(out: &mut [u32], rows: usize, columns: usize, stride: usize) -> usize
+    requires 1 <= columns, columns <= stride, 1 <= rows, (rows - 1) * stride + columns <= out.len()
+    ensures forall t in 0..out.len(): t % stride < columns && t / stride < rows ==> out[t] == 0,
+        forall t in 0..out.len(): t % stride >= columns || t / stride >= rows ==> out[t] == old(out[t])
+{
+    let mut i = 0;
+    while i < rows
+        invariant i <= rows,
+            forall t in 0..out.len(): t % stride < columns && t / stride < i ==> out[t] == 0,
+            forall t in 0..out.len(): t % stride >= columns || t / stride >= i ==> out[t] == old(out[t])
+    {
+        ordered(i, rows - 1, stride);
+        let at = i * stride;
+        forall t in 0..out.len(): placed(t, stride, i);
+        let mut j = 0;
+        while j < columns
+            invariant j <= columns,
+                forall c in 0..j: out[at + c] == 0,
+                forall t in 0..at: t % stride < columns ==> out[t] == 0,
+                forall t in 0..at: t % stride >= columns ==> out[t] == old(out[t]),
+                forall t in at + j..out.len(): out[t] == old(out[t])
+        {
+            out[at + j] = 0;
+            j = j + 1;
+        }
+        forall t in 0..out.len(): placed(t, stride, i + 1);
+        forall t in 0..out.len(): whole(t, stride);
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn pack(panel: &mut [u32], b: &[u32], stride: usize, n: usize, w: usize) -> usize
+    requires n <= DEPTH, panel.len() >= WIDTH * n, w <= WIDTH, w <= stride, stride <= 1000000000, n == 0 || (n - 1) * stride + w <= b.len()
+    ensures forall t in 0..WIDTH * n: t % WIDTH < w ==> panel[t] == b[t / WIDTH * stride + t % WIDTH]
+{
+    let mut k = 0;
+    let mut at = 0;
+    while k < n
+        invariant k <= n, at == k * stride,
+            forall t in 0..WIDTH * k: t % WIDTH < w ==> panel[t] == b[t / WIDTH * stride + t % WIDTH]
+    {
+        ordered(k, n - 1, stride);
+        let to = WIDTH * k;
+        if w == WIDTH {
+            let r = b.read_u32x4(at);
+            let s = b.read_u32x4(at + 4);
+            let x = b.read_u32x4(at + 8);
+            let y = b.read_u32x4(at + 12);
+            panel.write_u32x4(to, r);
+            panel.write_u32x4(to + 4, s);
+            panel.write_u32x4(to + 8, x);
+            panel.write_u32x4(to + 12, y);
+        } else {
+            let mut j = 0;
+            while j < WIDTH
+                invariant j <= WIDTH,
+                    forall t in 0..WIDTH * k: t % WIDTH < w ==> panel[t] == b[t / WIDTH * stride + t % WIDTH],
+                    forall c in 0..j: c < w ==> panel[to + c] == b[at + c]
+            {
+                if j < w { panel[to + j] = b[at + j]; } else { panel[to + j] = 0; }
+                j = j + 1;
+            }
+        }
+        assert forall c in 0..WIDTH: c < w ==> panel[to + c] == b[at + c];
+        at = at + stride;
+        k = k + 1;
+    }
+    return 0;
+}
+
+pub fn row_of_flat(p: &[u32], b: &[u32], k: usize, w: usize, stride: usize) -> usize
+    requires k <= 50, w <= 16, stride <= 1000000, (k + 1) * stride + 16 <= b.len(), 16 * k + 16 <= p.len(),
+        forall c in 0..16: c < w ==> p[16 * k + c] == b[k * stride + c]
+    ensures forall t in 16 * k..16 * k + 16: t % 16 < w ==> p[t] == b[t / 16 * stride + t % 16]
+{
+    return 0;
+}
+
+fn cut(row: &mut [u32], x: usize, m: usize) -> usize
+    requires row.len() == 4, m <= 255, forall t in 0..4: row[t] <= 1000000
+    ensures forall t in 0..4: row[t] == (old(row[t]) & m) + x % 16, result == x & m
+{
+    let mut i = 0;
+    while i < 4
+        invariant i <= 4,
+            forall t in 0..i: row[t] == (old(row[t]) & m) + x % 16,
+            forall t in i..4: row[t] == old(row[t])
+    {
+        row[i] = (row[i] & m) + x % 16;
+        i = i + 1;
+    }
+    return x & m;
+}
+
+fn pair(row: &mut [u32], so: usize, m: usize) -> usize
+    requires so <= 1000, row.len() >= 2 * so + 4, so >= 4, m <= 255, forall t in 0..row.len(): row[t] <= 1000000
+    ensures forall t in 0..4: row[1 * so + t] == (old(row[1 * so + t]) & m) + t,
+        forall t in 2 * so..2 * so + 4: row[t] == old(row[t]),
+        forall t in 0..4: row[2 * so + t] & m == old(row[2 * so + t]) & m
+{
+    let mut i = 0;
+    while i < 4
+        invariant i <= 4,
+            forall t in 0..i: row[so + t] == (old(row[so + t]) & m) + t,
+            forall t in i..4: row[so + t] == old(row[so + t]),
+            forall t in 2 * so..2 * so + 4: row[t] == old(row[t])
+    {
+        row[so + i] = (row[so + i] & m) + i;
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn pair0(row: &mut [u32]) -> usize
+    requires row.len() == 36, forall t in 0..36: row[t] <= 1000000
+    ensures forall t in 0..4: row[16 + t] == t
+{
+    return pair(row, 16, 0);
+}
+
+pub fn pair15(row: &mut [u32]) -> usize
+    requires row.len() == 36, forall t in 0..36: row[t] <= 1000000
+    ensures forall t in 0..4: row[16 + t] == old(row[16 + t]) % 16 + t,
+        forall t in 0..4: row[32 + t] % 16 == old(row[32 + t]) % 16
+{
+    return pair(row, 16, 15);
+}
+
+pub fn cut0(row: &mut [u32], x: usize) -> usize
+    requires row.len() == 4, forall t in 0..4: row[t] <= 1000000
+    ensures forall t in 0..4: row[t] == x % 16, result == 0
+{
+    return cut(row, x, 0);
+}
+
+pub fn cut255(row: &mut [u32], x: usize) -> usize
+    requires row.len() == 4, forall t in 0..4: row[t] <= 1000000
+    ensures forall t in 0..4: row[t] == old(row[t]) % 256 + x % 16, result == x % 256
+{
+    return cut(row, x, 255);
+}

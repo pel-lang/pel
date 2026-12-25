@@ -242,7 +242,7 @@ impl Proof<'_> {
                 | Masked(..) | Pick(..) | Select(..) | Table(..) | High(..) | Spin(..)
                 | Not(..) | Spread(..) | Slide(..) | Share(..) | Bge(_) | Blt(_) | Cmn(..)
                 | Carry(..) | Orelse(..) | OrelseSame(..) | Base(..) | Hop(..) | Leap(_) | Hole
-                | Raw(_) | Outer(_) => return Err("unsupported instruction".into()),
+                | Raw(_) | Plain(_) | Outer(_) => return Err("unsupported instruction".into()),
                 Load(..) | Store(..) => {
                     self.access(i, &mut s)?;
                     i += 1;
@@ -397,7 +397,7 @@ impl Proof<'_> {
                     i = j;
                     continue;
                 }
-                LoadPair(..) | StorePair(..) | RepeatHs(_) => {
+                LoadPair(..) | StorePair(..) | RepeatHs(_) | RepeatNe(_) => {
                     return Err("unexpected instruction outside a block transfer".into())
                 }
                 Back(off) => return self.resume(i, off, &s.regs[8], &s.patterns),

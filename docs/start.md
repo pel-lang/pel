@@ -67,7 +67,8 @@ pel check sum.pel
 ```
 
 ```text
-sum: proved, 900 bytes of machine code (2.8 s)
+sum: proved, 1356 bytes of machine code (2.8 s)
+  sum(args: &[u8], room: &mut [u8]) -> usize
   For every call with valid slices, where room overlaps no other slice and with:
       room.len() == 1048576
   this holds:
@@ -118,7 +119,8 @@ pel check largest.pel
 ```
 
 ```text
-largest: proved, 68 bytes of machine code (1.6 s)
+largest: proved, 48 bytes of machine code (1.6 s)
+  largest(xs: &[u32]) -> usize
   For every call with valid slices and with:
       0 < xs.len()
   this holds:
@@ -168,6 +170,15 @@ A check stops at a place that needs too much memory and names it. The limit
 for each process, with all its threads, is a quarter of the memory of the computer.
 `PEL_MEMORY_GB=8 pel check sum.pel` sets another limit.
 
+A long check says after 10, 30 and 60 seconds what it is doing, and then each minute. It
+stops after an hour and says `not decided`: this is no judgement about the program.
+`--seconds N` sets another limit, 0 none. With `--watch` there is none. A check uses every
+core of the computer, also while it looks for a proof that does not exist;
+`PEL_WORKERS=2` lets the search use two.
+
+While it runs, a check keeps its proofs in a folder `pel-run-...` in the folder for temporary
+files. The folder goes with the check. If the check was killed, the next start of `pel` removes it.
+
 For a function without system calls, that person can keep a contract alone:
 
 ```sh
@@ -179,12 +190,14 @@ The [contract file](reference.md#contract-files) says what a caller needs and no
 the code, so the same page accepts your next, faster version. With `--program FILE`,
 `pel verify` also checks that the function with this name in the program is this code.
 
+You can also prove code that your C compiler made: [proving your C function](c.md).
+
 ## When a proof does not work
 
 1. Read the line and the list `known`. The missing fact is usually a condition
    that `requires` or `invariant` does not say yet.
 2. Write `assert CONDITION;` before the line. Then you see which step fails.
-3. If the line is in a private function, work on that one alone: `pel check FILE FUNCTION`.
+3. If the line is in a private function or a lemma, work on that one alone: `pel check FILE NAME`.
    A caller knows about it only what its `ensures` says, so a proof can also fail because
    a helper promises too little. For a file that has only private functions,
    `pel check FILE` checks each one.

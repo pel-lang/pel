@@ -1,0 +1,174 @@
+pub fn gray(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() % 4 == 0, out.len() == s.len() / 4
+    ensures result == out.len(),
+        forall j in 0..out.len(): out[j] == (77 * s[4 * j] + 150 * s[4 * j + 1] + 29 * s[4 * j + 2] + 128) / 256
+{
+    for i in 0..out.len()
+        ensures out[i] == (77 * s[4 * i] + 150 * s[4 * i + 1] + 29 * s[4 * i + 2] + 128) / 256
+    {
+        out[i] = 77 * s[4 * i] + 150 * s[4 * i + 1] + 29 * s[4 * i + 2] + 128 >> 8;
+    }
+    return out.len();
+}
+
+pub fn green(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() % 4 == 0, out.len() == s.len() / 4
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[4 * j + 1]
+{
+    for i in 0..out.len()
+        ensures out[i] == s[4 * i + 1]
+    { out[i] = s[4 * i + 1]; }
+    return out.len();
+}
+
+pub fn high(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() % 2 == 0, out.len() == s.len() / 2
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[2 * j + 1]
+{
+    for i in 0..out.len()
+        ensures out[i] == s[2 * i + 1]
+    { out[i] = s[2 * i + 1]; }
+    return out.len();
+}
+
+pub fn low(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() % 2 == 0, out.len() == s.len() / 2
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[2 * j] ^ 85
+{
+    for i in 0..out.len()
+        ensures out[i] == s[2 * i] ^ 85
+    { out[i] = s[2 * i] ^ 85; }
+    return out.len();
+}
+
+pub fn mean(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() % 2 == 0, out.len() == s.len() / 2
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[2 * j] / 2 + s[2 * j + 1] / 2
+{
+    for i in 0..out.len()
+        ensures out[i] == s[2 * i] / 2 + s[2 * i + 1] / 2
+    { out[i] = s[2 * i] / 2 + s[2 * i + 1] / 2; }
+    return out.len();
+}
+
+pub fn pick(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() % 4 == 0, out.len() == s.len() / 4
+    ensures result == out.len()
+{
+    for i in 0..out.len() {
+        let mut x = s[4 * i + 2];
+        if s[4 * i + 3] > 127 { x = s[4 * i]; }
+        out[i] = x;
+    }
+    return out.len();
+}
+
+pub fn added(out: &mut [u16], s: &[u8]) -> usize
+    requires s.len() % 2 == 0, out.len() == s.len() / 2
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[2 * j] + s[2 * j + 1]
+{
+    for i in 0..out.len()
+        ensures out[i] == s[2 * i] + s[2 * i + 1]
+    { out[i] = s[2 * i] + s[2 * i + 1]; }
+    return out.len();
+}
+
+pub fn wide(out: &mut [u16], s: &[u8]) -> usize
+    requires s.len() % 4 == 0, out.len() == s.len() / 4
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[4 * j] * 3 + s[4 * j + 3] * 5 + 7
+{
+    for i in 0..out.len()
+        ensures out[i] == s[4 * i] * 3 + s[4 * i + 3] * 5 + 7
+    { out[i] = s[4 * i] * 3 + s[4 * i + 3] * 5 + 7; }
+    return out.len();
+}
+
+pub fn every(out: &mut [u16], s: &[u16]) -> usize
+    requires s.len() % 2 == 0, out.len() == s.len() / 2
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[2 * j + 1]
+{
+    for i in 0..out.len()
+        ensures out[i] == s[2 * i + 1]
+    { out[i] = s[2 * i + 1]; }
+    return out.len();
+}
+
+pub fn fourth(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() % 8 == 0, out.len() == s.len() / 8
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[8 * j + 5]
+{
+    for i in 0..out.len()
+        ensures out[i] == s[8 * i + 5]
+    { out[i] = s[8 * i + 5]; }
+    return out.len();
+}
+
+pub fn halves(out: &mut [u16], s: &[u16]) -> usize
+    requires s.len() % 4 == 0, out.len() == s.len() / 4
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[4 * j + 2] ^ s[4 * j + 1]
+{
+    for i in 0..out.len()
+        ensures out[i] == s[4 * i + 2] ^ s[4 * i + 1]
+    { out[i] = s[4 * i + 2] ^ s[4 * i + 1]; }
+    return out.len();
+}
+
+pub fn dot(out: &mut [u32], s: &[u8]) -> usize
+    requires s.len() % 4 == 0, out.len() == s.len() / 4
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[4 * j] * 65536 + s[4 * j + 1] * 256 + s[4 * j + 2]
+{
+    for i in 0..out.len()
+        ensures out[i] == s[4 * i] * 65536 + s[4 * i + 1] * 256 + s[4 * i + 2]
+    { out[i] = s[4 * i] * 65536 + s[4 * i + 1] * 256 + s[4 * i + 2]; }
+    return out.len();
+}
+
+pub fn top(out: &mut [u8], s: &[u16]) -> usize
+    requires s.len() % 2 == 0, out.len() == s.len() / 2
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == (s[2 * j] / 256 + s[2 * j + 1] / 256) / 2
+{
+    for i in 0..out.len()
+        ensures out[i] == (s[2 * i] / 256 + s[2 * i + 1] / 256) / 2
+    { out[i] = (s[2 * i] / 256 + s[2 * i + 1] / 256) / 2; }
+    return out.len();
+}
+
+pub fn narrow(out: &mut [u8], s: &[u16]) -> usize
+    requires out.len() == s.len()
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[j] / 256
+{
+    for i in 0..out.len()
+        ensures out[i] == s[i] / 256
+    { out[i] = s[i] / 256; }
+    return out.len();
+}
+
+pub fn narrower(out: &mut [u8], s: &[u32]) -> usize
+    requires out.len() == s.len()
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == (s[j] / 65536) & 255
+{
+    for i in 0..out.len()
+        ensures out[i] == (s[i] / 65536) & 255
+    { out[i] = (s[i] / 65536) & 255; }
+    return out.len();
+}
+
+pub fn words(out: &mut [u8], s: &[u32]) -> usize
+    requires s.len() % 2 == 0, out.len() == s.len() / 2
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == (s[2 * j] ^ s[2 * j + 1]) / 16777216
+{
+    for i in 0..out.len()
+        ensures out[i] == (s[2 * i] ^ s[2 * i + 1]) / 16777216
+    { out[i] = (s[2 * i] ^ s[2 * i + 1]) / 16777216; }
+    return out.len();
+}
+
+pub fn cut(out: &mut [u16], s: &[u32]) -> usize
+    requires out.len() == s.len()
+    ensures result == out.len(), forall j in 0..out.len(): out[j] == s[j] & 65535
+{
+    for i in 0..out.len()
+        ensures out[i] == s[i] & 65535
+    { out[i] = s[i] & 65535; }
+    return out.len();
+}

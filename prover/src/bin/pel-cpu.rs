@@ -10,7 +10,7 @@ mod cpu {
     const C: u64 = 1 << 29;
     const N: u64 = 1 << 31;
     const V: u64 = 1 << 28;
-    const KINDS: u64 = 27;
+    const KINDS: u64 = 35;
     const VECTOR_KINDS: u64 = 22;
     const PAGE: usize = 1 << 14;
 
@@ -162,7 +162,19 @@ mod cpu {
             23 => 0x0B000000 | m << 16 | n << 5 | d,
             24 => 0x9BC07C00 | m << 16 | n << 5 | d,
             25 => 0xDAC00000 | n << 5 | d,
-            _ => 0x14000000 | ((r.offset(1 << 17) / 4) as u32 & 0x3FFFFFF),
+            26 => 0x14000000 | ((r.offset(1 << 17) / 4) as u32 & 0x3FFFFFF),
+            27 => 0xAA1F03E0 | d,
+            28 => 0xCB0003E0 | m << 16 | d,
+            29 => 0xD503201F,
+            30 => 0xEB00001F | if r.below(2) == 0 { m << 16 | 31 << 5 } else { 31 << 16 | n << 5 },
+            31 => 0xB400001F | ((r.offset(1 << 17) / 4) as u32 & 0x7FFFF) << 5,
+            _ => {
+                let forms = [0x8A000000, 0xAA000000, 0xCA000000, 0xCB000000, 0x8B000000, 0x9B007C00, 0x9AC00800, 0xD348FC00];
+                let form = r.below(8) as usize;
+                let fields = [31 | n << 5 | m << 16, d | 31 << 5 | m << 16, d | n << 5 | 31 << 16];
+                let kept = if form == 7 { 0xFFFF } else { u32::MAX };
+                forms[form] | fields[kind as usize - 32 - usize::from(form == 7 && kind == 34)] & kept
+            }
         }
     }
 
@@ -215,7 +227,7 @@ mod cpu {
                 .chain((0..8).map(|k| format!("g {} = {}", start + k as u64, data[k])))
                 .collect();
             out += &format!(
-                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap} {} {})\n  (\\m z c p g nf vf. (z <=> {}) /\\ (c <=> {}) /\\ (nf <=> {}) /\\ (vf <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def, aneg_def, asum_def, aov_def, anot_def, alim_def, ago_def, abfm_def, abfk_def, abfpos_def, abfsrc_def, afield_def, ains_def, abits_def, aget_def, aput_def, aadd_def, ashift_def, adp3_def, aone_def, arev_num, arev_def, pow2_num] qed\n\n",
+                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap} {} {})\n  (\\m z c p g nf vf. (z <=> {}) /\\ (c <=> {}) /\\ (nf <=> {}) /\\ (vf <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, alogic_def, alog_def, atwo_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def, aneg_def, asum_def, aov_def, anot_def, alim_def, ago_def, abfm_def, abfk_def, abfpos_def, abfsrc_def, afield_def, ains_def, abits_def, aget_def, aput_def, aadd_def, ashift_def, adp3_def, aone_def, arev_num, arev_def, pow2_num] qed\n\n",
                 bit(before.flags & Z != 0),
                 bit(before.flags & C != 0),
                 bit(before.flags & N != 0),
@@ -389,7 +401,7 @@ mod cpu {
         ))
     }
 
-    const STACK_KINDS: u64 = 9;
+    const STACK_KINDS: u64 = 15;
 
     const LEAVE: [u32; 3] = [0x10000010, 0xAA1E03F1, 0xD61F01E0];
 
@@ -425,6 +437,12 @@ mod cpu {
             5 => 0xD63F0000 | t << 5,
             7 => 0xF8607800 | m << 16 | n << 5 | t,
             8 => 0xF8207800 | m << 16 | n << 5 | t,
+            9 => 0xF90003FF | (slot as u32) << 10,
+            10 => 0xF94003FF | (slot as u32) << 10,
+            11 => 0xF820781F | m << 16 | n << 5,
+            12 => 0x3820681F | m << 16 | n << 5,
+            13 => 0x9100001F | (amount as u32) << 10 | n << 5,
+            14 => 0xD10003E0 | (r.next() as u32 & 0xFFF) << 10 | t,
             _ => 0x910003E0 | (r.next() as u32 & 0xFFF) << 10 | t,
         };
         let sp = page.0 as u64 + 1024 + 16 * r.below(64);
@@ -435,9 +453,16 @@ mod cpu {
             data[t as usize] = code.0 as u64 + 4 * target as u64;
         }
         let place = sp + 8 * slot;
-        if matches!(kind, 7 | 8) {
+        if matches!(kind, 7 | 8 | 11) {
             data[n as usize] = place - 8 * index;
             data[m as usize] = index;
+        }
+        if kind == 12 {
+            data[n as usize] = place - index;
+            data[m as usize] = index;
+        }
+        if kind == 13 {
+            data[n as usize] = sp;
         }
         let spot = (place - page.0 as u64) as usize;
         unsafe { *page.0.add(spot).cast::<[u8; 8]>() = r.next().to_le_bytes() };
@@ -467,7 +492,7 @@ mod cpu {
             .collect();
         let lemmas: String = (1..9).map(|k| format!("store_{k}, load_{k}, ")).collect();
         Ok(format!(
-            "theorem cpu_s{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base}\n  {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, {lemmas}store_def, load_def, UPDATE_def, WADD_def, WSUB_def, WORD_def] qed\n\n",
+            "theorem cpu_s{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base}\n  {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, {lemmas}store_def, load_def, UPDATE_def, WADD_def, WSUB_def, WORD_def, ago_def, aadd_def, aputsp_def, agetsp_def, asum_def, anot_def, alim_def, amem_def, aaddr_def, awb_def, aldv_def, aget_def, aput_def, aext_def, aok_def, pow2_num] qed\n\n",
             data[10],
             goals.join(" /\\ "),
         ))

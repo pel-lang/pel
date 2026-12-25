@@ -510,7 +510,7 @@ pub {head} with io {law}
                     session.receive(source, export)
                     body = (export / "body.bin").read_bytes()
                     self.assertIn(call.to_bytes(4, "little"), body)
-                    with self.assertRaisesRegex(Rejected, "unsupported instruction"):
+                    with self.assertRaisesRegex(Rejected, "at byte 16 is a call"):
                         session.check(plain, body)
                     with self.assertRaises(Rejected):
                         session.receive(plain, export)

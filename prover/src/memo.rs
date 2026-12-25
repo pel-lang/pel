@@ -6,6 +6,7 @@ pub fn empty() {
     crate::simp::forget();
     crate::labels::forget();
     crate::cert::forget();
+    crate::swift::forget();
 }
 
 pub fn room() {

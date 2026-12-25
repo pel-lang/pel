@@ -16,15 +16,19 @@ pub(super) struct Segment {
     pub entry: BTreeMap<Term, Reg>,
     pub offset: usize,
     pub jumped: Option<usize>,
+    pub passed: BTreeSet<usize>,
     pub wraps: BTreeSet<usize>,
     pub spared: BTreeMap<usize, Term>,
     pub twins: BTreeMap<usize, (Term, Term)>,
     pub turns: BTreeMap<usize, Turned>,
     pub made: BTreeMap<usize, Term>,
+    pub plan: BTreeMap<usize, Vec<Term>>,
     pub back: BTreeMap<Term, (usize, Reg)>,
     pub chain: Option<Chain>,
     pub choice: Option<Choice>,
     pub table: Option<Table>,
+    pub sure: Option<usize>,
+    pub seats: BTreeMap<Reg, Term>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +68,9 @@ pub(super) struct Code {
     pub cells: u16,
     pub spots: BTreeMap<usize, u16>,
     pub depth: Depth,
+    pub flat: Vec<Insn>,
+    pub raw: Vec<(usize, Reg, u8)>,
+    pub dead: BTreeSet<usize>,
 }
 
 impl Code {
@@ -114,6 +121,9 @@ impl Code {
             cells: 0,
             spots: BTreeMap::new(),
             depth: Depth::default(),
+            flat: Vec::new(),
+            raw: Vec::new(),
+            dead: BTreeSet::new(),
         }
     }
 }
@@ -640,6 +650,12 @@ impl Flow {
 
     fn choice(&self, k: usize) -> Option<Choice> {
         let block = &self.blocks[k];
+        let choice = self.joined(k)?;
+        (block.level || block.soft && self.calm(k, choice.values)).then_some(choice)
+    }
+
+    pub(super) fn joined(&self, k: usize) -> Option<Choice> {
+        let block = &self.blocks[k];
         let End::Branch(_, yes, no) = block.end else {
             return None;
         };
@@ -660,8 +676,7 @@ impl Flow {
         };
         let plain = to == other && next.entries.len() == 2;
         let values = [a?, b?];
-        let fits = block.level || block.soft && self.calm(k, values);
-        (fits && plain).then_some(Choice {
+        plain.then_some(Choice {
             arms: [yes, no],
             to,
             own: *self.ids.get(&Node::Param(p))?,
@@ -2146,10 +2161,14 @@ impl Flow {
             segments.insert(
                 k,
                 Segment {
+                    plan: BTreeMap::new(),
+                    sure: None,
+                    seats: BTreeMap::new(),
                     code: m.code,
                     entry,
                     offset: 0,
                     jumped,
+                    passed: BTreeSet::new(),
                     wraps: m.wraps,
                     spared: m.spared,
                     twins: m.twins,
@@ -2291,6 +2310,9 @@ impl Flow {
             cells,
             spots,
             depth: Depth::default(),
+            flat: Vec::new(),
+            raw: Vec::new(),
+            dead: BTreeSet::new(),
         })
     }
 

@@ -195,6 +195,7 @@ impl Flow {
             goal: ranges.to_vec(),
             count: 0,
             coarse: false,
+            exact: false,
         };
         let first = match &def.base {
             Some(base) => self.turn(&mut walk, base, Vec::new())?,

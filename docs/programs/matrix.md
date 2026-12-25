@@ -1,7 +1,8 @@
 # Matrix product
 
 [matrix](../../core/examples/matrix.pel) multiplies matrices of 32-bit integers. The result is
-exact modulo 2^32. **It has no proof yet.**
+exact modulo 2^32. **Both functions are proved**: for every call with valid slices they return
+the product, write nothing else and stay inside the slices.
 
 ```
 matrix_multiply(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
@@ -14,24 +15,34 @@ matrix_multiply(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
   the number of columns, or that `v` does not have three entries. `Space` means that
   a slice is too short. In both cases `out` is unchanged. Without rows or columns the
   answer is `Ok` at once.
+- Element `k` of `out` stands in row `k / stride` and column `k % stride`. The contract says for each
+  element either that it is the product at this place or that it keeps its value.
 - The elements between the rows of `out` keep their values. `a` and `b` can overlap,
   `out` cannot overlap them.
 - `matrix_plain` has the same contract and uses three plain loops. `matrix_multiply`
   copies `b` in narrow strips to the stack and computes 4 rows and 16 columns at once
-  with [vectors](../reference.md#vectors). It needs 8 KiB of stack.
+  with [vectors](../reference.md#vectors). It needs 9 KiB of stack.
 
-The test compares both with a C version for all small shapes and for sizes around the
-limits of the blocks, with guard pages around the slices. Neither has a proof.
+The kernel keeps its 16 sums in an [array in registers](../reference.md#arrays-in-registers) and
+needs one line of invariant for each of its two loops. The other help for the proof is ten short
+lemmas about rows and columns, such as `t / s * s + t % s == t`, and the lines that apply them.
+
+The test also compares both with a C version for all small shapes and for sizes around the
+limits of the blocks, with guard pages around the slices.
 
 Speed in billions of multiply-adds per second on an M4 Pro shared with other work, one
 thread, minimum of many runs, Apple clang 17.0.0:
 
 | Size | `matrix_multiply` | C, no vectors | C, `-O3` | C, NEON by hand |
 | --- | ---: | ---: | ---: | ---: |
-| 16 x 16 | 42 | 5.5 | 5.7 | 18 |
-| 64 x 64 | 52 | 7.8 | 7.9 | 50 |
-| 256 x 256 | 50 | 8.2 | 8.0 | 56 |
-| 512 x 512 | 50 | 7.5 | 7.5 | 57 |
+| 16 x 16 | 39 | 5.6 | 8.4 | 18 |
+| 64 x 64 | 49 | 7.7 | 14 | 49 |
+| 256 x 256 | 51 | 7.8 | 15 | 55 |
+| 512 x 512 | 51 | 7.3 | 15 | 55 |
+
+The columns for C without NEON show the faster of two versions, the same blocks and three plain
+loops in the order row, inner, column. The version with NEON by hand is ours, there is no library
+for integers to compare with.
 
 [matrix_threads](../../core/examples/matrix_threads.pel) gives each thread a range of rows
 ([threads](../threads.md)). Each part copies its own strips of `b`. The command prints the least

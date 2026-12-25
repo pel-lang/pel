@@ -48,34 +48,50 @@ const EXCEEDED: &str = "bytes of stack, but the bound is";
 const BRIEF: usize = 50_000_000;
 
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
+    let made = compiled(src, goal, false);
+    let outside = |e: &String| e.contains(super::carry::OUTSIDE);
+    match made.as_ref().err().filter(|e| outside(e)) {
+        None => made,
+        Some(_) => compiled(src, goal, true).or_else(|e| if outside(&e) { Err(e) } else { made }),
+    }
+}
+
+fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
     let memo = &cache::Memo::default();
     if !matches!(goal, Goal::Proof | Goal::Apart) {
-        return attempted(src, goal, (None, None), memo);
+        return attempted(src, goal, (None, None, fine), memo);
     }
     let brief = Some(BRIEF);
-    let first = attempted(src, goal, (None, brief), memo)?;
+    let mut first = attempted(src, goal, (None, brief, fine), memo)?;
     if first.lacking.is_empty() {
         return Ok(first);
+    }
+    (first.candidate, first.files) = (String::new(), Vec::new());
+    if !fine && first.finer {
+        let next = attempted(src, goal, (None, brief, true), memo);
+        if let Some(next) = next.ok().filter(|next| next.lacking.is_empty() && next.image == first.image) {
+            return Ok(next);
+        }
     }
     suspect(src, &first, None);
     let effort = crate::switch::number("PEL_FIND");
     let mut asked = grow::Asked::new(&first, effort);
     let same = |next: &Unit| next.image == first.image;
     let closer = |next: &Unit| same(next) && next.lacking.len() < first.lacking.len();
-    let near = attempted(src, goal, (Some(&asked), brief), memo);
+    let near = attempted(src, goal, (Some(&asked), brief, fine), memo);
     let near = near.ok().filter(closer);
     let left = near.as_ref().map(|next| next.lacking.len());
     if let Some(next) = near.filter(|_| left == Some(0)) {
         return Ok(next);
     }
     suspect(src, &first, asked.hopeless());
-    let long = left.map(|_| attempted(src, goal, (Some(&asked), None), memo));
+    let long = left.map(|_| attempted(src, goal, (Some(&asked), None, fine), memo));
     let long = long.and_then(Result::ok).filter(same);
     if let Some(mut found) = long {
         found.reasons = asked.noted(&found.reasons);
         return Ok(found);
     }
-    let mut found = attempted(src, goal, (None, None), memo)?;
+    let mut found = attempted(src, goal, (None, None, fine), memo)?;
     if found.lacking.is_empty() {
         return Ok(found);
     }
@@ -83,7 +99,7 @@ pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
         asked = grow::Asked::new(&found, effort);
     }
     asked.vain = true;
-    if let Ok(next) = attempted(src, goal, (Some(&asked), None), memo) {
+    if let Ok(next) = attempted(src, goal, (Some(&asked), None, fine), memo) {
         if next.lacking.len() < found.lacking.len() && next.image == found.image {
             found = next;
         }
@@ -112,7 +128,7 @@ pub(super) fn announce(src: &str, origins: &str, goal: usize, text: &str) {
     eprintln!("\u{1d}{line}\t{}\t{}", cells[2], places.told(text));
 }
 
-type Asked<'a> = (Option<&'a grow::Asked>, Option<usize>);
+type Asked<'a> = (Option<&'a grow::Asked>, Option<usize>, bool);
 
 fn attempted(src: &str, goal: Goal, grown: Asked, memo: &cache::Memo) -> Result<Unit, String> {
     let (mut typed, mut limit) = (BTreeSet::new(), usize::MAX);
@@ -142,12 +158,13 @@ fn compact(
     memo: &cache::Memo,
 ) -> Result<Unit, String> {
     let bare = std::cell::RefCell::default();
-    let (grown, purse) = grown;
+    let (grown, purse, fine) = grown;
     let probe = proof::Probe {
         typed,
         limit,
         grown,
         purse: purse.unwrap_or(usize::MAX),
+        fine,
         memo,
         src,
         bare: &bare,
@@ -241,10 +258,18 @@ pub(super) fn arranged(
     probe: &proof::Probe,
 ) -> Result<Unit, String> {
     let src = probe.src;
+    if probe.fine {
+        let own = std::iter::once(&mut function.specs);
+        let all = own.chain(function.helpers.iter_mut().map(|f| &mut f.specs));
+        for spec in all.flatten() {
+            std::sync::Arc::make_mut(spec).fine = true;
+        }
+    }
     let drafted = matches!(
         goal,
         Goal::Image | Goal::Scalar | Goal::Checked | Goal::Needed
     );
+    adopt::turned(&mut function);
     let own = &function.signature;
     let shaded = own.buffers.iter().any(|b| b.shade()) || own.scalars.iter().any(|s| s.shade());
     let skipped = match drafted {
@@ -544,6 +569,12 @@ pub(super) fn arranged(
             function.name
         ));
     }
+    if let Some(bytes) = adopt::given().filter(|_| !drafted) {
+        let [part] = &mut parts[..] else {
+            return Err("only a function without calls is compared with other code".into());
+        };
+        adopt::adopt(part, bytes)?;
+    }
     let last = parts.len() - 1;
     let mut data = data::Data::new(&function, &parts[last].flow, checked)?;
     data.place(&mut parts)?;
@@ -573,6 +604,7 @@ pub(super) fn arranged(
     let texts = unit.files.iter().map(|f| f.text.as_str());
     let texts = texts.chain([unit.candidate.as_str()]).collect::<Vec<_>>();
     unit.found = grown + &super::keep::told(&function, &texts);
+    unit.found += &super::climb::told(&function.name, &texts, (&unit.origins, &unit.reasons));
     unit.facts = facts;
     Ok(unit)
 }
@@ -676,10 +708,7 @@ pub(crate) fn scans(src: &str) -> bool {
     )
     .is_ok_and(|mut flow| {
         flow.infer();
-        let every = function.ensures.iter().any(|(_, c)| c.plain().is_none());
-        let mut loops = flow.blocks.iter().filter(|b| b.rank.is_some());
-        let silent = every && loops.any(|b| b.stated.is_empty());
-        !silent && blocks::wanted() && flow.weave(&[]) || flow.accelerate()
+        blocks::wanted() && flow.weave(&[]) || flow.accelerate()
     })
 }
 

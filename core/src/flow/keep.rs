@@ -130,6 +130,10 @@ impl Walk<'_> {
         }
         match body {
             Body::Leaf(e) => self.expr(&full(e, map)?, depth),
+            Body::Fields(all) => {
+                let all = all.iter().map(|b| self.body(b, map, depth));
+                Some(all.collect::<Option<Vec<_>>>()?.concat())
+            }
             Body::Let(own, e, rest) => {
                 let e = full(e, map)?;
                 let mut out = self.expr(&e, depth)?;
@@ -435,7 +439,17 @@ pub(super) fn made(function: &Function, known: &dyn Fn(usize) -> bool) -> Vec<Ma
             }
         }
     }
-    sifted(made, &mut |own| own.asked)
+    let mut made = sifted(made, &mut |own| own.asked);
+    made.extend(
+        super::order::lemmas(function)
+            .into_iter()
+            .map(|lemma| Made {
+                lemma,
+                needs: Vec::new(),
+                asked: true,
+            }),
+    );
+    made
 }
 
 impl Made {
@@ -462,12 +476,13 @@ fn sifted(made: Vec<Made>, good: &mut dyn FnMut(&Made) -> bool) -> Vec<Made> {
 pub(super) fn proved(made: Vec<Made>, good: &dyn Fn(&str) -> bool) -> Vec<Made> {
     let mut spots = BTreeSet::new();
     sifted(made, &mut |own| {
-        good(&own.lemma.name) && spots.insert(own.lemma.keeps)
+        let new = own.lemma.keeps.is_none_or(|spot| spots.insert(spot));
+        new && good(&own.lemma.name)
     })
 }
 
 pub(super) fn chosen(made: &[Made], specs: usize, from: usize) -> Vec<Arc<Lemma>> {
-    let inside = |own: &Made| own.lemma.keeps.is_some_and(|w| w.0 < specs);
+    let inside = |own: &Made| own.lemma.keeps.is_none_or(|w| w.0 < specs);
     let own = sifted(made.to_vec(), &mut |own| inside(own));
     let own = own.into_iter().map(|mut own| {
         own.settle(&|n| from + n);

@@ -32,7 +32,10 @@ pub fn page(contract: &str, source: Option<&str>) -> Result<(String, Option<Stri
     }
     function.signature.exported(false)?;
     let made = source.map(contract::page::Made::of).transpose()?;
-    if made.as_ref().is_some_and(|made| made.pair == function.others.is_empty()) {
+    if made
+        .as_ref()
+        .is_some_and(|made| made.pair == function.others.is_empty())
+    {
         return Err("the source and the contract have different numbers of results".into());
     }
     contract::page::Page::of(&function)?.write(made.as_ref())
@@ -97,7 +100,7 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
 }
 
 fn choose(src: &str, goal: Goal) -> Result<Route, String> {
-    if matches!(goal, Goal::Checked | Goal::Needed) {
+    if matches!(goal, Goal::Checked | Goal::Needed) || flow::adopt::given().is_some() {
         return flow::compile(src, goal).map(|unit| Route::Graph(Box::new(unit)));
     }
     let tree = reference(src).and_then(|m| {

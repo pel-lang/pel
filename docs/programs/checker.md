@@ -63,10 +63,10 @@ definitions, sealed and named theorems, every rule, evidence for
 substitutions and the expansion of arithmetic. `trace_begin` comes first and
 clears the memory that the guarantees rest on.
 
-- An earlier version of `trace_check` was proved as one linked image. The
-  present version, with the stronger contract below, is proved as a part of `holrecords`,
-  not alone. `python3 -IB core/tests/whole.py` tries the proof alone and those of `trace_read`
-  and `trace_names`. It needs about 3 GB of memory.
+- `trace_check` is also proved alone as one linked image, and so are `trace_read`, `trace_names`, `trace_begin`,
+  `term_admit` and `term_derive`. Go, Python and `holrecords` accepted these proofs on 25 December 2026. A later
+  compiler can give other images. `python3 -IB core/tests/whole.py trace_check` repeats one of them. That run had
+  `PEL_MEMORY_GB=40`; whether the usual 4 GB are enough was not tried.
 - `test_checker_helpers_*` checks each function alone, in six parts, with stubs
   in place of the functions that change memory. A caller's proof uses only the
   contract of a stub, not its body. This is faster after an edit, but the code
@@ -122,14 +122,14 @@ clears the memory that the guarantees rest on.
 - An `end` line is the last line of the table and follows a closed block. The
   commands ask for it, so a file that was cut is refused.
 
-[holcheck](../../core/examples/holcheck.pel) is the whole checker as a command without a C
-host. It reads each file, calls the three functions and prints the number of
-theorems, the number of nodes and the reported names:
+[holrecords](../../core/examples/holrecords.pel) is the whole checker as a command without a C
+host. It reads each file, calls the three functions and prints the reported names, the number of
+theorems and the number of nodes:
 
 ```sh
-pel build core/examples/holcheck.pel holcheck --out holcheck \
-  --room m=6425678848 --room text=1073741824
-./holcheck --logic core/examples/checker/logic.trace base.holproof arm.holproof
+pel build core/examples/holrecords.pel holrecords --out holrecords \
+  --room m=6425678848 --room text=67108864 --room told=23072768
+./holrecords --logic core/examples/checker/logic.trace base.holproof arm.holproof
 ```
 
 - `--logic` names the file that is read in the relaxed mode. The command refuses
@@ -147,34 +147,21 @@ pel build core/examples/holcheck.pel holcheck --out holcheck \
   the result.
 - Status 0 means that every file was accepted, 1 that a file was rejected, and
   2 that there is no verdict: a file could not be read, the output failed or
-  there is no room. The store holds 58 million nodes, and a file can have 16.7
-  million lines. It stops at the first such file.
+  there is no room. The store holds 58 million nodes at the same time, and a part of a file
+  can have 16.7 million lines. It stops at the first such file.
 - `--hide N` or `--hide N-M` before a file makes the constants, types and
   theorems of these earlier files unknown to it. File 1 is the first file after
   `logic.trace`. `--digest` prints the SHA-256 of the bytes that were checked.
-- It copies each file before it checks it, so a later change of the file has no
-  effect on the result.
-- The contract counts files. It does not say what was checked: a program that
-  opens no file was proved to meet it. The command is tested, but not proved.
+- It copies each part before it checks it, so a later change of the file has no
+  effect on that part.
+- What is proved about the command stands [below](#what-you-still-have-to-believe).
 - The printed names and counts are only tested. No contract states them.
-- `text` must be larger than the largest file.
-- Measured on an Apple M4 Pro that was busy with other work, in processor time
-  and peak memory:
-
-  | Files | Pel | Go checker | `hol/check.py` |
-  | --- | --- | --- | --- |
-  | six traces, 4 million lines | 1.2 s, 373 MB | 0.95 s, 95 MB | not measured |
-  | the proof of `trace_names`, ten files, 16 million lines | 6.1 s, 1,354 MB | 3.9 s, 110 MB | 51 s with the check of the image |
-
-  The Go checker drops terms and theorems after their last use. The store in Pel
-  keeps them, 32 bytes for each node, and the text, the table and the log of the
-  largest file stay in memory.
 
 [native.py](../../core/check/native.py) uses this command as a third receiver beside Go
-and Python. `core/verify.py --pel` and `core/tests/whole.py --pel` turn it on:
+and Python. `core/verify.py --records` and `core/tests/whole.py --records` turn it on:
 
 ```sh
-python3 -IB core/verify.py core/examples/find_from.pel --pel
+python3 -IB core/verify.py core/examples/find_from.pel --records
 ```
 
 - Each file sees only the files that it depends on, as in
@@ -183,35 +170,26 @@ python3 -IB core/verify.py core/examples/find_from.pel --pel
   position of each file. It reads the image from the definitions and compares it
   with the given bytes.
 - A difference between the receivers stops the run with an error. So does a run
-  of `holcheck` without a verdict.
+  of `holrecords` without a verdict.
 - It does not replace the Python receiver. The compiler whose proofs it checks
-  also compiles the command, and neither the command nor the script is proved.
+  also compiled the command, and the script is not proved.
 - The hash table has 128 million cells. A new node lies about three cells after the
   one before it, so the table has room for all 58 million nodes. With 64 million
   cells the search became very slow after 43 million nodes.
-- Forgetting files saves nothing here: the last large file depends on all others.
-  The proof of `term_admit`, 22 files with 47 million nodes, needs 2.2 GB.
-- `json_check` takes about 10 s of processor time. For `term_admit`, Python needed
-  220 s and this receiver 100 s in the same run on a busy machine.
-- The proof of `trace_check` does not fit into its store, so there is no verdict.
-  `--records` takes it.
-- **The image of `trace_check` that the present compiler makes has no proof yet.**
-  The source did not change since the last proof, but the compiler did. A new
-  proof follows after the next change of its register use.
-- `--claim FILE` with `--pel` or `--records` writes what the proof says: the
+- `--claim FILE` with `--records` writes what the proof says: the
   definitions of the contract and the three final theorems, as the script reads
   them from the accepted files. Read there which function the claim is about. If
   the selected function is a small one that is only there to select something,
   the claim is about that one.
 
-[holrecords](../../core/examples/holrecords.pel) is a second build for proofs that are too
-large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
---records` use it. It calls the same proved functions as `holcheck` and adds
-[parts.pel](../../core/examples/parts.pel) and [forget.pel](../../core/examples/forget.pel):
+Proofs can be larger than the store. For them
+[parts.pel](../../core/examples/parts.pel) and [forget.pel](../../core/examples/forget.pel) take a file apart and
+drop what is no longer needed:
 
 - It reads a file in parts of about 1 MB and checks each part like a file. It
   cuts only before a `begin` line, because the lines of a block refer only to
-  lines of the same block. A block must fit into the 64 MB of `text`. Sealed
+  lines of the same block. A block must fit into the 64 MB of `text`. For a larger one there is no
+  verdict, and it says `the file is too large for the memory of the checker`. Sealed
   theorems stay usable in the later parts of the file.
 - As soon as the parts have added about a million terms and theorems, it drops the
   terms and proof steps that no later line can use. An accepted theorem stays as a
@@ -310,8 +288,8 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
   the contracts of the functions that it calls or together with them. A test compares the list of
   functions that are assumed with the list of those that are proved. For the functions from
   `read_text` up to `holrecords` Go and Python accept the proofs
-  (`test_the_claim_of_records`). A whole linked image was proved too, but an earlier one, see
-  [below](#what-you-still-have-to-believe). `holcheck` stays the default, and the proved kernel is the same in both.
+  (`test_the_claim_of_records`). A whole linked image is proved too, see
+  [below](#what-you-still-have-to-believe).
 - `trace_forget`, which drops terms, moves the rest and moves all tables that point
   to them, is proved with everything that it calls (`test_forgetting`). If it
   succeeds, the store is sound again: every kept term, type and definition still
@@ -340,8 +318,8 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
 - `trace_forget` has a contract. A test evaluates the text of every clause on
   real memory after each of four files. It also runs 13 wrong versions of the
   function and one wrong contract, and all are found. Another test compares the
-  verdicts with those of `holcheck` on changed files, once with a store of 400,000
-  terms and theorems. `wipe` is proved alone, outside the suite.
+  verdicts of the proved file, of today's build and of a build with a store of 400,000
+  terms and theorems on changed files. `wipe` is proved alone, outside the suite.
 - If a part fills the store, `undo_part` takes it back. The command checks the part
   again up to the block that filled the store, drops what it can and goes on with
   that block alone. A part may add 4,194,304 terms and theorems to what is kept. A block
@@ -365,7 +343,7 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
   lemmas and arithmetic, finds out where a checker with a small store took a part
   back, and plants a mistake there: in that part, in the block that filled the store
   or in the block after it. Each one must be refused for the reason that fits, on the
-  same line as in `holcheck`.
+  same line as with a large store.
 - Before the proof the same generator ran against 19 versions of the undo that each
   lack one piece, outside the suite. It found 15 of them. Of the other four, a further
   test supports for one that the missing piece does no harm. For three this is only a
@@ -381,7 +359,6 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
   | `holrecords` | 146 s | 746 MB |
   | Python | 473 s | 466 MB |
 
-  `holcheck` had no verdict after 1,074 s.
   The reader has a longer proof since then. For a version of it with 131 million lines
   `holrecords` took 264 s of processor time and 3.0 GB, and Go 64 s and 0.65 GB. Both
   accept it, and so does Python.
@@ -416,13 +393,10 @@ the JSON reader 36 minutes, with up to 2.7 GB of memory.
 
 ## What you still have to believe
 
-**The image that Pel builds today has no accepted joined proof yet.** An earlier one has, for a page without the files
-and the hash: see [the table](#which-image-is-proved). This section describes the page of today, that is, what is to be proved.
-
-The page makes one statement about the file that Linux runs: **if the process ends with status 0, then for
+**There is one theorem about the file [holrecords](../../core/examples/checker/proved/linux/holrecords) for Linux: if the process ends with status 0, then for
 every `theorem` and `lemma` line that it read after the first 17,008 bytes, the statement that this line writes down is
 provable by the rules in [rules.thy](../../prover/theories/provable/rules.thy).** Those first bytes are the
-logic that comes with Pel: the page gives their SHA-256. For a command line
+logic that comes with Pel: the theorem gives their SHA-256. For a command line
 `holrecords --logic FILE FILE...` it says besides: **these files were opened, in this order, and each was read to its end.**
 
 A stranger reads four files for it, about 490 lines:
@@ -481,20 +455,37 @@ code that gives the arguments and the memory to the function is not proved.
 
 ### Which image is proved
 
-| System | SHA-256 of the image | Page | Joined proof |
-| --- | --- | --- | --- |
-| Linux | `4de934e795500cdd6bc74b8ba8e5da3232b9597e33f329888632d354b7e71076` | earlier, without the files and the hash | accepted by Go, Python and `holrecords` |
-| macOS | `cdc8d6a688448a3c975be6888025d8c688b13dd1f8653daf666072da37b832f4` | earlier, without the files and the hash | accepted by Go, Python and `holrecords` |
-| Linux and macOS | what Pel builds today | the one described here | none yet |
+| System | SHA-256 of the image | Joined proof |
+| --- | --- | --- |
+| Linux | `8ea285777835932626a6e0798e093f4313c8be8b208cb86976b622245ae72cbf` | accepted by Go, Python and `holrecords` |
+| macOS | `886aa2c4349c91b1e14c0cab8371ec1b1892656b4a5205f2f3e480c8bc8e7034` | accepted by Go, Python and `holrecords` |
 
-A theorem is about these bytes and no others. A changed program or compiler can give another image, and that one has
-no theorem until the proof has run for it:
+An image that Pel builds from the source today can differ from these, and then it has no theorem.
+
+A theorem is about these bytes and no others. So the two proved images are kept as files, in
+[proved](../../core/examples/checker/proved), and a later compiler does not take the theorem away. Each folder has the
+image, the page that was proved for it (`page.thy`) and the SHA-256 of the 57 proof files. `--records` runs these
+bytes, not what Pel builds today. The Linux file is complete. For macOS the tools of the system link the proved
+function with a start that is not proved.
+
+```sh
+# write the proved checker as a program
+python3 core/proved.py link holrecords
+
+# check the unpacked proof for the image, with one or more of the three checkers
+python3 core/proved.py check FOLDER --system linux --with go,python,holrecords
+```
+
+The proof itself is too large for the repository: 8.9 GB, packed 0.96 GB. Without it the folder shows which files were
+accepted, but you cannot check them. A changed program needs a new run, which takes hours:
 `python3 core/tests/whole.py holrecords --system linux --page --python --records`.
 
 The run takes the bytes from the file that `program.py` wrote and proves the page for them, from the first instruction
 to the exit ([start.thy](../../core/examples/checker/process/start.thy)). For macOS it does the same with the function.
-The two accepted proofs have 56 files and 8.1 GB each. On a busy
-Linux server with 64 cores Go took 260 s, `holrecords` 27 minutes and Python 87 minutes.
+The two accepted proofs have 57 files and 8.9 GB each. On a busy
+Linux server with 64 cores Go took 314 and 325 s, `holrecords` 18 and 19 minutes and Python 51 minutes.
+There `holrecords` was the new image itself. An earlier `holrecords` with an accepted proof of its own (image `4de934e79550`…)
+accepted both proofs too, in 19 minutes each.
 
 The checker's store, its tables and the contracts of its functions are not part of the page,
 so nobody has to read them for it. These nine things remain:

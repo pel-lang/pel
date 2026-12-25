@@ -18,8 +18,6 @@ primrec owed: (!s e rf wf rp wp g o. owed (Self s e rf wf rp wp g o) = o);
 primrec bank: (!r z c p h nf vf. bank (Mach r z c p h nf vf) = r);
 primrec counter: (!r z c p h nf vf. counter (Mach r z c p h nf vf) = p);
 
-define anywhere = \q:num. T;
-
 define spare q = \x:num. ~(x = q);
 
 define asks_read f s q = ~(step s f (spare q) anywhere = step s f anywhere anywhere);

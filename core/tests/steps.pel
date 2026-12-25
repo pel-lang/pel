@@ -1,0 +1,95 @@
+spec fn ends(s: &[u8], i: usize) -> bool { i >= s.len() || s[i] == b'/' }
+spec fn start(s: &[u8], i: usize) -> usize {
+    if i == 0 { 0 } else { if s[i - 1] == b'/' { i - 1 } else { start(s, i - 1) } }
+}
+spec fn kind(s: &[u8], from: usize, to: usize) -> usize {
+    if to <= from + 1 { 0 }
+    else if to == from + 2 && s[from + 1] == b'.' { 0 }
+    else if to == from + 3 && s[from + 1] == b'.' && s[from + 2] == b'.' { 2 }
+    else { 1 }
+}
+spec fn step(s: &[u8], i: usize) -> usize { if ends(s, i) { kind(s, start(s, i), i) } else { 0 } }
+spec fn names(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { if step(s, n - 1) == 1 { names(s, n - 1) + 1 } else { names(s, n - 1) } }
+}
+fn note(out: &mut [u8], at: usize, c: usize) -> usize
+    requires at < out.len(), c <= 255
+    ensures result == at + 1
+{ out[at] = c; return at + 1; }
+pub fn count(out: &mut [u8], s: &[u8], from: usize) -> usize
+    requires s.len() < out.len(), s.len() < 1000, 0 < s.len(), names(s, 1) == 0
+    ensures result == names(s, s.len() + 1)
+{
+    let mut n = 0;
+    let mut last = 0;
+    for i in 1..s.len() + 1
+        invariant n == names(s, i), i <= s.len() ==> last == start(s, i), last < i, n <= i
+    {
+        if i < s.len() {
+            if s[i] != b'/' { continue; }
+        }
+        note(out, i, 7);
+        if i > last + 1 {
+            if i == last + 2 && s[last + 1] == b'.' {}
+            else if i == last + 3 && s[last + 1] == b'.' && s[last + 2] == b'.' {}
+            else { n = n + 1; }
+        }
+        last = i;
+    }
+    return n;
+}
+pub fn seen(s: &[u8]) -> usize
+    requires s.len() < 1000
+    ensures result == names(s, s.len())
+{
+    let mut n = 0;
+    let mut last = 0;
+    for i in 0..s.len()
+        invariant n == names(s, i), last == start(s, i), last <= i, n <= i
+    {
+        if s[i] != b'/' { continue; }
+        if i > last + 1 {
+            if i == last + 2 && s[last + 1] == b'.' {}
+            else if i == last + 3 && s[last + 1] == b'.' && s[last + 2] == b'.' {}
+            else { n = n + 1; }
+        }
+        last = i;
+    }
+    return n;
+}
+spec fn digit(c: usize) -> bool { b'0' <= c && c <= b'9' }
+spec fn begun(s: &[u8], n: usize) -> bool { if n == 0 { false } else { digit(s[n - 1]) } }
+spec fn octet(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { if digit(s[n - 1]) { octet(s, n - 1) * 10 + (s[n - 1] - b'0') } else { 0 } }
+}
+pub fn put_digit(out: &mut [u8], at: usize, d: usize) -> usize
+    requires at < out.len(), d <= 9
+    ensures result == at + 1, out[at] == b'0' + d, octet(out, at + 1) == old(octet(out, at)) * 10 + d,
+        begun(out, at + 1) == true, forall j in 0..at: out[j] == old(out[j])
+{
+    out[at] = b'0' + d;
+    return at + 1;
+}
+pub fn put_two(out: &mut [u8], at: usize, v: usize) -> usize
+    requires at + 2 <= out.len(), v < 100, begun(out, at) == false
+    ensures octet(out, result) == v, forall j in at..result: out[j] != b'\n'
+{
+    let tens = v / 10;
+    put_digit(out, at, tens);
+    put_digit(out, at + 1, v - tens * 10);
+    return at + 2;
+}
+pub fn put_octet(out: &mut [u8], at: usize, v: usize) -> usize
+    requires at + 3 <= out.len(), v <= 255, begun(out, at) == false
+    ensures octet(out, result) == v, forall j in 0..at: out[j] == old(out[j])
+{
+    let tens = v / 10;
+    if tens == 0 { return put_digit(out, at, v); }
+    if tens < 10 {
+        put_digit(out, at, tens);
+        return put_digit(out, at + 1, v % 10);
+    }
+    put_digit(out, at, tens / 10);
+    put_digit(out, at + 1, tens % 10);
+    return put_digit(out, at + 2, v % 10);
+}

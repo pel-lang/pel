@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import functools
 import json
@@ -10,14 +11,16 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import objects
 import switches
 import unneeded
 import verify
-from contract import functions
+from contract import Unsaid, functions
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -112,10 +115,81 @@ class Command(unittest.TestCase):
         self.assertNotIn("Traceback", left)
         parts = out.split(" changed\n")
         self.assertEqual(len(parts), 7, out)
-        for i, words in enumerate(("halves: proved,", "halves: not proved", "has no function 'halves'", "", "line 5: ", "halves: proved,", "halves: proved,")):
+        for i, words in enumerate(("halves: proved,", "halves: not proved", "has no function or lemma 'halves'", "", "line 5: ", "halves: proved,", "halves: proved,")):
             self.assertIn(words, parts[i])
         self.assertNotIn("proved,", parts[3] + parts[4])
         self.pel("check", "pair.pel", "--watch", "--json", status=1)
+
+    def long(self, *args):
+        command = [sys.executable, "-IB", ROOT / "core/pel.py", "check", ROOT / "core/examples/get.pel", "json_get", *args]
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+        return subprocess.Popen(command, env=os.environ | {"PEL_CACHE": "0"}, **pipes)
+
+    def test_a_long_check_says_so_and_ends(self):
+        """A check says after ten seconds what it does, and a check that ran out of time judges nothing."""
+        start = time.monotonic()
+        out, said = self.long("--seconds", "15").communicate(timeout=120)
+        self.assertGreater(time.monotonic() - start, 14)
+        self.assertRegex(said, r"(?m)^(get\.pel|json_get): .*, 10 s so far, the limit is 15 s$")
+        self.assertRegex(said, r"(?m)^pel: (get\.pel|json_get): not decided within 15 s, --seconds N gives it more$")
+        self.assertNotIn("proved", out + said)
+
+    def test_no_process_outlives_a_check(self):
+        """The compiler and the provers end with the check, also when it is killed."""
+        def family(root):
+            rows = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, check=True).stdout
+            rows = [tuple(map(int, row.split())) for row in rows.splitlines()]
+            found = {root}
+            while more := {pid for pid, parent in rows if parent in found} - found:
+                found |= more
+            return found - {root}, {pid for pid, _ in rows}
+
+        for sent in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(sent=sent), self.long() as run:
+                time.sleep(8)
+                children, _ = family(run.pid)
+                self.assertTrue(children)
+                run.send_signal(sent)
+                run.communicate(timeout=60)
+                for _ in range(40):
+                    left = children & family(run.pid)[1]
+                    if not left:
+                        break
+                    time.sleep(0.25)
+                self.assertEqual(left, set())
+
+    def test_a_killed_run_leaves_no_folder_for_long(self):
+        """A run removes its folder when it is told to end, and the folder of a run that was killed goes with the next."""
+        place = self.work / "tmp"
+        place.mkdir()
+        (place / "pel-run-notours").mkdir()
+        (place / "other").mkdir()
+        (place / "pel-run-link").symlink_to(place / "other")
+        foreign = {"pel-run-notours", "other", "pel-run-link"}
+
+        def names():
+            return {path.name for path in place.iterdir()} - foreign
+
+        with mock.patch.dict(os.environ, {"TMPDIR": str(place)}):
+            for sent in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
+                with self.subTest(sent=sent), self.long() as run:
+                    time.sleep(6)
+                    self.assertEqual(len(names()), 1)
+                    run.send_signal(sent)
+                    run.communicate(timeout=60)
+                    self.assertEqual(len(names()), int(sent == signal.SIGKILL))
+            (self.work / "f.pel").write_text("pub fn f(a: usize) -> usize { return a; }\n")
+            with self.long() as run:
+                time.sleep(6)
+                self.assertEqual(len(names()), 1)
+                kept = names()
+                self.pel("check", "f.pel")
+                self.assertEqual(names(), kept)
+                run.terminate()
+                run.communicate(timeout=60)
+            self.assertEqual({path.name for path in place.iterdir()}, foreign)
 
     def test_unknown_setting_stops_a_run(self):
         (self.work / "pair.pel").write_text(PAIR)
@@ -174,7 +248,7 @@ class Command(unittest.TestCase):
             words = r"""(?:environ[^\n]{0,8}|Getenv\(|[({]\s*)["'](PEL_[A-Z_0-9]+)|"(PEL_[A-Z_0-9]+)" (?:not )?in os"""
             read |= {a or b for a, b in re.findall(words, path.read_text())}
         self.assertGreater(len(read), 8)
-        self.assertEqual(read - switches.SETTINGS - switches.names(BIN) - {"PEL_UNKNOWN", "PEL_EARLY"}, set())
+        self.assertEqual(read - switches.SETTINGS - switches.names(BIN) - {"PEL_UNKNOWN", "PEL_EARLY", "PEL_PARENT"}, set())
 
     def test_pel_check_and_verify(self):
         (self.work / "pair.pel").write_text(PAIR)
@@ -334,7 +408,7 @@ class Command(unittest.TestCase):
         self.assertIn("plain: proved", text)
         self.assertNotIn("/tmp", text)
         self.assertNotIn("checked_", text)
-        self.assertIn("no function 'other'", self.pel("check", "pair.pel", "other", status=1))
+        self.assertIn("no function or lemma 'other'", self.pel("check", "pair.pel", "other", status=1))
         self.assertIn("pel build --library pair.pel halves | plain", self.pel("build", "--library", "pair.pel", status=1))
         self.pel("check", "missing.pel", status=1)
         told = self.pel("check", CORE / "lib/bytes.pel")
@@ -392,7 +466,7 @@ class Command(unittest.TestCase):
         case = functions(head + copied + "\n    releases result == 0 ==> out[0..1]\n{ return 0; }\n")["whole"].told()
         self.assertIn(f"if result == 0, out[0..1] {anything}", case)
         self.assertIn("what out[result..out.len()] holds afterwards", case)
-        used = functions("use parts;\n" + head + "\n{ return parts::part(out, s, x); }\n", part)["whole"]
+        used = functions("use parts;\n" + head + "\n{ return part(out, s, x); }\n", part)["whole"]
         self.assertIn(anything, used.told())
 
     def test_pel_library(self):
@@ -437,6 +511,13 @@ class Command(unittest.TestCase):
         self.pel("build", source, "echo", "--checks", "--out", "echo")
         text = self.pel("verify", "bundle", source, "echo", "--program", "echo", status=1)
         self.assertIn("does not contain the proved code", text)
+
+    def test_a_build_knows_a_check_with_another_search(self):
+        """How long a check looked for invariants does not matter for what it accepted."""
+        (self.work / "own.pel").write_text("pub fn own(args: &[u8]) -> usize with io { return args.len(); }\n")
+        self.assertIn("no check of it is known here", self.pel("build", "own.pel"))
+        self.pel("check", "own.pel", "--find", "0")
+        self.assertIn("the one that 'pel check' accepted here", self.pel("build", "own.pel"))
 
     def test_pel_build_writes_one_file(self):
         (self.work / "pair.pel").write_text(PAIR)
@@ -518,6 +599,13 @@ class Command(unittest.TestCase):
     def test_tutorial(self):
         said, shown = self.follow("tutorial.md")
         self.assertIn("50656c", said)
+        self.assertIn("count: proved", said)
+        words = (self.work / "words.pel").read_text()
+        words = words.replace("result == after(s, s.len()).count", "result == words(s, s.len())")
+        self.assertEqual(words.count("    return t.count;"), 1)
+        for call, status in (("", 1), ("    agree(s, s.len());\n", 0)):
+            (self.work / "both.pel").write_text(words.replace("    return t.count;", call + "    return t.count;"))
+            self.pel("check", "both.pel", status=status)
         whole = (self.work / "hex.pel").read_text()
         for old, new, name, line in (
             ("requires 2 * s.len() <= out", "requires s.len() <= out", "encode", "line 14: cannot prove access (i * 2 < out.len())"),
@@ -594,7 +682,7 @@ class Command(unittest.TestCase):
         self.assertIn("half: proved", told)
         self.assertIn("no claim names it", told)
         self.assertIn("'half' is private", self.pel("check", "f.pel", "half", "--out", "o", status=1))
-        self.assertIn("no function 'third'", self.pel("check", "f.pel", "third", status=1))
+        self.assertIn("no function or lemma 'third'", self.pel("check", "f.pel", "third", status=1))
         (self.work / "f.pel").write_text(text.replace("return a / 2;", "return a / 3;"))
         told = self.pel("check", "f.pel", status=1)
         self.assertIn("line 4: cannot prove postcondition", told)
@@ -602,6 +690,19 @@ class Command(unittest.TestCase):
         self.assertNotIn("work on it alone", self.pel("check", "f.pel", "half", status=1))
         (self.work / "f.pel").write_text(text.replace("result <= a", "result < a"))
         self.assertNotIn("work on it alone", self.pel("check", "f.pel", "twice", status=1))
+
+    def test_a_lemma_by_its_name(self):
+        """`pel check FILE LEMMA` proves a lemma that no function uses, and hands no claim on."""
+        (self.work / "f.pel").write_text(
+            "lemma small(a: usize)\n    requires a < 9\n    ensures a < 10\n{}\n"
+            "lemma less(a: usize)\n    requires a < 8\n    ensures a < 10\n{ small(a); }\n"
+            "pub fn f(a: usize) -> usize { return a; }\n"
+        )
+        said = self.pel("check", "f.pel", "less")
+        self.assertRegex(said, r"(?m)^less: proved \(.*\)\n  checked with it: small$")
+        self.assertNotIn("not proved", said)
+        self.assertIn("'less' is a lemma", self.pel("check", "f.pel", "less", "--out", "x", status=1))
+        self.assertIn("no function or lemma 'lest'", self.pel("check", "f.pel", "lest", status=1))
 
     def test_unneeded(self):
         text = (
@@ -786,20 +887,247 @@ class Command(unittest.TestCase):
                         self.assertIn(place, headings(target))
 
     def test_every_contract_has_words(self):
-        sys.path.insert(0, str(CORE))
-        import contract
-
+        """The printed claim holds each clause and each name of the contract, or there is an error."""
         text = "fn half(s: &[u8], a: usize) -> usize\n    requires a <= s.len()\n    example s.len() == 4, a == 2\n    ensures result <= s.len()\n{ return a; }"
-        found = contract.functions(text)["half"]
+        found = functions(text)["half"]
         self.assertEqual((found.requires, found.ensures), (["a <= s.len()"], ["result <= s.len()"]))
         for path in [*EXAMPLES.glob("*.pel"), *(CORE / "lib").glob("*.pel")]:
             with self.subTest(name=path.name):
                 text = path.read_text()
-                found = contract.functions(text)
+                found = functions(text, *self.beside(path))
                 public = re.findall(r"^pub fn (\w+)", text, re.M)
                 self.assertEqual(list(found), public or list(found)[:1])
                 for each in found.values():
                     self.assertIn("Not said", each.told())
+
+    def beside(self, path):
+        found = {}
+
+        def visit(text):
+            for name in re.findall(r"^use (\w+)[;:]", text, re.M):
+                folders = [CORE / "lib", EXAMPLES, CORE / "tests"]
+                folders = folders if path.parent in folders else [path.parent, *folders]
+                files = [CORE / "system" / f"{verify.SYSTEM}.pel"] if name == "system" else [folder / f"{name}.pel" for folder in folders]
+                if name not in found:
+                    found[name] = next(file for file in files if file.exists()).read_text()
+                    visit(found[name])
+
+        visit(path.read_text())
+        return list(found.values())
+
+    def heads(self, text):
+        """The head of each function by another way than the printer: from the last bracket back."""
+        token = r"""//[^\n]*|b"(?:\\.|[^"\\])*"|b'(?:\\.|[^'\\])*'|\w+|==>|\S"""
+        marks = [m[0] for m in re.finditer(token, text) if not m[0].startswith("//")]
+        starts = ("pub", "fn", "spec", "lemma", "const", "enum", "struct", "layout", "fold", "inline", "system", "use")
+        depth, last = 0, 0
+        for i, mark in enumerate(marks):
+            depth += (mark in ("(", "[", "{")) - (mark in (")", "]", "}"))
+            if depth or mark not in ("}", ";") or i + 1 < len(marks) and marks[i + 1] not in starts:
+                continue
+            part, last = marks[last : i + 1], i + 1
+            part = part[part[0] == "pub" :]
+            if part[0] != "fn":
+                continue
+            back, at = 1, len(part) - 1
+            while mark == "}" and back:
+                at -= 1
+                back += (part[at] in (")", "]", "}")) - (part[at] in ("(", "[", "{"))
+            yield part[1], part[2:at]
+
+    def test_code_of_another_compiler(self):
+        (self.work / "search.pel").write_text("""spec fn pick(a: usize, b: usize) -> usize { if a < b { b } else { a } }
+
+pub fn most(a: usize, b: usize) -> usize
+    ensures result == pick(a, b)
+{
+    if a < b { return b; }
+    return a;
+}
+
+pub fn next(a: usize) -> usize
+    requires a < 9
+    ensures result == a + 1
+{
+    return a + 1;
+}
+""")
+        codes = {"most": "eb01001f 9a818000 d65f03c0", "wrong": "eb01001f 9a813000 d65f03c0", "vector": "4ee18400 d65f03c0", "stack": "d10043ff 910043ff d65f03c0", "constant": "90000008 d65f03c0", "sum": "d28000e8 9b002020 d65f03c0", "less": "d28000c8 9b002020 d65f03c0", "spare": "eb01001f 9a818010 aa1003e0 d65f03c0", "worse": "eb01001f 9a813010 aa1003e0 d65f03c0", "saved": "eb01001f 9a818013 aa1303e0 d65f03c0", "inside": "eb01005f 54000062 38626800 d65f03c0", "loose": "eb01005f 54000063 38626800 d65f03c0"}
+        text = [".text"]
+        for name, words in codes.items():
+            sign = "_" if sys.platform == "darwin" else ""
+            text += [f".globl {sign}{name}", ".p2align 4"]
+            text += [f".type {name}, %function"] * (sign == "") + [f"{sign}{name}:"]
+            text += [f"  .long 0x{word}" for word in words.split()]
+            text += ["  .long 0xa9bf7bfd", "  .long 0x910003fd", f"  bl {sign}abort"] * (name in ("inside", "loose"))
+            text += [f".size {name}, .-{name}"] * (sign == "")
+        text += [".data", f".globl {sign}next", f"{sign}next:", "  .long 0"]
+        (self.work / "search.s").write_text("\n".join(text) + "\n")
+        subprocess.run(["cc", "-c", "search.s", "-o", "search.o"], cwd=self.work, check=True)
+        self.assertEqual(objects.code(self.work / "search.o", "most").hex(), "1f0001eb0080819ac0035fd6")
+        page = ("--contract", "most.peli", "--out", "proof")
+        self.pel("check", "search.pel", "most", "--write-contract", "most.peli")
+        done = self.pel("check", "search.pel", "most", "--code", "search.o", *page)
+        self.assertIn("12 bytes of machine code from search.o", done)
+        self.assertEqual((self.work / "proof/body.bin").read_bytes(), objects.code(self.work / "search.o", "most"))
+        self.pel("verify", "proof", "most.peli")
+        spare = (self.work / "search.pel").read_text().replace("fn most", "fn spare")
+        (self.work / "spare.pel").write_text(spare)
+        self.pel("check", "spare.pel", "spare", "--code", "search.o", "--write-contract", "spare.peli", "--out", "spares")
+        self.pel("verify", "spares", "spare.peli")
+        inside = "pub fn inside(s: &[u8], i: usize) -> usize requires i < s.len() ensures result == s[i] { return s[i]; }"
+        (self.work / "inside.pel").write_text(inside)
+        (self.work / "loose.pel").write_text(inside.replace("inside", "loose"))
+        done = self.pel("check", "inside.pel", "--code", "search.o", "--write-contract", "inside.peli", "--out", "insides")
+        self.assertIn("16 bytes of machine code from search.o", done)
+        done = self.pel("check", "loose.pel", "--code", "search.o", status=1)
+        self.assertIn("search.o cannot be followed along the source: the branch at byte 4 leaves the code, and the source does not exclude it", done)
+        (self.work / "main.c").write_text("int main(void) { return 0; }\n")
+        subprocess.run(["cc", "main.c", "search.o", "-o", "app"], cwd=self.work, check=True)
+        done = self.pel("verify", "insides", "inside.peli", "--program", "app")
+        self.assertRegex(done, "the function 'inside' in app begins with this code, at byte [0-9]+\n  until it returns, a call of 'inside' that keeps the conditions of the claim runs only this code; the 12 bytes behind it are not proved")
+        for name, words in (("wrong", "does not do what the source says"), ("vector", "cannot .*: the word 4ee18400 at byte 0 uses a vector or float register"), ("stack", "cannot .*: the word d10043ff at byte 0 uses the stack"), ("constant", "cannot .*: the word 90000008 at byte 0 takes an address outside of the code"), ("worse", "does not do what the source says"), ("saved", "cannot .*: the code writes register 19 at byte 4")):
+            with self.subTest(name=name):
+                source = (self.work / "search.pel").read_text().replace("fn most", f"fn {name}")
+                (self.work / f"{name}.pel").write_text(source)
+                done = self.pel("check", f"{name}.pel", name, "--code", "search.o", status=1)
+                self.assertRegex(done, f"{name}: not proved\n  search.o {words}")
+        plain = "pub fn sum(a: usize, b: usize) -> usize requires a < 9, b < 9 ensures result == a * b + 7 { return a * b + 7; }"
+        (self.work / "sum.pel").write_text(plain)
+        (self.work / "less.pel").write_text(plain.replace("sum", "less"))
+        self.assertIn("--code with --out takes --contract", self.pel("check", "sum.pel", "--code", "search.o", "--out", "sums", status=1))
+        self.assertIn("reads only its own code", self.pel("check", "sum.pel", "--code", "search.o"))
+        self.pel("check", "sum.pel", "--code", "search.o", "--write-contract", "sum.peli", "--out", "sums")
+        self.pel("verify", "sums", "sum.peli")
+        self.assertIn("less: not proved\n  search.o ", self.pel("check", "less.pel", "--code", "search.o", status=1))
+        for file, name, words in (
+            ("search.o", "next", "search.o: there is no function 'next' in it, only constant, inside, less, loose, most, saved, spare, stack, ..."),
+            ("search.pel", "most", "search.pel: the file is no object file or program for 64-bit ARM"),
+        ):
+            with self.subTest(file=file, name=name):
+                self.assertIn(words, self.pel("check", "search.pel", name, "--code", file, status=1))
+        self.assertIn("--code takes one function", self.pel("check", "search.pel", "--code", "search.o", status=1))
+
+    def test_no_clause_is_lost(self):
+        """Every contract of the examples and tests is printed whole, by an independent count."""
+        files = [*(p for kind in ("*.pel", "*.peli") for p in CORE.rglob(kind)), *(CORE / "tests").glob("*.py")]
+        texts = []
+        for path in files:
+            if path.suffix != ".py":
+                text = path.read_text()
+                folds = {"numeral": "parse_index/numeral.pel", "word": "read_be32/word.pel"}
+                missing = [file for name, file in folds.items() if path.parent.parent == EXAMPLES and re.search(rf"\b{name}\(", text) and "fold " not in text]
+                text = "".join((EXAMPLES / file).read_text() for file in missing) + text
+                texts.append((path.name, text, path))
+                continue
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+                    text = node.value if isinstance(node.value, str) else node.value.decode("utf-8", "replace")
+                    if re.match(r"\s*(pub |inline )?(fn|const|struct|enum|spec|lemma|fold|layout) \w+", text):
+                        texts.append((f"{path.name}:{node.lineno}", text, None))
+
+        def flat(text):
+            return re.sub(r"\s", "", text)
+
+        words, count = {"requires", "ensures", "releases", "decreases", "example"}, 0
+
+        def read(row):
+            place, text, path = row
+            whole = path is not None and "fn " in text and not re.search(r"^relation ", text, re.M)
+            used = self.beside(path) if path else []
+            try:
+                contracts = functions(text, *used, private=True)
+            except Unsaid as e:
+                return place, text, whole, {}, str(e)
+            return place, text, whole, contracts, "".join(each.problem for each in contracts.values())
+
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            rows = list(pool.map(read, texts))
+        for place, text, whole, contracts, wrong in rows:
+            with self.subTest(place=place):
+                self.assertFalse(whole and wrong, wrong)
+            for name, head in self.heads(text):
+                each = contracts.get(name)
+                if not each:
+                    continue
+                with self.subTest(place=place, name=name):
+                    if each.problem:
+                        self.assertRaises(Unsaid, each.told)
+                        self.assertRaises(Unsaid, each.page)
+                        self.assertRaises(Unsaid, each.header)
+                        continue
+                    count += 1
+                    told = each.told(everything=True)
+                    parts, depth, before = [], 0, ""
+                    for mark in head:
+                        depth -= mark in (")", "]", "}")
+                        last = parts[-1] if parts else []
+                        among = "forall" in last and ":" not in last[last.index("forall") :]
+                        clause = mark in words and re.match(r"[\w)\]},'\"]", before[-1:] or "=") and before not in ("in", "if", "forall")
+                        if depth == 0 and (clause or mark == "," and parts and not among):
+                            parts.append([])
+                        elif parts:
+                            parts[-1].append(mark)
+                        depth += mark in ("(", "[", "{")
+                        before = mark
+                    said = [text for texts in each.clauses.values() for text in texts]
+                    self.assertEqual(sorted(flat("".join(part)) for part in parts if part), sorted(map(flat, said)))
+                    for text_of in said:
+                        for piece in text_of.split("==>") if text_of in each.releases else [text_of]:
+                            self.assertIn(flat(piece), flat(told))
+                    names = {mark for before, mark in zip(["", *head], head) if re.fullmatch(r"[A-Za-z_]\w*", mark) and before != "with"}
+                    names -= words | {"with", "cleared"}
+                    self.assertLessEqual(names, set(re.findall(r"\w+", told)))
+        self.assertGreater(count, 3000)
+
+    def test_a_contract_is_printed_whole_or_not_at_all(self):
+        pair = "struct Pair { a: usize, b: bool }\n"
+        head = "pub fn f(s: &[u8], stack: usize, t: Pair, ghost p: usize) -> usize\n"
+        body = "{ return stack; }\n"
+        clauses = [
+            "t == Pair { a: stack, b: true }",
+            "s[0] == b'{'",
+            "s[1] == b','",
+            's.matches_at(2, b"//  }")',
+            "if stack < 2 { stack < s.len() } else { true }",
+            "stack < s.len()",
+        ]
+        contract = functions(pair + head + "    requires " + ", // {\n  ".join(clauses) + ",\n    ensures result == stack, p == stack ==> result == p\n" + body)["f"]
+        self.assertEqual((contract.requires, contract.ensures), (clauses, ["result == stack", "p == stack ==> result == p"]))
+        told = contract.told()
+        for text in (*clauses, "ghost p: usize", "struct Pair", "with valid slices and values", "for any p"):
+            self.assertIn(text, told)
+        for text in (contract.page(), contract.header()):
+            self.assertTrue(all(clause in text for clause in clauses[:3]))
+        self.assertNotIn("size_t p", contract.header())
+        fold = "".join((EXAMPLES / "read_be32" / name).read_text() for name in ("word.pel", "main.pel"))
+        self.assertIn("next == value * 256 + byte", next(iter(functions(fold).values())).told())
+        for wrong in ("requires s.len() > 1 { true }", "requires stack < 3 ensures result == 1 requires stack < 2", "requires , stack < 2", "requires stack < (2"):
+            with self.subTest(wrong=wrong):
+                with self.assertRaisesRegex(Unsaid, r"^line \d+: "):
+                    functions(pair + head + "    " + wrong + "\n" + body)["f"].told()
+        wide = "fn f(s: &[u8], n: usize) -> usize requires n < 9, s.len() == 2 * n ensures forall r in 0..2, j in 0..n: s[r * n + j] < 10, result == n { return n; }"
+        grid = "pub fn f(out: &mut [u8], n: usize) -> usize requires n <= out.len() ensures result == n, forall i in 0..n, c in 0..4: out[i] == c - c { return n; }"
+        self.assertIn("what out[n..out.len()] holds afterwards", functions(grid)["f"].silent()[0])
+        self.assertEqual(functions(wide)["f"].problem, "")
+        self.assertEqual(functions(wide)["f"].ensures, ["forall r in 0..2, j in 0..n: s[r * n + j] < 10", "result == n"])
+        limits = "const LIMIT: usize = 9;\nspec fn cap(x: usize) -> usize { x + LIMIT }\n"
+        two = "use limits;\nconst LIMIT: usize = 5;\npub fn f(x: usize) -> usize requires x < 100%s ensures result == cap(x) { return x + 9; }\n"
+        (self.work / "limits.pel").write_text(limits)
+        for more, words in (("", ["const LIMIT: usize = 9;  // limits.pel"]), (", x < 90 + LIMIT", ["const LIMIT: usize = 5;\n", "const LIMIT_in_limits: usize = 9;  // limits.pel", "x + LIMIT_in_limits"])):
+            with self.subTest(more=more):
+                (self.work / "two.pel").write_text(two % more)
+                bundle = f"two{len(more)}.proof"
+                told = self.pel("check", "two.pel", "--out", bundle)
+                for text in (told, self.pel("verify", bundle, "two.pel"), functions(two % more, limits)["f"].header()):
+                    self.assertTrue(all(word in text for word in words), text)
+                    self.assertEqual(text.count("const LIMIT"), len(more) // 15 + 1)
+        lost = "pub fn f(s: &[u8], t: Pair, i: usize) -> usize\n    requires t == Pair { a: i, b: true }, i < s.len()\n    ensures result == s[i]\n{ return s[i]; }\n"
+        (self.work / "lost.pel").write_text(pair + lost)
+        told = self.pel("check", "lost.pel", "--out", "lost.proof")
+        self.assertIn("    i < s.len()\n", told)
+        self.assertIn("result == s[i]\n", told)
+        self.assertIn("    i < s.len()\n", self.pel("verify", "lost.proof", "lost.pel"))
 
 
 if __name__ == "__main__":

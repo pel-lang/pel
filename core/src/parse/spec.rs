@@ -13,6 +13,7 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub enum Body {
     Leaf(Expr),
+    Fields(Vec<Self>),
     Let(String, Expr, Box<Self>),
     If(Guard, Box<Self>, Box<Self>),
 }
@@ -22,9 +23,24 @@ pub struct Spec {
     pub name: String,
     pub params: Vec<(String, Kind)>,
     pub result: Width,
+    pub fields: Vec<(String, Width)>,
     pub body: Body,
     pub rules: Vec<Arc<Lemma>>,
+    pub fine: bool,
     pub line: usize,
+}
+
+impl Spec {
+    pub fn field(&self, args: &[Expr]) -> Option<&(String, Width)> {
+        match args.last() {
+            Some(Expr::Num(k)) => self.fields.get(usize::try_from(*k).ok()?),
+            _ => None,
+        }
+    }
+
+    pub fn gives(&self, args: &[Expr]) -> Width {
+        self.field(args).map_or(self.result, |f| f.1)
+    }
 }
 
 type Range = (String, Expr, Expr);
@@ -59,6 +75,19 @@ pub struct Lemma {
     pub rule: Option<(usize, usize)>,
     pub keeps: Option<(usize, usize)>,
     pub line: usize,
+}
+
+impl Body {
+    fn part(&self, at: usize) -> Self {
+        match self {
+            Self::Fields(all) => all[at].clone(),
+            Self::Leaf(_) => self.clone(),
+            Self::Let(name, e, rest) => Self::Let(name.clone(), e.clone(), rest.part(at).into()),
+            Self::If(guard, yes, no) => {
+                Self::If(guard.clone(), yes.part(at).into(), no.part(at).into())
+            }
+        }
+    }
 }
 
 impl Parser<'_> {
@@ -108,7 +137,7 @@ impl Parser<'_> {
                 }
                 self.expect(";")?;
             } else {
-                steps.push(self.reasoning(&name, 0)?);
+                self.reasoning(&name, 0, &mut steps)?;
             }
         }
         if induction.is_none() && steps.iter().any(|s| s.calls(self.lemmas.len())) {
@@ -127,21 +156,22 @@ impl Parser<'_> {
         })
     }
 
-    fn reasoning(&mut self, name: &str, depth: usize) -> Result<Step, String> {
+    fn reasoning(&mut self, name: &str, depth: usize, out: &mut Vec<Step>) -> Result<(), String> {
         if depth > 32 {
             return Err("lemma body too deep".into());
         }
         if self.eat("if") {
             let guard = self.guard(0, 0)?;
             let yes = self.arm(name, depth)?;
-            let no = if !self.eat("else") {
-                Vec::new()
-            } else if self.token() == "if" {
-                vec![self.reasoning(name, depth + 1)?]
-            } else {
-                self.arm(name, depth)?
-            };
-            return Ok(Step::If(guard, yes, no));
+            let mut no = Vec::new();
+            if self.eat("else") {
+                match self.token() {
+                    "if" => self.reasoning(name, depth + 1, &mut no)?,
+                    _ => no = self.arm(name, depth)?,
+                }
+            }
+            out.push(Step::If(guard, yes, no));
+            return Ok(());
         }
         let range = if self.eat("forall") {
             let range = self.range()?;
@@ -154,11 +184,15 @@ impl Parser<'_> {
             if range.is_some() {
                 return Err("write 'assert forall j in a..b: ..', with 'assert' first".into());
             }
-            let line = self.line();
             self.pos += 1;
-            let claims = self.claim()?;
-            self.expect(";")?;
-            return Ok(Step::State(line, claims));
+            loop {
+                let line = self.line();
+                out.push(Step::State(line, self.claim()?));
+                if !self.another() {
+                    break;
+                }
+            }
+            return self.expect(";");
         }
         let found = self.ident()?;
         let own = (found == name).then_some(self.lemmas.len());
@@ -166,15 +200,15 @@ impl Parser<'_> {
             .or_else(|| self.proved(&found))
             .ok_or_else(|| format!("unknown lemma '{found}'"))?;
         let args = self.arguments(&found, 0)?;
-        self.expect(";")?;
-        Ok(Step::Call(index, args, range))
+        out.push(Step::Call(index, args, range));
+        self.expect(";")
     }
 
     fn arm(&mut self, name: &str, depth: usize) -> Result<Vec<Step>, String> {
         self.expect("{")?;
         let mut out = Vec::new();
         while !self.eat("}") {
-            out.push(self.reasoning(name, depth + 1)?);
+            self.reasoning(name, depth + 1, &mut out)?;
         }
         Ok(out)
     }
@@ -183,8 +217,9 @@ impl Parser<'_> {
         let mut out = Vec::new();
         if self.eat(key) {
             loop {
-                let line = self.line();
+                let (line, from) = (self.line(), self.pos);
                 out.extend(self.claim()?.into_iter().map(|c| (line, c)));
+                self.clause(key, from);
                 if !self.another() {
                     break;
                 }
@@ -212,8 +247,9 @@ impl Parser<'_> {
         }
         self.pos += 1;
         loop {
-            let line = self.line();
+            let (line, from) = (self.line(), self.pos);
             let all = self.ghostly(|p| p.release(signature))?;
+            self.clause("releases", from);
             out.extend(all.into_iter().map(|c| (line, c)));
             if !self.another() {
                 return Ok(out);
@@ -329,13 +365,25 @@ impl Parser<'_> {
         if self.specs.iter().any(|s| s.name == name) {
             return Err(self.taken(&name));
         }
-        let (params, shapes) = self.parameters()?;
+        let (mut params, shapes) = self.parameters()?;
+        let wide = |p: &&(String, Kind)| matches!(p.1, Kind::Scalar(Width::Vector(_)));
+        if let Some((param, _)) = params.iter().find(wide) {
+            return Err(format!("'{param}' is a vector, but a specification function takes only numbers and slices; pass its lanes, for example {param}[0]"));
+        }
         self.expect("->")?;
-        let result = self.scalar()?;
+        let answer = self.shape()?;
+        let fields = self.yielded(&name, answer)?;
+        let result = match answer {
+            Shape::Scalar(width) => width,
+            _ => Width::Word,
+        };
+        if !fields.is_empty() {
+            params.push((self.hidden(), Kind::Scalar(Width::Word)));
+        }
         self.ghosts.push(Form {
             name: name.clone(),
             params: shapes,
-            results: Vec::new(),
+            results: vec![answer],
             tables: Vec::new(),
             writes: false,
             effects: false,
@@ -348,8 +396,10 @@ impl Parser<'_> {
             name,
             params,
             result,
+            fields,
             body: Body::Leaf(Expr::Num(0)),
             rules: Vec::new(),
+            fine: false,
             line,
         }));
         if self.ruled() {
@@ -361,14 +411,14 @@ impl Parser<'_> {
                 ..Arc::unwrap_or_clone(spec)
             });
         }
-        let body = self.definition(result, 0)?;
+        let body = self.definition(answer, 0)?;
         let spec = self.specs.pop().ok_or("missing specification")?;
         let mut spec = Arc::unwrap_or_clone(spec);
         spec.body = body;
         Ok(spec)
     }
 
-    fn definition(&mut self, result: Width, depth: usize) -> Result<Body, String> {
+    fn definition(&mut self, result: Shape, depth: usize) -> Result<Body, String> {
         if depth > 48 {
             return Err("too many nested blocks".into());
         }
@@ -378,7 +428,7 @@ impl Parser<'_> {
         Ok(body)
     }
 
-    pub(super) fn contents(&mut self, result: Width, depth: usize) -> Result<Body, String> {
+    pub(super) fn contents(&mut self, result: Shape, depth: usize) -> Result<Body, String> {
         if self.eat("let") {
             let name = self.ident()?;
             self.expect("=")?;
@@ -409,7 +459,14 @@ impl Parser<'_> {
             };
             return Ok(Body::If(guard, Box::new(yes), Box::new(no)));
         }
-        if result != Width::Bool {
+        if let Shape::Record(k) = result {
+            let next = self.tokens.get(self.pos + 1).map_or("", |t| t.1);
+            if self.token() == self.records[k].title() && next == "{" {
+                return Ok(Body::Fields(self.fielded(k, depth)?));
+            }
+        }
+        let truthful = result == Shape::Scalar(Width::Bool);
+        if !truthful {
             self.chosen_inside()?;
             if self.token() == "if" {
                 return self.contents(result, depth + 1);
@@ -419,10 +476,15 @@ impl Parser<'_> {
         let mut ahead = self.tokens[self.pos..].iter().map(|t| t.1);
         let truth = ahead.find(|&t| t != "(") == Some("!");
         let value = self.expr(0);
-        if result != Width::Bool {
-            return Ok(Body::Leaf(value?));
+        if !truthful {
+            let value = value?;
+            self.expects(&value, result)?;
+            return Ok(match value {
+                Expr::Record(_, all) => Body::Fields(all.into_iter().map(Body::Leaf).collect()),
+                value => Body::Leaf(value),
+            });
         }
-        if let (Ok(value), "}") = (value, self.token()) {
+        if let (Ok(value), "}" | ",") = (value, self.token()) {
             if !truth && !matches!(value, Expr::Predicate(_)) {
                 return Ok(Body::Leaf(value));
             }
@@ -431,6 +493,45 @@ impl Parser<'_> {
         let guard = self.implied(0)?;
         let answer = |v| Box::new(Body::Leaf(Expr::Variant(Width::Bool, v)));
         Ok(Body::If(guard, answer(1), answer(0)))
+    }
+
+    fn fielded(&mut self, k: usize, depth: usize) -> Result<Vec<Body>, String> {
+        self.pos += 1;
+        self.expect("{")?;
+        let mut found = vec![None; self.records[k].count_leaves()];
+        while !self.eat("}") {
+            if self.eat("..") {
+                let value = self.expr(0)?;
+                self.expects(&value, Shape::Record(k))?;
+                for (slot, value) in found.iter_mut().zip(self.spread(vec![value])) {
+                    slot.get_or_insert(Body::Leaf(value));
+                }
+                self.expect("}")?;
+                break;
+            }
+            let start = self.pos;
+            let name = self.plain_name()?;
+            let (leaves, shape) = self.records[k].place(&name)?;
+            if !self.eat(":") {
+                self.pos = start;
+            }
+            let body = self.contents(shape, depth + 1)?;
+            for (at, slot) in found[leaves].iter_mut().enumerate() {
+                let own = match shape {
+                    Shape::Record(_) => body.part(at),
+                    _ => body.clone(),
+                };
+                if slot.replace(own).is_some() {
+                    return Err(format!("repeated field '{name}'"));
+                }
+            }
+            if !self.eat(",") {
+                self.expect("}")?;
+                break;
+            }
+        }
+        let all = found.into_iter().collect::<Option<Vec<_>>>();
+        all.ok_or_else(|| format!("missing field in '{}'", self.records[k].title()))
     }
 
     pub(super) fn implied(&mut self, depth: usize) -> Result<Guard, String> {
@@ -466,7 +567,18 @@ impl Parser<'_> {
 
     pub(super) fn apply(&mut self, index: usize, depth: usize) -> Result<Expr, String> {
         let name = self.specs[index].name.clone();
-        Ok(Expr::Spec(index, self.arguments(&name, depth)?))
+        let args = self.arguments(&name, depth)?;
+        let form = record::form(&self.ghosts, &name);
+        let Some(&Shape::Record(k)) = form.and_then(|f| f.results.first()) else {
+            return Ok(Expr::Spec(index, args));
+        };
+        let one = |field| {
+            let mut all = args.clone();
+            all.push(Expr::Num(field as u64));
+            Expr::Spec(index, all)
+        };
+        let all = 0..self.specs[index].fields.len();
+        self.project(Expr::Record(k, all.map(one).collect()))
     }
 
     pub(super) fn known(&self, name: &str) -> Option<usize> {

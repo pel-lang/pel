@@ -111,6 +111,13 @@ impl Flow {
         }
     }
 
+    pub(super) fn role(&self, at: usize, text: &mut String) {
+        for role in self.titles.roles.get(&at).into_iter().flatten() {
+            text.push_str("\u{1f}hint: ");
+            text.push_str(role);
+        }
+    }
+
     pub(super) fn narrower(
         &mut self,
         known: &Known,

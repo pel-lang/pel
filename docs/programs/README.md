@@ -18,4 +18,5 @@ tested against other programs, and only some are proved, often in part.
 | [An ordered store](btree.md) | a B-tree in one file | none |
 | [Regular expressions](regex.md) | search in linear time | none |
 | [Encryption and TLS](crypto.md) | ChaCha20-Poly1305, X25519, Ed25519, TLS 1.3 | none for these; not for real data |
-| [Matrix product](matrix.md), [Fourier transforms](fourier.md) | integers, exact | none |
+| [Matrix product](matrix.md) | integers of 32 bits, exact | the result is the product |
+| [Fourier transforms](fourier.md) | integers, exact | none |

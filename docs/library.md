@@ -144,7 +144,10 @@ low bits, so every caller that follows the convention is covered. A `bool` or
 an enum uses the low 8 bits. They must hold a valid value: this is a
 precondition, as in C and Rust. A narrow result is extended with zeros to all
 of x0, which is more than C asks for. An image from elsewhere must start with
-the same entry code. A separately proved caller and a public function with
+the same entry code. This matters on macOS: there the caller must extend a
+narrow argument to 32 bits, and C compilers use that. The contract does not
+promise it, so such code has no proof here. Take the argument as `usize` and
+cut it inside. A separately proved caller and a public function with
 `io` take their numbers as `usize`.
 
 C passes the first eight words in registers and the others on its stack. The entry

@@ -1,3 +1,4 @@
+use super::array::{owner, path};
 use super::{Expr, Guard, Line, Parser, Stmt};
 use crate::model::{Cmp, Part, Size, Unit, Width};
 use std::ops::Range;
@@ -28,9 +29,24 @@ pub(super) struct Record {
     leaves: Vec<Leaf>,
     size: u64,
     align: u64,
+    count: Option<u64>,
 }
 
 impl Record {
+    pub(super) fn count_leaves(&self) -> usize {
+        self.leaves.len()
+    }
+
+    pub(super) fn title(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn place(&self, name: &str) -> Result<(Range<usize>, Shape), String> {
+        let field = self.fields.iter().find(|f| f.name == name);
+        let field = field.ok_or_else(|| format!("'{}' has no field '{name}'", self.name))?;
+        Ok((field.leaves.clone(), field.shape))
+    }
+
     pub(super) fn width_of(&self, path: &str) -> Option<Width> {
         let leaf = self.leaves.iter().find(|l| l.path == path)?;
         Some(leaf.width)
@@ -55,7 +71,7 @@ pub(super) fn form<'a>(forms: &'a [Form], name: &str) -> Option<&'a Form> {
     forms.iter().find(|f| f.name == name)
 }
 
-fn mentions(e: &Expr, names: &[String]) -> bool {
+pub(super) fn mentions(e: &Expr, names: &[String]) -> bool {
     match e {
         Expr::Name(name) => names.contains(name),
         Expr::Num(_) | Expr::Variant(..) | Expr::Length(_) => false,
@@ -103,7 +119,7 @@ impl Parser<'_> {
             let start = size.next_multiple_of(own);
             match shape {
                 Shape::Record(k) => leaves.extend(self.records[k].leaves.iter().map(|leaf| Leaf {
-                    path: format!("{field}.{}", leaf.path),
+                    path: path(&field, &leaf.path),
                     width: leaf.width,
                     offset: start + leaf.offset,
                 })),
@@ -135,8 +151,115 @@ impl Parser<'_> {
             leaves,
             size: size.next_multiple_of(align),
             align,
+            count: None,
         });
         Ok(())
+    }
+
+    fn room(&self, shape: Shape) -> Result<(u64, u64), String> {
+        Ok(match shape {
+            Shape::Scalar(width) => {
+                let bytes = width.size().map_or(1, |s| s.bytes());
+                (bytes, bytes)
+            }
+            Shape::Record(k) => (self.records[k].size, self.records[k].align),
+            Shape::Slice(_) | Shape::View(_) => {
+                return Err("an array in registers cannot hold a slice".into())
+            }
+        })
+    }
+
+    fn kindred(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.records[a], &self.records[b]);
+        let same = a.count.is_some() && a.count == b.count;
+        same && match (a.fields[0].shape, b.fields[0].shape) {
+            (Shape::Record(a), Shape::Record(b)) => a == b || self.kindred(a, b),
+            (Shape::Scalar(_), Shape::Scalar(_)) => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn array(&mut self, shape: Shape, count: u64) -> Result<usize, String> {
+        let same = |r: &Record| r.count == Some(count) && r.fields[0].shape == shape;
+        if let Some(k) = self.records.iter().position(same) {
+            return Ok(k);
+        }
+        let (bytes, align) = self.room(shape)?;
+        let own = self.parts("", shape);
+        if count == 0 || own.len() as u64 * count > 64 {
+            return Err("an array in registers holds 1 to 64 numbers".into());
+        }
+        let offsets = match shape {
+            Shape::Record(k) => self.records[k].leaves.iter().map(|l| l.offset).collect(),
+            _ => vec![0],
+        };
+        let (mut fields, mut leaves) = (Vec::new(), Vec::new());
+        for at in 0..count {
+            let from = leaves.len();
+            for ((rest, width), offset) in own.iter().zip(&offsets) {
+                let rest = rest.strip_prefix('.').unwrap_or(rest);
+                let place = format!("[{at}]");
+                leaves.push(Leaf {
+                    path: match rest.is_empty() {
+                        true => place,
+                        false => path(&place, rest),
+                    },
+                    width: *width,
+                    offset: at * bytes + offset,
+                });
+            }
+            fields.push(Field {
+                name: at.to_string(),
+                shape,
+                leaves: from..leaves.len(),
+            });
+        }
+        let inner = match shape {
+            Shape::Record(k) => self.records[k].name.clone(),
+            _ => "numbers".into(),
+        };
+        self.records.push(Record {
+            name: format!("[{inner}; {count}]"),
+            fields,
+            leaves,
+            size: bytes * count,
+            align,
+            count: Some(count),
+        });
+        Ok(self.records.len() - 1)
+    }
+
+    pub(super) fn yielded(&self, name: &str, shape: Shape) -> Result<Vec<(String, Width)>, String> {
+        let k = match shape {
+            Shape::Scalar(Width::Byte | Width::Half | Width::Long)
+            | Shape::Scalar(Width::Signed(Size::Byte | Size::Half | Size::Word)) => {
+                return Err(format!("the numbers of a definition have no limit, so the result of '{name}' must be usize"));
+            }
+            Shape::Scalar(_) => return Ok(Vec::new()),
+            Shape::Record(k) if self.nameable(k) => k,
+            _ => {
+                return Err(format!(
+                    "'{name}' cannot return an array, a slice or a vector"
+                ))
+            }
+        };
+        let own = &self.records[k];
+        for leaf in &own.leaves {
+            if !matches!(leaf.width, Width::Word | Width::Bool | Width::Enum(_)) {
+                return Err(format!("the numbers of a definition have no limit, so the struct '{}' that '{name}' returns needs usize for its field '{}'", own.name, leaf.path));
+            }
+        }
+        let leaves = own.leaves.iter();
+        Ok(leaves.map(|l| (l.path.clone(), l.width)).collect())
+    }
+
+    fn nameable(&self, k: usize) -> bool {
+        let own = &self.records[k];
+        own.count.is_none()
+            && own.fields.iter().all(|f| match f.shape {
+                Shape::Record(inner) => self.nameable(inner),
+                _ => true,
+            })
     }
 
     pub(super) fn record(&self, name: &str) -> Option<usize> {
@@ -147,6 +270,9 @@ impl Parser<'_> {
         if let Some(k) = self.record(self.token()) {
             self.pos += 1;
             return Ok(Shape::Record(k));
+        }
+        if self.token() == "[" {
+            return self.typed_array();
         }
         self.scalar().map(Shape::Scalar)
     }
@@ -171,9 +297,7 @@ impl Parser<'_> {
             Shape::Scalar(width) => vec![(name.into(), width)],
             Shape::Record(k) => {
                 let leaves = self.records[k].leaves.iter();
-                leaves
-                    .map(|l| (format!("{name}.{}", l.path), l.width))
-                    .collect()
+                leaves.map(|l| (path(name, &l.path), l.width)).collect()
             }
             Shape::Slice(_) | Shape::View(_) => Vec::new(),
         }
@@ -236,17 +360,32 @@ impl Parser<'_> {
     }
 
     pub(super) fn project(&mut self, mut value: Expr) -> Result<Expr, String> {
-        while self.token() == "." {
+        while matches!(self.token(), "." | "[") {
             let Expr::Record(k, mut all) = value else {
                 return Ok(value);
             };
-            self.pos += 1;
-            let name = self.ident()?;
+            let name = match (self.records[k].count, self.token()) {
+                (Some(count), "[") => self.place_of(count)?.to_string(),
+                (Some(_), _) => {
+                    return Err("choose an element of the array first, as in 'a[0]'".into())
+                }
+                (None, "[") => {
+                    return Err(format!(
+                        "'{}' is a struct and has no elements",
+                        self.records[k].name
+                    ))
+                }
+                (None, _) => {
+                    self.pos += 1;
+                    self.plain_name()?
+                }
+            };
             let own = &self.records[k];
             let field = own.fields.iter().find(|f| f.name == name);
             let field = field.ok_or_else(|| format!("'{}' has no field '{name}'", own.name))?;
             let lanes = own.leaves[field.leaves.clone()].first();
-            let lanes = lanes.is_some_and(|leaf| matches!(leaf.width, Width::Vector(_)));
+            let lanes = own.count.is_some()
+                || lanes.is_some_and(|leaf| matches!(leaf.width, Width::Vector(_)));
             let mut found = all.drain(field.leaves.clone());
             value = match field.shape {
                 Shape::Record(inner) => Expr::Record(inner, found.collect()),
@@ -282,11 +421,8 @@ impl Parser<'_> {
                 break;
             }
             let start = self.pos;
-            let name = self.ident()?;
-            let own = &self.records[k];
-            let field = own.fields.iter().find(|f| f.name == name);
-            let field = field.ok_or_else(|| format!("'{}' has no field '{name}'", own.name))?;
-            let (leaves, shape) = (field.leaves.clone(), field.shape);
+            let name = self.plain_name()?;
+            let (leaves, shape) = self.records[k].place(&name)?;
             if !self.eat(":") {
                 self.pos = start;
             }
@@ -335,7 +471,8 @@ impl Parser<'_> {
             Shape::Record(k) => Some(k),
             _ => None,
         };
-        if found != wanted {
+        let alike = matches!((found, wanted), (Some(a), Some(b)) if self.kindred(a, b));
+        if found != wanted && !alike {
             let found = found.map_or(Shape::Scalar(Width::Word), Shape::Record);
             return Err(format!(
                 "expected {}, found {}",
@@ -487,7 +624,7 @@ impl Parser<'_> {
     }
 
     fn field_width(&self, name: &str) -> Option<Size> {
-        let (own, path) = name.split_once('.')?;
+        let (own, path) = owner(name)?;
         let Shape::Record(k) = self.typed(own)? else {
             return None;
         };
@@ -503,7 +640,7 @@ impl Parser<'_> {
             let at = name.strip_prefix("result.").map_or(Ok(0), str::parse);
             return all.map(|p| p.1).nth(at.ok()?);
         }
-        let (own, path) = name.split_once('.')?;
+        let (own, path) = owner(name)?;
         let Shape::Record(k) = self.typed(own)? else {
             return None;
         };

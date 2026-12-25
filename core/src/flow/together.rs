@@ -326,6 +326,9 @@ pub(super) fn code(
     let far = HIGH..HIGH + 32;
     let base = u64::from(frame) + CREW + LIBRARY.max(FRAME + inner);
     Ok(Code {
+        flat: Vec::new(),
+        raw: Vec::new(),
+        dead: Default::default(),
         placed: vec![0],
         size: 4 * code.len(),
         own: 0,

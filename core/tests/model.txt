@@ -236,7 +236,7 @@ arm define vquad 0a841ae23465be07
 machine define reg 59c173ad138f6d30
 machine define sext 3575ffe138daf0b7
 machine define wdecode 4c0419d84c0e9c47
-machine define decode c15b18d38bb21d4c
+machine define decode 4bac2fbcbd444a12
 machine define word 93c456b09b18ef26
 machine define aligned accc20470f073613
 machine define names18_at 50397458cff8698f

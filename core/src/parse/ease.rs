@@ -114,7 +114,7 @@ impl<'a> Parser<'a> {
 
     pub(super) fn chosen_inside(&mut self) -> Result<(), String> {
         let from = self.pos;
-        let Some(end) = self.stop(from, &["}"]) else {
+        let Some(end) = self.stop(from, &["}", ","]) else {
             return Ok(());
         };
         let Some(at) = (from + 1..end).find(|&k| self.at(k) == "if") else {

@@ -254,8 +254,10 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         let mut stated = globals.collect::<Vec<Claim>>();
         let later = self.flow.blocks[first].stated.iter();
         stated.extend(later.map(|c| c.1.clone()));
+        let mut asked = held.clone();
         for (i, raw) in stated.iter().enumerate() {
             let real = self.flow.recall_claim(raw, ends.0, ends.1);
+            asked.extend(Some(real.clone()).filter(Claim::is_plain));
             let swaps = self.swaps_by(raw, &real, &held, &names, &facts)?;
             if swaps.is_empty() {
                 continue;
@@ -412,7 +414,7 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         }
         for (i, (claim, ranged)) in self.pledges().into_iter().enumerate() {
             let real = self.flow.recall_claim(&claim, ends.0, ends.1);
-            let swaps = self.swaps_by(&claim, &real, &held, &names, &facts)?;
+            let swaps = self.swaps_by(&claim, &real, &asked, &names, &facts)?;
             if swaps.is_empty() {
                 continue;
             }

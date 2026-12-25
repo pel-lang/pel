@@ -78,14 +78,45 @@ define older w =
   if MOD (DIV w 16777216) 64 = 56 /\ MOD (DIV w 2097152) 2 = 1 /\ MOD (DIV w 1024) 4 = 2 /\ MOD (DIV w 16384) 2 = 1 /\ (MOD (DIV w 4194304) 4 <= 1 \/ (MOD (DIV w 4194304) 4 = 2 /\ DIV w 1073741824 <= 2) \/ (MOD (DIV w 4194304) 4 = 3 /\ DIV w 1073741824 <= 1)) then Ext (Ldsr (DIV w 1073741824) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 8192) 8) (MOD (DIV w 4096) 2)) else
   if MOD (DIV w 16777216) 64 = 24 /\ DIV w 1073741824 <= 2 then Ext (Ldlit (if DIV w 1073741824 = 1 then 3 else 2) (if DIV w 1073741824 = 2 then 2 else 1) (MOD w 32) (sext 262144 18446744073707454464 (MOD (DIV w 32) 524288))) else
   if MOD (DIV w 67108864) 16 = 10 /\ 1 <= MOD (DIV w 8388608) 8 /\ MOD (DIV w 8388608) 8 <= 3 /\ (DIV w 1073741824 = 0 \/ DIV w 1073741824 = 2 \/ (DIV w 1073741824 = 1 /\ MOD (DIV w 4194304) 2 = 1)) /\ ~(MOD (DIV w 4194304) 2 = 1 /\ MOD w 32 = MOD (DIV w 1024) 32) /\ (MOD (DIV w 8388608) 8 = 2 \/ (~(MOD w 32 = MOD (DIV w 32) 32) /\ ~(MOD (DIV w 1024) 32 = MOD (DIV w 32) 32)) \/ MOD (DIV w 32) 32 = 31) then Ext (Ldp (DIV w 1073741824) (MOD (DIV w 4194304) 2) (MOD w 32) (MOD (DIV w 1024) 32) (MOD (DIV w 32) 32) (if MOD (DIV w 8388608) 8 = 2 then 0 else if MOD (DIV w 8388608) 8 = 3 then 1 else 2) (if DIV w 1073741824 = 2 then (if MOD (DIV w 32768) 128 < 64 then MOD (DIV w 32768) 128 * 8 else MOD (DIV w 32768) 128 * 8 + 18446744073709550592) else if MOD (DIV w 32768) 128 < 64 then MOD (DIV w 32768) 128 * 4 else MOD (DIV w 32768) 128 * 4 + 18446744073709551104)) else
+  if MOD (DIV w 67108864) 4 = 3 then wdecode w else
   Undefined;
 
 theorem keep_if: !b (x:instr) y z. (y = Undefined \/ z = y) ==> ((if b then x else y) = Undefined \/ (if b then x else z) = (if b then x else y))
 proof intro; cases "b" { right; simp } { simp; assumption } qed
 
+theorem keep_one: !b c n x y z. (c <=> b /\ ~(n = 31)) ==> (y = Undefined \/ z = y) ==>
+  ((if b then reg n x else y) = Undefined \/ (if c then x else z) = (if b then reg n x else y))
+proof intro; rewrite [h1]; unfold [reg_def]; cases "b:bool" { cases "n = 31" { left; simp } { right; simp } } { simp; assumption } qed
+
+theorem keep_two: !b c n m x y z. (c <=> b /\ ~(n = 31) /\ ~(m = 31)) ==> (y = Undefined \/ z = y) ==>
+  ((if b then reg n (reg m x) else y) = Undefined \/ (if c then x else z) = (if b then reg n (reg m x) else y))
+proof intro; rewrite [h1]; unfold [reg_def]; cases "b:bool" { cases "n = 31" { left; simp } { cases "m = 31" { left; simp } { right; simp } } } { simp; assumption } qed
+
+theorem keep_three: !b c n m k x y z. (c <=> b /\ ~(n = 31) /\ ~(m = 31) /\ ~(k = 31)) ==> (y = Undefined \/ z = y) ==>
+  ((if b then reg n (reg m (reg k x)) else y) = Undefined \/ (if c then x else z) = (if b then reg n (reg m (reg k x)) else y))
+proof intro; rewrite [h1]; unfold [reg_def]; cases "b:bool" { cases "n = 31" { left; simp } { cases "m = 31" { left; simp } { cases "k = 31" { left; simp } { right; simp } } } } { simp; assumption } qed
+
 theorem old_words_stay: !w. older w = Undefined \/ decode w = older w
 proof
   intro; unfold [older_def, decode_def]
+  repeat { apply keep_one { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_two { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_three { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_two { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_one { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_two { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_three { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_if }
+  repeat { apply keep_one { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_two { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_if }
+  repeat { apply keep_two { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_if }
+  repeat { apply keep_one { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_if }
+  repeat { apply keep_one { split >> intro >> conjs >> assumption } }
+  repeat { apply keep_if }
+  repeat { apply keep_one { split >> intro >> conjs >> assumption } }
   repeat { apply keep_if }
   left; simp
 qed

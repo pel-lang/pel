@@ -3,6 +3,7 @@ mod blend;
 mod call;
 pub(super) mod calm;
 pub(super) mod crew;
+mod foreign;
 mod frame;
 mod glide;
 mod local;
@@ -18,10 +19,11 @@ use manner::Manner;
 pub use split::File;
 use split::{mark, Place};
 
+use super::alone::{Lean, Reach};
 use super::cache::{self, Question};
 use super::data::Data;
 use super::emit::{Chain, Choice, Code, Joined, Segment, Table};
-use super::rounds::Board;
+use super::rounds::{Board, Left};
 use super::signed::up;
 use super::solve::{touched, Known, Solver};
 use super::spec::{Proved, Reasoning, FORMAL};
@@ -39,10 +41,13 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+const FOREIGN: &str = include_str!("../../proof/foreign.thy");
 const NUMBERS: usize = 1_000_000;
 
 const CROWD: usize = 32;
 
+const EVEN: &str =
+    "{ assumption | simp | { apply seated_at >> { assumption | arith | { intro; arith } } } }";
 const TRY: &str = "{ assumption | arith | { diffs; arith } | { simp >> { arith | { diffs; arith } | { ifs >> { arith | simp } } } } | close }";
 
 pub(crate) const SPILL: &str =
@@ -470,6 +475,7 @@ struct Writer<'a> {
     count: usize,
     fields: BTreeSet<(u8, u8)>,
     shifts: BTreeSet<(bool, u8)>,
+    parts: BTreeSet<(u8, u8, u8, u8, bool)>,
     solve: bool,
     unsure: Vec<usize>,
     jobs: Vec<Job>,
@@ -486,7 +492,7 @@ struct Writer<'a> {
 }
 
 impl Flow {
-    fn repeats(&self, h: usize) -> bool {
+    pub(super) fn repeats(&self, h: usize) -> bool {
         self.blocks[h].rank.is_some() || self.blocks[h].endless
     }
 
@@ -627,6 +633,7 @@ pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
         unsolved: 0,
         partial: false,
         lacking: Vec::new(),
+        finer: false,
         found: String::new(),
         checks: String::new(),
         left: String::new(),
@@ -639,6 +646,7 @@ pub(super) struct Probe<'a> {
     pub limit: Option<usize>,
     pub grown: Option<&'a super::grow::Asked>,
     pub purse: usize,
+    pub fine: bool,
     pub memo: &'a cache::Memo,
     pub src: &'a str,
     pub bare: &'a std::cell::RefCell<BTreeSet<String>>,
@@ -667,13 +675,14 @@ fn failing(
     lemmas: &[std::sync::Arc<super::spec::Proved>],
     spans: &[usize],
     unsolved: &[(usize, usize)],
+    whole: bool,
 ) -> Vec<String> {
     let bytes = crate::parse::Kind::Slice(crate::model::Unit::BYTE);
     let found = unsolved.iter();
     let found = found.map(|&(_, at)| spans.partition_point(|&end| end <= at));
     let found = found.collect::<BTreeSet<_>>().into_iter();
     let found = found.map(|i| &lemmas[i]);
-    let found = found.filter(|l| l.kinds.contains(&bytes));
+    let found = found.filter(|l| whole || l.kinds.contains(&bytes));
     found.map(|l| l.name.clone()).collect()
 }
 
@@ -761,6 +770,7 @@ pub(super) fn unit(
     let mut origins = String::new();
     let mut fields = BTreeSet::new();
     let mut shifts = BTreeSet::new();
+    let mut pieces = BTreeSet::new();
     let mut drafts = Vec::new();
     let mut told = Told::new();
     let mut places = Vec::new();
@@ -830,6 +840,7 @@ pub(super) fn unit(
             count: turn * NUMBERS,
             fields: std::mem::take(&mut fields),
             shifts: std::mem::take(&mut shifts),
+            parts: std::mem::take(&mut pieces),
             callees: before,
             private: (index < last || stack.is_some() || kernel.is_some()).then_some(index + 1),
             tall: stack.is_some(),
@@ -946,17 +957,26 @@ pub(super) fn unit(
         origins = w.origins;
         fields = w.fields;
         shifts = w.shifts;
+        pieces = w.parts;
         told = w.told;
         missing.append(&mut w.unsure);
+        w.flow.memory = std::cell::RefCell::default();
         let mut own = w.flow.clone();
         own.keeping = turn > 0;
+        own.climbing = probe.grown.is_some();
+        own.share = probe.grown.map_or(0, super::grow::Asked::share);
         drafts.push((text, w.jobs, own, w.goals));
         if turn == 0 {
             let numbers = Numbers::of_all(&drafts);
             let (text, unsolved) = expand(std::mem::take(&mut drafts), &mut told, &search);
             out.push_str(&text);
             missing.extend(numbers.of(&unsolved));
-            failed = failing(&parts[last].flow.lemmas, &spans, &unsolved);
+            failed = failing(
+                &parts[last].flow.lemmas,
+                &spans,
+                &unsolved,
+                probe.limit.is_none(),
+            );
             let fresh = failed.iter().any(|n| !probe.typed.contains(n));
             let limit = probe.limit.unwrap_or(usize::MAX);
             if unsolved.len() >= limit || probe.limit.is_some() && fresh {
@@ -981,7 +1001,7 @@ pub(super) fn unit(
     let text = |n: &usize| told.get(n).and_then(|t| t.split('\u{1f}').next());
     let lacking = missing.iter();
     let lacking = lacking.map(|n| (*n, text(n).unwrap_or_default().to_string()));
-    let lacking = lacking.collect();
+    let lacking = lacking.collect::<Vec<_>>();
     out.push_str(&rest);
     let sifted = super::bytes::theorems(&out);
     out.insert_str(shared, &sifted);
@@ -1084,6 +1104,7 @@ pub(super) fn unit(
             words,
         )?,
     };
+    let finer = parts[last].flow.finely(&lacking);
     let mut unit = Unit {
         image: data.image(parts),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
@@ -1113,7 +1134,10 @@ theorem source_valid: definition_ok
 proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid{sound}] qed
 "#
             ),
-        candidate: out,
+        candidate: match parts.iter().any(|p| !p.code.flat.is_empty()) {
+            true => FOREIGN.to_string() + &out,
+            false => out,
+        },
         files,
         origins,
         reasons,
@@ -1121,6 +1145,7 @@ proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid{sound}] q
         unsolved: 0,
         partial: false,
         lacking,
+        finer,
         found: String::new(),
         checks: String::new(),
         left: String::new(),
@@ -1227,6 +1252,7 @@ impl Open {
                 if asked <= HINTED {
                     flow.narrower(known, base, goal, &mut text);
                 }
+                flow.role(at, &mut text);
                 text.push_str("\u{1f}open");
             }
             (n, text)
@@ -1249,18 +1275,11 @@ impl Open {
             flow.titles.formal = formal;
             let (known, base, goal) = &self.jobs[at];
             let mut text = format!("\u{1f}hint: `{}` is open", flow.voiced(known, goal));
+            flow.role(at, &mut text);
             flow.narrower(known, base, goal, &mut text);
             extra.push((n, text));
         }
         Report { rows, spent, extra }
-    }
-}
-
-struct Done<'a>(&'a AtomicUsize);
-
-impl Drop for Done<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1269,8 +1288,8 @@ fn stopped() -> String {
     format!("the search needs more than {size} GB of memory here and was stopped; {} sets another limit", heap::NAME)
 }
 
-fn help(board: &Board, opens: &[Mutex<Option<Arc<Open>>>], remaining: &AtomicUsize) {
-    while remaining.load(Ordering::Relaxed) > 0 {
+fn help(board: &Board, opens: &[Mutex<Option<Arc<Open>>>], left: &Left) {
+    while left.any() {
         let Some((task, at)) = (!heap::tight()).then(|| board.next()).flatten() else {
             std::thread::sleep(std::time::Duration::from_millis(5));
             continue;
@@ -1279,12 +1298,16 @@ fn help(board: &Board, opens: &[Mutex<Option<Arc<Open>>>], remaining: &AtomicUsi
         task.help(at, |halt| {
             let open = opens[d].lock().expect("solver").clone();
             let Some(open) = open else {
-                return (None, false);
+                return (None, false, 0);
             };
             let flow = open.flow.lock().expect("solver").clone();
             let (known, base, goal) = &open.jobs[job];
-            heap::begin();
-            Solver::round(&flow, Some(halt), (known, base, goal), at)
+            let asked = (known, &base[..], goal);
+            let flow = {
+                let lean = Lean::new(&flow);
+                Reach::of(&lean, asked).flow(&lean)
+            };
+            Solver::helped(&flow, halt, asked, at)
         });
     }
 }
@@ -1348,39 +1371,58 @@ fn solved(
     let found = Mutex::new((std::mem::take(told), BTreeMap::new()));
     let own = jobs.len().div_ceil(16);
     let board = Board::default();
-    let left = AtomicUsize::new(jobs.len());
+    let left = Left::new(jobs.len());
     std::thread::scope(|scope| {
         for worker in 0..workers() {
             let (next, answers, jobs, opens) = (&next, &answers, &jobs, &opens);
-            let (found, board, remaining) = (&found, &board, &left);
+            let (found, board, left) = (&found, &board, &left);
             let first = &first;
             scope.spawn(move || {
-                let mut held = None::<(usize, Arc<Open>, Flow)>;
+                let mut held = None::<(usize, Arc<Open>, Flow, Lean)>;
                 let take = || {
-                    let turn = (worker < own).then(|| next.fetch_add(1, Ordering::Relaxed))?;
+                    let turn = (worker < own && left.any())
+                        .then(|| next.fetch_add(1, Ordering::Relaxed))?;
                     Some((turn, *jobs.get(turn)?))
                 };
                 while let Some((turn, (d, at))) = take() {
-                    let _done = Done(remaining);
+                    let _done = left.job();
                     if held.as_ref().is_none_or(|(h, ..)| *h != d) {
                         drop(held.take());
                         let open = opens[d].lock().expect("solver").clone();
                         let open = open.expect("an open goal");
                         let flow = open.flow.lock().expect("solver").clone();
-                        held = Some((d, open, flow));
+                        let lean = Lean::new(&flow);
+                        held = Some((d, open, flow, lean));
                     }
-                    let (_, open, flow) = held.as_ref().expect("solver");
+                    let (_, open, flow, lean) = held.as_ref().expect("solver");
                     let (known, base, goal) = &open.jobs[at];
                     let shared = (purse == usize::MAX).then_some((board, (d, at)));
-                    let search = || Solver::limited(flow, (known, base, goal), purse, shared);
                     let stored = cache::session();
                     let salt = stored.as_ref().map_or(&[][..], |c| c.salt());
                     let specs = open.specs.get_or_init(|| cache::definitions(flow));
                     let asked = (known, &base[..], goal);
-                    let question = &Question::new(salt, specs, flow, asked);
-                    let recalled = |question: &Question| {
-                        let far = || stored.as_ref()?.recall(question, &open.owners[at]);
-                        memo.recall(question).or_else(far)
+                    let reach = Reach::of(lean, asked);
+                    let order = reach.order(lean);
+                    let question = Question::new(salt, specs, flow, asked, &order);
+                    let paid = |purse: usize, (cost, answer): cache::Answer| match cost > purse {
+                        true => Some(super::solve::STOPPED.to_string()),
+                        false => answer,
+                    };
+                    let recalled = |question: &Question, purse: usize| {
+                        let far = || {
+                            let far = stored.as_ref()?;
+                            let found = far.recall(question, &open.owners[at])?;
+                            memo.learn(question, (found.0, found.1.as_deref()));
+                            Some(found)
+                        };
+                        let found = memo.recall(question).or_else(far)?;
+                        Some(paid(purse, found))
+                    };
+                    let learned = |question: &Question, answer: (usize, Option<&str>)| {
+                        if let Some(cache) = &stored {
+                            cache.learn(question, answer);
+                        }
+                        memo.learn(question, answer);
                     };
                     let before = flow.keeps().then(|| {
                         let specs = open.bare.get_or_init(|| {
@@ -1388,20 +1430,56 @@ fn solved(
                             flow.keeping = false;
                             cache::definitions(&flow)
                         });
-                        recalled(&Question::new(salt, specs, flow, asked))
+                        let question = Question::new(salt, specs, flow, asked, &order);
+                        memo.recall(&question).map(|found| paid(purse, found))
                     });
                     let before = before.flatten().filter(|a| !missed(a.as_deref()));
-                    let answer = before.or_else(|| recalled(question)).unwrap_or_else(|| {
-                        let (answer, free) = search();
-                        let full = answer.as_deref() == Some(super::solve::FULL);
-                        if !full && (free || !missed(answer.as_deref())) {
-                            if let Some(cache) = &stored {
-                                cache.learn(question, answer.as_deref());
+                    let mut answer = before
+                        .or_else(|| recalled(&question, purse))
+                        .unwrap_or_else(|| {
+                            if memo.poor(&question, purse) {
+                                return Some(super::solve::STOPPED.to_string());
                             }
-                            memo.learn(question, answer.as_deref());
-                        }
-                        answer
-                    });
+                            let whole = &reach.flow(lean);
+                            let (mut answer, mut cost) =
+                                Solver::limited(whole, asked, purse, shared);
+                            let full =
+                                |text: &Option<String>| text.as_deref() == Some(super::solve::FULL);
+                            let again = missed(answer.as_deref()) && cost <= purse;
+                            let again = again && !full(&answer);
+                            if let Some(plain) = again.then(|| reach.plain(lean)).flatten() {
+                                let left = purse - cost;
+                                let (found, more) = Solver::limited(&plain, asked, left, None);
+                                cost = cost.saturating_add(more);
+                                answer = found.filter(|t| !missed(Some(t))).or(answer);
+                            }
+                            if full(&answer) {
+                                return answer;
+                            }
+                            match cost > purse {
+                                true => memo.spend(&question, purse),
+                                false => learned(&question, (cost, answer.as_deref())),
+                            }
+                            paid(purse, (cost, answer))
+                        });
+                    let full = answer.as_deref() == Some(super::solve::FULL);
+                    if flow.climbing && missed(answer.as_deref()) && !full {
+                        let salt = [salt, b"climb"].concat();
+                        let question = Question::new(&salt, specs, flow, asked, &order);
+                        let share = flow.share.min(purse);
+                        let found = recalled(&question, share).unwrap_or_else(|| {
+                            if memo.poor(&question, share) {
+                                return None;
+                            }
+                            let (found, cost) = Solver::climbs(&reach.flow(lean), asked, share);
+                            memo.spend(&question, share);
+                            let found = found.filter(|_| cost <= share)?;
+                            learned(&question, (cost, Some(&found)));
+                            Some(found)
+                        });
+                        let found = found.filter(|text| !missed(Some(text)));
+                        answer = found.or(answer);
+                    }
                     if let Some(heard) = heard {
                         let doubt = missed(answer.as_deref()).then(|| open.doubt(at));
                         let word = first.lock().expect("solver").told(turn, doubt.flatten());
@@ -1432,7 +1510,7 @@ fn solved(
                     }
                 }
                 drop(held);
-                help(board, opens, remaining);
+                help(board, opens, left);
             });
         }
     });
@@ -1527,8 +1605,11 @@ fn settle(out: &mut String, script: &str) {
 
 impl Part {
     pub(super) fn list(&self) -> impl Iterator<Item = Insn> + '_ {
-        let segments = self.code.placed.iter().map(|k| &self.code.segments[k]);
-        segments.flat_map(|segment| segment.code.iter().copied())
+        let flat = !self.code.flat.is_empty();
+        let segments = self.code.placed.iter().filter(move |_| !flat);
+        let segments = segments.map(|k| &self.code.segments[k]);
+        let own = segments.flat_map(|segment| segment.code.iter().copied());
+        self.code.flat.iter().copied().chain(own)
     }
 
     fn left(&self, now: &str, then: &str) -> Vec<String> {
@@ -1660,7 +1741,7 @@ qed"#,
             let tests = s.table.iter().flat_map(|t| t.links.iter().copied());
             links.chain(arms).chain(tests).collect::<Vec<_>>()
         });
-        links.collect()
+        links.chain(self.code.dead.iter().copied()).collect()
     }
 
     fn typed(&self, k: usize) -> String {
@@ -2206,6 +2287,13 @@ qed"#,
         step: bool,
     ) -> String {
         let joint = lemma.steps.iter().any(|s| s.calls(index));
+        self.flow.titles.turn = descent.map(|(word, _)| {
+            let own = &lemma.titles[word];
+            match step {
+                true => format!("this is the step of the induction, from {own} to {own} + 1"),
+                false => format!("this is the start of the induction, where {own} is 0"),
+            }
+        });
         let same = self.flow.identity(&lemma.kinds);
         let mut known = Known::default();
         let mut out = String::new();
@@ -2280,6 +2368,7 @@ qed"#,
         } else {
             out.push_str(&self.reason(index, known, &lemma.steps, &goal, descent, step));
         }
+        self.flow.titles.turn = None;
         out
     }
 
@@ -2383,6 +2472,12 @@ qed"#,
             };
             let claim = self.flow.spread_claim(claim, bound).expect("checked");
             let text = self.flow.announce(&claim, &plain);
+            if self.solve {
+                let role = self.flow.titles.roles.entry(self.jobs.len());
+                let own = called.name.trim_start_matches("lemma_");
+                role.or_default()
+                    .push(format!("the call of '{own}' needs it"));
+            }
             let script = self
                 .search(&known, &[], &claim)
                 .unwrap_or_else(|| format!("  {TRY}\n"));
@@ -2417,6 +2512,10 @@ qed"#,
         if !self.solve {
             return None;
         }
+        if let Some(turn) = self.flow.titles.turn.clone() {
+            let role = self.flow.titles.roles.entry(self.jobs.len());
+            role.or_default().push(turn);
+        }
         self.jobs.push((known.clone(), base.to_vec(), goal.clone()));
         Some(format!("\0{}\n", self.jobs.len() - 1))
     }
@@ -2441,6 +2540,14 @@ qed"#,
         let n = self.count;
         self.count += 1;
         writeln!(self.origins, "{n}\t{line}\t{why}\t{goal}").unwrap();
+        let hidden = claim.and_then(|claim| self.flow.hidden(known, claim));
+        let text = hidden
+            .as_ref()
+            .map(|(_, claim, ..)| self.flow.announce(claim, &plain));
+        let (known, claim, goal) = match &hidden {
+            Some((known, own, ..)) => (known, Some(own), text.as_deref().unwrap_or(goal)),
+            None => (known, claim, goal),
+        };
         let mut premises = self.law.domain();
         premises.extend(self.law.requires.iter().map(|&t| self.law.predicate(t)));
         premises.extend(known.texts(self.flow, &plain));
@@ -2452,7 +2559,13 @@ qed"#,
         }
         let used = used.into_iter().filter(|&p| p < self.flow.params);
         let vars = used.map(|p| plain(Slot::Param(p))).collect::<Vec<_>>();
-        let given = vars.iter().map(|v| format!(" \"{v}\"")).collect::<String>();
+        let given = vars.iter().map(|v| match &hidden {
+            Some((_, _, p, sum)) if *v == plain(Slot::Param(*p)) => {
+                format!(" \"{}\"", self.flow.show(*sum, &plain))
+            }
+            _ => format!(" \"{v}\""),
+        });
+        let given = given.collect::<String>();
         let spots = self.spots();
         let tables = self.given().replace(" \"H\" \"G\"", "");
         let heaps = self.heaps();
@@ -2787,6 +2900,11 @@ qed"#,
         let code = segment.code.clone();
         while let Some(&op) = code.get(i) {
             let at = offset + 4 * i;
+            if self.code.segments[&k].passed.contains(&i) {
+                self.skipped(k, m, i)?;
+                i += 1;
+                continue;
+            }
             match op {
                 Insn::Lanes(Lanes::Narrow(t, n)) if m.made.contains_key(&i) => {
                     let Some(d) = vector::drawn(code.get(i + 1)) else {
@@ -2832,6 +2950,21 @@ qed"#,
                     let chain = segment.chain.clone().expect("a chain");
                     return self.meet(k, m, i, op, &chain);
                 }
+                Insn::Plain(_) | Insn::Select(..)
+                    if segment.choice.is_some()
+                        && i + 1 == code.len()
+                        && segment.plan.contains_key(&i) =>
+                {
+                    let choice = segment.choice.ok_or("missing choice")?;
+                    return self.favored(k, m, i, choice);
+                }
+                Insn::Plain(_) if i + 1 == code.len() && segment.jumped.is_some() => {
+                    return self.forked(k, m, i, facts);
+                }
+                Insn::Plain(_) => self.general(k, m, i, at)?,
+                Insn::Select(..) if segment.choice.is_none() && !self.code.flat.is_empty() => {
+                    self.general(k, m, i, at)?;
+                }
                 Insn::Select(..) => {
                     let choice = segment.choice.ok_or("missing choice")?;
                     return self.choose(k, m, i, op, choice);
@@ -2846,6 +2979,9 @@ qed"#,
                 | Insn::Blt(_)
                 | Insn::Bne(_)
                 | Insn::Beq(_) => {
+                    return self.fork(k, m, i, op, facts);
+                }
+                Insn::RepeatNe(_) | Insn::RepeatHs(_) | Insn::Repeat(_) => {
                     return self.fork(k, m, i, op, facts);
                 }
                 Insn::Jump(d) => {
@@ -2928,7 +3064,22 @@ qed"#,
             }
             i += 1;
         }
-        self.arrive(k, m, to)
+        let Some(sure) = self.code.segments[&k].sure else {
+            let segment = &self.code.segments[&k];
+            let whole = segment.jumped.is_none() && segment.choice.is_none();
+            let split = whole && matches!(self.flow.blocks[k].end, End::Branch(..));
+            if split && !self.code.flat.is_empty() {
+                return self.halved(k, m);
+            }
+            return self.arrive(k, m, to);
+        };
+        let End::Branch(fact, yes, _) = self.flow.blocks[k].end else {
+            return Err("unexpected end of a known test".into());
+        };
+        let fact = if sure == yes { fact } else { fact.invert() };
+        let text = self.flow.state(fact, &plain);
+        self.line(format!("have side \"{text}\" {{ assumption | arith }}"));
+        self.arrive(k, m, sure)
     }
 
     fn rewind(&mut self, at: usize, d: u32) {
@@ -3139,6 +3290,20 @@ qed"#,
         ));
     }
 
+    fn near_end(&self, sum: &str) -> String {
+        if self.code.flat.is_empty() {
+            return TRY.to_string();
+        }
+        let mut out = format!("{{ {TRY}");
+        for b in self.law.signature.placed() {
+            let (base, len) = (word(b.region.0), self.law.signature.room(b.region));
+            if sum.contains(&base) {
+                write!(out, " | {{ have room \"{base} + {len} < WORD\" {{ apply span_end \"{base}\" \"{len}\" \"h\"; assumption }}; arith }}").unwrap();
+            }
+        }
+        out + " }"
+    }
+
     fn step(&mut self, m: &mut Simulation, i: usize, at: usize, op: Insn) -> Result<(), String> {
         let mut extra = String::new();
         let (d, value) = match op {
@@ -3224,8 +3389,9 @@ qed"#,
                     _ => unreachable!(),
                 };
                 let sum = format!("({a} + {b})");
+                let near = self.near_end(&sum);
                 self.line(format!(
-                    "have sum{i} \"WADD {a} {b} = {sum}\" {{ apply wadd_small >> {TRY} }}"
+                    "have sum{i} \"WADD {a} {b} = {sum}\" {{ apply wadd_small >> {near} }}"
                 ));
                 extra = format!(", sum{i}");
                 (d, sum)
@@ -3425,6 +3591,16 @@ qed"#,
             Insn::Along(d, n, r, by) => return self.along(m, i, at, [d, n, r], by),
             Insn::Vector(op) => return self.vector(m, i, at, op),
             _ => return Err("unsupported instruction in a control graph".into()),
+        };
+        let want = m.made.get(&i).filter(|_| !self.code.flat.is_empty());
+        let want = want.map(|&x| self.flow.show(x, &plain));
+        let value = match want {
+            Some(want) if want != value => {
+                self.line(foreign::equal(&format!("same{i}"), &value, &want));
+                write!(extra, ", same{i}").unwrap();
+                want
+            }
+            _ => value,
         };
         self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
         self.advance(at, at + 4, &extra, m);
@@ -3692,6 +3868,15 @@ qed"#,
                 self.line(format!("have ordinary{i} \"ordinary ({rbase}) ({len}) {memory}\" {{ apply live_span \"{mask}\" \"{rbase}\" \"{len}\" \"h\" >> assumption }}"));
             }
         }
+        if read && !self.code.flat.is_empty() {
+            self.line(match size {
+                Size::Byte => format!("have bound{i} \"{current} ({rbase} + {k}) < 256\" {{ apply typed_at \"{rbase}\" \"{len}\" >> {{ assumption | arith }} }}"),
+                _ => format!("have bound{i} \"load {width} {current} ({rbase} + {k}) < {}\" {{ apply read_bound \"{rbase}\" \"{len}\" >> {{ assumption | {{ rewrite [read_limits]; simp }} }} }}", 1u128 << (8 * width)),
+            });
+            if k == "0" {
+                self.line(format!("unfold_at bound{i} [add_zero]"));
+            }
+        }
         if self.tall {
             let value = (!read).then(|| shown.clone());
             extra = self.unveil(m, i, base, &len, &k, size, value) + &extra;
@@ -3808,7 +3993,9 @@ qed"#,
             Insn::Bhs(d) | Insn::Bge(d) => (true, d, false),
             Insn::Blo(d) | Insn::Blt(d) => (false, d, false),
             Insn::Beq(d) | Insn::Empty(_, d) => (true, d, true),
-            Insn::Bne(d) | Insn::Filled(_, d) => (false, d, true),
+            Insn::Bne(d) | Insn::Filled(_, d) | Insn::RepeatNe(d) => (false, d, true),
+            Insn::RepeatHs(d) => (true, d, false),
+            Insn::Repeat(d) => (false, d, false),
             _ => unreachable!(),
         };
         let order = matches!(op, Insn::Bge(_) | Insn::Blt(_));
@@ -3826,9 +4013,17 @@ qed"#,
         let jumped = segment.jumped.ok_or("missing jump")?;
         let swapped = jumped == no;
         let other = if swapped { yes } else { no };
+        let back = op.climbs().is_some();
         let beyond = i + jump as usize / 4;
-        let beyond = (beyond < segment.code.len()).then_some(beyond);
-        let far = at + jump as usize;
+        let beyond = (!back && beyond < segment.code.len()).then_some(beyond);
+        let far = match back {
+            true => at - jump as usize,
+            false => at + jump as usize,
+        };
+        let jump = match back {
+            true => 0u64.wrapping_sub(u64::from(jump)),
+            false => u64::from(jump),
+        };
         let near = at + 4;
         let (yes, no) = if taken { (jump, 4) } else { (4, jump) };
         let test = match op {
@@ -3858,6 +4053,10 @@ qed"#,
         };
         if test.is_none() && contrast.is_none() {
             self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+        }
+        if back {
+            let (here, there) = (place(at), place(far));
+            self.line(format!("have raw \"WADD {here} {jump} = p + {far}\" {{ apply pc_back >> arith }}\n  have back \"WADD {here} {jump} = {there}\" {{ arith }}"));
         }
         let sure = match (a.parse::<u64>(), b.parse::<u64>()) {
             (Ok(a), Ok(b)) if !order => Some(if equal { a == b } else { b <= a }),
@@ -3899,6 +4098,10 @@ qed"#,
                 ""
             };
             let here = place(at);
+            let step = match back && positive == taken {
+                true => "assumption",
+                false => "apply wadd_small >> arith",
+            };
             if let Some(test) = &test {
                 let choice =
                     format!("apply {choose} {{ assumption }} {{ apply wadd_small >> arith }}");
@@ -3929,7 +4132,7 @@ qed"#,
                 };
                 self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}{plain}\n  apply {rule} \"{a}\" \"{b}\" \"{jump}\" \"{}\" \"{here}\" {{ assumption }} {{ assumption }} {{ apply wadd_small \"{near}\" \"4\" >> arith }} {read} {other} {TRY} {TRY} {{ apply {choose} {{ unfold [up_def]; assumption }} {{ apply wadd_small >> arith }} }}\n  intro", place(to)));
             } else {
-                self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have pc{at} \"(if {cond} then WADD {here} {yes} else WADD {here} {no}) = {}\" {{ apply {choose} {{ assumption }} {{ apply wadd_small >> arith }} }}\n  rewrite [go_def{extra}, pc{at}]", place(to)));
+                self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have pc{at} \"(if {cond} then WADD {here} {yes} else WADD {here} {no}) = {}\" {{ apply {choose} {{ assumption }} {{ {step} }} }}\n  rewrite [go_def{extra}, pc{at}]", place(to)));
             }
             let mut side = m.clone();
             let holds = if (positive == taken) == !swapped {
@@ -3939,7 +4142,13 @@ qed"#,
             };
             let text = self.flow.state(holds, &plain);
             if text.trim_matches(['(', ')']) != guard {
-                self.line(format!("have side{i} \"{text}\" {{ assumption | arith }}"));
+                let more = match self.code.flat.is_empty() {
+                    true => "",
+                    false => " | { diffs; arith }",
+                };
+                self.line(format!(
+                    "have side{i} \"{text}\" {{ assumption | arith{more} }}"
+                ));
             }
             if positive == taken {
                 match beyond {
@@ -4258,7 +4467,7 @@ qed"#,
             if let Some(claim) = claim.as_ref().filter(|_| sum) {
                 let (end, first) = match claim.is_plain() {
                     true => (goal.clone(), ""),
-                    false => (last_part(&goal, claim.guards.len()), "intro; "),
+                    false => (last_part(&goal, claim.guards.len()).to_string(), "intro; "),
                 };
                 write!(
                     proofs,
@@ -4288,9 +4497,15 @@ qed"#,
                 .unwrap();
             }
             let fixed = all[..own].iter().any(|&x| self.flow.number(x).is_some());
-            if fixed && claim.is_some_and(|c| !c.guards.is_empty()) {
+            if let Some(claim) = claim.filter(|c| fixed && !c.guards.is_empty()) {
                 let loose = proof.replace(">> assumption", ">> { assumption | arith }");
-                write!(proofs, "{{ intro; {loose} }} | ").unwrap();
+                let guards = claim.guards.len();
+                let denied = last_part(&goal, guards).starts_with('~');
+                let open = match denied {
+                    true => "intro1; ".repeat(binders(&goal) + guards),
+                    false => "intro; ".into(),
+                };
+                write!(proofs, "{{ {open}{loose} }} | ").unwrap();
             }
         }
         let frame = match (self.law.signature.has_writes(), memory.as_str()) {
@@ -4461,6 +4676,30 @@ qed"#,
             true => String::new(),
             false => format!("\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{opened}]"),
         };
+        if !self.code.raw.is_empty() {
+            let raw = &self.code.raw;
+            let seats = raw.iter().map(|x| format!(" \"(s {})\"", x.1));
+            let seats = seats.collect::<String>();
+            let most = raw.iter().map(|x| format!("\n  have most{0} \"s {0} <= {1}\" {{ have low \"s {0} < WORD\" {{ assumption }}; unfold_at low [WORD_def]; arith }}", x.1, u64::MAX));
+            let most = most.collect::<String>();
+            writeln!(
+                self.out,
+                r#"
+theorem run0: !f R W (r:num -> num) (s:num -> num) z c p (h:num -> num) nf vf.
+  {whole} ==> p + {n} < WORD ==> {admitted} R W r h ==> seated s r ==>
+  returns f R W (Mach s z c p h nf vf) (expected r h)
+proof
+  intro{open}
+  have seated "seated s r" {{ assumption }}
+  unfold_at seated [seated_def]{most}
+  apply go{first} "f" "R" "W" "r" "h" "p"{seats} {{ assumption }} {{ assumption }} {{ assumption }}{} {{ apply arrive{first}{} {{ intro; {EVEN} }} }}
+qed"#,
+                format!(" {TRY}").repeat(known),
+                format!(" {{ {EVEN} }}").repeat(count)
+            )
+            .unwrap();
+            return;
+        }
         writeln!(
             self.out,
             r#"
@@ -4482,6 +4721,22 @@ qed"#,
         if !self.data.blocks.is_empty() {
             let text = self.data.entry(n);
             self.out.push_str(&text);
+            return;
+        }
+        if !self.code.raw.is_empty() {
+            writeln!(
+                self.out,
+                r#"
+theorem implements: !f R W (r:num -> num) (s:num -> num) z c p (h:num -> num) nf vf.
+  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==> seated s r ==>
+  returns f R W (Mach s z c p h nf vf) (expected r h)
+proof
+  intro
+  have all "meets0 f p" {{ apply placed0 >> assumption }}
+  unfold_last [meets0_def]; apply all >> assumption
+qed"#
+            )
+            .unwrap();
             return;
         }
         writeln!(
@@ -4539,7 +4794,9 @@ impl Simulation {
             .map(|r| format!("({})", cell("u", r)))
             .collect::<Vec<_>>();
         let (mut entry, mut wide) = (vec![false; regs.len()], BTreeSet::new());
-        for (&x, &r) in &segment.entry {
+        let seats = segment.seats.iter().map(|(&r, &x)| (x, r));
+        let own = segment.entry.iter().map(|(&x, &r)| (x, r));
+        for (x, r) in seats.chain(own) {
             regs[r as usize] = flow.show(x, &plain);
             if flow.wide.contains(&x) {
                 regs[r as usize] = format!("(vall {})", regs[r as usize]);
@@ -4643,19 +4900,41 @@ impl Simulation {
     }
 }
 
-fn last_part(goal: &str, guards: usize) -> String {
-    (0..guards)
-        .fold(goal, |text, _| {
-            let inner = text.strip_prefix('(').and_then(|t| t.strip_suffix(')'));
-            let next = inner.and_then(|t| t.split_once(" ==> "));
-            next.map_or(text, |t| t.1)
-        })
-        .to_string()
+fn binders(goal: &str) -> usize {
+    let goal = goal.trim_start_matches('(').strip_prefix('!');
+    let names = goal.and_then(|g| g.split_once('.'));
+    names.map_or(0, |(names, _)| names.split_whitespace().count())
+}
+
+fn enclosed(text: &str) -> &str {
+    let inner = text.strip_prefix('(').and_then(|t| t.strip_suffix(')'));
+    let mut depth = 0;
+    let whole = |c: char| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        depth >= 0
+    };
+    inner.filter(|t| t.chars().all(whole)).unwrap_or(text)
+}
+
+fn last_part(goal: &str, guards: usize) -> &str {
+    (0..guards).fold(enclosed(goal), |text, _| {
+        let next = text.split_once(" ==> ");
+        next.map_or(text, |t| enclosed(t.1))
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::owners;
+    use super::{binders, last_part, owners};
+
+    #[test]
+    fn the_last_part_of_a_claim_keeps_its_brackets() {
+        let goal = "(!j. ((0 + 1) <= j) ==> (j < (r 2)) ==> ((h j) < 9) ==> ~((h j) = 3))";
+        assert_eq!(binders(goal), 1);
+        assert_eq!(last_part(goal, 3), "~((h j) = 3)");
+        assert_eq!(last_part("((a) = (b))", 0), "(a) = (b)");
+        assert_eq!(last_part("(a) = (b)", 0), "(a) = (b)");
+    }
 
     #[test]
     fn every_search_knows_its_theorem() {

@@ -21,6 +21,7 @@ pub enum Trio {
     Odd,
     ZipLow,
     ZipHigh,
+    Look,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,7 @@ impl Trio {
             Self::Odd => return format!("Wide (Wmix 5 {} {d} {n} {m})", size as u8),
             Self::ZipLow => return format!("Wide (Wmix 3 {} {d} {n} {m})", size as u8),
             Self::ZipHigh => return format!("Wide (Wmix 7 {} {d} {n} {m})", size as u8),
+            Self::Look => return format!("Wide (Wtable {d} {n} {m})"),
             _ => return format!("Wide (Wlogic 0 2 {d} {n} {m})"),
         };
         format!("Wide (Wthree {form} {} {d} {n} {m})", size as u8)
@@ -92,6 +94,7 @@ impl Trio {
             Self::Odd => 0x4e005800,
             Self::ZipLow => 0x4e003800,
             Self::ZipHigh => 0x4e007800,
+            Self::Look => return 0x4e000000,
             Self::And => return 0x4e201c00,
             Self::Or => return 0x4ea01c00,
             Self::Xor => return 0x6e201c00,
@@ -345,6 +348,9 @@ mod tests {
             let text = format!("{name} v{d}.16b, v{n}.16b, v{m}.16b");
             out.push((made.encode(), text));
         }
+        let made = Vector::Three(Trio::Look, Size::Byte, v(d), v(n), v(m));
+        let text = format!("tbl v{d}.16b, {{v{n}.16b}}, v{m}.16b");
+        out.push((made.encode(), text));
         let made = Lanes::Narrow(v(d), v(n));
         out.push((made.encode(), format!("shrn v{d}.8b, v{n}.8h, #4")));
         let (x, y) = (n.min(28), m.min(28));

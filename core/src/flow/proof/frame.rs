@@ -27,11 +27,11 @@ impl Writer<'_> {
             Node::Arg(j) => first && self.flow.fixed.contains_key(&j),
             _ => false,
         };
-        let entry = self.code.segments[&k].entry.iter();
-        entry
-            .map(|(&x, &r)| (x, r))
-            .filter(|e| !hidden(e.0))
-            .collect()
+        let segment = &self.code.segments[&k];
+        let seats = segment.seats.iter().map(|(&r, &x)| (x, r));
+        let entry = segment.entry.iter().map(|(&x, &r)| (x, r));
+        let entry = entry.filter(|_| segment.seats.is_empty());
+        seats.chain(entry).filter(|e| !hidden(e.0)).collect()
     }
 
     pub(super) fn lowered(&self, k: usize) -> bool {
