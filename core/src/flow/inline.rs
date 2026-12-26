@@ -294,7 +294,7 @@ fn openable(f: &Function) -> Result<(), String> {
         f if f.effects || f.system.is_some() => "act on the system",
         f if f.decreases.is_some() => "call itself",
         f if !f.locals.is_empty() => "have a local array",
-        f if f.signature.returned.is_some() => "return a slice",
+        f if !f.signature.returned.is_empty() => "return a slice",
         f if !plain(&f.signature) => "change a number of the caller",
         _ => return Ok(()),
     };

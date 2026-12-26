@@ -305,9 +305,11 @@ class Worker:
         self.start()
 
     def start(self):
+        env = self.env or child(self.program.parent)
+        self.settings = {k: v for k, v in env.items() if k.startswith("PEL_")}
         self.process = subprocess.Popen(
             self.args,
-            env=self.env or child(self.program.parent),
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -1153,6 +1155,7 @@ class Session(contextlib.ExitStack):
             self.linker = (HERE / "proof/deliver.thy").read_bytes()
             self.compiler = Compiler(self.bin / "pel-core", self.store)
             self.selector = None
+            self.watching = None
             self.callback(self.close_selector)
             self.hashes = tool_hashes(self.compiler.binary, self.bin, theories)
             self.lock = threading.Lock()
@@ -1172,7 +1175,19 @@ class Session(contextlib.ExitStack):
     def line(self):
         goals, units = self.stored
         used = f"used for {goals} searches and {units} proofs" if goals or units else "allowed, none counted"
+        if self.watching is not None:
+            self.observe()
+            if self.selector is not None:
+                (key, _), _ = self.selector
+                if key[2] != settings(self.bin, os.environ):
+                    raise switches.Unknown("compiler settings changed during the check, restart this check")
+            return self.watching.line(used if self.cache else "off")
         return switches.line(self.bin, used if self.cache else "off")
+
+    def observe(self, opening=False):
+        if self.watching is None:
+            self.watching = switches.Watch(self.bin, self.compiler.binary, self.hashes)
+        self.watching.observe((self.reference.worker, self.candidate.worker, self.receiver), opening)
 
     def worker(self, *cmd):
         child = Worker(self.bin / cmd[0], *cmd[1:])
@@ -1185,16 +1200,17 @@ class Session(contextlib.ExitStack):
             self.selector = None
             worker.close()
 
-    def focus(self, source, name, used):
+    def focus(self, source, name, used, *, names=False):
         env = child(self.bin)
         source, used = bytes(source), tuple(map(bytes, used))
-        key = name, used, settings(self.bin, env)
-        if self.selector is not None and self.selector[0] != key:
+        key = name, len(used), settings(self.bin, env)
+        if self.selector is not None and self.selector[0][0] != key:
             self.close_selector()
         opening = self.selector is None
+        self.observe(opening)
         if opening:
-            self.selector = key, Worker(self.compiler.binary, "focus", name, env=env)
-        _, worker = self.selector
+            self.selector = (key, used), Worker(self.compiler.binary, "edits", name, env=env)
+        (_, previous), worker = self.selector
         pipe = worker.process.stdin
         try:
             if opening:
@@ -1202,6 +1218,13 @@ class Session(contextlib.ExitStack):
                 for data in used:
                     pipe.write(word(len(data)))
                     pipe.write(data)
+            elif previous != used:
+                changed = [(i, data) for i, data in enumerate(used) if previous[i] != data]
+                pipe.write(word(2) + word(len(changed)))
+                for i, data in changed:
+                    pipe.write(word(i) + word(len(data)))
+                    pipe.write(data)
+            pipe.write(word(int(names)))
             pipe.write(word(len(source)))
             pipe.write(source)
             pipe.flush()
@@ -1209,6 +1232,12 @@ class Session(contextlib.ExitStack):
             body = worker.read(worker.count())
             if status not in (b"\x00", b"\x01"):
                 raise RuntimeError("invalid selector response")
+            if names and status == b"\x00":
+                try:
+                    body = json.loads(body)
+                except ValueError as error:
+                    raise RuntimeError("invalid declaration response") from error
+            self.selector = (key, used), worker
         except BaseException as error:
             worker.stop()
             self.close_selector()
@@ -1218,6 +1247,10 @@ class Session(contextlib.ExitStack):
         if status == b"\x01":
             raise Rejected(body.decode())
         return body
+
+    def focused_names(self, source, name, used):
+        with self.lock:
+            return self.focus(source, name, used, names=True)
 
     def choose(self, source, name, used=(), *, focus=False):
         if focus:

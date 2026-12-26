@@ -337,6 +337,7 @@ pub(super) fn code(
         touched: (0..15).chain(near).chain(far).collect(),
         kept: Vec::new(),
         left: BTreeMap::new(),
+        inputs: None,
         frame: 0,
         cells: 0,
         spots: BTreeMap::new(),

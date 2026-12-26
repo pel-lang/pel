@@ -1,0 +1,46 @@
+use btree_page: KEY_MOST;
+use timed_store;
+use kv_watch: Writer, WatchChange, stage_change;
+use resp_wire;
+use server: integer, unfit, ZERO, bulk, none, number;
+
+fn sweep_reply(out: &mut [u8], next: &[u8], page: SweepPage) -> usize
+    requires out.len() >= 1024, next.len() >= KEY_MOST, page.size <= KEY_MOST
+    ensures result <= out.len()
+{
+    let mut at = array_start(out, 4);
+    if page.size == 0 {
+        at = at + none(out[at..]);
+    } else {
+        at = bulk(out, at, next[1..page.size]);
+        if at == 0 { return 0; }
+    }
+    at = at + number(out[at..], page.examined);
+    at = at + number(out[at..], page.removed);
+    return at + number(out[at..], page.oversized);
+}
+
+fn sweep_command(writer: Writer, out: &mut [u8], req: Request, now: usize) -> (usize, error) with io
+    requires out.len() >= 1024, req.state == ReadState::Ready, req.count == 2 || req.count == 3
+    ensures result.0 <= out.len()
+{
+    let mut after: [u8; KEY_MOST];
+    let mut next: [u8; KEY_MOST];
+    let mut keys: [u8; SWEEP_LIMIT * SweptKey::SIZE];
+    let (valid, n) = integer(request_key(req));
+    if !valid { return (unfit(out), 0); }
+    if n <= ZERO || n > ZERO + SWEEP_LIMIT { return (message(out, b"-ERR invalid sweep count\r\n"), 0); }
+    let mut size = 0;
+    if req.count == 3 {
+        let key = next_arg(req.frame, req.next);
+        if key.value.len() > TIMED_KEY { return (message(out, b"-ERR key too long\r\n"), 0); }
+        size = timed_key(after, key.value);
+    }
+    let buf = SweepBuffers { next, keys };
+    let page = timed_sweep(writer.db, after[..size], now, n - ZERO, buf)?;
+    for i in 0..page.removed {
+        let key = swept_key(buf.keys, i);
+        stage_change(writer.watches, key[1..], WatchChange::Sweep);
+    }
+    return (sweep_reply(out, buf.next, page), 0);
+}

@@ -1,0 +1,21 @@
+struct Halves { left: &mut [u8], right: &mut [u8] }
+
+fn split(s: &mut [u8], at: usize) -> Halves
+    requires at <= s.len()
+    changes s[0..0]
+    ensures result.left is s[..at], result.right is s[at..]
+{
+    return Halves { right: s[at..], left: s[..at] };
+}
+
+pub fn mark(s: &mut [u8], at: usize) -> usize
+    stack 512
+    requires at > 0, at < s.len()
+    changes s[0], s[at]
+    ensures s[0] == 35, s[at] == 41, result == 76
+{
+    let parts = split(s, at);
+    parts.left[0] = 35;
+    parts.right[0] = 41;
+    return parts.left[0] + parts.right[0];
+}

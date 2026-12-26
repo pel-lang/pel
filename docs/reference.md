@@ -335,10 +335,12 @@ binding fixes which slice the field names. The ordinary [borrowing
 rules](#borrowing-a-slice) apply through the last use. A helper can
 return a view from a named field such as `from job.data.dst`.
 
-A struct containing a slice cannot yet be a result, an element of a
-slice or an array, or a mutable binding. A borrowed struct can have up
-to 64 leaf fields and 32 levels. The [timed store](programs/timed_store.md)
-uses nested structs to share a page cache and scratch space.
+A [private helper](#borrowing-a-slice) can also return a borrowed
+struct. Keep it in an immutable binding or select a field directly,
+as in `note_fields(s).value.len()`. A borrowed struct can have up to 64
+leaf fields and 32 levels. It cannot be an element of a slice or an
+array. The [timed store](programs/timed_store.md) uses nested structs
+to share a page cache and scratch space.
 
 ## Arrays in registers
 
@@ -791,11 +793,52 @@ the offsets are ordered and in bounds, even if the contract leaves
 the exact range open. A helper cannot lend a local array. Public entry
 points and `inline fn` cannot return slices.
 
-One result in a tuple can be a borrowed slice. For example,
+A helper can return several views in a tuple or a struct. Each view
+uses two of the eight result words. The tuple
 `(&mut [u32], usize, error)` has three results and takes four words.
 Use `result.0` for the slice, `result.1` for the number and `result.2`
 for the error. A contract can specify the range on success with
 `result.2 == 0 ==> result.0 is s[used..used + count]`.
+
+When the fields have names, use the same names in the contract and
+the caller. Both views below borrow from the only input slice.
+
+```
+struct Halves { left: &mut [u8], right: &mut [u8] }
+
+fn split(s: &mut [u8], at: usize) -> Halves
+    requires at <= s.len()
+    changes s[0..0]
+    ensures result.left is s[..at], result.right is s[at..]
+{
+    return Halves { right: s[at..], left: s[..at] };
+}
+
+pub fn mark(s: &mut [u8], at: usize) -> usize
+    stack 512
+    requires at > 0, at < s.len()
+    changes s[0], s[at]
+    ensures s[0] == 35, s[at] == 41, result == 76
+{
+    let parts = split(s, at);
+    parts.left[0] = 35;
+    parts.right[0] = 41;
+    return parts.left[0] + parts.right[0];
+}
+```
+
+The empty [change range](changes.md) on `split` preserves the contents
+of the whole slice. The caller can then write through either field. If
+two results borrow from the same input and either permits writes, the
+helper must establish that their ranges are disjoint.
+
+Use `-> Halves from buf` to choose one input for the whole result.
+When fields borrow from different inputs, use paths such as
+`-> Pair from (prefix.first: a, rest: b)`. An omitted source needs
+exactly one input with the right element type and permission. In a
+tuple, put the source on the result it belongs to, as in
+`(Pair from buf, error)`. Refer to a nested field as
+`result.0.prefix.first`.
 
 A helper that takes a writable slice can lend part of it for writing.
 
@@ -1938,7 +1981,10 @@ the owners from outside its loop as it found them.
 Use a named struct with word, boolean or enum fields. An `own T` result
 gives the caller an owner. When the last result is an error, use `?` or
 bind the error and leave on failure immediately with
-`if code != 0 { ... }`. Only the successful path has an owner.
+`if code != 0 { ... }`. Only the successful path has an owner. A call
+can lend views and transfer an owner together. For example, after
+`let (message, token) = acquire(s, at)?;` the caller can read the
+message and must account for the token. See the [complete example](../core/tests/borrowed_token.pel).
 
 The qualifiers add no fields to a value. A program can still copy a
 numeric field, and a function that returns an owner can construct one

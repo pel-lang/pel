@@ -603,7 +603,8 @@ impl<'a> Builder<'a> {
                 let (region, start, len, _) = window;
                 if given
                     .returned
-                    .is_some_and(|view| view.source == buffer.region)
+                    .iter()
+                    .any(|view| view.source == buffer.region)
                     && self.function.table(region).is_some()
                 {
                     return Err("cannot borrow a constant table".into());
@@ -743,23 +744,32 @@ impl<'a> Builder<'a> {
     }
 
     fn returning(&mut self, line: usize, s: Cursor, values: &[Expr]) -> Result<(), String> {
-        let view = self
-            .function
-            .signature
-            .returned
-            .filter(|_| self.frames.is_empty());
-        if let (None, [value]) = (view, values) {
+        let views = match self.frames.is_empty() {
+            true => self.function.signature.returned.as_slice(),
+            false => &[],
+        };
+        if let ([], [value]) = (views, values) {
             let one = self.expr(&s, value)?;
             return self.leave(line, s, &[one]);
         }
-        let mut found = Vec::with_capacity(values.len() + usize::from(view.is_some()));
-        for (at, e) in values.iter().enumerate() {
-            if let Some(view) = view.filter(|v| v.slot == at) {
+        let mut found = Vec::with_capacity(values.len() + views.len());
+        let mut lent = Vec::with_capacity(views.len());
+        for e in values {
+            if let Some(view) = views.iter().find(|v| v.slot == found.len()) {
                 let span @ (region, lo, hi) = self.interval(&s, e)?;
-                self.access(&s, borrow::base(e)?, span, view.access == Access::Write)?;
+                let write = view.access == Access::Write;
+                self.access(&s, borrow::base(e)?, span, write)?;
                 if region != view.source {
                     return Err("returned slice does not come from its declared input".into());
                 }
+                for &(base, prior, writable) in &lent {
+                    if base == region && (write || writable) {
+                        self.separate(s.block, (lo, hi), prior, || {
+                            "two returned slices overlap and one is writable".into()
+                        })?;
+                    }
+                }
+                lent.push((region, (lo, hi), write));
                 found.extend([(lo, None), (hi, None)]);
             } else {
                 found.push(self.expr(&s, e)?);

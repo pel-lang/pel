@@ -41,6 +41,7 @@ pub struct Units {
     sealed: FxMap<usize, Place>,
     bundles: FxMap<Key, Option<Rc<Bundle>>>,
     known: FxMap<(char, Name), Key>,
+    pending: FxMap<Name, Event>,
     events: usize,
     pub found: usize,
     pub asked: usize,
@@ -365,6 +366,7 @@ impl Units {
             sealed: FxMap::default(),
             bundles: FxMap::default(),
             known: FxMap::default(),
+            pending: FxMap::default(),
             events: 0,
             found: 0,
             asked: 0,
@@ -414,17 +416,24 @@ impl Units {
         if kind == 'c' {
             return Key::default();
         }
-        for event in events_from(self.events) {
-            self.events += 1;
-            let (name, key) = match &event {
-                Event::Define(name, value) => (name, meaning("define", &[value])),
-                Event::TypeDef { name, abs, rep, witness } => {
-                    (name, meaning(&format!("type {abs} {rep}"), &[witness.concl()]))
-                }
-            };
-            self.known.insert(('d', name.clone()), key);
-        }
         let kind = if kind == 't' { 'd' } else { kind };
+        if kind == 'd' {
+            for event in events_from(self.events) {
+                self.events += 1;
+                let symbol = match &event {
+                    Event::Define(symbol, _) | Event::TypeDef { name: symbol, .. } => symbol.clone(),
+                };
+                self.pending.insert(symbol, event);
+            }
+            if let Some(event) = self.pending.remove(name) {
+                let key = match &event {
+                    Event::Define(_, value) => meaning("define", &[value]),
+                    Event::TypeDef { abs, rep, witness, .. } => meaning(&format!("type {abs} {rep}"), &[witness.concl()]),
+                };
+                self.known.insert((kind, name.clone()), key);
+                return key;
+            }
+        }
         if let Some(key) = self.known.get(&(kind, name.clone())) {
             return *key;
         }
@@ -545,6 +554,36 @@ impl Units {
 mod tests {
     use super::*;
     use crate::syntax::{show, term};
+
+    #[test]
+    fn a_late_definition_replaces_a_miss_without_hashing_its_neighbors() -> Res<()> {
+        let folder = std::env::temp_dir().join(format!("pel-reads-{}", std::process::id()));
+        let mut units = Units::open(&folder, false);
+        let mut script = crate::script::Script::new()?;
+        let successor: Name = "SUC".into();
+        assert_eq!(units.read('d', &successor, &script.ctx.thms), Key::default());
+        script.load(include_str!("../theories/bool.thy"))?;
+        script.load(include_str!("../theories/num.thy"))?;
+        let facts = &script.ctx.thms;
+        assert_eq!(units.read('f', &"add_comm".into(), facts), statement(&facts["add_comm"]));
+        let mut expected = BTreeMap::new();
+        for event in events_from(0) {
+            let (name, key) = match event {
+                Event::Define(name, value) => (name, meaning("define", &[&value])),
+                Event::TypeDef { name, abs, rep, witness } => (name, meaning(&format!("type {abs} {rep}"), &[witness.concl()])),
+            };
+            expected.insert(name, key);
+        }
+        assert_eq!(units.read('t', &"num".into(), facts), expected["num"]);
+        assert!(units.pending.contains_key(&successor));
+        assert_eq!(units.read('d', &successor, facts), expected["SUC"]);
+        assert!(!units.pending.contains_key(&successor));
+        for (name, key) in expected {
+            assert_eq!(units.read('d', &name, facts), key, "{name}");
+        }
+        assert!(units.pending.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn a_stored_statement_reads_back_with_its_names() -> Res<()> {

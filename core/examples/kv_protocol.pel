@@ -42,7 +42,7 @@ fn command_error(out: &mut [u8], verb: usize, n: usize) -> usize
     } else if verb == b"hdel" || verb == b"hmget" || verb == b"sadd" || verb == b"srem" ||
         verb == b"lpush" || verb == b"rpush" || verb == b"set" || verb == b"zrem" {
         valid = n >= 3;
-    } else if verb == b"del" || verb == b"exists" || verb == b"mget" || verb == b"watch" {
+    } else if verb == b"del" || verb == b"exists" || verb == b"mget" || verb == b"watch" || verb == b"scan" {
         valid = n > 1;
     } else if verb == b"mset" || verb == b"msetnx" {
         valid = n > 2 && n % 2 == 1;
@@ -50,6 +50,8 @@ fn command_error(out: &mut [u8], verb: usize, n: usize) -> usize
         verb == b"hget" || verb == b"hexists" || verb == IS_MEMBER || verb == b"lindex" ||
         verb == b"append" || verb == b"setnx" || verb == b"zrank" || verb == b"zscore" {
         valid = n == 3;
+    } else if verb == b"pelsweep" {
+        valid = n == 2 || n == 3;
     } else if verb == b"ping" {
         valid = n <= 2;
     } else if verb == b"dbsize" || verb == b"multi" || verb == b"exec" ||
@@ -95,7 +97,7 @@ fn put_rules(s: &[u8], from: usize, now: usize, out: &mut [u8]) -> (PutRules, us
     while at < s.len() {
         let opt = next_arg(s, at);
         if opt.next <= at { return (rules, syntax(out)); }
-        let flag = word(s, opt.first, opt.last);
+        let flag = word(opt.value, 0, opt.value.len());
         at = opt.next;
         if flag == b"nx" && rules.need != Presence::Present {
             rules.need = Presence::Absent;
@@ -108,7 +110,7 @@ fn put_rules(s: &[u8], from: usize, now: usize, out: &mut [u8]) -> (PutRules, us
         } else if (flag == b"ex" || flag == b"px") && !rules.keep && rules.deadline == 0 && at < s.len() {
             let duration = next_arg(s, at);
             if duration.next <= at { return (rules, syntax(out)); }
-            let (ok, value) = integer(s[duration.first..duration.last]);
+            let (ok, value) = integer(duration.value);
             if !ok { return (rules, unfit(out)); }
             let mut scale = 1;
             if flag == b"ex" { scale = 1000; }

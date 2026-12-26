@@ -27,7 +27,7 @@ import obligations
 import program
 import switches
 import unneeded as needless
-from contract import CHANGES, NUMBERS, STACK, Unsaid, declarations, functions
+from contract import CHANGES, NUMBERS, STACK, Unsaid, declaration_rows, declarations, functions
 from check import still
 from verify import ROOT, SYSTEM, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
 from workplace import workplace
@@ -127,17 +127,14 @@ def shorten(error, everything):
     return (error.whole if everything else str(error)).rstrip()
 
 
-def holder(path, source, text, name):
+def holder(path, source, text, name, declared):
     found = re.match(r"line (\d+): ", text)
     if not found:
         return ""
     above = "\n".join(source.split("\n")[: int(found[1])])
     inside = re.findall(r"^(pub )?(inline )?(?:(spec )?fn|lemma) (\w+)", above, re.M)
     public, inline, spec, own = inside[-1] if inside else ("", "", "", name)
-    try:
-        private = own in functions(source, private=True) or own in declarations(source).lemmas
-    except Unsaid:
-        private = False
+    private = own in declared.lemmas or any(row["name"] == own and not row["inline"] for row in declared.functions)
     if own == name or public or inline or spec or not private:
         return ""
     return f"\nthis line is in '{own}', to work on it alone: pel check {path} {own}"
@@ -348,7 +345,7 @@ def watch(args, session):
         with contextlib.redirect_stdout(report):
             try:
                 with limited(0, args.file) as word:
-                    proofs(args, session, word, *wanted(args, now), save=pending.append)
+                    proofs(args, session, word, *wanted(args, now, session=session), save=pending.append)
             except (Told, Unsaid) as e:
                 print(e)
             except Rejected as e:
@@ -600,9 +597,19 @@ def hollow(row, text):
     return f"{text[:begin]}{head} {{ return {body}; }}{text[end:]}".encode()
 
 
-def wanted(args, inputs=None):
+def listed(args, source, used, session):
+    if session is not None and args.focus:
+        try:
+            return declaration_rows(session.focused_names(source, args.function[0], used))
+        except Rejected as e:
+            raise Unsaid(str(e)) from e
+    return declarations(source.decode())
+
+
+def wanted(args, inputs=None, *, session=None):
     files, client = inputs if inputs is not None else contents(args)
     source = files.source
+    used = files.imports()
     args.pages = {}
     page = args.file.suffix == ".peli"
     if page and not args.code:
@@ -614,15 +621,14 @@ def wanted(args, inputs=None):
         if not args.pages:
             args.declared = declarations(source.decode())
     else:
-        args.declared = declarations(source.decode())
+        args.declared = listed(args, source, used, session)
         known = contracts_of(files, private=True, declared=args.declared)
-    used = files.imports()
-    if re.search(rb"\bbeside\b", source):
+    if b"beside" in source and re.search(rb"\bbeside\b", source):
         for contract in known.values():
             contract.sure()
     if not args.code and any(each.may_alias and not each.problem and each.twins for each in known.values()):
         raise Told("'same or apart' is for code of another compiler, given with --code: the slices of Pel's own code never overlap")
-    if not args.code and re.search(rb"\baddress\s*\(", source) and any(not each.problem and "address(" in " ".join(each.ensures) for each in known.values()):
+    if not args.code and b"address" in source and re.search(rb"\baddress\s*\(", source) and any(not each.problem and "address(" in " ".join(each.ensures) for each in known.values()):
         raise Told("'address(..)' is for code of another compiler, given with --code: Pel's own code never hands out a place")
     alone = [None] if len(known) < 2 and not used else list(known)
     exposed = list(args.pages) if page else [name for name, row in known.items() if row.public]
@@ -728,7 +734,7 @@ def proofs(args, session, word, source, known, used, names, client, *, save=None
                 chosen = session.choose(source, name, used, focus=args.focus)
             else:
                 chosen = source
-            declared = args.declared if not args.pages and chosen == source else declarations(chosen.decode())
+            declared = args.declared if not args.pages and chosen == source else listed(args, chosen, used, session)
             helpers = within(declared, own)
             reached.update(helpers)
             if name in alone:
@@ -761,7 +767,7 @@ def proofs(args, session, word, source, known, used, names, client, *, save=None
             reports.append({"function": label, "proved": False, "reason": str(e)} | where)
             if not args.json:
                 print(f"{label}: not proved", flush=True)
-                print(indent(text if e.internal or args.pages else text + holder(args.file, source.decode(), text, name)), flush=True)
+                print(indent(text if e.internal or args.pages else text + holder(args.file, source.decode(), text, name, args.declared)), flush=True)
             continue
         rows = session.found if args.found else []
         kinds = (sort_of(text) for _, _, text in rows)

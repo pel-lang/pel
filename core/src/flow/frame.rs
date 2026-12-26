@@ -1,4 +1,4 @@
-use super::{inline, pages, Block, End, Goal};
+use super::{inline, pages, Goal};
 use crate::arm::{input, Insn, Reg, CELLS, FRAME, HALVES};
 use crate::model::{Signature, DIRECT, INPUTS, PARAMETERS};
 use crate::parse::Function;
@@ -99,15 +99,7 @@ impl Frame {
         }
     }
 
-    pub(super) fn plan(&mut self, blocks: &[Block]) -> Result<(), String> {
-        let largest = blocks
-            .iter()
-            .filter_map(|b| match &b.end {
-                End::Call(_, args, _) => Some(args.len()),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
+    pub(super) fn plan(&mut self, largest: usize) -> Result<(), String> {
         if largest > PARAMETERS {
             return Err("call arguments exceed the parameter limit".into());
         }

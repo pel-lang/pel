@@ -235,7 +235,7 @@ fn an_aggregate_cannot_escape_to_untracked_storage() {
     let header = "struct View { bytes: &[u8] }\n";
     reject(
         &format!("{header}pub fn run(s: &[u8]) -> View {{ return View {{ bytes: s }}; }}"),
-        "only for parameters",
+        "choose a concrete caller",
     );
     reject(
         &format!("{header}pub fn run(s: &[View]) -> usize {{ return s.len(); }}"),

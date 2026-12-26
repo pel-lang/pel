@@ -47,6 +47,10 @@ pub(super) struct Protocol {
 }
 
 impl Protocol {
+    pub(super) fn conditional_owner(&self) -> bool {
+        self.fails && !self.outputs.is_empty()
+    }
+
     pub(super) fn borrowed_only(&self) -> bool {
         self.inputs.iter().all(|p| p.mode == Mode::Borrow) && self.outputs.is_empty()
     }
@@ -124,7 +128,7 @@ impl Parser<'_> {
         Ok(false)
     }
 
-    pub(super) fn check_returns(&self, values: &[Expr]) -> Check {
+    pub(super) fn check_return(&self, index: usize, value: &Expr) -> Check {
         if self.resources.is_empty() {
             return Ok(());
         }
@@ -132,21 +136,22 @@ impl Parser<'_> {
             .functions
             .last()
             .and_then(|f| self.protocols.get(&f.name));
-        for (i, value) in values.iter().enumerate() {
-            if !protocol.is_some_and(|p| p.outputs.iter().any(|place| place.index == i)) {
-                self.plain_value(value)?;
-            }
+        if !protocol.is_some_and(|p| p.outputs.iter().any(|place| place.index == index)) {
+            self.plain_value(value)?;
         }
         Ok(())
     }
 
     pub(super) fn scalar_result(&self, at: usize) -> bool {
         let mut start = 0;
-        self.answers.iter().any(|shape| {
-            let found = at == start && matches!(shape, Shape::Scalar(_));
-            start += self.parts("", *shape).len().max(1);
-            found
-        })
+        self.answers
+            .iter()
+            .flat_map(|&s| self.result_fields(s))
+            .any(|shape| {
+                let found = at == start && matches!(shape, Shape::Scalar(_));
+                start += self.shape_layout(shape).values;
+                found
+            })
     }
 
     pub(super) fn qualifier(&mut self) -> Option<Mode> {
@@ -189,9 +194,9 @@ impl Parser<'_> {
         {
             return Err("an owned struct needs word, bool or enum fields".into());
         }
-        let start = before.iter().map(|&s| self.parts("", s).len().max(1)).sum();
+        let start = before.iter().map(|&s| self.shape_layout(s).values).sum();
         let slot = if name.is_none() {
-            before.iter().map(|&s| self.result_parts(s).len()).sum()
+            before.iter().map(|&s| self.shape_layout(s).words).sum()
         } else {
             start
         };
@@ -443,12 +448,12 @@ impl<'a> Walk<'a> {
     ) -> Result<usize, String> {
         let protocol = self.protocols.get(f);
         let loans = self.arguments(state, f, args)?;
-        if let Some(loan) = self.forms.named(f).and_then(|form| form.loan.as_ref()) {
-            if !loans.is_empty() {
+        if !loans.is_empty() {
+            for loan in self.forms.named(f).into_iter().flat_map(|form| &form.loans) {
                 let lo = bound
                     .get(loan.slot)
                     .ok_or("missing start of a returned loan")?;
-                state.views.insert(lo.0.clone(), loans);
+                state.views.insert(lo.0.clone(), loans.clone());
             }
         }
         let Some(p) = protocol.filter(|p| !p.outputs.is_empty()) else {

@@ -1,0 +1,40 @@
+use packed_batch;
+use system;
+use files;
+
+pub fn packed_batch_driver(args: &[u8], buf: &mut [u8], edits: &mut [u8], work: &mut [u8]) -> usize with io
+    stack 16384
+{
+    let mut request: [u8; 40];
+    let mut result: [u8; 24];
+    loop {
+        let (got, err) = read_some(INPUT, request);
+        if err != 0 { return 1; }
+        if got == 0 { return 0; }
+        let (more, code) = read_all(INPUT, request[got..]);
+        if code != 0 || got + more != request.len() { return 2; }
+        let mode = request.read_u64_le(0);
+        let limit = request.read_u64_le(8);
+        let used = request.read_u64_le(16);
+        let n = request.read_u64_le(24);
+        let room = request.read_u64_le(32);
+        if buf.len() < 16 || limit > buf.len() - 16 || n > edits.len() || room > work.len() { return 3; }
+        let (a, short) = read_all(INPUT, buf[..limit + 16]);
+        if short != 0 || a != limit + 16 { return 4; }
+        let (b, bad) = read_all(INPUT, edits[..n]);
+        if bad != 0 || b != n { return 5; }
+        let mut op = PackedEdit::Add;
+        if mode == 1 { op = PackedEdit::Remove; }
+        if mode == 2 { op = PackedEdit::Set; }
+        if mode == 3 { op = PackedEdit::Delete; }
+        let batch = packed_batch(buf[7..7 + limit], used, edits[..n], op, work[..room]);
+        let mut status = 0;
+        if batch.status == BatchStatus::Invalid { status = 1; }
+        if batch.status == BatchStatus::Full { status = 2; }
+        if batch.status == BatchStatus::Workspace { status = 3; }
+        result.write_u64_le(0, batch.size);
+        result.write_u64_le(8, batch.count);
+        result.write_u64_le(16, status);
+        if write_all(OUTPUT, result) != 0 || write_all(OUTPUT, buf[..limit + 16]) != 0 { return 6; }
+    }
+}

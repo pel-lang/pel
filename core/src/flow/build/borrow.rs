@@ -107,30 +107,46 @@ impl Builder<'_> {
             {
                 continue;
             }
-            let before = Fact(hi, Cmp::Le, first);
-            let after = Fact(last, Cmp::Le, lo);
-            let facts = self.flow.facts_after(s.block);
-            let holds = |f| self.flow.entails(&facts, f);
-            if holds(before) {
-                self.need(s.block, Reason::Disjoint, before);
-            } else if holds(after) {
-                self.need(s.block, Reason::Disjoint, after);
-            } else {
-                let used = [Fact(lo, Cmp::Lt, hi), Fact(first, Cmp::Lt, last)];
-                if used.into_iter().all(holds) && holds(before.invert()) && holds(after.invert()) {
-                    return Err(format!(
-                        "access to {} overlaps the live borrow {}",
-                        label(name),
-                        label(other)
-                    ));
-                }
-                let claim = Claim {
-                    bound: None,
-                    guards: vec![used[0], used[1], before.invert()],
-                    goal: after,
-                };
-                self.require(s.block, self.line, Reason::Disjoint, claim);
+            self.separate(s.block, (lo, hi), (first, last), || {
+                format!(
+                    "access to {} overlaps the live borrow {}",
+                    label(name),
+                    label(other)
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn separate(
+        &mut self,
+        block: usize,
+        (lo, hi): (Term, Term),
+        (first, last): (Term, Term),
+        overlap: impl FnOnce() -> String,
+    ) -> Result<(), String> {
+        if lo == hi || first == last {
+            return Ok(());
+        }
+        let before = Fact(hi, Cmp::Le, first);
+        let after = Fact(last, Cmp::Le, lo);
+        let facts = self.flow.facts_after(block);
+        let holds = |f| self.flow.entails(&facts, f);
+        if holds(before) {
+            self.need(block, Reason::Disjoint, before);
+        } else if holds(after) {
+            self.need(block, Reason::Disjoint, after);
+        } else {
+            let used = [Fact(lo, Cmp::Lt, hi), Fact(first, Cmp::Lt, last)];
+            if used.into_iter().all(holds) && holds(before.invert()) && holds(after.invert()) {
+                return Err(overlap());
             }
+            let claim = Claim {
+                bound: None,
+                guards: vec![used[0], used[1], before.invert()],
+                goal: after,
+            };
+            self.require(block, self.line, Reason::Disjoint, claim);
         }
         Ok(())
     }

@@ -203,7 +203,7 @@ impl Parser<'_> {
             outside: false,
             fails: false,
             crew: None,
-            loan: None,
+            loans: Vec::new(),
             access: Vec::new(),
         });
         let requires = self.claims("requires")?;
@@ -598,7 +598,7 @@ impl Parser<'_> {
             outside: false,
             fails: false,
             crew: None,
-            loan: None,
+            loans: Vec::new(),
             access: Vec::new(),
         });
         self.specs.push(Arc::new(Spec {

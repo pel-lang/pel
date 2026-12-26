@@ -196,6 +196,13 @@ fn titled(name: &str, e: String) -> String {
     }
 }
 
+#[derive(Default)]
+struct Index {
+    cleared: OnceCell<Vec<(usize, usize)>>,
+    qualified: OnceCell<Vec<usize>>,
+    omitted: OnceCell<Box<str>>,
+}
+
 #[derive(Clone)]
 struct Text<'a> {
     name: &'a str,
@@ -203,6 +210,7 @@ struct Text<'a> {
     tokens: Rc<Vec<Token<'a>>>,
     items: Rc<Vec<Item<'a>>>,
     names: Rc<HashMap<&'a str, Vec<usize>>>,
+    index: Rc<Index>,
     uses: Vec<(usize, Vec<&'a str>)>,
 }
 
@@ -233,12 +241,43 @@ impl<'a> Text<'a> {
             tokens: Rc::new(tokens),
             items: Rc::new(items),
             names: Rc::new(names),
+            index: Rc::default(),
             uses,
         }
     }
 }
 
 impl<'a> Text<'a> {
+    fn omitted(&self) -> &str {
+        self.index.omitted.get_or_init(|| {
+            let part = self.keep(&|_| false, &BTreeSet::new(), &|_| None);
+            if part.trim().is_empty() {
+                Box::default()
+            } else {
+                part.into_boxed_str()
+            }
+        })
+    }
+
+    fn qualified(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let indices = self.index.qualified.get_or_init(|| {
+            (0..self.tokens.len())
+                .filter(|&at| self.word(at).contains(QUALIFIER))
+                .collect()
+        });
+        indices.iter().map(|&at| self.word(at))
+    }
+
+    fn cleared(&self) -> &[(usize, usize)] {
+        self.index.cleared.get_or_init(|| {
+            self.items
+                .iter()
+                .enumerate()
+                .filter_map(|(k, item)| Some((k, self.mark(item)?)))
+                .collect()
+        })
+    }
+
     fn keep(
         &self,
         kept: &dyn Fn(usize) -> bool,
@@ -671,6 +710,18 @@ impl<'a> Imports<'a> {
         Self(indexed(used).collect())
     }
 
+    pub fn updated<'b>(
+        &'b self,
+        changes: &'b BTreeMap<usize, String>,
+    ) -> Result<Imports<'b>, String> {
+        let mut files = self.0.clone();
+        for (&index, source) in changes {
+            let file = files.get_mut(index).ok_or("unknown import index")?;
+            *file = Text::read("", source);
+        }
+        Ok(Imports(files))
+    }
+
     pub fn focus(&self, src: &str, name: &str) -> Result<String, String> {
         choose_from(src, name, self.0.iter().cloned()).map(|(text, _, _)| text)
     }
@@ -842,13 +893,8 @@ impl<'a> Modules<'a> {
     }
 
     fn qualified(&self) -> &HashSet<&'a str> {
-        self.qualified.get_or_init(|| {
-            let tokens = self.texts.iter().flat_map(|t| t.tokens.iter());
-            tokens
-                .map(|t| t.1)
-                .filter(|w| w.contains(QUALIFIER))
-                .collect()
-        })
+        self.qualified
+            .get_or_init(|| self.texts.iter().flat_map(Text::qualified).collect())
     }
 }
 
@@ -910,9 +956,8 @@ fn collect(
     let main = modules.main();
     let mut marks = BTreeSet::new();
     for (t, text) in texts.iter().enumerate() {
-        for (k, item) in text.items.iter().enumerate() {
-            let Some(at) = text.mark(item) else { continue };
-            if !item.public {
+        for &(k, at) in text.cleared() {
+            if !text.items[k].public {
                 let line = text.tokens[at].0;
                 let e = format!("line {line}: only a public function can be cleared");
                 return Err(titled(text.name, e));
@@ -935,21 +980,7 @@ fn collect(
     let lost = more
         .filter(|all| !matches!(purpose, Purpose::Read) && !all.iter().any(|f| asked.contains(f)));
     let lost = lost.flatten().collect::<BTreeSet<_>>();
-    let mut gone = Vec::new();
-    let mut refused = BTreeMap::<Place, usize>::new();
-    for (t, text) in texts.iter().enumerate() {
-        let proves = |at: usize| {
-            let found = resolve(texts, t, at, false).ok().flatten();
-            found.is_some_and(|(u, k)| texts[u].items[k].kind == "lemma")
-        };
-        let mut all = BTreeSet::new();
-        for (k, item) in text.items.iter().enumerate() {
-            let (out, left) = text.unsaid(item, &lost, &proves);
-            all.extend(out);
-            refused.extend(left.map(|at| ((t, k), at)));
-        }
-        gone.push(all);
-    }
+    let mut gone = vec![BTreeSet::new(); texts.len()];
     let mut open = roots.into_iter().map(|k| (last, k)).collect::<Vec<_>>();
     let mut kept = open.iter().copied().collect::<BTreeSet<_>>();
     let mut links = texts
@@ -969,13 +1000,19 @@ fn collect(
         };
         let text = &texts[t];
         let item = &text.items[k];
-        if let Some(&at) = refused.get(&(t, k)) {
+        let proves = |at: usize| {
+            let found = resolve(texts, t, at, false).ok().flatten();
+            found.is_some_and(|(u, k)| texts[u].items[k].kind == "lemma")
+        };
+        let (out, refused) = text.unsaid(item, &lost, &proves);
+        if let Some(at) = refused {
             let line = text.tokens[at].0;
             let e = format!(
                 "line {line}: this line needs a part of the history that the program does not name"
             );
             return Err(titled(text.name, e));
         }
+        gone[t].extend(out);
         let locals = text.locals(item);
         let said = |at: &usize| !text.label(item, *at) && !gone[t].contains(at);
         for at in item.tokens.clone().filter(said) {
@@ -1033,6 +1070,12 @@ fn collect(
     for (t, text) in texts.iter().enumerate() {
         let own = kept.range((t, 0)..=(t, usize::MAX)).map(|p| p.1);
         let own = own.collect::<Vec<_>>();
+        if t < last && own.is_empty() {
+            if render && !text.omitted().is_empty() {
+                out.push_str(&squeezed(text.omitted(), text.name));
+            }
+            continue;
+        }
         let order = sorted(text, t, &own, root.filter(|_| t == last), &links[t]);
         let order = order.map_err(|e| titled(text.name, e))?;
         if !render {

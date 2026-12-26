@@ -37,7 +37,7 @@ def build(out, tool):
     )
     subprocess.run([tool, "compile", out / "chosen.pel", out], check=True)
     words = [w for (w,) in struct.iter_unpack("<I", (out / "body.bin").read_bytes())]
-    selected = {154: 0, 92: 0}
+    selected = {154: 0, 92: 0, 116: 0}
     for i, word in enumerate(words):
         if word & ~0x1FFFE0 != 0xD4000001:
             continue
@@ -145,7 +145,41 @@ def snapshot(peer):
     return tuple(values)
 
 
-def trial(server, instrumented, folder, name, mode, pattern, exit_code, allowed):
+def control(child, value):
+    child.stdin.write(value)
+    child.stdin.flush()
+
+
+def clock_rollback(instrumented, path):
+    first, second = (b"\0" * 510 + k for k in (b"a", b"b"))
+    with service(instrumented, path) as (child, peer):
+        for key in (first, second):
+            ask(peer, (b"SET", key, b"v", b"PX", b"1000"), b"+OK\r\n")
+        ask(peer, (b"WATCH", first), b"+OK\r\n")
+        control(child, b"2")
+        ask(peer, (b"WATCH", first), b"+OK\r\n")
+        reply = b"*4\r\n$511\r\n" + first + b"\r\n:1\r\n:1\r\n:0\r\n"
+        ask(peer, (b"PELSWEEP", b"1"), reply)
+        control(child, b"1")
+        ask(peer, (b"MGET", first, second), array((None, b"v")))
+        ask(peer, (b"MULTI",), b"+OK\r\n")
+        ask(peer, (b"EXEC",), b"*-1\r\n")
+        ask(peer, (b"SET", first, b"new", b"PX", b"1000"), b"+OK\r\n")
+        ask(peer, (b"WATCH", second), b"+OK\r\n")
+        control(child, b"2")
+        ask(peer, (b"WATCH", first), b"+OK\r\n")
+        ask(peer, (b"PELSWEEP", b"1"), reply)
+        control(child, b"1")
+        ask(peer, (b"MULTI",), b"+OK\r\n")
+        ask(peer, (b"GET", first), b"+QUEUED\r\n")
+        ask(peer, (b"GET", second), b"+QUEUED\r\n")
+        ask(peer, (b"EXEC",), array((None, b"v")))
+    print("sweep conflicts after clock rollback distinguished live, missing and adjacent watched keys")
+
+
+def trial(server, instrumented, folder, name, mode, pattern, exit_code, allowed, *, sweep=False):
+    if sweep:
+        name = "sweep-" + name
     path = folder / name
     with service(instrumented, path) as (child, peer):
         initial = [b"MSET"]
@@ -154,24 +188,32 @@ def trial(server, instrumented, folder, name, mode, pattern, exit_code, allowed)
                 initial.extend([key, value])
         ask(peer, initial, b"+OK\r\n")
         ask(peer, (b"MGET", *KEYS), array(BEFORE))
-        ask(peer, (b"MULTI",), b"+OK\r\n")
-        for command in (
-            (b"SET", KEYS[0], AFTER[0]),
-            (b"INCR", KEYS[1]),
-            (b"DEL", KEYS[2]),
-            (b"SET", KEYS[3], AFTER[3]),
-        ):
-            ask(peer, command, b"+QUEUED\r\n")
-        child.stdin.write(mode)
-        child.stdin.flush()
+        if sweep:
+            for key in (KEYS[0], KEYS[2]):
+                ask(peer, (b"PEXPIRE", key, b"1000"), b":1\r\n")
+            operation = (b"PELSWEEP", b"16")
+            expected = b"*4\r\n$-1\r\n:4\r\n:2\r\n:0\r\n"
+            control(child, b"2" + mode)
+        else:
+            ask(peer, (b"MULTI",), b"+OK\r\n")
+            for command in (
+                (b"SET", KEYS[0], AFTER[0]),
+                (b"INCR", KEYS[1]),
+                (b"DEL", KEYS[2]),
+                (b"SET", KEYS[3], AFTER[3]),
+            ):
+                ask(peer, command, b"+QUEUED\r\n")
+            operation = (b"EXEC",)
+            expected = b"*4\r\n+OK\r\n:42\r\n:1\r\n+OK\r\n"
+            control(child, mode)
         if mode == b"c":
-            ask(peer, (b"EXEC",), b"*4\r\n+OK\r\n:42\r\n:1\r\n+OK\r\n")
+            ask(peer, operation, expected)
             child.kill()
         else:
-            peer.sendall(array((b"EXEC",)))
+            peer.sendall(array(operation))
             reply = peer.recv(64)
             if reply:
-                raise AssertionError(f"{name} replied to interrupted EXEC: {reply!r}")
+                raise AssertionError(f"{name} replied to interrupted commit: {reply!r}")
         status = child.wait(timeout=5)
         trace = child.stdout.read()
         if not re.fullmatch(pattern, trace) or status != exit_code:
@@ -179,14 +221,20 @@ def trial(server, instrumented, folder, name, mode, pattern, exit_code, allowed)
                 f"{name}: status {status}, trace {trace!r}, stderr {child.stderr.read()!r}"
             )
     with service(server, path) as (_, peer):
-        actual = snapshot(peer)
-        state = (
-            "before" if actual == BEFORE else "after" if actual == AFTER else "mixed"
-        )
+        if sweep:
+            ask(peer, (b"MGET", *KEYS), array((None, b"41", None, None, b"always")))
+            ask(peer, (b"DBSIZE",), b":2\r\n")
+            peer.sendall(array(operation))
+            actual = read(peer, len(expected))
+            after = b"*4\r\n$-1\r\n:2\r\n:0\r\n:0\r\n"
+            state = "before" if actual == expected else "after" if actual == after else "mixed"
+        else:
+            actual = snapshot(peer)
+            state = "before" if actual == BEFORE else "after" if actual == AFTER else "mixed"
+            ask(peer, (b"DBSIZE",), b":4\r\n")
         if state not in allowed:
-            preview = [None if item is None else item[:30] for item in actual]
+            preview = actual if sweep else [None if item is None else item[:30] for item in actual]
             raise AssertionError(f"{name} recovered {state}, values {preview!r}")
-        ask(peer, (b"DBSIZE",), b":4\r\n")
     print(f"{name} {trace.decode()} exit {status}, recovered {state}", flush=True)
 
 
@@ -202,9 +250,11 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder)
         instrumented = build(out, tool)
+        clock_rollback(instrumented, out / "clock")
         for case in CASES:
             trial(server, instrumented, out, *case)
-    print(f"{len(CASES)} interrupted-commit histories")
+            trial(server, instrumented, out, *case, sweep=True)
+    print(f"{2 * len(CASES)} interrupted-commit histories")
 
 
 if __name__ == "__main__":
