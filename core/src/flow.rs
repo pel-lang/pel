@@ -15,6 +15,7 @@ mod drive;
 mod emit;
 mod even;
 pub mod facts;
+mod frame;
 mod grow;
 mod infer;
 mod inline;
@@ -59,6 +60,7 @@ use build::build;
 use drive::Part;
 pub use drive::{compile, constants, fits, sizes, Goal, RunChecks};
 pub(crate) use drive::{library, scans};
+pub use frame::{proof_frames, FrameWords};
 pub use proof::workers;
 pub(crate) use proof::{File, SPILL};
 pub use spec::{Actual, Definition, Proved};
@@ -81,7 +83,7 @@ fn plain(slot: Slot) -> String {
         Slot::Memory => "h".into(),
         Slot::After => "after".into(),
         Slot::Answer(0) => "answer".into(),
-        Slot::Answer(k) => format!("answer{k}"),
+        Slot::Answer(k) => format!("answer{}", crate::arm::state_index(k)),
     }
 }
 
@@ -316,6 +318,8 @@ pub struct Flow {
     loose: BTreeSet<usize>,
     globals: Vec<Fact>,
     rooms: Vec<crate::model::Region>,
+    entry_slots: usize,
+    resources: frame::Frame,
     halved: bool,
     refused: std::collections::BTreeSet<usize>,
     duties: Vec<(usize, Claim)>,

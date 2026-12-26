@@ -216,8 +216,8 @@ pub fn told(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
         Json::list(own.map(|(name, kind)| format!("[{}, \"{kind}\"]", Json::text(name))))
     };
     let parameters = head.parameters.iter().zip(&head.passed).map(|(part, own)| {
-        let ghost = tokens[part.start].1 == "ghost" && tokens[part.start + 1].1 != ":";
-        let from = part.start + usize::from(ghost);
+        let from = head::parameter(part, &tokens);
+        let ghost = from != part.start;
         let mut row = Json(String::new());
         row.put("name", &Json::text(tokens[from].1));
         row.put("type", &shown(&(from + 2..part.end)));
@@ -244,9 +244,13 @@ pub fn told(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
     out.put("stack", &Json::text(&stack));
     let after = head.stack.as_ref().map_or("", |r| tokens[r.end].1);
     out.put("cleared", &(after == "cleared").to_string());
-    let clauses = head.clauses.iter();
+    let clauses = head.clauses.iter().filter(|c| c.0 != "changes");
     let clauses = clauses.map(|(kind, part)| format!("[\"{kind}\", {}]", shown(part)));
-    out.put("clauses", &Json::list(clauses));
+    let frames = head
+        .frames
+        .iter()
+        .map(|text| format!("[\"ensures\", {}]", Json::text(text)));
+    out.put("clauses", &Json::list(clauses.chain(frames)));
     let line = |at: usize| places.line(tokens[at].0);
     out.put("line", &Json::text(&line(head.own.start)));
     let whole = said(&text, &tokens, &head.own, true);
@@ -271,7 +275,11 @@ pub fn told(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
         let alone = item.is_some_and(|i| !i.inline && !i.outside);
         alone && !line(h.own.start).contains(' ') && !public.contains(&h.name)
     };
-    let speaks = |h: &Head| h.clauses.iter().any(|c| c.0 == "ensures");
+    let speaks = |h: &Head| {
+        h.clauses
+            .iter()
+            .any(|c| matches!(c.0, "ensures" | "changes"))
+    };
     let helpers = others.iter().filter(|h| near(h) && speaks(h));
     let helpers = helpers.map(|h| Json::text(&h.name));
     out.put("helpers", &Json::list(helpers));

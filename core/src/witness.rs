@@ -298,7 +298,7 @@ impl Point {
                     let bytes = v.to_le_bytes().into_iter().zip(low..);
                     bytes.for_each(|(byte, i)| put(i, byte.into()));
                 }
-                Slot::Register(r) if registers => put(r as u64, v),
+                Slot::Register(r) if registers => put(crate::arm::state_index(r) as u64, v),
                 Slot::Memory(region, i) if !registers && !region.shade() => {
                     put(self.0[&Slot::Register(region.0)] + i, v);
                 }

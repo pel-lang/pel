@@ -23,10 +23,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fastest
 import lines
 import objects
+import obligations
 import program
 import switches
 import unneeded as needless
-from contract import NUMBERS, STACK, Unsaid, declarations, functions
+from contract import CHANGES, NUMBERS, STACK, Unsaid, declarations, functions
 from check import still
 from verify import ROOT, SYSTEM, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
 from workplace import workplace
@@ -390,7 +391,9 @@ def span(text, name, clause=False):
     while depth:
         depth += {"(": 1, ")": -1}.get(text[at], 0)
         at += 1
-    words = "requires|ensures|example|decreases|releases" if clause else "macos|same|requires|ensures|example|decreases|releases"
+    words = rf"requires|ensures|{CHANGES}|example|decreases|releases"
+    if not clause:
+        words = "macos|same|" + words
     end = at + re.search(rf"\b(?:{words})\b|[{{;]", text[at:]).start()
     return first, end, end + re.search(r"[{;]", text[end:]).start()
 
@@ -425,7 +428,7 @@ def whole(source, name, row, extended):
             duties.append(f"{own}_word % {1 << 32} < {size}{'' if alone else sign}")
     if duties:
         first_of = re.search(r"\brequires\b", rest)
-        after = re.search(r"\b(?:example|ensures|releases)\b|$", rest).start()
+        after = re.search(rf"\b(?:example|ensures|{CHANGES}|releases)\b|$", rest).start()
         at = first_of.end() if first_of else after
         rest = f"{rest[:at]}{'' if first_of else 'requires'} {', '.join(duties)}{',' if first_of else ' '}{rest[at:]}"
     return f"{text[:first]}{head}{rest}{{ {' '.join(given)}{text[close + 1:]}".encode()
@@ -853,9 +856,9 @@ def build_object(path, name, system, out, checks, without="", facts=False):
         return (folder / "checks.txt").read_text() if checks else ""
 
 
-def make(args, name, out, say=None):
+def make(args, name, out, say=None, report=None):
     try:
-        found = program.build(args.file, name, args.system, out, rooms(args.room), args.checks, True, say, getattr(args, "without", ""), getattr(args, "facts", False))
+        found = program.build(args.file, name, args.system, out, rooms(args.room), args.checks, True, say, getattr(args, "without", ""), getattr(args, "facts", False), report=report)
     except program.Unfit as e:
         refused, missing = e.args
         lines = [f"found no sizes for the buffers of {name}", f"  {refused}"]
@@ -972,6 +975,8 @@ def quickest(args):
 
 def build(args):
     ready()
+    if args.obligations and (args.library or args.fastest):
+        raise Told("--obligations is for executable builds, without --library or --fastest")
     if args.variant and not args.fastest:
         raise Told("--variant belongs to --fastest")
     if args.fastest:
@@ -990,7 +995,17 @@ def build(args):
             raise Told(f"{out} is a folder, choose another name with --out")
         if out.exists() and out.samefile(args.file):
             raise Told(f"{out} is the source, choose another name with --out")
-        make(args, name, out, print)
+        if args.obligations:
+            try:
+                with obligations.stage(program.TOOL, args.file, name, args.system, out, args.obligations) as (report, binary):
+                    make(args, name, binary, report=report)
+            except ValueError as e:
+                raise Told(str(e)) from None
+            count = len(report.functions)
+            print(f"image {digest(report.body)}")
+            print(f"wrote open obligations for {count} function{'s' if count != 1 else ''} to {args.obligations}")
+        else:
+            make(args, name, out, print)
         print(f"wrote the program {out}")
     print(f"this proves nothing, for a proof: pel check {args.file} {name}")
     return 0
@@ -1246,6 +1261,7 @@ def parser():
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="?")
     p.add_argument("-o", "--out", type=Path, help="the name of the executable")
+    p.add_argument("--obligations", type=Path, metavar="FILE", help="write open obligations as JSON, using new paths for FILE and the executable")
     p.add_argument("--fastest", type=Path, metavar="INPUTS.json", help="with --library: measure several codes on these inputs and write the fastest one that has a proof")
     p.add_argument("--variant", type=Path, action="append", default=[], metavar="FILE", help="with --fastest: another file with a function of this name that keeps the same contract")
     p.add_argument("--library", action="store_true", help="make an object file and a C header from one public function instead, for callers in other languages")

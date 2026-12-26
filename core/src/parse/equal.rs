@@ -111,8 +111,8 @@ impl Parser<'_> {
     }
 }
 
-pub(super) fn headed(src: &str, mode: Parse) -> Result<(Function, Vec<Head>), String> {
-    let run = |mut p: Parser| {
+pub(super) fn headed<'a>(src: &'a str, mode: Parse<'a>) -> Result<(Function, Vec<Head>), String> {
+    let run = |mut p: Parser<'a>| {
         let found = p.function(mode);
         let found = found.map_err(|e| format!("line {}: {e}", p.line()))?;
         Ok::<_, String>((found, p.equality.missing(), p.heads))

@@ -793,6 +793,7 @@ impl Parser<'_> {
                 Form {
                     name: made.name.clone(),
                     params: Vec::new(),
+                    groups: Vec::new(),
                     results: Vec::new(),
                     tables: made.tables.iter().map(|t| t.name.clone()).collect(),
                     writes: true,

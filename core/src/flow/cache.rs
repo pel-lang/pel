@@ -38,7 +38,7 @@ const SEARCH: [(&str, &str); 28] = [
     ("flow.rs", include_str!("../flow.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const REST: [(&str, &str); 54] = [
+const REST: [(&str, &str); 55] = [
     ("adopt.rs", include_str!("adopt.rs")),
     ("adopt/sure.rs", include_str!("adopt/sure.rs")),
     ("adopt/vector.rs", include_str!("adopt/vector.rs")),
@@ -52,6 +52,7 @@ const REST: [(&str, &str); 54] = [
     ("drive.rs", include_str!("drive.rs")),
     ("emit.rs", include_str!("emit.rs")),
     ("emit/rooms.rs", include_str!("emit/rooms.rs")),
+    ("frame.rs", include_str!("frame.rs")),
     ("grow.rs", include_str!("grow.rs")),
     ("inline.rs", include_str!("inline.rs")),
     ("keep.rs", include_str!("keep.rs")),

@@ -7,7 +7,7 @@ mod view;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
 pub use signature::{
     address, Beside, Buffer, Count, Region, Returned, Scalar, Signature, DIRECT, GHOST, GHOSTS,
-    INPUTS, LIT, LONGEST, REGISTERS, SHADES, STREAMS, TABLES, WORDS,
+    INPUTS, LIT, LONGEST, MAPPINGS, PARAMETERS, REGISTERS, SHADES, STREAMS, TABLES, WORDS,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -1106,7 +1106,7 @@ impl<'a> Builder<'a> {
         body: impl FnOnce(&mut Self, State) -> Result<E, String>,
     ) -> Result<Graph<E>, String> {
         let f = self.function;
-        f.signature.validate()?;
+        f.signature.layout()?;
         let mut s = State::default();
         for scalar in &f.signature.scalars {
             let value = self.term(Value::Argument(scalar.slot));
@@ -1197,6 +1197,9 @@ fn builder(f: &Function) -> Builder<'_> {
 }
 
 pub fn declare(f: &Function) -> Result<Declaration, String> {
+    f.signature
+        .validate()
+        .map_err(|e| format!("line {}: {e}", f.line))?;
     let mut m = outline(f)?;
     m.library = crate::flow::library(f)?;
     Ok(m)
@@ -1246,6 +1249,7 @@ pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Mod
     }
     let mut b = builder(f);
     b.import = import;
+    f.signature.validate()?;
     b.build(|builder, s| {
         let entry = builder.block(s, f.body.iter().rev().map(Task::Statement).collect())?;
         builder.traverse(entry)

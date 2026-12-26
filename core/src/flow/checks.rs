@@ -2,7 +2,7 @@ use super::emit::SKIP;
 use super::sieve::Places as Spots;
 use super::{Claim, End, Fact, Flow, Item, Logic, Node, Term, TOP};
 use crate::arm::{Insn, Reg};
-use crate::model::{Cmp, Reason, INPUTS};
+use crate::model::{Cmp, Reason};
 use crate::parse::place::Places;
 use std::collections::BTreeSet;
 
@@ -163,7 +163,7 @@ impl Flow {
         match self.node(x) {
             _ if seen.given.contains(&x) => true,
             Node::Num(_) => true,
-            Node::Arg(slot) => slot < INPUTS,
+            Node::Arg(slot) => slot < self.entry_slots,
             Node::Param(p) => seen.params.contains(&p),
             Node::Load(..) => seen.loads.contains(&x),
             Node::Add(a, b) | Node::Mul(a, b) => {

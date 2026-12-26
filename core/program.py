@@ -301,11 +301,12 @@ def linux(body, rooms, folder):
     return head.ljust(HEAD, b"\0") + code
 
 
-def hosted(body, rooms, folder, out, system, *more):
+def hosted(body, rooms, folder, out, system, *more, local_name=False):
     words = struct.iter_unpack("<I", body)
     text = start(system, rooms) + "".join(f".long {w:#x}\n" for (w,) in words)
     made = assemble(text, folder, system)
-    subprocess.run(["cc", "-pthread", made, *more, "-o", out], check=True)
+    cwd, name = (out.parent, out.name) if local_name else (None, out)
+    subprocess.run(["cc", "-pthread", made, *more, "-o", name], check=True, cwd=cwd)
 
 
 def told(text):
@@ -413,10 +414,12 @@ def shown(path):
         print("nothing was changed")
 
 
-def build(source, function, system, out, rooms, checks=None, grow=False, say=None, without="", facts=False):
+def build(source, function, system, out, rooms, checks=None, grow=False, say=None, without="", facts=False, report=None):
     if checks and system != SYSTEM:
         raise ValueError("tests at run time need the system of this machine")
     switches.check(TOOL.parent)
+    if report is not None:
+        source = report.paths[0]
     text = Path(source).read_text()
     names = parameters(text, function)
     unknown = set(rooms) - {name for name, *_ in names}
@@ -424,7 +427,7 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
         raise ValueError(f"unknown room '{min(unknown)}'")
     if len(names) > 5:
         raise ValueError("a program has up to five rooms")
-    used = used_files(Path(source), system)
+    used = used_files(Path(source), system) if report is None else report.paths[1:]
     found = None
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
@@ -462,12 +465,15 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
                 shown(folder / "facts.txt")
         body = (folder / "body.bin").read_bytes()
         sizes = [(name, *size) for (name, *_), size in zip(names, sizes, strict=True)]
+        if report is not None:
+            report.record(folder / "chosen.pel", body, sizes, checks)
+        local_name = report is not None and report.local_name
         if checks:
             found = (folder / "checks.txt").read_text()
             own = "macos" if system == "macos" else "hosted"
-            hosted(body, sizes, folder, out, own, ROOT / "core/checks.c")
+            hosted(body, sizes, folder, out, own, ROOT / "core/checks.c", local_name=local_name)
         elif system == "macos":
-            hosted(body, sizes, folder, out, "macos")
+            hosted(body, sizes, folder, out, "macos", local_name=local_name)
         else:
             Path(out).write_bytes(linux(body, sizes, folder))
             Path(out).chmod(0o755)

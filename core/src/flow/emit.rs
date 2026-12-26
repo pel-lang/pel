@@ -1,5 +1,6 @@
 use super::act::Act;
 use super::checks;
+use super::frame::argument;
 use super::lane::{Form, Make, Step};
 use super::merge::Turned;
 use super::signed::Side;
@@ -203,7 +204,12 @@ impl From<&str> for Stop {
     }
 }
 
-fn slots(mode: Mode) -> Vec<Reg> {
+pub(super) fn steps(frame: u16) -> impl DoubleEndedIterator<Item = u16> {
+    let size = u64::from(frame);
+    (0..size.div_ceil(STEP)).map(move |i| (size - i * STEP).min(STEP) as u16)
+}
+
+fn slots(mode: Mode, reserved: Reg) -> Vec<Reg> {
     let low = (SLOT..SLOT + 8).chain(SLOT + 16..HIGH);
     let high = (HIGH..HIGH + 8).chain(HIGH + 16..HIGH + 32);
     let all = match mode.upper {
@@ -211,14 +217,14 @@ fn slots(mode: Mode) -> Vec<Reg> {
         false => low.chain(high).collect(),
     };
     let near = all.into_iter().filter(|_| !mode.recursive);
-    let far = (FRAME..FRAME + CELLS).filter(|_| mode.roomy);
+    let far = (FRAME + reserved..FRAME + CELLS).filter(|_| mode.roomy);
     match mode.deep {
         true => far.chain(near).collect(),
         false => near.chain(far).collect(),
     }
 }
 
-fn lost(r: Reg) -> Option<Reg> {
+pub(super) fn lost(r: Reg) -> Option<Reg> {
     (SLOT..HIGH).contains(&r).then_some(r + HIGH - SLOT)
 }
 
@@ -269,7 +275,8 @@ fn returned(code: &Code, args: &[Term], x: Term) -> Option<(usize, Reg)> {
 }
 
 fn intact(code: &Code, args: &[Term], x: Term, r: Reg) -> bool {
-    let taken = |(j, &y): (usize, &Term)| input(j) == r && y != x || lost(input(j)) == Some(r);
+    let taken =
+        |(j, &y): (usize, &Term)| argument(j) == r && y != x || lost(argument(j)) == Some(r);
     !code.touched.contains(&r) && !args.iter().enumerate().any(taken)
 }
 
@@ -1124,7 +1131,7 @@ impl Flow {
                 if let Some((_, back)) = returned(code, args, x) {
                     let far = |r: &Reg| (SLOT..HIGH).contains(r) && *r != back;
                     let taken = args.iter().enumerate().filter(|(_, &y)| y != x);
-                    own.extend(taken.map(|(j, _)| input(j)).filter(far));
+                    own.extend(taken.map(|(j, _)| argument(j)).filter(far));
                     own.extend(code.touched.iter().copied().filter(far));
                     own.extend(0..self.blocks[to].params.len() as Reg);
                     continue;
@@ -1135,9 +1142,9 @@ impl Flow {
                 }
                 own.extend(&code.touched);
                 own.insert(30);
-                own.extend((0..args.len()).filter_map(|j| lost(input(j))));
+                own.extend((0..args.len()).filter_map(|j| lost(argument(j))));
                 let taken = args.iter().enumerate().filter(|(_, &y)| y != x);
-                let taken = taken.map(|(j, _)| input(j));
+                let taken = taken.map(|(j, _)| argument(j));
                 own.extend(taken.flat_map(|r| [Some(r), lost(r)]).flatten());
             }
         }
@@ -1436,8 +1443,9 @@ impl Flow {
         let more = [&again];
         let more = more.iter().filter(|_| mode.recursive);
         let callees = &callees.iter().chain(more).copied().collect::<Vec<_>>();
-        for region in (0..crate::model::INPUTS).map(crate::model::Region) {
-            self.term(Node::Arg(region.0));
+        self.resources.plan(&self.blocks)?;
+        for slot in 0..self.entry_slots {
+            self.term(Node::Arg(slot));
         }
         for slot in self.fixed.clone().into_keys().filter(|&j| j >= TABLES) {
             self.term(Node::Arg(slot));
@@ -1488,7 +1496,7 @@ impl Flow {
 
     fn allocate(&mut self, callees: &[&Code], mode: Mode) -> Result<Code, String> {
         let private = mode.private;
-        let slots = slots(mode);
+        let slots = slots(mode, self.resources.words());
         self.settle_joints();
         let mut early = self.early();
         let mut plans = self.plans(&early);
@@ -1670,7 +1678,7 @@ impl Flow {
         shut.extend(code.touched.iter().copied());
         shut.extend(
             (0..args)
-                .flat_map(|j| [Some(input(j)), lost(input(j))])
+                .flat_map(|j| [Some(argument(j)), lost(argument(j))])
                 .flatten(),
         );
         let clear = |r: &Reg| !shut.contains(r) && lost(*r).is_none_or(|h| !shut.contains(&h));
@@ -1684,7 +1692,7 @@ impl Flow {
         match &self.blocks[k].end {
             End::Call(_, args, _) => {
                 for (j, &x) in args.iter().enumerate().take(DIRECT) {
-                    add(x, input(j));
+                    add(x, argument(j));
                 }
             }
             End::Return(_, all) => {
@@ -1934,7 +1942,7 @@ impl Flow {
                 let reg = match self.node(x) {
                     Node::Param(p) if self.blocks[k].params.contains(&p) => homes.get(&p),
                     Node::Arg(slot) if self.blocks[k].above.is_none() => {
-                        entry.insert(x, input(slot));
+                        entry.insert(x, self.resources.input(slot));
                         continue;
                     }
                     Node::Link if self.blocks[k].above.is_none() => {
@@ -2297,7 +2305,7 @@ impl Flow {
                 touched.extend(&callees[index].touched);
             }
         }
-        touched.extend(self.arrays().map(|(slot, _)| input(slot)));
+        touched.extend(self.arrays().map(|(slot, _)| self.resources.input(slot)));
         if !self.glides.is_empty() {
             touched.extend(VECTOR..HIGH);
             touched.extend((VECTOR..HIGH).filter_map(lost));
@@ -2330,7 +2338,9 @@ impl Flow {
     ) -> Result<(u16, u16), String> {
         let codes = segments.values().flat_map(|s| &s.code);
         let used = codes.flat_map(|op| op.written()).max();
-        let cells = used.map_or(0, |r| (r + 1).saturating_sub(FRAME));
+        let cells = used
+            .map_or(0, |r| (r + 1).saturating_sub(FRAME))
+            .max(self.resources.words());
         let mut size = (8 * u64::from(cells)).next_multiple_of(16);
         let own = size;
         let segment = segments.get_mut(&self.order[0]).unwrap();
@@ -2353,19 +2363,34 @@ impl Flow {
             spots.insert(slot, size as u16);
             let base = self.ids.get(&Node::Arg(slot));
             if base.is_some_and(|x| segment.entry.contains_key(x)) {
-                open.push(Insn::Near(input(slot), size as u16));
+                let place = self.resources.input(slot);
+                if place >= FRAME {
+                    let scratch = DIRECT as Reg;
+                    open.extend([
+                        Insn::Near(scratch, size as u16),
+                        Insn::Stash(place, scratch),
+                    ]);
+                } else {
+                    open.push(Insn::Near(place, size as u16));
+                }
             }
             size += bytes;
         }
         if size == 0 {
+            for segment in segments.values_mut() {
+                self.resources.resolve(&mut segment.code, 0, false)?;
+            }
             return Ok((0, 0));
         }
         if size > ROOM {
             return Err(format!("a frame of {size} bytes exceeds {ROOM}"));
         }
         let frame = size as u16;
-        let steps = (0..size.div_ceil(STEP)).map(|i| (size - i * STEP).min(STEP) as u16);
-        let steps = steps.collect::<Vec<_>>();
+        let steps = if self.resources.wrapped() {
+            Vec::new()
+        } else {
+            steps(frame).collect::<Vec<_>>()
+        };
         open.splice(0..0, steps.iter().map(|&n| Insn::Lower(n)));
         let shift = open.len();
         segment.wraps = segment.wraps.iter().map(|i| i + shift).collect();
@@ -2379,6 +2404,7 @@ impl Flow {
         segment.made = made.map(|(i, x)| (i + shift, x)).collect();
         segment.code.splice(0..0, open);
         for segment in segments.values_mut() {
+            self.resources.resolve(&mut segment.code, frame, false)?;
             if segment.code.last() == Some(&Insn::Ret) {
                 let end = segment.code.len() - 1;
                 let up = steps.iter().rev().map(|&n| Insn::Raise(n));
@@ -2715,7 +2741,7 @@ impl Flow {
                 let mut pending = Vec::new();
                 let mut constants = Vec::new();
                 for (j, &x) in args.iter().enumerate() {
-                    let j = input(j);
+                    let j = argument(j);
                     taken.insert(j);
                     match self.number(x) {
                         Some(n) => constants.push((j, n)),
@@ -2891,6 +2917,7 @@ impl Flow {
             };
             let mine =
                 held.filter(|&r| slot == (r >= SLOT) && !taken.contains(&r) && !m.avoids(own, r));
+            let mine = mine.filter(|&r| r < FRAME || m.limits.slots.contains(&r));
             let mine = mine.filter(|&r| !slot || !clash(&taken, homes, r));
             let mine = mine.filter(|&r| !wide || vectors(m.limits.lanes).any(|v| v == r));
             if let Some(r) = mine {

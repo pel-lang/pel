@@ -1,12 +1,15 @@
 use system;
 use files: argument, write_all;
 use args: arguments, number_argument;
+use bytes: same, copy;
+use kv_schema: NAME_SLOTS, NAME_BYTES, server_record;
 use btree_page;
 use btree_store;
 use btree;
 use btree_check: btree_check;
 use btree_archive: ArchiveHeader, EntrySize, ArchiveEnd, ARCHIVE, COMPLETE, ordered_step;
-use timed_store: timed_marker, timed_count, timed_decode, TIMED_DATA, TIMED_PREFIX;
+use timed_store: TreeBuffers, TimedStore, timed_marker, timed_begin, timed_next, timed_end,
+    timed_count, timed_decode, timed_value, TIMED_DATA, TIMED_PREFIX;
 use xxhash: xxh32;
 
 const FRAMES: usize = 128;
@@ -16,6 +19,7 @@ const RECORD: usize = 262144 + TIMED_PREFIX;
 const ROOM: usize = EntrySize::SIZE + KEY_MOST + RECORD + 4;
 const MANY_PAGES: usize = 1013;
 const BAD_OUTPUT: usize = 1014;
+const BAD_RECORD: usize = 1015;
 
 fn emit(bytes: &[u8]) -> error with io {
     if write_all(OUTPUT, bytes) != 0 { return BAD_OUTPUT; }
@@ -87,7 +91,33 @@ fn write_live(t: &mut [u64], area: &mut [u8], out: &mut [u8], cutoff: usize, cou
     return emit(out[..used + ArchiveEnd::SIZE]);
 }
 
-fn export_live(path: &[u8], cutoff: usize) -> error with io {
+fn server_count(db: TimedStore, cutoff: usize) -> (usize, error) with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
+    ensures result.1 == 0 ==> result.0 < Store::at(db.tree.state).keys
+{
+    let mut cursor: [u64; 64];
+    let mut slots: [u64] = pages(NAME_SLOTS)?;
+    let mut names: [u8] = pages(NAME_BYTES)?;
+    let total = timed_begin(db.tree, cursor)?;
+    let mut live = 0;
+    for i in 0..total
+        invariant live <= i
+    {
+        let entry = timed_next(db, cursor, cutoff)?;
+        if !entry.present { continue; }
+        if !server_record(timed_value(db.scratch, entry), entry.kind, slots, names) { return (0, BAD_RECORD); }
+        live = live + 1;
+    }
+    timed_end(db.tree, cursor)?;
+    return (live, 0);
+}
+
+fn count_live(db: TimedStore, cutoff: usize, server: bool) -> (usize, error) with io {
+    if server { return server_count(db, cutoff); }
+    return timed_count(db, cutoff);
+}
+
+fn export_live(path: &[u8], cutoff: usize, server: bool) -> error with io {
     let mut t: [u64] = pages(STATE)?;
     let mut area: [u8] = pages(AREA)?;
     let mut room: [u8] = pages(ROOM)?;
@@ -95,11 +125,11 @@ fn export_live(path: &[u8], cutoff: usize) -> error with io {
     defer btree_close(t, area)?;
     let store = Store::at(t);
     if store.fell != 0 { return DAMAGED; }
-    timed_marker(t, area)?;
+    timed_marker(TreeBuffers { state: t, cache: area })?;
     let marks = store.pages / 8 + 1;
     if marks > room.len() { return MANY_PAGES; }
     btree_check(t, area, room[..marks])?;
-    let live = timed_count(t, area, room[..RECORD], cutoff)?;
+    let live = count_live(TimedStore { tree: TreeBuffers { state: t, cache: area }, scratch: room[..RECORD] }, cutoff, server)?;
     return write_live(t, area, room, cutoff, live + 1);
 }
 
@@ -108,17 +138,27 @@ fn fail(message: &[u8], code: usize) -> usize with io {
     return code;
 }
 
+fn usage() -> usize with io {
+    return fail(b"usage: live_archive [--disk-server] FILE CUTOFF_MS\n", 2);
+}
+
 pub fn live_archive(args: &[u8]) -> usize with io
-    stack 16384
+    stack 32768
     ensures result <= 4
 {
-    let (from, end) = argument(args, 1);
-    let (cutoff, valid) = number_argument(args, 2);
-    if arguments(args) != 3 || from == end || end >= args.len() || !valid {
-        return fail(b"usage: live_archive FILE CUTOFF_MS\n", 2);
-    }
-    let code = export_live(args[from..end + 1], cutoff);
+    let n = arguments(args);
+    let mut index = 1;
+    if n == 4 {
+        let (a, b) = argument(args, 1);
+        if !same(args[a..b], b"--disk-server") { return usage(); }
+        index = 2;
+    } else if n != 3 { return usage(); }
+    let (from, end) = argument(args, index);
+    let (cutoff, valid) = number_argument(args, index + 1);
+    if from == end || end >= args.len() || !valid { return usage(); }
+    let code = export_live(args[from..end + 1], cutoff, n == 4);
     if code == 0 { return 0; }
+    if code == BAD_RECORD { return fail(b"live_archive: incompatible disk server record\n", 3); }
     if code == DAMAGED { return fail(b"live_archive: invalid or incomplete timed store\n", 3); }
     if code == SMALL { return fail(b"live_archive: value exceeds 256 KiB\n", 4); }
     if code == MANY_PAGES { return fail(b"live_archive: too many pages to check\n", 4); }

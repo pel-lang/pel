@@ -1,0 +1,43 @@
+struct Channels { a: &[u8], b: &[u8], c: &[u8], d: &[u8], e: &[u8] }
+struct Samples { left: Channels, right: Channels, weights: &[u8] }
+
+fn mix(samples: Samples, out: &mut [u8], n: usize, pos: usize) -> usize
+    requires n <= out.len(), pos < n
+{
+    let mut temp: [u8; 32];
+    temp[0] = samples.weights[pos];
+    let red = samples.left.a[pos] + 2 * samples.left.b[pos] + 3 * samples.left.c[pos];
+    let green = samples.left.d[pos] + 2 * samples.left.e[pos] + samples.right.a[pos];
+    let blue = samples.right.b[pos] + samples.right.c[pos] + samples.right.d[pos] + samples.right.e[pos];
+    out[pos] = (red * temp[0] + green * 7 + blue) % 256;
+    return out[pos] + n;
+}
+
+fn render(samples: Samples, out: &mut [u8], n: usize) -> usize {
+    let mut state: [u8; 48];
+    let mut sum = 0;
+    let flip = Samples { left: samples.right, right: samples.left, weights: samples.weights };
+    for i in 0..n {
+        state[i % 48] = samples.weights[i];
+        let first = mix(samples, out, n, i);
+        let second = mix(flip, out, n, i);
+        sum = sum + first + 2 * second + state[i % 48] + samples.weights[n - 1 - i];
+    }
+    return sum;
+}
+
+pub fn render_channels(src: &[u8], out: &mut [u8]) -> usize
+    stack 8192
+    requires out.len() <= 128, 11 * out.len() <= src.len()
+{
+    let n = out.len();
+    let left = Channels {
+        a: src[..n], b: src[n..2 * n], c: src[2 * n..3 * n],
+        d: src[3 * n..4 * n], e: src[4 * n..5 * n],
+    };
+    let right = Channels {
+        a: src[5 * n..6 * n], b: src[6 * n..7 * n], c: src[7 * n..8 * n],
+        d: src[8 * n..9 * n], e: src[9 * n..10 * n],
+    };
+    return render(Samples { left, right, weights: src[10 * n..] }, out, n);
+}

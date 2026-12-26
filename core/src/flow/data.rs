@@ -82,7 +82,7 @@ impl Data {
             return Ok(());
         }
         for block in &mut self.blocks {
-            while !(self.code + self.bytes.len()).is_multiple_of(8) {
+            while !block.values.is_empty() && !(self.code + self.bytes.len()).is_multiple_of(8) {
                 self.bytes.push(0);
             }
             block.offset = self.code + self.bytes.len();
@@ -272,13 +272,18 @@ impl Data {
         let mut out = Vec::new();
         let mut at = self.code;
         for (k, block) in self.blocks.iter().enumerate() {
-            out.push((format!("pad{k}"), at, block.offset - at));
+            if block.offset > at {
+                out.push((format!("pad{k}"), at, block.offset - at));
+            }
             out.push((format!("data{k}"), block.offset, block.bytes()));
             at = block.offset + block.bytes();
         }
-        out.push(("pad".into(), at, self.code + self.bytes.len() - at));
-        let own = out.into_iter().filter(|x| x.2 > 0);
-        own.map(|(name, at, n)| (name, at, &self.bytes[at - self.code..at - self.code + n]))
+        let end = self.code + self.bytes.len();
+        if end > at {
+            out.push(("pad".into(), at, end - at));
+        }
+        out.into_iter()
+            .map(|(name, at, n)| (name, at, &self.bytes[at - self.code..at - self.code + n]))
             .collect()
     }
 

@@ -1,6 +1,7 @@
 mod apart;
 mod array;
 mod borrow;
+mod changes;
 mod cleanup;
 pub(crate) mod constant;
 mod definitions;
@@ -9,6 +10,7 @@ pub(crate) mod equal;
 mod example;
 mod failure;
 mod ghost;
+mod group;
 pub(crate) mod head;
 mod history;
 mod layout;
@@ -257,11 +259,13 @@ struct Parser<'a> {
     constants: Definitions<(String, Expr)>,
     counters: array::Counters,
     records: Vec<Record>,
+    groups: Vec<group::Group>,
     layouts: Vec<layout::Layout>,
     views: Vec<layout::View>,
     fields: Vec<String>,
     types: Vec<(String, Shape)>,
     functions: Definitions<Form>,
+    import: Option<&'a crate::model::Declaration>,
     protocols: ownership::Protocols,
     resources: Vec<(String, usize, ownership::Mode)>,
     ghosts: Definitions<Form>,
@@ -425,11 +429,13 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         constants: Definitions::new(|c| &c.0),
         counters: array::Counters::default(),
         records: Vec::new(),
+        groups: Vec::new(),
         layouts: Vec::new(),
         views: Vec::new(),
         fields: Vec::new(),
         types: Vec::new(),
         functions: Definitions::new(|f| &f.name),
+        import: None,
         protocols: ownership::Protocols::new(),
         resources: Vec::new(),
         ghosts: Definitions::new(|f| &f.name),
@@ -459,9 +465,9 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
 }
 
 #[derive(Clone, Copy)]
-enum Parse {
+enum Parse<'a> {
     Program,
-    Traversal,
+    Traversal(Option<&'a crate::model::Declaration>),
     Declaration,
     Interface,
     Readability,
@@ -477,7 +483,11 @@ pub fn parse(src: &str) -> Result<Function, String> {
 }
 
 pub(crate) fn traversal(src: &str) -> Result<Function, String> {
-    parsed(src, Parse::Traversal)
+    parsed(src, Parse::Traversal(None))
+}
+
+pub(crate) fn caller(src: &str, import: &crate::model::Declaration) -> Result<Function, String> {
+    parsed(src, Parse::Traversal(Some(import)))
 }
 
 fn validate(src: &str) -> Result<(), String> {
@@ -800,7 +810,7 @@ impl<'a> Parser<'a> {
         } else if self.token().starts_with(|c: char| c.is_ascii_digit()) {
             Ok(Expr::Num(self.number()?))
         } else {
-            let name = self.ident()?;
+            let name = self.place_name()?;
             let name = self.recalled(name)?;
             self.lit(&name)?;
             if let Some(value) = self.seen(&name, depth)? {
@@ -813,7 +823,7 @@ impl<'a> Parser<'a> {
                 && self.known(&name).is_none()
             {
                 self.expect("(")?;
-                let own = self.ident()?;
+                let own = self.place_name()?;
                 self.expect(")")?;
                 if !matches!(self.typed(&own), Some(record::Shape::Slice(_))) {
                     return Err(format!("'address(..)' names a slice, and '{own}' is none"));
@@ -1300,6 +1310,7 @@ impl<'a> Parser<'a> {
                 self.token(),
                 "{" | ";" | "requires" | "example" | "ensures" | "decreases" | "invariant"
             )
+            && !self.changes_at(self.pos)
             && !self.releasing()
     }
     fn claim(&mut self) -> Result<Vec<Claim>, String> {
@@ -1580,11 +1591,33 @@ impl<'a> Parser<'a> {
             } else if self.eat("let") {
                 let mutable = self.eat("mut");
                 let n = self.ident()?;
-                let shape = match self.eat(":") {
-                    true => Some(self.shape()?),
-                    false => None,
+                let shape = if self.eat(":") {
+                    if let Some(k) = self.group(self.token()) {
+                        self.pos += 1;
+                        Some(Shape::Group(k))
+                    } else {
+                        Some(self.shape()?)
+                    }
+                } else {
+                    None
                 };
                 self.expect("=")?;
+                let group = match shape {
+                    Some(Shape::Group(k)) => Some(k),
+                    None if self.follows("{") => self.group(self.token()),
+                    _ => None,
+                };
+                if let Some(k) = group {
+                    if mutable {
+                        return Err(
+                            "write 'let' for a borrowed struct, with '&mut' on writable fields"
+                                .into(),
+                        );
+                    }
+                    self.bind_group(line, &n, k, &mut out)?;
+                    self.expect(";")?;
+                    continue;
+                }
                 if let Some(mut values) = self.tried(line, &mut out)? {
                     let (Some(value), true) = (values.pop(), values.is_empty()) else {
                         return Err("name each result of this call except the error".into());
@@ -1631,7 +1664,7 @@ impl<'a> Parser<'a> {
             } else if self.eat("snapshot") {
                 let n = self.ident()?;
                 self.expect("=")?;
-                let from = self.ident()?;
+                let from = self.place_name()?;
                 if self.token() == "." {
                     return Err(format!("'snapshot' keeps a whole slice, not a part of '{from}'; a number of 'io' from before a call is written with what the call added, such as `io.got - n`"));
                 }
@@ -1761,7 +1794,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.increased()?;
                 let start = self.pos;
-                let n = self.ident()?;
+                let n = self.place_name()?;
                 let tail = self.tokens.get(self.pos + 1).map(|t| t.1);
                 if self.token() == "." && tail == Some("write") && self.variable(&n).is_none() {
                     self.pos += 2;
@@ -2002,8 +2035,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn function(&mut self, mode: Parse) -> Result<Function, String> {
-        self.searches.traversal = matches!(mode, Parse::Traversal);
+    fn function(&mut self, mode: Parse<'a>) -> Result<Function, String> {
+        if let Parse::Traversal(import) = mode {
+            self.searches.traversal = true;
+            self.import = import;
+        }
         let declaration = matches!(mode, Parse::Declaration | Parse::Interface);
         while self.token() == "fold" {
             let start = self.pos;
@@ -2170,6 +2206,7 @@ impl<'a> Parser<'a> {
         self.expect("(")?;
         let mut signature = Signature::default();
         let mut params = Vec::new();
+        let mut groups = Vec::new();
         let mut protocol = ownership::Protocol::default();
         self.types.clear();
         self.resources.clear();
@@ -2243,6 +2280,10 @@ impl<'a> Parser<'a> {
                 if crew.is_some() {
                     signature.enlist(&n);
                 }
+            } else if let Some(k) = self.group(self.token()) {
+                self.pos += 1;
+                groups.push((params.len(), k));
+                self.group_parameter(&n, k, &mut signature, &mut params, &mut access)?;
             } else {
                 let mode = self.qualifier();
                 let shape = self.shape()?;
@@ -2328,6 +2369,7 @@ impl<'a> Parser<'a> {
         self.remember_protocol(&name, protocol, fails);
         self.functions.push(Form {
             loan,
+            groups,
             name: name.clone(),
             params,
             results,
@@ -2393,7 +2435,13 @@ impl<'a> Parser<'a> {
         if std::mem::take(&mut self.addressed) {
             return Err("'address(..)' is for 'ensures': what a call needs is said about the slices themselves".into());
         }
+        let mut changes = self.changes(&signature)?;
         let (mut ensures, reduction) = self.post()?;
+        if changes.is_empty() {
+            changes = self.changes(&signature)?;
+        }
+        let frames = ensures.len()..ensures.len() + changes.len();
+        ensures.extend(changes);
         if let Some(loan) = self.borrowed() {
             ensures.extend(loan.bounds().map(|c| (opened, c)));
         }
@@ -2456,8 +2504,11 @@ impl<'a> Parser<'a> {
                 let full = inputs.get_or_insert_with(|| signature.clone());
                 page.bind(full);
                 pages.push(page);
-                if full.slots() > crate::model::DIRECT {
-                    return Err("each pages allocation needs a free argument register".into());
+                let limit = crate::model::MAPPINGS;
+                if pages.len() > limit {
+                    return Err(format!(
+                        "a helper can have at most {limit} pages allocations"
+                    ));
                 }
             }
             if !pages.is_empty()
@@ -2513,6 +2564,17 @@ impl<'a> Parser<'a> {
             releases,
             body,
         };
+        if !frames.is_empty() {
+            let expanded = found.ensures[frames]
+                .iter()
+                .map(|(_, claim)| found.told(claim));
+            let expanded = expanded
+                .collect::<Option<Vec<_>>>()
+                .ok_or("cannot print 'changes'")?;
+            if let Some(head) = self.heads.last_mut() {
+                head.frames = expanded;
+            }
+        }
         Ok((found, end))
     }
 }

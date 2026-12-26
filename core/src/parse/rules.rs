@@ -51,6 +51,7 @@ impl Parser<'_> {
             self.ghosts.push(Form {
                 name: name.clone(),
                 params: shapes,
+                groups: Vec::new(),
                 results: Vec::new(),
                 tables: Vec::new(),
                 writes: false,

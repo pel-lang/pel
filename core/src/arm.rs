@@ -51,12 +51,22 @@ pub fn input(slot: usize) -> Reg {
     }
 }
 
+const HISTORY_BASE: usize = 40;
+
+pub(crate) fn state_index(slot: usize) -> usize {
+    if (GHOST..SHADES).contains(&slot) {
+        HISTORY_BASE + (slot - GHOST)
+    } else {
+        slot
+    }
+}
+
 pub fn cell(state: &str, r: Reg) -> String {
     match r {
         FUEL => format!("{state} 1000"),
         SHADED.. => crate::shade::cell(usize::from(r - SHADED)),
         PLACED.. => format!("table{}", (r - PLACED) / 2),
-        _ if r > FUEL => format!("{state} {}", GHOST + usize::from(r - FUEL)),
+        _ if r > FUEL => format!("{state} {}", state_index(GHOST + usize::from(r - FUEL))),
         HIGH.. => format!("hget {state} {}", r - HIGH),
         SLOT.. => format!("dget {state} {}", r - SLOT),
         _ => format!("{state} {r}"),

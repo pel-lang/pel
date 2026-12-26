@@ -1,5 +1,7 @@
-use super::emit::{load_constant, Code, Segment};
-use crate::arm::{Insn, Reg, FRAME};
+use super::emit::{load_constant, lost, steps, Code, Segment};
+use super::frame::Frame;
+use crate::arm::{Insn, Reg, FRAME, SLOT};
+use crate::model::INPUTS;
 use crate::parse::{Function, Kernel, Pages, Word};
 use Insn::*;
 
@@ -7,6 +9,10 @@ const LINK: Reg = FRAME;
 const STATUS: Reg = FRAME + 1;
 const VALUE: Reg = FRAME + 2;
 const ARGS: Reg = FRAME + 3;
+
+pub(super) fn first(function: &Function) -> Option<&Pages> {
+    function.pages.first()
+}
 
 pub(super) fn target(
     function: &Function,
@@ -17,13 +23,13 @@ pub(super) fn target(
     if !function.pages.is_empty() {
         return Err("use pages in a helper that returns an error".into());
     }
-    let Some(first) = helpers.iter().find_map(|f| f.pages.first()) else {
+    let Some(page) = helpers.iter().find_map(first) else {
         return Ok(None);
     };
     if !drafted {
         return Err(format!(
             "line {}: pages has no machine-code proof yet",
-            first.line
+            page.line
         ));
     }
     if !function.effects || function.signature.stack.is_none() {
@@ -139,57 +145,76 @@ impl Mapping {
     }
 }
 
-pub(super) fn wrap(code: &mut Code, function: &Function, kernel: Kernel) -> Result<u16, String> {
-    if !code.flat.is_empty() || function.decreases.is_some() {
-        return Err("pages requires an ordinary function body with a fixed stack bound".into());
+impl Frame {
+    pub(super) fn wrap(
+        self,
+        code: &mut Code,
+        function: &Function,
+        kernel: Kernel,
+    ) -> Result<(), String> {
+        if !code.flat.is_empty() || function.decreases.is_some() {
+            return Err("pages requires an ordinary function body with a fixed stack bound".into());
+        }
+        let error = function.others.len() as Reg;
+        let mut out = steps(code.frame).map(Lower).collect::<Vec<_>>();
+        out.push(Stash(LINK, 30));
+        let inputs = (0..self.inputs).map(|j| (ARGS + j, self.input(usize::from(j))));
+        for (slot, r) in inputs.clone() {
+            if r < SLOT {
+                out.push(Stash(slot, r));
+            } else {
+                out.extend([Recall(8, r), Stash(slot, 8)]);
+            }
+        }
+        let mut live = Vec::new();
+        for (i, page) in function.pages.iter().enumerate() {
+            let slot = self.mapping(i);
+            live.push(Mapping::acquire(&mut out, kernel, page, slot));
+        }
+        for (slot, r) in inputs.take(INPUTS).rev() {
+            if r < SLOT {
+                out.push(Recall(r, slot));
+            } else {
+                out.extend([Recall(8, slot), Stash(r, 8)]);
+            }
+            code.touched.insert(r);
+            code.touched.extend(lost(r));
+        }
+        let call = out.len();
+        out.extend([Hole, Stash(STATUS, error)]);
+        if error != 0 {
+            out.push(Stash(VALUE, 0));
+        }
+        for mapping in live.into_iter().rev() {
+            mapping.release(&mut out, kernel, error != 0);
+        }
+        if error != 0 {
+            out.push(Recall(0, VALUE));
+        }
+        out.extend([Recall(error, STATUS), Recall(30, LINK)]);
+        out.extend(steps(code.frame).rev().map(Raise));
+        out.push(Ret);
+        out[call] = Raw(Call(offset(&out, call)).encode());
+        self.resolve(&mut out, code.frame, true)?;
+        let size = out.len() * 4;
+        for segment in code.segments.values_mut() {
+            segment.offset += size;
+        }
+        let start = usize::MAX;
+        code.placed.insert(0, start);
+        code.segments.insert(
+            start,
+            Segment {
+                code: out,
+                ..Segment::default()
+            },
+        );
+        code.size += size;
+        code.left.clear();
+        code.touched.extend(0..9);
+        if kernel == Kernel::Macos {
+            code.touched.insert(16);
+        }
+        Ok(())
     }
-    let base = function.signature.slots() as Reg;
-    let error = function.others.len() as Reg;
-    let words = base + function.pages.len() as Reg;
-    let frame = 8 * (ARGS - FRAME + words).next_multiple_of(2);
-    let mut out = vec![Lower(frame), Stash(LINK, 30)];
-    for r in 0..base {
-        out.push(Stash(ARGS + r, r));
-    }
-    let mut live = Vec::new();
-    for (i, page) in function.pages.iter().enumerate() {
-        let slot = ARGS + base + i as Reg;
-        live.push(Mapping::acquire(&mut out, kernel, page, slot));
-    }
-    for r in 0..words {
-        out.push(Recall(r, ARGS + r));
-    }
-    let call = out.len();
-    out.extend([Hole, Stash(STATUS, error)]);
-    if error != 0 {
-        out.push(Stash(VALUE, 0));
-    }
-    for mapping in live.into_iter().rev() {
-        mapping.release(&mut out, kernel, error != 0);
-    }
-    if error != 0 {
-        out.push(Recall(0, VALUE));
-    }
-    out.extend([Recall(error, STATUS), Recall(30, LINK), Raise(frame), Ret]);
-    out[call] = Raw(Call(offset(&out, call)).encode());
-    let size = out.len() * 4;
-    for segment in code.segments.values_mut() {
-        segment.offset += size;
-    }
-    let start = usize::MAX;
-    code.placed.insert(0, start);
-    code.segments.insert(
-        start,
-        Segment {
-            code: out,
-            ..Segment::default()
-        },
-    );
-    code.size += size;
-    code.left.clear();
-    code.touched.extend(0..words.max(9));
-    if kernel == Kernel::Macos {
-        code.touched.insert(16);
-    }
-    Ok(frame)
 }

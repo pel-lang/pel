@@ -164,9 +164,6 @@ impl Builder<'_> {
         writable: bool,
     ) -> Result<(), String> {
         let interval = self.interval(s, e)?;
-        if self.function.table(interval.0).is_some() {
-            return Err("cannot borrow a constant table".into());
-        }
         let source = base(e)?;
         self.access(s, source, interval, writable)?;
         self.attach(s, name, source, interval, writable)

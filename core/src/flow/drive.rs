@@ -415,6 +415,7 @@ pub(super) fn arranged(
             }
         }
     }
+    frame::policy(&function, drafted && adopt::given().is_none())?;
     let function = function;
     if function.others.len() > 1 {
         return Err("a public function returns at most two values".into());
@@ -622,9 +623,9 @@ pub(super) fn arranged(
         let mut code = found.map_err(named)?;
         let depths = codes.iter().map(|c| c.depth).collect::<Vec<_>>();
         let above = wipe::room(&part.signature);
-        let mut frame = u64::from(code.frame);
+        let frame = u64::from(code.frame);
         if let Some(kernel) = kernel.filter(|_| !part.pages.is_empty()) {
-            frame += u64::from(pages::wrap(&mut code, part, kernel)?);
+            flow.resources.wrap(&mut code, part, kernel)?;
         }
         code.depth = flow
             .depth(&depths, index, frame, (part.signature.stack, above))

@@ -28,7 +28,9 @@ use super::signed::up;
 use super::solve::{touched, Known, Solver, TRY};
 use super::spec::{Proved, Reasoning, FORMAL};
 use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Part, Slot, Term, Unit};
-use crate::arm::{cell, input, mask, word, Gate, Insn, Lanes, Reg, FRAME, FUEL, HIGH, SLOT, TOP};
+use crate::arm::{
+    cell, input, mask, state_index, word, Gate, Insn, Lanes, Reg, FRAME, FUEL, HIGH, SLOT, TOP,
+};
 use crate::contract::address;
 use crate::heap;
 use crate::model::{Declaration, Reason, Region, Size};
@@ -446,7 +448,7 @@ fn nested(inner: &[Vec<super::Path>]) -> String {
 fn answer(k: usize) -> String {
     match k {
         0 => "v".into(),
-        k => format!("also{k}"),
+        k => format!("also{}", state_index(k)),
     }
 }
 
@@ -4697,7 +4699,7 @@ qed"#,
     fn ended(&self, now: &str, then: &str) -> Vec<String> {
         let replies = self.flow.replies().into_iter();
         let mut ends = replies
-            .map(|k| format!("{now} {k} = {}", answer(k)))
+            .map(|k| format!("{now} {} = {}", state_index(k), answer(k)))
             .collect::<Vec<_>>();
         ends.extend(self.kept().iter().map(|&r| same(now, then, r)));
         let left = self.code.left.iter();

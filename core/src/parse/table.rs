@@ -16,8 +16,11 @@ pub struct Table {
 }
 
 fn tree(values: &[u64], from: u64, line: usize) -> Body {
-    if values.iter().all(|v| *v == values[0]) {
-        return Body::Leaf(Expr::Num(values[0]));
+    let Some(&first) = values.first() else {
+        return Body::Leaf(Expr::Name("i".into()));
+    };
+    if values.iter().all(|v| *v == first) {
+        return Body::Leaf(Expr::Num(first));
     }
     let half = values.len() / 2;
     let split = from + half as u64;
@@ -27,6 +30,13 @@ fn tree(values: &[u64], from: u64, line: usize) -> Body {
         Box::new(tree(&values[..half], from, line)),
         Box::new(tree(&values[half..], split, line)),
     )
+}
+
+fn text_offset(texts: &[u8], bytes: &[u8]) -> Option<usize> {
+    match bytes.len() {
+        0 => Some(0),
+        n => texts.windows(n).position(|w| w == bytes),
+    }
 }
 
 fn visit(e: &Expr, out: &mut BTreeSet<String>) {
@@ -238,6 +248,9 @@ impl Parser<'_> {
         }
         self.expect("[")?;
         let mut index = self.expr(depth + 1)?;
+        if table.count == 0 && self.token() != ".." {
+            return Err(format!("empty table '{name}' has no elements"));
+        }
         if self.ghost {
             self.expect("]")?;
             return Ok(Expr::Spec(table.spec, vec![index]));
@@ -275,8 +288,8 @@ impl Parser<'_> {
         let count = self.fixed()?;
         self.expect("]")?;
         self.expect("=")?;
-        if count == 0 || count > 65536 {
-            return Err("a table holds one to 65536 values".into());
+        if count > 65536 {
+            return Err("a table holds at most 65536 values".into());
         }
         let (index, body) = if self.token() == "[" && self.follows("for") {
             self.pos += 1;
@@ -344,8 +357,7 @@ impl Parser<'_> {
         }
         let (name, texts) = self.texts.as_ref().ok_or("missing table")?;
         let bytes = literal::decode(self.token())?;
-        let found = texts.windows(bytes.len().max(1)).position(|w| *w == bytes);
-        let from = found.ok_or("a byte string in a call needs a byte")?;
+        let from = text_offset(texts, &bytes).ok_or("missing byte string in the table")?;
         let place = |n: usize| Box::new(Expr::Num(n as u64));
         let part = Expr::Slice(name.clone(), place(from), place(from + bytes.len()));
         self.pos += 1;
@@ -359,6 +371,7 @@ impl Parser<'_> {
                 ")" | "]" | "}" => open += 1,
                 "(" if open == 0 => return k > 1 && self.tokens[k - 2].1 != ".",
                 "(" | "[" | "{" if open > 0 => open -= 1,
+                "{" if k > 0 && self.group(self.tokens[k - 1].1).is_some() => return true,
                 "[" | "{" | ";" => return false,
                 _ => {}
             }
@@ -372,8 +385,7 @@ impl Parser<'_> {
             let token = self.tokens[at].1;
             if token.starts_with("b\"") && self.passed_text(at) {
                 let bytes = literal::decode(token)?;
-                let known = |w: &[u8]| w == bytes;
-                if !bytes.is_empty() && !texts.windows(bytes.len()).any(known) {
+                if text_offset(&texts, &bytes).is_none() {
                     texts.extend(bytes);
                 }
             }

@@ -11,9 +11,11 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from btree_archive import archive, check, run, xxh32
+from live_archive import packed, typed
 from serve import Peer
+import watch_cases
 from tcp_service import HOST, connect, ended, expect
-from timed_store import MARKER, snapshot
+from timed_store import MARKER, encoded, snapshot
 
 
 OK = b"+OK"
@@ -136,6 +138,36 @@ def conversation(binary, path):
         assert a.ask("DBSIZE") == 5
         assert a.ask("EXPIRE", "long", -1) == 1
         assert a.ask("GET", "long") is None
+
+
+def conditional(binary, path):
+    with service(binary, path, 3) as (_, a, client):
+        b, c = client(), client()
+        watch_cases.history(a, b, c)
+        watch_cases.rollback(a, b)
+        watch_cases.capacity(a, b)
+        a.sock.sendall(frame("WATCH", "pipe") + frame("MULTI") + frame("SET", "pipe", "new"))
+        assert [a.read() for _ in range(3)] == [OK, OK, QUEUED]
+        assert b.ask("SET", "pipe", "old") == OK
+        a.sock.sendall(frame("EXEC") + frame("GET", "pipe"))
+        assert a.line() == b"*-1" and a.read() == b"old"
+        assert a.ask("WATCH", "pipe") == OK
+        watch_cases.queue(a, ("SET", "pipe", "abandoned"))
+    with service(binary, path, 1) as (_, a, client):
+        assert a.ask("GET", "pipe") == b"old"
+        assert a.ask("EXEC") == b"-ERR EXEC without MULTI"
+        for explicit in (False, True):
+            assert a.ask("WATCH", "pipe") == OK
+            assert a.ask("SET", "pipe", "committed") == OK
+            watch_cases.queue(a, ("DEL", "pipe"))
+            if explicit:
+                assert a.ask("QUIT") == OK
+            a.sock.close()
+            a = client()
+            assert a.ask("EXEC") == b"-ERR EXEC without MULTI"
+            watch_cases.queue(a, ("GET", "pipe"))
+            assert a.ask("EXEC") == [b"committed"]
+    print("watched edits, rollback, limits, pipelining, restart and slot reuse matched")
 
 
 def numbers(p):
@@ -298,9 +330,9 @@ def collections(binary, tree, live, root):
         assert p.ask("HGET", "record", "a") == b""
         assert 0 < p.ask("PTTL", "group") <= 600000
     fresh = root / "restored"
-    export = subprocess.run([live, path, "0"], capture_output=True, timeout=30, check=True)
-    assert not export.stderr
-    run(tree, fresh, "restore", data=export.stdout)
+    data = run(live, "--disk-server", path, "0")
+    assert data == run(live, path, "0")
+    run(tree, fresh, "restore", data=data)
     for database in (path, fresh):
         with service(binary, database) as (_, p, _):
             assert p.ask("SISMEMBER", "group", "last") == 1
@@ -331,7 +363,7 @@ def ordered_archive(key, payload):
     return archive([MARKER, (b"\x01" + key, value)])
 
 
-def ordered_damage(binary, tree, root):
+def ordered_damage(binary, tree, live, root):
     a = ordered_record(b"a", 1)
     b = ordered_record(b"b", 1)
     broken = [
@@ -343,6 +375,8 @@ def ordered_damage(binary, tree, root):
         path = root / f"broken-{i}"
         data = ordered_archive(b"bad", payload)
         run(tree, path, "restore", data=data)
+        assert run(live, path, "0") == data
+        run(live, "--disk-server", path, "0", code=3)
         with service(binary, path, damaged=True) as (_, p, _):
             p.send("ZCARD", "bad")
             ended(p.sock, reset=True)
@@ -462,9 +496,9 @@ def ordered(binary, tree, live, root):
     with service(binary, path) as (_, p, client):
         timed, scores = ordered_requests(p, client())
     fresh = root / "ordered-restored"
-    export = subprocess.run([live, path, "0"], capture_output=True, timeout=30, check=True)
-    assert not export.stderr
-    run(tree, fresh, "restore", data=export.stdout)
+    data = run(live, "--disk-server", path, "0")
+    assert data == run(live, path, "0")
+    run(tree, fresh, "restore", data=data)
     for database in (path, fresh):
         with service(binary, database) as (_, p, _):
             assert p.ask("ZRANGE", key, 0, -1) == items
@@ -475,8 +509,39 @@ def ordered(binary, tree, live, root):
             assert p.ask("ZADD", timed, 0, "new") == 1
             assert p.ask("PTTL", timed) == -1
             assert p.ask("ZRANGE", timed, 0, -1) == [b"new"]
-    ordered_damage(binary, tree, root)
+    ordered_damage(binary, tree, live, root)
     print("sorted sets matched a binary64 model, disk bytes, restart and offline restore")
+
+
+def archive_limits(binary, tree, live, root):
+    names = [b""] + [bytes([i]) for i in range(256)]
+    names.extend(struct.pack("<H", i) for i in range(43475))
+    names.append(b"\xff" * 6)
+    members = packed(*names)
+    assert len(members) == 262144 and len(set(names)) == len(names) == 43733
+    full = bytes(262112)
+    fields = packed(b"a", b"", b"b", b"", b"", b"b")
+    raw = archive([
+        MARKER, (b"\x01h", typed(1, fields)), (b"\x01l", typed(3, bytes(262144))),
+        (b"\x01s", typed(2, members)), (b"\x01v", encoded(full, 0)),
+    ])
+    source, fresh, bad = (root / n for n in ("full-records", "full-restored", "duplicate-tail"))
+    run(tree, source, "restore", data=raw)
+    data = run(live, "--disk-server", source, "0")
+    assert data == raw
+    run(tree, fresh, "restore", data=data)
+    with service(binary, fresh) as (_, p, _):
+        assert p.ask("HGETALL", "h") == [b"a", b"", b"b", b"", b"", b"b"]
+        assert p.ask("LLEN", "l") == 65536
+        assert p.ask("SCARD", "s") == len(names)
+        assert p.ask("SISMEMBER", "s", names[-1]) == 1
+        assert p.ask("GET", "v") == full
+    repeated = packed(*names[:-1], names[1])
+    broken = archive([MARKER, (b"\x01s", typed(2, repeated))])
+    run(tree, bad, "restore", data=broken)
+    assert run(live, bad, "0") == broken
+    run(live, "--disk-server", bad, "0", code=3)
+    print("strict restore matched 43,733 set members, 65,536 list entries and a maximum string")
 
 
 def main(binary, tool, live):
@@ -487,8 +552,10 @@ def main(binary, tool, live):
             assert run.returncode == 2 and b"usage:" in run.stderr and not (root / "missing").exists()
         conversation(binary, root / "data")
         limits(binary, root / "limits")
+        conditional(binary, root / "conditional")
         collections(binary, tool, live, root)
         ordered(binary, tool, live, root)
+        archive_limits(binary, tool, live, root)
         spill(binary, tool, root / "spill")
 
 

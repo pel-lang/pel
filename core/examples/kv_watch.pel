@@ -1,0 +1,147 @@
+use bytes: copy, same;
+use timed_store;
+use btree: btree_commit, btree_undo;
+use resp_wire;
+use server: okay;
+
+struct Watches { activity: &mut [u64], states: &mut [u8], names: &mut [u8] }
+struct Writer { db: TimedStore, watches: Watches }
+
+layout Activity: u64 { active, pending }
+layout Watch { deadline: u64, count: u16, dirty: u8, pending: u8 }
+layout WatchedKey { size: u16, key: [511] }
+
+const WATCH_LIMIT: usize = 16;
+const WATCH_STATE: usize = Watch::SIZE;
+const WATCH_NAMES: usize = WATCH_LIMIT * WatchedKey::SIZE;
+
+fn clear_watches(w: Watches, slot: usize) -> usize
+    requires w.activity.len() >= Activity::SIZE, slot < w.states.len() / WATCH_STATE
+{
+    let state = Watch::at(w.states, slot * WATCH_STATE);
+    let activity = Activity::at(w.activity);
+    if state.count != 0 { activity.active = activity.active - 1; }
+    state.count = 0;
+    state.deadline = 0;
+    state.dirty = 0;
+    state.pending = 0;
+    return 0;
+}
+
+fn conflict(w: Watches, slot: usize, now: usize) -> bool
+    requires slot < w.states.len() / WATCH_STATE
+{
+    let state = Watch::at(w.states, slot * WATCH_STATE);
+    return state.dirty != 0 || state.deadline != 0 && state.deadline <= now;
+}
+
+fn watches_key(names: &[u8], slot: usize, count: usize, key: &[u8]) -> bool
+    requires slot < names.len() / WATCH_NAMES, count <= WATCH_LIMIT
+{
+    for i in 0..count {
+        let at = slot * WATCH_NAMES + i * WatchedKey::SIZE;
+        let size = WatchedKey::at(names, at).size;
+        if size != key.len() { continue; }
+        let first = at + WatchedKey::key;
+        if same(names[first..first + size], key) { return true; }
+    }
+    return false;
+}
+
+fn watch_keys(writer: Writer, slot: usize, s: &[u8], req: Request, now: usize, out: &mut [u8]) -> (usize, error) with io
+    requires writer.watches.activity.len() >= Activity::SIZE, slot < writer.watches.states.len() / WATCH_STATE,
+        slot < writer.watches.names.len() / WATCH_NAMES,
+        req.count > 1, req.state == ReadState::Ready, req.used == s.len(), out.len() >= 1024
+    ensures result.0 <= out.len()
+{
+    let state = Watch::at(writer.watches.states, slot * WATCH_STATE);
+    let mut count = state.count;
+    let mut deadline = state.deadline;
+    let mut arg = Argument { first: req.first, last: req.last, next: req.next };
+    for i in 1..req.count {
+        let key = s[arg.first..arg.last];
+        if key.len() > TIMED_KEY {
+            state.dirty = 1;
+            return (message(out, b"-ERR key too long\r\n"), 0);
+        }
+        if !watches_key(writer.watches.names, slot, count, key) {
+            if count == WATCH_LIMIT {
+                state.dirty = 1;
+                return (message(out, b"-ERR too many watched keys\r\n"), 0);
+            }
+            let entry = timed_get(writer.db, key, now)?;
+            if entry.deadline != 0 && (deadline == 0 || entry.deadline < deadline) {
+                deadline = entry.deadline;
+            }
+            let at = slot * WATCH_NAMES + count * WatchedKey::SIZE;
+            let name = WatchedKey::at(writer.watches.names, at);
+            name.size = key.len();
+            copy(writer.watches.names[at + WatchedKey::key..at + WatchedKey::SIZE], key);
+            count = count + 1;
+        }
+        if i + 1 < req.count { arg = next_arg(s, arg.next); }
+    }
+    let activity = Activity::at(writer.watches.activity);
+    if state.count == 0 { activity.active = activity.active + 1; }
+    state.count = count;
+    state.deadline = deadline;
+    return (okay(out), 0);
+}
+
+fn stage_change(w: Watches, key: &[u8]) -> usize
+    requires w.activity.len() >= Activity::SIZE, w.states.len() / WATCH_STATE == w.names.len() / WATCH_NAMES,
+        key.len() <= TIMED_KEY
+{
+    let activity = Activity::at(w.activity);
+    if activity.active == 0 { return 0; }
+    for slot in 0..w.states.len() / WATCH_STATE {
+        let state = Watch::at(w.states, slot * WATCH_STATE);
+        if state.count == 0 || state.dirty != 0 || state.pending != 0 { continue; }
+        if watches_key(w.names, slot, state.count, key) {
+            state.pending = 1;
+            activity.pending = 1;
+        }
+    }
+    return 0;
+}
+
+fn finish_batch(writer: Writer, commit: bool) -> error with io
+    requires writer.watches.activity.len() >= Activity::SIZE
+{
+    if commit {
+        btree_commit(writer.db.tree.state, writer.db.tree.cache)?;
+    } else {
+        let status = btree_undo(writer.db.tree.state, writer.db.tree.cache);
+        if status != 0 { return status; }
+    }
+    let activity = Activity::at(writer.watches.activity);
+    if activity.pending == 0 { return 0; }
+    activity.pending = 0;
+    for slot in 0..writer.watches.states.len() / WATCH_STATE {
+        let state = Watch::at(writer.watches.states, slot * WATCH_STATE);
+        if state.pending == 0 { continue; }
+        state.pending = 0;
+        if commit { state.dirty = 1; }
+    }
+    return 0;
+}
+
+fn write_string(writer: Writer, key: &[u8], value: &[u8], deadline: usize) -> error with io {
+    timed_put(writer.db, key, value, deadline)?;
+    return stage_change(writer.watches, key);
+}
+
+fn write_record(writer: Writer, key: &[u8], kind: usize, deadline: usize, size: usize) -> error with io {
+    timed_save(writer.db, key, kind, deadline, size)?;
+    return stage_change(writer.watches, key);
+}
+
+fn write_deadline(writer: Writer, key: &[u8], deadline: usize) -> error with io {
+    timed_expire(writer.db, key, deadline)?;
+    return stage_change(writer.watches, key);
+}
+
+fn erase_key(writer: Writer, key: &[u8]) -> error with io {
+    timed_delete(writer.db.tree, key)?;
+    return stage_change(writer.watches, key);
+}

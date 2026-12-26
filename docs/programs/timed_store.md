@@ -4,6 +4,21 @@
 times to the [ordered store](btree.md). It uses the same state and page
 buffers. The caller supplies Unix time in milliseconds.
 
+`TreeBuffers` groups the tree state and page cache. `TimedStore` pairs
+them with a scratch buffer for the encoded value. For example, a caller
+with three disjoint writable slices can read an entry with
+
+```
+let tree = TreeBuffers { state, cache };
+let db = TimedStore { tree, scratch };
+let entry = timed_get(db, key, now)?;
+```
+
+When `entry.present` is true, the payload occupies
+`db.scratch[TIMED_PREFIX..TIMED_PREFIX + entry.size]`. Use it before
+passing the scratch buffer to another operation. The caller owns all
+three buffers throughout the call.
+
 `timed_open` takes a path ending in a zero byte. A missing path creates a
 tree and commits its format marker. An existing file must already have
 the marker, even if it has no user keys. The first open checks the marker

@@ -164,6 +164,7 @@ fn strange(rest: &[Token<'_>]) -> bool {
     let clause = [
         "requires",
         "ensures",
+        "changes",
         "releases",
         "decreases",
         "stack",
@@ -389,7 +390,8 @@ impl<'a> Text<'a> {
             let ends = matches!(
                 word,
                 "" | "{" | "=" | ";" | "requires" | "ensures" | "invariant" | "decreases" | "stack"
-            ) || matches!(word, "releases" | "macos" | "same" | "beside") && opens;
+            ) || word == "changes" && super::identifier(self.word(at + 1))
+                || matches!(word, "releases" | "macos" | "same" | "beside") && opens;
             if depth == 0 && (ends || word == ",") {
                 if start < at {
                     out.push(start..at);
@@ -415,6 +417,7 @@ impl<'a> Text<'a> {
                     | "beside"
                     | "requires"
                     | "ensures"
+                    | "changes"
                     | "releases"
                     | "decreases"
             )

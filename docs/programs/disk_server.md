@@ -49,7 +49,7 @@ replies. Requests can be pipelined.
 | Sets | `SADD`, `SREM`, `SISMEMBER`, `SMEMBERS`, `SCARD` |
 | Lists | `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LINDEX`, `LRANGE` |
 | Sorted sets | `ZADD`, `ZREM`, `ZSCORE`, `ZRANK`, `ZCARD`, `ZRANGE` |
-| Transactions | `MULTI`, `EXEC`, `DISCARD` |
+| Transactions | `WATCH`, `UNWATCH`, `MULTI`, `EXEC`, `DISCARD` |
 
 `SET` supports `NX` or `XX`, `GET`, and one of `EX seconds`,
 `PX milliseconds` and `KEEPTTL`. Expiry commands take a key and a
@@ -61,8 +61,47 @@ rejects NaNs and returns `0` for either sign of zero. Redis can return
 `-0`. Negative indexes count from the end.
 
 Use a client that can skip negotiation and database selection. The server
-has one database. It has no inline protocol, RESP3, `WATCH`, scripting,
-replication or Redis file compatibility.
+has one database. It has no inline protocol, RESP3, scripting, replication
+or Redis file compatibility.
+
+## Conditional edits
+
+Watch a key **before** reading it. For example, to change `visits`
+from 42 to 43, start with these commands in an interactive client.
+
+```text
+WATCH visits
+GET visits
+```
+
+If the read gives anything other than 42, use `UNWATCH` and stop.
+Otherwise, send the edit on the same connection.
+
+```text
+MULTI
+SET visits 43
+EXEC
+```
+
+Here a successful `EXEC` returns an array containing `OK`. A conflict returns
+a RESP2 null array (`*-1`) and runs none of the queued commands. Start
+again from `WATCH` and read the latest value before retrying.
+
+A write to a watched key by any connection counts, including a same-value
+`SET`, a change followed by restoration, or creation and deletion of a
+missing key. The [writer](../../core/examples/kv_watch.pel) compares
+exact key bytes and invalidates watches only after the batch commits.
+An unsuccessful `SET NX`, a discarded queue and an undone batch leave
+other clients' watches intact. The earliest live expiry among the watched
+keys also causes a conflict if reached by the clock sample at `EXEC`.
+
+Repeated `WATCH` calls add keys. `UNWATCH` before `MULTI` clears them.
+Inside `MULTI`, `WATCH` gives an error and `UNWATCH` is queued, so it
+cannot cancel a conflict. Finishing a transaction with `EXEC` or
+`DISCARD` clears all watches on that connection. Without a transaction,
+both commands return an error and keep the watches. An `EXEC` with extra
+arguments instead aborts immediately and clears them. New connections
+always start without watches.
 
 ## What a reply means
 
@@ -93,6 +132,11 @@ Reserve the file's `.new` name and allow only one creator.
   queued commands. Framing and queue metadata count toward those limits.
   The reply encoder also reserves working space. A large array may fail
   even when each item fits separately.
+- Each connection reserves about 8 KiB for 16 distinct watched keys.
+  Duplicates take no extra slots. Exceeding this limit or watching an
+  oversized key gives an error and blocks the next transaction from
+  committing. Use `UNWATCH` and start over with a smaller set. Writes
+  can scan up to 16 names per client while watches are active.
 - The B-tree has 4 MiB for pages. Each collection occupies one record
   of up to 256 KiB including its internal lengths and scores. Hashes,
   sets and lists use [length-prefixed data](../packed.md). A sorted
@@ -104,5 +148,8 @@ Reserve the file's `.new` name and allow only one creator.
 
 The [TCP library](../tcp-service.md) handles partial reads and writes.
 The [server tests](../../core/tests/disk_server.py) exercise concurrent
-clients, restarts, eviction and backup. The [interruption tests](../../core/tests/disk_interrupt.py)
-cover commit boundaries. None of these tests discharges a proof obligation.
+clients, restarts, eviction and backup. The
+[watch tests](../../core/tests/watch_cases.py) compare competing edits
+with an independent model. The
+[interruption tests](../../core/tests/disk_interrupt.py) cover commit
+boundaries. None of these tests discharges a proof obligation.

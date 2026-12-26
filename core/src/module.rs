@@ -20,7 +20,7 @@ impl Program {
         let mut entry = model::elaborate(&previous)?;
         for text in callers {
             let import = model::declare(&previous)?;
-            let function = outermost(text)?;
+            let function = outermost(text, &import)?;
             if imports
                 .iter()
                 .any(|m: &model::Model| m.name == function.name)
@@ -70,8 +70,8 @@ impl Program {
     }
 }
 
-fn outermost(text: &str) -> Result<parse::Function, String> {
-    let function = parse::traversal(text)?;
+fn outermost(text: &str, import: &model::Declaration) -> Result<parse::Function, String> {
+    let function = parse::caller(text, import)?;
     if Narrow::of(&function)?.is_some() {
         return Err("a separately proved caller takes its numbers as usize".into());
     }
@@ -234,7 +234,7 @@ pub fn caller(
         "" => ("import_policy", "; assumption"),
         _ => ("import_outer", " { apply restrict; assumption }"),
     };
-    let function = outermost(src)?;
+    let function = outermost(src, &import)?;
     let model = consumer(&function, &import)?;
     if target == Abi::Caller && model.effect.resumes() {
         return Err(format!(

@@ -7,8 +7,8 @@ use btree_check;
 use timed_store;
 use bytes: copy;
 
-fn timed_steps(t: &mut [u64], area: &mut [u8], input: &mut [u8], buf: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+fn timed_steps(db: TimedStore, input: &mut [u8]) -> error with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
 {
     let mut op: [u8; 25];
     loop {
@@ -25,49 +25,49 @@ fn timed_steps(t: &mut [u64], area: &mut [u8], input: &mut [u8], buf: &mut [u8])
         if got != k + v { return DAMAGED; }
         let key = input[..k];
         if op[0] == b'P' {
-            timed_put(t, area, key, input[k..k + v], deadline, buf)?;
+            timed_put(db, key, input[k..k + v], deadline)?;
         } else if op[0] == b'T' {
-            if buf.len() < v + TIMED_PREFIX { return SMALL; }
-            copy(buf[TIMED_PREFIX..], input[k..k + v]);
-            timed_save(t, area, key, now, deadline, buf, v)?;
+            if db.scratch.len() < v + TIMED_PREFIX { return SMALL; }
+            copy(db.scratch[TIMED_PREFIX..], input[k..k + v]);
+            timed_save(db, key, now, deadline, v)?;
         } else if op[0] == b'K' {
-            let entry = timed_get(t, area, key, buf, now)?;
+            let entry = timed_get(db, key, now)?;
             op.write_u64_le(0, entry.kind);
             write_all(OUTPUT, op[..8])?;
         } else if op[0] == b'D' {
-            timed_delete(t, area, key)?;
+            timed_delete(db.tree, key)?;
         } else if op[0] == b'G' || op[0] == b'E' {
-            let entry = timed_get(t, area, key, buf, now)?;
+            let entry = timed_get(db, key, now)?;
             if op[0] == b'E' {
-                if entry.present { timed_expire(t, area, key, deadline, buf)?; }
+                if entry.present { timed_expire(db, key, deadline)?; }
             } else {
                 op.write_u64_le(0, 0);
                 if entry.present { op.write_u64_le(0, entry.size + 1); }
                 op.write_u64_le(8, entry.deadline);
                 write_all(OUTPUT, op[..16])?;
-                if entry.present { write_all(OUTPUT, timed_value(buf, entry))?; }
+                if entry.present { write_all(OUTPUT, timed_value(db.scratch, entry))?; }
             }
         } else if op[0] == b'N' {
-            let count = timed_count(t, area, buf, now)?;
+            let count = timed_count(db, now)?;
             op.write_u64_le(0, count);
             write_all(OUTPUT, op[..8])?;
         } else if op[0] == b'C' {
-            btree_commit(t, area)?;
+            btree_commit(db.tree.state, db.tree.cache)?;
         } else if op[0] == b'U' {
-            let code = btree_undo(t, area);
+            let code = btree_undo(db.tree.state, db.tree.cache);
             if code != 0 { return code; }
         } else if op[0] == b'V' {
-            btree_check(t, area, buf)?;
+            btree_check(db.tree.state, db.tree.cache, db.scratch)?;
         } else { return DAMAGED; }
     }
 }
 
-fn timed_session(t: &mut [u64], area: &mut [u8], path: &[u8], input: &mut [u8], buf: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+fn timed_session(db: TimedStore, path: &[u8], input: &mut [u8]) -> error with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
 {
-    timed_open(t, area, path)?;
-    defer btree_close(t, area)?;
-    return timed_steps(t, area, input, buf);
+    timed_open(db.tree, path)?;
+    defer btree_close(db.tree.state, db.tree.cache)?;
+    return timed_steps(db, input);
 }
 
 pub fn timed_cases(args: &[u8], state: &mut [u64], area: &mut [u8], input: &mut [u8], buf: &mut [u8]) -> usize with io
@@ -76,7 +76,7 @@ pub fn timed_cases(args: &[u8], state: &mut [u64], area: &mut [u8], input: &mut 
 {
     let (from, end) = argument(args, 1);
     if from == end || end >= args.len() { return 2; }
-    let code = timed_session(state, area, args[from..end + 1], input, buf);
+    let code = timed_session(TimedStore { tree: TreeBuffers { state, cache: area }, scratch: buf }, args[from..end + 1], input);
     if code == 0 { return 0; }
     input.write_u64_le(0, code);
     if write_all(ERRORS, input[..8]) != 0 { return 2; }
