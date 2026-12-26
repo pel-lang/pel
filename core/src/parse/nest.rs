@@ -1,6 +1,6 @@
 use super::record::{form, Form, Shape};
 use super::{Condition, Expr, Guard, Line, Parser, Stmt};
-use crate::model::{Cmp, Unit, Width};
+use crate::model::{Cmp, Width};
 
 pub(super) type Mark = (usize, usize);
 
@@ -204,14 +204,18 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
             let mark = self.mark();
-            let shape = form(&self.functions, name).and_then(|f| f.params.get(args.len()));
-            let slice = matches!(shape, Some(Shape::Slice(unit)) if *unit == Unit::BYTE);
-            let next = match slice && self.token().starts_with("b\"") {
-                true => self.quoted()?,
-                false => self.value(0)?,
+            let shape = form(&self.functions, name).and_then(|f| {
+                match f.groups.iter().find(|(at, _)| *at == args.len()) {
+                    Some(&(_, k)) => Some(Shape::Group(k)),
+                    None => f.params.get(args.len()).copied(),
+                }
+            });
+            let next = match self.import.filter(|f| f.name == name && shape.is_none()) {
+                Some(import) => self.linked_argument(name, &import.signature, args.len())?,
+                None => self.argument(shape)?,
             };
             args = self.all_held(mark, args)?;
-            args.push(next);
+            args.extend(next);
         }
         self.argument_modes(name, &args)?;
         self.given(form(&self.functions, name), args)

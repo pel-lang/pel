@@ -1,6 +1,6 @@
 use super::{answer, cell, crew, manner::Manner, same};
 use super::{place, Part, Simulation, Writer, TRY};
-use crate::arm::{input, word, Reg, FRAME, FUEL};
+use crate::arm::{input, state_index, word, Reg, FRAME, FUEL};
 use crate::flow::solve::{Known, Solver};
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Claim, End, Fact, Item, Names, Node, Slot, Term};
@@ -53,7 +53,7 @@ impl Writer<'_> {
     ) -> Result<Vec<String>, String> {
         let buffers = self.law.signature.placed();
         let steady = buffers.filter(|b| !self.law.signature.writes(b.region));
-        let spots = steady.map(|b| format!("fixed{}", b.region.0));
+        let spots = steady.map(|b| format!("fixed{}", state_index(b.region.0)));
         let spots = spots.collect::<Vec<_>>();
         self.swaps_by(raw, real, held, names, &spots)
     }
@@ -672,7 +672,8 @@ impl Writer<'_> {
                     false => rsize.clone(),
                 };
                 let start = first;
-                line(format!("have view{at} \"ordinary {start} {count} {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"{rat}\" \"{rsize}\" \"h\" >> assumption }} }}"));
+                let id = state_index(at);
+                line(format!("have view{id} \"ordinary {start} {count} {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"{rat}\" \"{rsize}\" \"h\" >> assumption }} }}"));
                 for (other, space, first, extent, _) in views.iter().filter(|v| v.4) {
                     let rother = word(*other);
                     line(format!("have gap \"separate ({rother}) ({space}) ({rat}) ({rsize})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
@@ -763,7 +764,8 @@ impl Writer<'_> {
             let (a, n) = (region.0, self.law.signature.room(*region));
             let ra = word(a);
             let outside = self.law.signature.excludes(*region);
-            line(format!("have fixed{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> {before} x = h x\" {{ intro; have inside \"byte_in ({ra}) ({n}) x\" {{ unfold [byte_in_def]; split >> assumption }}; apply live_read \"{mask}\" >> {{ assumption | {{ apply live_entry }} | {{ {outside} }} }} }}"));
+            let id = state_index(a);
+            line(format!("have fixed{id} \"!x. {ra} <= x ==> x < {ra} + {n} ==> {before} x = h x\" {{ intro; have inside \"byte_in ({ra}) ({n}) x\" {{ unfold [byte_in_def]; split >> assumption }}; apply live_read \"{mask}\" >> {{ assumption | {{ apply live_entry }} | {{ {outside} }} }} }}"));
         }
         let held = facts.claims.clone();
         for (i, (raw, real)) in needs.iter().enumerate() {
@@ -912,7 +914,7 @@ impl Writer<'_> {
         let replies = callee.flow.replies();
         let mut ends = replies
             .iter()
-            .map(|&k| format!("u {k} = {}", answer(k)))
+            .map(|&k| format!("u {} = {}", state_index(k), answer(k)))
             .collect::<Vec<_>>();
         let names = replies.into_iter().map(answer).collect::<Vec<_>>();
         let names = names.join(" ");
@@ -1151,7 +1153,7 @@ impl Writer<'_> {
         self.lemmas.push_str(&text);
         if self.manner.lift().is_some() {
             self.line("apply leave");
-            for j in &streams {
+            for j in streams.iter().copied().map(state_index) {
                 self.line(format!("have s{j} \"u {j} = r {j}\" {{ apply saved{} >> {{ arith | simp [scratch_def] }} }}", m.tag()));
             }
         }

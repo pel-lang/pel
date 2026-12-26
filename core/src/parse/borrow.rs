@@ -68,7 +68,7 @@ impl Parser<'_> {
             b.unit == unit && (b.access == Access::Write || access == Access::Read)
         };
         let source = if self.eat("from") {
-            self.ident()?
+            self.place_name()?
         } else {
             let mut possible = signature.real().filter(|b| compatible(b));
             let Some(one) = possible.next() else {
@@ -91,7 +91,9 @@ impl Parser<'_> {
             if name == &source {
                 break;
             }
-            argument += self.parts(name, *shape).len().max(1);
+            if !matches!(shape, Shape::Group(_)) {
+                argument += self.parts(name, *shape).len().max(1);
+            }
         }
         let slot = results.iter().map(|&s| self.parts("", s).len()).sum();
         signature.returned = Some(Returned {

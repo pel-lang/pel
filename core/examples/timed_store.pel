@@ -5,6 +5,9 @@ use btree_page: PAGE, KEY_MOST;
 use btree_store: Store, CELLS, FIRST_FRAME, READS, EDITS, DAMAGED, SMALL, LARGE, ABSENT;
 use btree;
 
+struct TreeBuffers { state: &mut [u64], cache: &mut [u8] }
+struct TimedStore { tree: TreeBuffers, scratch: &mut [u8] }
+
 struct Timed { present: bool, kind: usize, deadline: usize, size: usize }
 layout TimedHeader { tag: u32, size: u32, deadline: u64 }
 
@@ -40,26 +43,26 @@ spec fn timed_live(deadline: usize, now: usize) -> bool {
     deadline == 0 || now < deadline
 }
 
-fn timed_marker(t: &mut [u64], area: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+fn timed_marker(tree: TreeBuffers) -> error with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME
 {
     let mut empty: [u8; 1];
     let mut data: [u8; 16];
-    let found = btree_get(t, area, empty[..0], data);
+    let found = btree_get(tree.state, tree.cache, empty[..0], data);
     if found.status == ABSENT || found.status == SMALL { return DAMAGED; }
     if found.status != 0 { return found.status; }
     if found.size != data.len() || !same(data, TIMED_FORMAT) { return DAMAGED; }
     return 0;
 }
 
-fn timed_probe(t: &mut [u64], area: &mut [u8], path: &[u8]) -> (bool, error) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+fn timed_probe(tree: TreeBuffers, path: &[u8]) -> (bool, error) with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME
 {
-    let opened = btree_open(t, area, path, READS);
+    let opened = btree_open(tree.state, tree.cache, path, READS);
     if opened == MISSING { return (true, 0); }
     if opened != 0 { return (false, opened); }
-    defer btree_close(t, area)?;
-    return (false, timed_marker(t, area));
+    defer btree_close(tree.state, tree.cache)?;
+    return (false, timed_marker(tree));
 }
 
 fn timed_new(path: &[u8], room: &mut [u8]) -> error with io
@@ -75,23 +78,23 @@ fn timed_new(path: &[u8], room: &mut [u8]) -> error with io
     return DAMAGED;
 }
 
-fn timed_open(t: &mut [u64], area: &mut [u8], path: &[u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
-    ensures result == 0 ==> Store::at(t).mode == EDITS && Store::at(t).active == 0
+fn timed_open(tree: TreeBuffers, path: &[u8]) -> error with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME
+    ensures result == 0 ==> Store::at(tree.state).mode == EDITS && Store::at(tree.state).active == 0
 {
     if path.len() <= 1 || path.len() >= 4000 || path[path.len() - 1] != 0 { return LARGE; }
     for i in 0..path.len() - 1 {
         if path[i] == 0 { return LARGE; }
     }
-    let fresh = timed_probe(t, area, path)?;
-    if fresh { timed_new(path, area)?; }
-    btree_open(t, area, path, EDITS)?;
+    let fresh = timed_probe(tree, path)?;
+    if fresh { timed_new(path, tree.cache)?; }
+    btree_open(tree.state, tree.cache, path, EDITS)?;
     let mut code = 0;
-    if fresh && Store::at(t).keys == 0 && Store::at(t).txn == 0 && Store::at(t).fell == 0 {
-        code = btree_put(t, area, path[..0], TIMED_FORMAT);
-        if code == 0 { code = btree_commit(t, area); }
-    } else { code = timed_marker(t, area); }
-    if code != 0 { btree_close(t, area)?; }
+    if fresh && Store::at(tree.state).keys == 0 && Store::at(tree.state).txn == 0 && Store::at(tree.state).fell == 0 {
+        code = btree_put(tree.state, tree.cache, path[..0], TIMED_FORMAT);
+        if code == 0 { code = btree_commit(tree.state, tree.cache); }
+    } else { code = timed_marker(tree); }
+    if code != 0 { btree_close(tree.state, tree.cache)?; }
     return code;
 }
 
@@ -126,21 +129,21 @@ fn timed_decode(buf: &[u8], used: usize, now: usize) -> (Timed, error)
     return (Timed { present: true, kind, deadline: h.deadline, size: h.size }, 0);
 }
 
-fn timed_get(t: &mut [u64], area: &mut [u8], key: &[u8], buf: &mut [u8], now: usize) -> (Timed, error) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+fn timed_get(db: TimedStore, key: &[u8], now: usize) -> (Timed, error) with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
     ensures result.0.present == true ==> result.1 == 0 && timed_live(result.0.deadline, now) == true &&
-            timed_record(buf, TIMED_PREFIX + result.0.size) == true &&
-            TIMED_PREFIX + result.0.size <= buf.len() && result.0.deadline == TimedHeader::at(buf).deadline,
-        result.0.present == true ==> result.0.kind == timed_type(TimedHeader::at(buf).tag),
+            timed_record(db.scratch, TIMED_PREFIX + result.0.size) == true &&
+            TIMED_PREFIX + result.0.size <= db.scratch.len() && result.0.deadline == TimedHeader::at(db.scratch).deadline,
+        result.0.present == true ==> result.0.kind == timed_type(TimedHeader::at(db.scratch).tag),
         result.0.present == false ==> result.0.size == 0 && result.0.deadline == 0 && result.0.kind == 0
 {
     let mut name: [u8; 512];
     if key.len() > TIMED_KEY { return (timed_missing(), LARGE); }
     let n = timed_key(name, key);
-    let found = btree_get(t, area, name[..n], buf);
+    let found = btree_get(db.tree.state, db.tree.cache, name[..n], db.scratch);
     if found.status == ABSENT { return (timed_missing(), 0); }
     if found.status != 0 { return (timed_missing(), found.status); }
-    return timed_decode(buf, found.size, now);
+    return timed_decode(db.scratch, found.size, now);
 }
 
 fn timed_value(buf: &[u8], entry: Timed) -> &[u8]
@@ -150,100 +153,129 @@ fn timed_value(buf: &[u8], entry: Timed) -> &[u8]
     return buf[TIMED_PREFIX..TIMED_PREFIX + entry.size];
 }
 
-fn timed_write(t: &mut [u64], area: &mut [u8], key: &[u8], record: &[u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, key.len() <= TIMED_KEY
+fn timed_write(tree: TreeBuffers, key: &[u8], record: &[u8]) -> error with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME, key.len() <= TIMED_KEY
 {
     let mut name: [u8; 512];
     let n = timed_key(name, key);
-    return btree_put(t, area, name[..n], record);
+    return btree_put(tree.state, tree.cache, name[..n], record);
 }
 
-fn timed_save(t: &mut [u64], area: &mut [u8], key: &[u8], kind: usize, deadline: usize, buf: &mut [u8], n: usize) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
-    ensures result == 0 ==> timed_record(buf, TIMED_PREFIX + n) == true &&
-        timed_type(TimedHeader::at(buf).tag) == kind && TimedHeader::at(buf).deadline == deadline,
-        forall i in TIMED_PREFIX..buf.len(): buf[i] == old(buf[i])
+fn timed_save(db: TimedStore, key: &[u8], kind: usize, deadline: usize, n: usize) -> error with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
+    ensures result == 0 ==> timed_record(db.scratch, TIMED_PREFIX + n) == true &&
+        timed_type(TimedHeader::at(db.scratch).tag) == kind && TimedHeader::at(db.scratch).deadline == deadline,
+        forall i in TIMED_PREFIX..db.scratch.len(): db.scratch[i] == old(db.scratch[i])
 {
     if key.len() > TIMED_KEY || kind > 255 || n > VALUE_MOST - TIMED_PREFIX { return LARGE; }
     let end = TIMED_PREFIX + n;
-    if end > buf.len() { return SMALL; }
-    let h = TimedHeader::at(buf);
+    if end > db.scratch.len() { return SMALL; }
+    let h = TimedHeader::at(db.scratch);
     if kind == 0 { h.tag = TIMED_TAG; } else { h.tag = TIMED_CLASS | kind << 24; }
     h.size = n;
     h.deadline = deadline;
-    return timed_write(t, area, key, buf[..end]);
+    return timed_write(db.tree, key, db.scratch[..end]);
 }
 
-fn timed_put(t: &mut [u64], area: &mut [u8], key: &[u8], value: &[u8], deadline: usize, buf: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
-    ensures result == 0 ==> timed_record(buf, TIMED_PREFIX + value.len()) == true &&
-        TimedHeader::at(buf).deadline == deadline && buf[TIMED_PREFIX..TIMED_PREFIX + value.len()] == value
+fn timed_put(db: TimedStore, key: &[u8], value: &[u8], deadline: usize) -> error with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
+    ensures result == 0 ==> timed_record(db.scratch, TIMED_PREFIX + value.len()) == true &&
+        TimedHeader::at(db.scratch).deadline == deadline && db.scratch[TIMED_PREFIX..TIMED_PREFIX + value.len()] == value
 {
     if key.len() > TIMED_KEY || value.len() > VALUE_MOST - TIMED_PREFIX { return LARGE; }
     let end = TIMED_PREFIX + value.len();
-    if end > buf.len() { return SMALL; }
-    copy(buf[TIMED_PREFIX..end], value);
-    return timed_save(t, area, key, 0, deadline, buf, value.len());
+    if end > db.scratch.len() { return SMALL; }
+    copy(db.scratch[TIMED_PREFIX..end], value);
+    return timed_save(db, key, 0, deadline, value.len());
 }
 
-fn timed_expire(t: &mut [u64], area: &mut [u8], key: &[u8], deadline: usize, buf: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
-    ensures result == 0 ==> TimedHeader::at(buf).deadline == deadline,
-        forall i in TIMED_PREFIX..buf.len(): buf[i] == old(buf[i])
+fn timed_expire(db: TimedStore, key: &[u8], deadline: usize) -> error with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
+    ensures result == 0 ==> TimedHeader::at(db.scratch).deadline == deadline,
+        forall i in TIMED_PREFIX..db.scratch.len(): db.scratch[i] == old(db.scratch[i])
 {
     if key.len() > TIMED_KEY { return LARGE; }
-    if buf.len() < TIMED_PREFIX { return SMALL; }
-    let h = TimedHeader::at(buf);
+    if db.scratch.len() < TIMED_PREFIX { return SMALL; }
+    let h = TimedHeader::at(db.scratch);
     let (_, valid) = record_kind(h.tag);
     if !valid || h.size > VALUE_MOST - TIMED_PREFIX { return DAMAGED; }
     let end = TIMED_PREFIX + h.size;
-    if end > buf.len() { return SMALL; }
+    if end > db.scratch.len() { return SMALL; }
     h.deadline = deadline;
-    return timed_write(t, area, key, buf[..end]);
+    return timed_write(db.tree, key, db.scratch[..end]);
 }
 
-fn timed_delete(t: &mut [u64], area: &mut [u8], key: &[u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+fn timed_delete(tree: TreeBuffers, key: &[u8]) -> error with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME
     ensures result != ABSENT
 {
     let mut name: [u8; 512];
     if key.len() > TIMED_KEY { return LARGE; }
     let n = timed_key(name, key);
-    let code = btree_delete(t, area, name[..n]);
+    let code = btree_delete(tree.state, tree.cache, name[..n]);
     if code == ABSENT { return 0; }
     return code;
 }
 
-fn timed_count(t: &mut [u64], area: &mut [u8], buf: &mut [u8], now: usize) -> (usize, error) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
-    ensures result.1 == 0 ==> result.0 < Store::at(t).keys
+fn timed_step(tree: TreeBuffers, cursor: &mut [u64]) -> error with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME, cursor.len() >= Cursor::SIZE
+    ensures result != ABSENT
 {
-    let mut cursor: [u64; 64];
+    let code = btree_step(tree.state, tree.cache, cursor, 0);
+    if code == ABSENT { return DAMAGED; }
+    return code;
+}
+
+fn timed_begin(tree: TreeBuffers, cursor: &mut [u64]) -> (usize, error) with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME, cursor.len() >= Cursor::SIZE
+    ensures result.1 == 0 ==> result.0 + 1 == Store::at(tree.state).keys
+{
     let row = Cursor::at(cursor);
     row.kept = 0;
-    let total = Store::at(t).keys;
+    let total = Store::at(tree.state).keys;
     if total == 0 { return (0, DAMAGED); }
-    btree_edge(t, area, cursor, 0)?;
+    btree_edge(tree.state, tree.cache, cursor, 0)?;
+    timed_step(tree, cursor)?;
+    if row.key_size != 0 { return (0, DAMAGED); }
+    return (total - 1, 0);
+}
+
+fn timed_next(db: TimedStore, cursor: &mut [u64], now: usize) -> (Timed, error) with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME, cursor.len() >= Cursor::SIZE
+    ensures result.0.present == true ==> result.1 == 0 && TIMED_PREFIX + result.0.size <= db.scratch.len(),
+        result.0.present == false ==> result.0.size == 0
+{
+    let row = Cursor::at(cursor);
+    let code = timed_step(db.tree, cursor);
+    if code != 0 { return (timed_missing(), code); }
+    if row.key_size == 0 || db.tree.cache[row.key] != TIMED_DATA { return (timed_missing(), DAMAGED); }
+    let status = btree_value(db.tree.state, db.tree.cache, cursor, db.scratch);
+    if status != 0 { return (timed_missing(), status); }
+    return timed_decode(db.scratch, row.value_size, now);
+}
+
+fn timed_end(tree: TreeBuffers, cursor: &mut [u64]) -> error with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME, cursor.len() >= Cursor::SIZE
+{
+    let code = btree_step(tree.state, tree.cache, cursor, 0);
+    if code == ABSENT { return 0; }
+    if code == 0 { return DAMAGED; }
+    return code;
+}
+
+fn timed_count(db: TimedStore, now: usize) -> (usize, error) with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
+    ensures result.1 == 0 ==> result.0 < Store::at(db.tree.state).keys
+{
+    let mut cursor: [u64; 64];
+    let total = timed_begin(db.tree, cursor)?;
     let mut live = 0;
     for i in 0..total
         invariant live <= i
     {
-        let code = btree_step(t, area, cursor, 0);
-        if code == ABSENT { return (0, DAMAGED); }
-        if code != 0 { return (0, code); }
-        if i == 0 {
-            if row.key_size != 0 { return (0, DAMAGED); }
-            continue;
-        }
-        if row.key_size == 0 || area[row.key] != TIMED_DATA { return (0, DAMAGED); }
-        btree_value(t, area, cursor, buf)?;
-        let entry = timed_decode(buf, row.value_size, now)?;
+        let entry = timed_next(db, cursor, now)?;
         if entry.present { live = live + 1; }
     }
-    let end = btree_step(t, area, cursor, 0);
-    if end != ABSENT {
-        if end == 0 { return (0, DAMAGED); }
-        return (0, end);
-    }
+    timed_end(db.tree, cursor)?;
     return (live, 0);
 }

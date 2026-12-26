@@ -11,6 +11,7 @@ STACK = 4096
 ANYTHING = "may hold anything afterwards, also data that the function has read"
 VALUE = "it may be any value, also data that the function has read"
 END = r"(?:[^,:()]|\((?:[^()]|\([^()]*\))*\))"
+CHANGES = r"changes(?=\s+\w+\s*[\[.])"
 CLAUSES = ("macos", "same", "decreases", "requires", "example", "ensures", "releases")
 EXTENDED = {"u8": "char", "u16": "short", "bool": "bool"}
 NUMBERS = {"usize": "size_t", "error": "size_t", "bool": "bool"} | {
@@ -162,13 +163,26 @@ class Contract:
         order = [f"{'ghost ' * p['ghost']}{p['name']}: {p['type']}" for p in self.row["parameters"]]
         return f"{self.name}({', '.join(order)}) -> {self.result}"
 
+    @cached_property
+    def buffers(self):
+        found = {
+            name + path: kind
+            for name, whole in self.parameters
+            for path, kind in self.fields(whole, ".")
+            if kind.startswith("&")
+        }
+        physical = {name for _, rows in self.passed for name, kind in rows if kind in ("slice", "pointer", "threads")}
+        if physical != found.keys():
+            raise Unsaid(f"the slice names in the contract of '{self.name}' disagree with its parameters")
+        return found
+
     @property
     def read(self):
-        return [name for name, kind in self.parameters if kind.startswith("&") and not kind.startswith("&mut")]
+        return [name for name, kind in self.buffers.items() if not kind.startswith("&mut")]
 
     @property
     def written(self):
-        return [name for name, kind in self.parameters if kind.startswith("&mut")]
+        return [name for name, kind in self.buffers.items() if kind.startswith("&mut")]
 
     @property
     def twins(self):
@@ -176,7 +190,7 @@ class Contract:
 
     @property
     def near(self):
-        kinds = dict(self.parameters)
+        kinds = self.buffers
         return [(h, g) for h in self.written for g in self.read if h in self.counts and kinds[g] == kinds[h].replace("&mut ", "&") and [h, g] not in self.twins and [g, h] not in self.twins]
 
     @property
@@ -250,7 +264,7 @@ class Contract:
             own = r"\s*,\s*".join(re.escape(text) for text in self.macos)
             head = re.sub(rf"\s+macos\s+{own}", "", head, count=1) if own else head
             if extended:
-                at = re.search(r"\s+(?:same or|requires|ensures|example|decreases|releases)\b|$", head).start()
+                at = re.search(rf"\s+(?:same or|requires|ensures|{CHANGES}|example|decreases|releases)\b|$", head).start()
                 said = ", ".join(f"{name}: {kind}" for name, kind in extended.items())
                 head = f"{head[:at]} macos {said}{head[at:]}"
             text = "\n\n".join((*found, head + ";\n"))
@@ -375,10 +389,10 @@ class Contract:
 
     def unspoken(self):
         for name in self.written:
-            if any(re.search(rf"\b{name}\b", text) for text in self.releases if "==>" not in text):
+            if any(re.search(rf"\b{re.escape(name)}\b", text) for text in self.releases if "==>" not in text):
                 continue
-            spoken = [text for text in self.ensures if re.search(rf"\b{name}\s*(?!\.len\b)", text)]
-            parts = [re.match(rf"forall (\w+) in 0\s*\.\.({END}+?)[,:].*\b{name}\[\1\]", text) for text in spoken]
+            spoken = [text for text in self.ensures if re.search(rf"\b{re.escape(name)}\s*(?!\.len\b)", text)]
+            parts = [re.match(rf"forall (\w+) in 0\s*\.\.({END}+?)[,:].*\b{re.escape(name)}\[\1\]", text) for text in spoken]
             end = parts[0][2].strip() if len(parts) == 1 and parts[0] else f"{name}.len()"
             same = {f"{name}.len() == {end}", f"{end} == {name}.len()"} & set(self.requires)
             same = same or end in (str(self.counts.get(name)), self.sizes.get(name))
@@ -388,10 +402,10 @@ class Contract:
     def loose(self):
         parts = list(self.unspoken())
         for name in self.written:
-            spoken = [text for text in self.ensures if re.search(rf"\b{name}\s*(?!\.len\b)", text)]
-            whole = [text for text in spoken if re.match(rf"forall (\w+) in 0\s*\.\..+?:.*\b{name}\[\1\]", text)]
+            spoken = [text for text in self.ensures if re.search(rf"\b{re.escape(name)}\s*(?!\.len\b)", text)]
+            whole = [text for text in spoken if re.match(rf"forall (\w+) in 0\s*\.\..+?:.*\b{re.escape(name)}\[\1\]", text)]
             free = [text for text in self.releases if "==>" not in text]
-            if any(re.search(rf"\b{name}\b", text) for text in [*parts, *free]) or len(spoken) == len(whole) == 1:
+            if any(re.search(rf"\b{re.escape(name)}\b", text) for text in [*parts, *free]) or len(spoken) == len(whole) == 1:
                 continue
             parts.append(f"each element of {name}" + " that these lines do not name" * bool(spoken))
         return [f"{part} {ANYTHING}" for part in parts]
@@ -401,7 +415,7 @@ class Contract:
         return [] if named else [f"the result: {VALUE}"]
 
     def silent(self, shared=False, alone=False):
-        words = set(re.findall(r"\w+", " ".join(self.ensures)))
+        words = {name for name in self.written if any(re.search(rf"\b{re.escape(name)}\b", text) for text in self.ensures)}
         silent = self.unnamed()
         unknown = [name for name in self.written if name not in words]
         if alone or self.row["spills"]:
@@ -427,11 +441,11 @@ class Contract:
             silent.append("what happens if a signal handler runs on this stack during the call")
         return silent or ["anything beyond these lines"]
 
-    def fields(self, kind):
+    def fields(self, kind, separator="_"):
         found = self.known.get(kind)
         if not found or found["kind"] != "struct":
             return [("", kind)]
-        return [(f"_{name}{more}", inner) for name, text in found["parts"] for more, inner in self.fields(text)]
+        return [(f"{separator}{name}{more}", inner) for name, text in found["parts"] for more, inner in self.fields(text, separator)]
 
     def plain(self, kind):
         if kind in self.enums:

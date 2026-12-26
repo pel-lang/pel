@@ -173,14 +173,20 @@ fn extends<T>(known: &[Arc<T>], all: &[Arc<T>]) -> bool {
     known.len() <= all.len() && known.iter().zip(all).all(|(a, b)| Arc::ptr_eq(a, b))
 }
 
-fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -> Builder<'a> {
+fn builder<'a>(
+    function: &'a Function,
+    helpers: &'a [Function],
+    private: bool,
+) -> Result<Builder<'a>, String> {
     let mut signature = function.signature.clone();
-    for page in &function.pages {
-        page.bind(&mut signature);
-    }
     for (name, unit, count) in &function.locals {
         signature.add_local(name.clone(), *unit, *count);
     }
+    signature
+        .layout()
+        .map_err(|e| format!("line {}: {e}", function.line))?;
+    let resources = super::frame::Frame::bind(function, &mut signature);
+    let entry_slots = signature.slots();
     let own = signature.buffers.iter();
     let fixed = own.filter_map(|b| Some((b.region.0, b.fixed?))).collect();
     let own = signature.buffers.iter();
@@ -192,12 +198,14 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
     let sizes = sizes.filter_map(|b| Some((b.region.0, b.sized?))).collect();
     let units = signature.buffers.iter().map(|b| (b.region.0, b.unit));
     let units = units.collect();
-    Builder {
+    Ok(Builder {
         function,
         helpers,
         private,
         signature,
         flow: Flow {
+            entry_slots,
+            resources,
             units,
             fixed,
             tabled,
@@ -217,7 +225,7 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
         given: None,
         shown: Vec::new(),
         broken: Vec::new(),
-    }
+    })
 }
 
 pub(super) fn build(
@@ -228,7 +236,7 @@ pub(super) fn build(
     (brief, tested): (bool, bool),
     stage: &mut Stage,
 ) -> Result<Flow, String> {
-    let b = builder(function, helpers, private);
+    let b = builder(function, helpers, private)?;
     let b = Builder { brief, tested, ..b };
     built(b, spent, stage)
 }
@@ -240,7 +248,7 @@ pub(super) fn closed(
     spent: &[bool],
     stage: &mut Stage,
 ) -> Result<Flow, String> {
-    let b = builder(function, helpers, private);
+    let b = builder(function, helpers, private)?;
     let b = Builder {
         brief: private,
         closing: true,
@@ -259,7 +267,7 @@ fn built(mut b: Builder, spent: &[bool], stage: &mut Stage) -> Result<Flow, Stri
 }
 
 pub(super) fn contract(function: &Function, private: bool) -> Result<Flow, String> {
-    let mut b = builder(function, &[], private);
+    let mut b = builder(function, &[], private)?;
     b.prepare(&mut Stage::default())
         .map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
@@ -309,6 +317,8 @@ impl<'a> Builder<'a> {
         let own = std::mem::take(&mut self.flow);
         self.flow = Flow {
             units: own.units,
+            entry_slots: own.entry_slots,
+            resources: own.resources,
             fixed: own.fixed,
             tabled: own.tabled,
             known: own.known,
@@ -323,7 +333,6 @@ impl<'a> Builder<'a> {
 
     fn prepare(&mut self, stage: &mut Stage) -> Result<Cursor, String> {
         let f = self.function;
-        self.signature.validate()?;
         self.stand(stage)?;
         let max = self.flow.constant(u64::MAX);
         let mut names = BTreeMap::new();
@@ -1385,9 +1394,13 @@ impl<'a> Builder<'a> {
                             .push(Item::Typed(value, fact));
                     }
                 }
-                let table = self.function.table(region).filter(|_| !self.tested);
+                let table = self
+                    .function
+                    .table(region)
+                    .filter(|t| !self.tested && t.size == size);
                 if let Some(spec) = table.map(|t| t.spec) {
-                    let list = self.flow.list(vec![Actual::Scalar(place)]);
+                    let position = self.flow.term(Node::Add(lo, place));
+                    let list = self.flow.list(vec![Actual::Scalar(position)]);
                     let known = self.flow.term(Node::Spec(spec, list));
                     self.need(s.block, Reason::Assertion, Fact(known, Cmp::Eq, value));
                 }

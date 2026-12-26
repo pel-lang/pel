@@ -662,6 +662,41 @@ class Command(unittest.TestCase):
         self.assertGreater(len(read), 8)
         self.assertEqual(read - switches.SETTINGS - switches.names(BIN) - {"PEL_UNKNOWN", "PEL_EARLY", "PEL_PARENT"}, set())
 
+    def test_permissions_follow_borrowed_fields(self):
+        source = """struct Window { src: &[u8], dst: &mut [u8] }
+struct Batch { data: Window, at: usize }
+pub fn copy(w: Batch) -> usize
+    requires w.at < w.data.src.len(), w.at < w.data.dst.len()
+    changes w.data.dst[w.at]
+    ensures result == w.data.src[w.at], w.data.dst[w.at] == result
+{
+    w.data.dst[w.at] = w.data.src[w.at];
+    return w.data.dst[w.at];
+}
+"""
+        file = self.work / "copy.pel"
+        file.write_text(source)
+        text = self.pel("check", "copy.pel", "copy", "--out", "bundle")
+        self.assertIn("copy: proved", text)
+        for extra in ((), ("--python",)):
+            text = self.pel("verify", "bundle", "copy.pel", "copy", *extra)
+            self.assertIn("w.data.dst overlaps no other slice", text)
+            self.assertIn("reads only w.data.src and w.data.dst and writes only w.data.dst", text)
+            self.assertIn("i != w.at ==> w.data.dst[i] == old(w.data.dst[i])", text)
+        for change in (
+            source.replace("src: &", "src: &mut "),
+            source.replace("result == w.data.src[w.at]", "result == 0"),
+            source.replace("changes w.data.dst[w.at]", "changes w.data.dst[0]"),
+        ):
+            file.write_text(change)
+            self.assertIn("refused", self.pel("verify", "bundle", "copy.pel", "copy", status=1))
+        file.write_text(source)
+        body = self.work / "bundle/body.bin"
+        raw = bytearray(body.read_bytes())
+        raw[0] ^= 1
+        body.write_bytes(raw)
+        self.assertIn("refused", self.pel("verify", "bundle", "copy.pel", "copy", status=1))
+
     def test_pel_check_and_verify(self):
         (self.work / "pair.pel").write_text(PAIR)
         text = self.pel("check", "pair.pel", "halves", "--out", "bundle")

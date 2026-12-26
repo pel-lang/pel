@@ -160,7 +160,8 @@ impl Parser<'_> {
         if matches!(
             next,
             "," | ")" | "{" | ";" | "ensures" | "requires" | "with"
-        ) {
+        ) || self.changes_at(self.pos + 1)
+        {
             return None;
         }
         self.pos += 1;

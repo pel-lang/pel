@@ -159,6 +159,7 @@ impl<'a> Pass<'a, '_> {
                     at += 1;
                     round.push(self.bind(at));
                 }
+                "changes" if name(self.word(at + 1)) => self.close(depth),
                 "requires" | "ensures" | "decreases" | "stack" | "invariant" => {
                     self.close(depth);
                     let held = self.frames.last().is_some_and(|f| f.end == End::Head);

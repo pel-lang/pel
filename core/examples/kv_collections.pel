@@ -5,8 +5,10 @@ use score: score_read, score_put;
 use server: integer, number, none, bulk, mistyped, unfit, word, syntax, ZERO;
 use btree_store: DAMAGED;
 use timed_store;
+use kv_watch;
 use resp_wire;
 use kv_protocol: HASH, MEMBERS, LIST, ORDERED;
+use kv_schema: collection_count;
 
 struct Change { written: usize, size: usize, changed: bool }
 struct Position { from: usize, field: Packed, value: Packed, found: bool }
@@ -279,11 +281,6 @@ fn update_ordered(data: &mut [u8], used: usize, s: &[u8], req: Request, out: &mu
     return Change { written: number(out, count), size: n, changed };
 }
 
-fn collection_count(data: &[u8], kind: usize) -> (usize, bool) {
-    if kind == ORDERED { return ordered_count(data); }
-    return packed_count(data);
-}
-
 fn alter(data: &mut [u8], used: usize, count: usize, s: &[u8], req: Request, out: &mut [u8]) -> Change {
     let verb = req.verb;
     if verb == b"zadd" || verb == b"zrem" { return update_ordered(data, used, s, req, out); }
@@ -308,16 +305,20 @@ fn alter(data: &mut [u8], used: usize, count: usize, s: &[u8], req: Request, out
     return update_fields(data, used, s, req, out);
 }
 
-fn collection(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], out: &mut [u8], req: Request, now: usize, kind: usize) -> (usize, error) with io {
+fn collection(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize, kind: usize) -> (usize, error) with io {
     let key = s[req.first..req.last];
-    let entry = timed_get(t, area, key, buf, now)?;
+    let entry = timed_get(writer.db, key, now)?;
     if entry.present && entry.kind != kind { return (mistyped(out), 0); }
-    let (count, valid) = collection_count(buf[TIMED_PREFIX..TIMED_PREFIX + entry.size], kind);
-    if !valid || (entry.present && count == 0) || (kind == HASH && count % 2 != 0) { return (0, DAMAGED); }
-    let result = alter(buf[TIMED_PREFIX..], entry.size, count, s, req, out);
+    let mut count = 0;
+    if entry.present {
+        let (n, valid) = collection_count(timed_value(writer.db.scratch, entry), kind);
+        if !valid { return (0, DAMAGED); }
+        count = n;
+    }
+    let result = alter(writer.db.scratch[TIMED_PREFIX..], entry.size, count, s, req, out);
     if result.changed && result.written != 0 {
-        if result.size == 0 { timed_delete(t, area, key)?; }
-        else { timed_save(t, area, key, kind, entry.deadline, buf, result.size)?; }
+        if result.size == 0 { erase_key(writer, key)?; }
+        else { write_record(writer, key, kind, entry.deadline, result.size)?; }
     }
     return (result.written, 0);
 }

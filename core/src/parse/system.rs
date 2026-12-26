@@ -69,12 +69,18 @@ impl Parser<'_> {
         for t in ["]", "=", "pages", "("] {
             self.expect(t)?;
         }
-        let count = if let Some(buffer) = signature.buffer(self.token()) {
+        let field = matches!(self.typed(self.token()), Some(super::Shape::Group(_)));
+        let name_of_count = if field {
+            self.place_name()?
+        } else {
+            self.token().to_string()
+        };
+        let count = if let Some(buffer) = signature.buffer(&name_of_count) {
             if buffer.ghost || buffer.crew || buffer.table() {
                 return Err("pages needs the length of an input slice".into());
             }
             let region = buffer.region;
-            self.pos += 1;
+            self.pos += usize::from(!field);
             for t in [".", "len", "(", ")"] {
                 self.expect(t)?;
             }
@@ -87,17 +93,24 @@ impl Parser<'_> {
                         .ok_or("use a simple slice length for pages")?,
                 ),
             }
-        } else if let Some(arg) = signature.scalars.iter().find(|s| s.name == self.token()) {
+        } else if let Some(arg) = signature.scalars.iter().find(|s| s.name == name_of_count) {
             if arg.width != crate::model::Width::Word || arg.shade() {
                 return Err("pages needs an unsigned word count".into());
             }
-            self.pos += 1;
+            self.pos += usize::from(!field);
             Word::Slot(arg.slot)
+        } else if field {
+            return Err(format!(
+                "'{name_of_count}' is not a slice or word parameter"
+            ));
         } else {
             Word::Num(self.fixed()?)
         };
         for token in [")", "?", ";"] {
             self.expect(token)?;
+        }
+        if name == "result" || self.typed(&name).is_some() {
+            return Err(format!("reserved or repeated binding '{name}'"));
         }
         self.declare(&name, super::Shape::Slice(unit))?;
         Ok(Some(Pages {

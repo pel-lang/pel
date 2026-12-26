@@ -52,6 +52,7 @@ from shared import choose, once, parts
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clauses
 import contract
+import footprints
 import program
 import proved
 import readings
@@ -2113,6 +2114,61 @@ pub fn wrong(a: &mut [u64], b: &mut [u64], n: usize, x: usize, threads: &mut Thr
                 )
                 self.assertEqual(run.returncode == 0, reason is None, run.stderr)
                 self.assertIn(reason or "", run.stderr)
+
+    def test_constant_borrowed_fields(self):
+        table = b"""struct Bytes { part: &[u8] }
+const T: [u8; 3] = b"xyz";
+pub fn run(data: &[u8]) -> usize ensures result == 121 {
+    let view = Bytes { part: T[1..3] };
+    let word = view.part[..1];
+    return word[0];
+}
+"""
+        strings = b"""struct View { bytes: &[u8] }
+fn size(view: View) -> usize ensures result == view.bytes.len() { return view.bytes.len(); }
+pub fn run(s: &[u8]) -> usize stack 512 ensures result == 5 {
+    let a = View { bytes: b"" };
+    let x = size(a);
+    let y = size(View { bytes: b"hello" });
+    return x + y;
+}
+"""
+        for source, true, false in ((table, b"121", b"120"), (strings, b"== 5", b"== 4")):
+            self.assertTrue(self.session.check(self.session.choose(source, "run"))["OK"])
+            with self.assertRaises(Rejected):
+                self.session.check(self.session.choose(source.replace(true, false), "run"))
+
+    @unproved
+    def test_extended_call_frames(self):
+        count = 21
+        names = [f"x{i}" for i in range(count)]
+        fields = ", ".join(f"{x}: usize" for x in names)
+        args = ", ".join(f"{x}: seed + {i}" for i, x in enumerate(names))
+        bindings = "\n    ".join(f"let mut {x} = data.{x};" for x in names)
+        updates = "\n        ".join(f"{x} = {x} + i;" for x in names)
+        repeated = f"""struct State {{ {fields} }}
+fn update(data: State, count: usize) -> usize {{
+    {bindings}
+    for i in 0..count {{
+        {updates}
+    }}
+    return {' + '.join(names)};
+}}
+pub fn sweep(seed: usize, n: usize) -> usize stack 8192 {{
+    return update(State {{ {args} }}, n);
+}}
+""".encode()
+        source = (CORE / "tests/call_frames.pel").read_bytes()
+        name = "render_channels"
+        claimed = self.session.choose(source, name)
+        exe = self.natives(CORE / "tests/call_frames.c", {name: source, "sweep": repeated})
+        subprocess.run([exe], check=True, timeout=20)
+        body = (self.work / f"native-{name}/body.bin").read_bytes()
+        with self.assertRaisesRegex(Rejected, "extended call frames have no machine-code proof"):
+            self.session.check(claimed, image=body)
+        if self.mode == "compile":
+            with self.assertRaisesRegex(Rejected, "extended call frames have no machine-code proof"):
+                self.session.check(claimed)
 
     def test_argument_words(self):
         source = (CORE / "tests/arguments.pel").read_bytes()
@@ -6347,6 +6403,15 @@ pub fn probe(m: &mut [u32]) -> usize
             with self.subTest(name=name, new=new):
                 self.refuse(self.alone(name), self.alone(name, old, new))
 
+    def test_changes_at_calls(self):
+        footprints.caller(self)
+
+    def test_changes_on_return(self):
+        footprints.regions(self)
+
+    def test_changes_require_entry_values(self):
+        footprints.syntax(self)
+
     def test_calls_use_contracts_only(self):
         source = """fn quiet(s: &mut [u32]) -> usize
             requires s.len() >= 2
@@ -6905,6 +6970,96 @@ fn measure(s: &mut [u8]) -> usize
                 interface=contract,
                 callers=[valid.replace(b"requires x<256", b"")],
             )
+
+    def test_linked_borrowed_arguments(self):
+        types = b"""struct Destinations { left: &mut [u8], right: &mut [u8] }
+            struct Label { ink: &[u8], out: Destinations }
+        """
+        policy = types + b"""fn stamp(job: Label) -> usize
+            requires job.ink.len() >= 1, job.out.right.len() >= 1
+            ensures result == old(job.out.right[0]), job.out.right[0] == job.ink[0]"""
+        source = policy + b""" {
+            let saved = job.out.right[0];
+            job.out.right[0] = job.ink[0];
+            return saved;
+        }"""
+        client = types + b"""fn mark(label: Label) -> usize
+            requires label.ink.len() >= 1, label.out.right.len() >= 1
+            ensures result == old(label.out.right[0]), label.out.right[0] == label.ink[0]"""
+        api, claim = policy + b";", client + b";"
+        named = client + b" { return stamp(label); }"
+        literal = client + b""" {
+            return stamp(Label { out: Destinations {
+                right: label.out.right, left: label.out.left
+            }, ink: label.ink });
+        }"""
+        flat = client + b" { return stamp(label.ink, label.out.left, label.out.right); }"
+        images = set()
+        for i, text in enumerate((flat, named, literal)):
+            out = self.work / str(i)
+            result = self.session.check(
+                source, interface=api, callers=[text], compact=True, output=out
+            )
+            body = (out / "body.bin").read_bytes()
+            images.add(body)
+            self.assertEqual(result["Image"], digest(body))
+            given = self.session.receive(None, out, interface=api, callers=[claim])
+            self.assertEqual(given["Image"], digest(body))
+        self.assertEqual(len(images), 1)
+        changed = b"right: &mut [u8], left: &mut [u8]"
+        order = b"left: &mut [u8], right: &mut [u8]"
+        unnested = named.replace(
+            types, b"struct Label { ink: &[u8], left: &mut [u8], right: &mut [u8] }\n"
+        ).replace(b"label.out.", b"label.")
+        for text, reason in (
+            (named.replace(order, changed), "declared fields"),
+            (unnested, "declared fields"),
+            (named.replace(b"left: &mut", b"left: &"), "declared fields"),
+            (literal.replace(b"left: label.out.left", b"left: label.out.right"), "forwarded slice"),
+            (literal.replace(b"ink: label.ink", b"ink: label.out.right"), "forwarded slice"),
+            (named.replace(b"stamp(label)", b"stamp(label.out)"), "declared fields"),
+            (named.replace(b"old(label.out.right[0])", b"label.ink[0]"), "declared result"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(Rejected, reason):
+                self.session.check(source, interface=api, callers=[text])
+        for leaf, outer in (
+            (api.replace(order, changed), claim),
+            (api.replace(b"left: &mut", b"left: &"), claim),
+            (api, claim.replace(order, changed)),
+            (api, claim.replace(b"old(label.out.right[0])", b"label.ink[0]")),
+        ):
+            with self.subTest(leaf=leaf, outer=outer), self.assertRaises(Rejected):
+                self.session.receive(None, out, interface=leaf, callers=[outer])
+        with self.assertRaises(Rejected):
+            self.session.receive(
+                None, out, interface=api, callers=[claim], image=bytes([body[0] ^ 1]) + body[1:]
+            )
+
+    def test_linked_borrowed_views_between_numbers(self):
+        types = b"""struct Interval { lo: usize, hi: usize }
+            struct Reader { bytes: &[u8], span: Interval }
+        """
+        policy = types + b"""fn first(bias: usize, r: Reader, at: usize) -> usize
+            requires bias < 100, r.span.lo <= at, at < r.span.hi, r.span.hi <= r.bytes.len()
+            ensures result == bias + r.bytes[at]"""
+        leaf = policy + b" { return bias + r.bytes[at]; }"
+        head = types + b"""fn read(s: &[u8], i: usize) -> usize
+            requires s.len() >= 7, i < 5
+            ensures result == 9 + s[2 + i]"""
+        caller = head + b""" {
+            return first(9, Reader { span: Interval { hi: 5, lo: 0 }, bytes: s[2..7] }, i);
+        }"""
+        api = policy + b";"
+        self.session.check(leaf, interface=api, callers=[caller])
+        for wrong, reason in (
+            (caller.replace(b"hi: 5", b"hi: 4"), "cannot prove"),
+            (caller.replace(b"s[2..7]", b"s[1..6]"), "declared result"),
+            (caller.replace(b"lo: usize, hi: usize", b"hi: usize, lo: usize"), "declared fields"),
+            (caller.replace(b"hi: usize", b"hi: u8"), "declared fields"),
+            (caller.replace(b"bytes: &[u8]", b"bytes: &[u16]"), "declared fields"),
+        ):
+            with self.subTest(text=wrong), self.assertRaisesRegex(Rejected, reason):
+                self.session.check(leaf, interface=api, callers=[wrong])
 
     def test_narrow_arguments(self):
         get = b"""fn get(s: &[u8], i: u32) -> u8
@@ -13635,6 +13790,9 @@ pub fn twice(args: &[u8], room: &mut [u8]) -> usize with io
             changed = self.session.choose(changed, "twice", [])
             with self.subTest(good=good):
                 if good:
+                    policy, = self.session.compiler.render(("reference.thy",), "reference", changed, OUTPUT)
+                    for cell in (b"r 41 = a 41", b"r 50 = a 50", b"r 51 = a 51", b"u 41 = also41"):
+                        self.assertIn(cell, policy)
                     self.assertTrue(self.session.check(changed)["OK"])
                     continue
                 with self.assertRaisesRegex(Rejected, "cannot prove precondition"):
@@ -13756,6 +13914,66 @@ pub fn echo(args: &[u8], room: &mut [u8]) -> usize with io stack 512
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn(b"612 page histories", run.stdout)
 
+    def test_page_frame_calls(self):
+        if platform.machine() not in ("arm64", "aarch64") or sys.platform not in ("linux", "darwin"):
+            self.skipTest("native AArch64 required")
+        path = CORE / "tests/page_frame.pel"
+        source = self.session.choose(path.read_bytes(), "page_frame", imports(path, SYSTEM))
+        run = self.trapped(self.work, "page_frame", source, "page_frame.c")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, b"946 frame histories\n")
+
+    @unproved
+    def test_page_frame_buffers(self):
+        exe = self.work / "page_frame"
+        program.build(CORE / "tests/page_frame.pel", "page_frame", SYSTEM, exe, {})
+        for n in (0, 1, 37, 4097):
+            data = bytes(35 + i * 137 % 211 for i in range(n))
+            run = subprocess.run([exe, data], capture_output=True, timeout=10)
+            expected = bytes(a ^ b for a, b in zip(data, reversed(data)))
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b""))
+        run = subprocess.run([exe, b"!"], capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (12, b"", b""))
+
+    def test_page_frame_limits(self):
+        def source(words, mappings, stack=4096):
+            params = ", ".join(f"x{i}: usize" for i in range(words))
+            args = ", ".join(str(i + 1) for i in range(words))
+            lines = [f"fn fill({params}) -> error with io stack {stack} {{"]
+            for i in range(mappings):
+                count = f"x{(words - 1 - i) % words}" if words else "1"
+                lines.append(f"let mut p{i}: [u8] = pages({count})?;")
+            for i in range(mappings):
+                lines.append(f"p{i}[0] = {i + 1};")
+            for i in range(mappings):
+                lines.append(f"if p{i}[0] != {i + 1} {{ return {i + 1}; }}")
+            lines.extend(("return 0;", "}", "pub fn many(args: &[u8]) -> usize with io stack 8192 {"))
+            lines.extend((f"return fill({args});", "}"))
+            return "\n".join(lines).encode()
+
+        path = self.work / "many.pel"
+        exe = self.work / "many"
+        for words in (0, 12, 13, 20, 21, 41):
+            with self.subTest(words=words):
+                path.write_bytes(source(words, 20))
+                program.build(path, "many", SYSTEM, exe, {})
+                run = subprocess.run([exe], capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
+
+        def compile_frame(text):
+            chosen = self.session.choose(text, "many")
+            return self.session.compiler.render(("body.bin",), "compile", chosen, OUTPUT, "--system", SYSTEM)[0]
+
+        self.assertTrue(compile_frame(source(20, 20, 352)))
+        for text, why in (
+            (source(20, 20, 336), "bytes of stack"),
+            (source(257, 1), "too many input words"),
+            (source(0, 21), "at most 20 pages allocations"),
+            (source(20, 21), "at most 20 pages allocations"),
+        ):
+            with self.subTest(why=why), self.assertRaisesRegex(Rejected, why):
+                compile_frame(text)
+
     @unproved
     def test_page_buffers(self):
         exe = self.work / "fresh"
@@ -13802,7 +14020,6 @@ pub fn echo(args: &[u8], room: &mut [u8]) -> usize with io stack 512
             (b"cell(n: usize)", b"cell(n: u32)", "an unsigned word count"),
             (b"(usize, error) with io", b"(usize, error)", "with io returning error"),
             (b"(usize, error)", b"(usize, usize)", "with io returning error"),
-            (b"j: usize, k: usize", b"j: usize, k: usize, m: usize", "free argument register"),
             (b"-> (usize, error)", b"-> (&[u32], error)", "a returned slice"),
         ):
             with self.subTest(change=new):
@@ -13815,6 +14032,12 @@ pub fn echo(args: &[u8], room: &mut [u8]) -> usize with io stack 512
             with self.subTest(system=system):
                 with self.assertRaisesRegex(Rejected, "pages has no machine-code proof"):
                     self.session.check(self.page_source(system))
+                path = CORE / "tests/page_frame.pel"
+                source = self.session.choose(path.read_bytes(), "page_frame", imports(path, system))
+                image = self.compiled(source)
+                for candidate in (None, image):
+                    with self.assertRaisesRegex(Rejected, "pages has no machine-code proof"):
+                        self.session.check(source, image=candidate)
 
     def comparison(self, system):
         path = EXAMPLES / "cmp.pel"

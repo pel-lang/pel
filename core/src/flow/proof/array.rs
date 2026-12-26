@@ -1,6 +1,6 @@
 use super::call::{reached, swapped, turning};
 use super::{answer, cell, plain, touched, Writer, TRY};
-use crate::arm::{input, word, Reg, FUEL};
+use crate::arm::{input, state_index, word, Reg, FUEL};
 use crate::flow::{Claim, Node, Slot};
 use std::fmt::Write;
 
@@ -189,6 +189,7 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         let buffers = buffers.collect::<Vec<_>>();
         for (a, n) in &buffers {
             let ra = word(*a);
+            let a = state_index(*a);
             line(format!(
                 "have clear{a} \"clear H ({ra}) ({n})\" {{ assumption }}"
             ));
@@ -242,7 +243,7 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             Slot::Param(p) if p == new => "w".into(),
             slot => plain(slot),
         };
-        let fixed = buffers.iter().map(|b| format!("fixed{}", b.0));
+        let fixed = buffers.iter().map(|b| format!("fixed{}", state_index(b.0)));
         let mut facts = fixed.collect::<Vec<_>>();
         let given = |claim: &Claim| {
             let spot = |b: (usize, _, _)| format!(" \"{}\"", plain(Slot::Param(b.0)));
@@ -367,6 +368,7 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         line("have last \"w = veil A h m\" { assumption }".into());
         for (a, n) in &buffers {
             let ra = word(*a);
+            let a = state_index(*a);
             line(format!("have after{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> m x = w x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; have s \"veil A h m x = m x\" {{ apply veil_out; apply off{a} >> assumption }}; rewrite [last, s] }}"));
             facts.push(format!("after{a}"));
         }

@@ -1,6 +1,6 @@
 use super::call::{reached, swapped, turning};
 use super::{answer, cell, place, touched, Part, Simulation, Writer, TRY};
-use crate::arm::{word, Insn, HIGH, SLOT};
+use crate::arm::{state_index, word, Insn, HIGH, SLOT};
 use crate::flow::data::{literal, Data};
 use crate::flow::{plain, Claim, Fact, Flow, Node, Slot, Term};
 use crate::model::{Cmp, WORDS};
@@ -81,7 +81,7 @@ pub(super) fn ended(flow: &Flow) -> Ended {
     let names = all(&answer).join(" ");
     let formals = all(&|k| format!("({}:num) ", plain(Slot::Answer(k)))).concat();
     let given = all(&|k| format!("exists \"{}\"; ", answer(k))).concat();
-    let cells = all(&|k| format!("u {k} = {} /\\ ", answer(k))).concat();
+    let cells = all(&|k| format!("u {} = {} /\\ ", state_index(k), answer(k))).concat();
     let expected = format!("?v {names} m. settles t (\\u. u 0 = v /\\ {cells}(!i. 19 <= i ==> ~passing i ==> u i = r i)) m (r 30) /\\ agreed r h v {names} m");
     let bound = match names.is_empty() {
         true => String::new(),
@@ -98,13 +98,17 @@ pub(super) fn ended(flow: &Flow) -> Ended {
 
 fn also(flow: &Flow, from: &str) -> String {
     let words = flow.replies().split_off(flow.answers.max(1));
-    words.iter().map(|k| format!("({from} {k}) ")).collect()
+    words
+        .iter()
+        .map(|&k| format!("({from} {}) ", state_index(k)))
+        .collect()
 }
 
 fn ghosts(part: &Part) -> Vec<usize> {
     let own = (0..part.flow.words).map(|j| WORDS + j);
     let streams = part.law.signature.placed().filter(|b| b.stream());
     own.chain(streams.flat_map(|b| [b.region.0, b.region.length()]))
+        .map(state_index)
         .collect()
 }
 
@@ -154,13 +158,13 @@ fn recorded(part: &Part, value: &str) -> Vec<(usize, String)> {
     let named = |slot: Slot| match slot {
         Slot::Answer(0) => value.to_string(),
         Slot::Answer(1) => "0".to_string(),
-        Slot::Arg(j) => format!("(b {j})"),
+        Slot::Arg(j) => format!("(b {})", state_index(j)),
         slot => plain(slot),
     };
     let open = |x: Term| !flow.free[x.0].is_empty();
     let words = (0..flow.words).map(|j| {
         let word = WORDS + j;
-        let mut text = format!("(b {word})");
+        let mut text = format!("(b {})", state_index(word));
         for claim in flow.ensures.iter().filter(|c| c.bound.is_none()) {
             let Fact(a, op, b) = claim.goal;
             for (x, y) in [(a, b), (b, a)] {
@@ -177,7 +181,7 @@ fn recorded(part: &Part, value: &str) -> Vec<(usize, String)> {
                 };
             }
         }
-        (word, text)
+        (state_index(word), text)
     });
     words.collect()
 }
@@ -185,7 +189,7 @@ fn recorded(part: &Part, value: &str) -> Vec<(usize, String)> {
 fn values(part: &Part) -> Vec<String> {
     let flow = &part.flow;
     let named = |slot: Slot| match slot {
-        Slot::Arg(j) => format!("(b {j})"),
+        Slot::Arg(j) => format!("(b {})", state_index(j)),
         slot => plain(slot),
     };
     let mut out = vec!["0".to_string()];
@@ -545,7 +549,13 @@ proof
             writeln!(held, "  have k{r} \"{now} = {then}\" {{ {proof} }}").unwrap();
         }
         let shown = also.replace('(', "exists \"").replace(") ", "\"; ");
-        for k in self.flow.replies().into_iter().filter(|&k| k >= WORDS) {
+        for k in self
+            .flow
+            .replies()
+            .into_iter()
+            .filter(|&k| k >= WORDS)
+            .map(state_index)
+        {
             writeln!(
                 held,
                 "  have n{k} \"x {k} = w {k}\" {{ apply thru >> arith }}"
@@ -644,6 +654,7 @@ qed
         let mut facts = Vec::new();
         for (a, n) in &buffers {
             let ra = word(*a);
+            let a = state_index(*a);
             line(given, format!("have off{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> ~H x\" {{ have kept \"clear H ({ra}) ({n})\" {{ assumption }}; unfold_at kept [clear_def]; assumption }}"));
             line(given, format!("have fixed{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> deck x = h x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; rewrite [view]; apply veil_out; apply off{a} >> assumption }}"));
             line(given, format!("have ord{a} \"ordinary ({ra}) ({n}) deck\" {{ rewrite [view]; apply veil_ordinary \"H\" >> {{ assumption | {{ intro; assumption }} }} }}"));
@@ -659,7 +670,7 @@ qed
             Slot::Memory => "deck".into(),
             Slot::After => "m".into(),
             Slot::Answer(0) => "v".into(),
-            Slot::Answer(k) if k >= WORDS => format!("(w {k})"),
+            Slot::Answer(k) if k >= WORDS => format!("(w {})", state_index(k)),
             Slot::Answer(_) => "e".into(),
             Slot::Param(p) if p == old => "h".into(),
             Slot::Param(p) if p == new => "far".into(),
@@ -722,6 +733,7 @@ qed
                 line(after, format!("have frame \"live {mask} h far\" {{ rewrite [last]; apply live_strip \"{mask}\" \"{mask}\" \"H\" \"G\" \"h\" \"m\" {{ assumption }} {{ intro; left; assumption }} }}"));
                 for (a, n) in &buffers {
                     let ra = word(*a);
+                    let a = state_index(*a);
                     line(after, format!("have after{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> m x = far x\" {{ intro_as \"y1\"; take \"p1\"; take \"p2\"; have s \"veil H h m y1 = m y1\" {{ apply veil_out; apply off{a} >> assumption }}; rewrite [last, s] }}"));
                     facts.push(format!("after{a}"));
                 }

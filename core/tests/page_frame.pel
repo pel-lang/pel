@@ -1,0 +1,74 @@
+use system;
+use files: argument;
+
+fn combine(left: &[u8], right: &[u8], out: &mut [u8]) -> error with io {
+    let mut guard: [u8; 5000];
+    let mut a: [u8] = pages(left.len())?;
+    let mut b: [u16] = pages(a.len())?;
+    let mut c: [u32] = pages(a.len())?;
+    let mut d: [u64] = pages(right.len())?;
+    let mut e: [u32] = pages(b.len())?;
+    let mut f: [u16] = pages(c.len())?;
+    let mut g: [u8] = pages(out.len())?;
+    if right.len() != left.len() || out.len() != left.len() { return 70; }
+    if left.len() == 0 { return 0; }
+    guard[4999] = left[0];
+    for i in 0..left.len() {
+        if a[i] != 0 || b[i] != 0 || c[i] != 0 || d[i] != 0 { return 71; }
+        if e[i] != 0 || f[i] != 0 || g[i] != 0 { return 72; }
+        a[i] = left[i];
+        b[i] = right[i] + 256;
+        c[i] = left[i] + 65536;
+        d[i] = right[i] + 4294967296;
+        e[i] = left[i] + 131072;
+        f[i] = right[i] + 512;
+        g[i] = left[i] ^ right[i];
+    }
+    for i in 0..left.len() {
+        if a[i] != left[i] || b[i] != right[i] + 256 || c[i] != left[i] + 65536 { return 73; }
+        if d[i] != right[i] + 4294967296 || e[i] != left[i] + 131072 || f[i] != right[i] + 512 { return 74; }
+        out[i] = g[i];
+    }
+    let (written, code) = write(OUTPUT, out);
+    if code != 0 { return code; }
+    if written != left.len() || guard[4999] != a[0] { return 75; }
+    return 0;
+}
+
+fn stage(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize,
+    g: usize, h: usize, i: usize, j: usize, k: usize, l: usize,
+    m: usize, n: usize, o: usize, p: usize, q: usize, length: usize,
+    src: &[u8]) -> (usize, error) with io
+{
+    let mut left: [u8] = pages(src.len())?;
+    let mut right: [u8] = pages(left.len())?;
+    let mut empty: [u8] = pages(0)?;
+    let mut words: [u64] = pages(length)?;
+    let mut out: [u8] = pages(words.len())?;
+    if a != 1 || b != 2 || c != 3 || d != 4 || e != 5 || f != 6 { return (0, 76); }
+    if g != 7 || h != 8 || i != 9 || j != 10 || k != 11 || l != 12 { return (0, 77); }
+    if m != 13 || n != 14 || o != 15 || p != 16 || q != 17 { return (0, 78); }
+    if length != src.len() || empty.len() != 0 || words.len() != length { return (0, 79); }
+    for pos in 0..length {
+        left[pos] = src[pos];
+        right[pos] = src[length - pos - 1];
+        words[pos] = left[pos] ^ right[pos];
+    }
+    combine(left, right, out)?;
+    for pos in 0..length {
+        if words[pos] != out[pos] || left[pos] != src[pos] { return (0, 80); }
+    }
+    return (length + q, 0);
+}
+
+pub fn page_frame(args: &[u8]) -> usize with io
+    stack 16384
+{
+    let (lo, hi) = argument(args, 1);
+    let mut length = hi - lo;
+    if lo < hi && args[lo] == b'!' { length = 1152921504606846976; }
+    let (n, code) = stage(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, length, args[lo..hi]);
+    if code != 0 && n != 0 { return 81; }
+    if code == 0 && n != hi - lo + 17 { return 82; }
+    return code;
+}

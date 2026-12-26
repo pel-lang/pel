@@ -9,6 +9,7 @@ pub(super) enum Shape {
     Scalar(Width),
     Record(usize),
     Slice(Unit),
+    Group(usize),
     View(usize),
 }
 
@@ -59,6 +60,7 @@ pub(super) struct Form {
     pub loan: Option<super::borrow::Loan>,
     pub name: String,
     pub params: Vec<Shape>,
+    pub groups: Vec<(usize, usize)>,
     pub results: Vec<Shape>,
     pub tables: Vec<String>,
     pub writes: bool,
@@ -97,16 +99,16 @@ impl Parser<'_> {
         let name = self.ident()?;
         self.unused(&name)?;
         self.expect("{")?;
+        let members = self.members()?;
+        if members.iter().any(|m| m.borrows()) {
+            return self.group_type(name, members);
+        }
         let mut fields = Vec::<Field>::new();
         let mut leaves = Vec::new();
         let (mut size, mut align) = (0u64, 1);
-        while !self.eat("}") {
-            let field = self.ident()?;
-            if fields.iter().any(|f| f.name == field) {
-                return Err(format!("duplicate field '{field}'"));
-            }
-            self.expect(":")?;
-            let shape = self.shape()?;
+        for member in members {
+            let field = member.name;
+            let shape = member.shape;
             let from = leaves.len();
             let (bytes, own) = match shape {
                 Shape::Scalar(width) => {
@@ -114,7 +116,7 @@ impl Parser<'_> {
                     (bytes, bytes)
                 }
                 Shape::Record(k) => (self.records[k].size, self.records[k].align),
-                Shape::Slice(_) | Shape::View(_) => {
+                Shape::Slice(_) | Shape::View(_) | Shape::Group(_) => {
                     return Err("a struct cannot hold a slice".into())
                 }
             };
@@ -130,7 +132,7 @@ impl Parser<'_> {
                     width,
                     offset: start,
                 }),
-                Shape::Slice(_) | Shape::View(_) => {}
+                Shape::Slice(_) | Shape::View(_) | Shape::Group(_) => {}
             }
             size = start + bytes;
             align = align.max(own);
@@ -139,10 +141,6 @@ impl Parser<'_> {
                 shape,
                 leaves: from..leaves.len(),
             });
-            if !self.eat(",") {
-                self.expect("}")?;
-                break;
-            }
         }
         if leaves.is_empty() || leaves.len() > 64 {
             return Err(format!("'{name}' needs one to 64 fields"));
@@ -165,7 +163,7 @@ impl Parser<'_> {
                 (bytes, bytes)
             }
             Shape::Record(k) => (self.records[k].size, self.records[k].align),
-            Shape::Slice(_) | Shape::View(_) => {
+            Shape::Slice(_) | Shape::View(_) | Shape::Group(_) => {
                 return Err("an array in registers cannot hold a slice".into())
             }
         })
@@ -269,6 +267,12 @@ impl Parser<'_> {
     }
 
     pub(super) fn shape(&mut self) -> Result<Shape, String> {
+        if self.group(self.token()).is_some() {
+            return Err(format!(
+                "borrowed struct '{}' is only for parameters and local bindings",
+                self.token()
+            ));
+        }
         if let Some(k) = self.record(self.token()) {
             self.pos += 1;
             return Ok(Shape::Record(k));
@@ -309,12 +313,12 @@ impl Parser<'_> {
                 let leaves = self.records[k].leaves.iter();
                 leaves.map(|l| (path(name, &l.path), l.width)).collect()
             }
-            Shape::Slice(_) | Shape::View(_) => Vec::new(),
+            Shape::Slice(_) | Shape::View(_) | Shape::Group(_) => Vec::new(),
         }
     }
 
     pub(super) fn declare(&mut self, name: &str, shape: Shape) -> Result<(), String> {
-        let wide = |s: Shape| matches!(s, Shape::Record(_) | Shape::View(_));
+        let wide = |s: Shape| matches!(s, Shape::Record(_) | Shape::View(_) | Shape::Group(_));
         if name == "result" && wide(shape)
             || self.known_table(name).is_some()
             || self.typed(name).is_some_and(|old| wide(old) || wide(shape))
@@ -470,6 +474,7 @@ impl Parser<'_> {
         match shape {
             Shape::Record(k) => format!("the struct '{}'", self.records[k].name),
             Shape::Slice(_) => "a slice".into(),
+            Shape::Group(k) => format!("the borrowed struct '{}'", self.groups[k].name),
             Shape::View(_) => "a view".into(),
             Shape::Scalar(_) => "a scalar".into(),
         }

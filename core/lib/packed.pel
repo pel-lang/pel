@@ -49,10 +49,8 @@ pub fn packed_count(data: &[u8]) -> (usize, bool)
 
 fn packed_move(buf: &mut [u8], src: usize, dst: usize, n: usize) -> usize
     requires src + n <= buf.len(), dst + n <= buf.len()
-    ensures result == dst + n,
-        forall i in 0..n: buf[dst + i] == old(buf[src + i]),
-        forall i in 0..dst: buf[i] == old(buf[i]),
-        forall i in result..buf.len(): buf[i] == old(buf[i])
+    changes buf[dst..dst + n]
+    ensures result == dst + n, forall i in 0..n: buf[dst + i] == old(buf[src + i])
 {
     if dst < src {
         for i in 0..n

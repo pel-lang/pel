@@ -3,7 +3,9 @@ use crate::arm::word;
 
 pub const INPUTS: usize = 20;
 pub const LONGEST: u64 = 1 << 63;
-pub const GHOST: usize = 40;
+pub const PARAMETERS: usize = 256;
+pub const MAPPINGS: usize = 20;
+pub const GHOST: usize = PARAMETERS + MAPPINGS;
 pub const WORDS: usize = GHOST + 1;
 pub const STREAMS: usize = GHOST + 10;
 pub const GHOSTS: usize = GHOST + 23;
@@ -401,12 +403,20 @@ impl Signature {
         if self.slots() > INPUTS {
             return Err("too many input words".into());
         }
-        if self.dark() > LIT {
-            return Err("at most 32 ghost parameters".into());
-        }
         let far = |b: &Buffer| b.fixed.is_some() && !b.known && b.region.length() >= DIRECT;
         if self.real().any(far) {
             return Err("a local array must lie in the first twelve words of its function: slices and arrays take two words each".into());
+        }
+        self.layout()
+    }
+    pub(crate) fn layout(&self) -> Result<(), String> {
+        if self.slots() > PARAMETERS {
+            return Err(format!(
+                "too many input words and local slots, at most {PARAMETERS}"
+            ));
+        }
+        if self.dark() > LIT {
+            return Err("at most 32 ghost parameters".into());
         }
         if self.stack.is_some_and(|n| n % 16 != 0 || n > STACK) {
             return Err("a stack bound is a multiple of 16 bytes up to 1048576".into());

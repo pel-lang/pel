@@ -6,8 +6,10 @@ import sys
 import tempfile
 import time
 
+from contract import CHANGES
+
 LITERAL = re.compile(r"//[^\n]*|b?\"(?:\\.|[^\"\\])*\"|b?'(?:\\.|[^'\\])'")
-WORDS = re.compile(r"\b(?:requires|ensures|releases|invariant|decreases|example|stack|with|cleared)\b(?=\s*[\w(!])")
+WORDS = re.compile(rf"\b(?:requires|ensures|{CHANGES}|releases|invariant|decreases|example|stack|with|cleared)\b(?=\s*[\w(!])")
 ITEM = re.compile(
     r"^(pub fn|inline fn|system fn|spec fn|fn|lemma|pub const|const|pub enum|enum|pub struct|struct|layout|system|use)\b\s*(\w*)",
     re.M,
@@ -102,7 +104,7 @@ class Source:
 
     def found(self, item):
         text, begin = self.masked, item.start
-        for m in re.finditer(r"\b(requires|ensures|invariant)\b", text[begin : item.stop]):
+        for m in re.finditer(rf"\b(requires|ensures|{CHANGES}|invariant)\b", text[begin : item.stop]):
             at = begin + m.end()
             if item.name in self.goals and at < item.body:
                 continue
@@ -125,9 +127,10 @@ class Source:
 
     def claims(self):
         for item in sorted((self.items[n] for n in self.goals), key=lambda i: i.start):
-            words = re.finditer(r"\b(requires|ensures)\b", self.masked[item.start : item.body])
+            words = re.finditer(rf"\b(requires|ensures|{CHANGES})\b", self.masked[item.start : item.body])
             held = {"requires": 0, "ensures": 0}
             for m in words:
+                held.setdefault(m[1], 0)
                 held[m[1]] += len(clauses(self.masked, item.start + m.end(), item.stop)[0])
             if any(held.values()):
                 yield item, held

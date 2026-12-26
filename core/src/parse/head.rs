@@ -3,7 +3,7 @@ use crate::model::{Size, Width};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 9] = [
     "macos",
     "same",
     "beside",
@@ -11,6 +11,7 @@ const KINDS: [&str; 8] = [
     "requires",
     "example",
     "ensures",
+    "changes",
     "releases",
 ];
 
@@ -31,11 +32,47 @@ pub(crate) struct Head {
     pub given: Vec<Vec<(String, &'static str)>>,
     pub stack: Option<Range<usize>>,
     pub clauses: Vec<(&'static str, Range<usize>)>,
+    pub frames: Vec<String>,
     words: Vec<String>,
     closed: bool,
 }
 
 impl Head {
+    fn source_names(&mut self, tokens: &[Token]) -> Result<(), String> {
+        for (part, passed) in self.parameters.iter().zip(&mut self.passed) {
+            let at = parameter(part, tokens);
+            let name = tokens[at].1;
+            let parsed = &self.words[at - self.own.start];
+            if parsed == name {
+                continue;
+            }
+            if let Some(count) = self.counts.remove(parsed) {
+                self.counts.insert(name.into(), count);
+            }
+            for (field, _) in passed {
+                let root = field.split('.').next().unwrap();
+                if root != parsed {
+                    return Err(format!("cannot identify the parameter '{name}'"));
+                }
+                field.replace_range(..parsed.len(), name);
+            }
+            for text in &mut self.frames {
+                let mut printed = String::new();
+                let mut from = 0;
+                for (_, word, at) in scan(text)? {
+                    if word == parsed {
+                        printed.push_str(&text[from..at]);
+                        printed.push_str(name);
+                        from = at + word.len();
+                    }
+                }
+                printed.push_str(&text[from..]);
+                *text = printed;
+            }
+        }
+        Ok(())
+    }
+
     fn parts(&mut self) -> impl Iterator<Item = &mut Range<usize>> {
         let clauses = self.clauses.iter_mut().map(|c| &mut c.1);
         let parts = self.parameters.iter_mut().chain(&mut self.results);
@@ -70,6 +107,11 @@ impl Head {
         }
         parts.next().map(|r| r.start)
     }
+}
+
+pub(super) fn parameter(part: &Range<usize>, tokens: &[Token]) -> usize {
+    let ghost = tokens[part.start].1 == "ghost" && tokens[part.start + 1].1 != ":";
+    part.start + usize::from(ghost)
 }
 
 fn kind(width: Width) -> &'static str {
@@ -164,7 +206,7 @@ pub(crate) fn told(src: &str, declaration: bool) -> Result<Told, String> {
                 own.get(at).map_or("", |t| t.1)
             )
         };
-        let head = head.moved(from, to);
+        let mut head = head.moved(from, to);
         let same = |(a, b): (&Token, &String)| {
             a.1 == b || b.strip_prefix(a.1).is_some_and(|x| x.starts_with('_'))
         };
@@ -177,10 +219,11 @@ pub(crate) fn told(src: &str, declaration: bool) -> Result<Told, String> {
             return Err(lost(head.own.end));
         }
         let word = |at: usize| own[at].1.to_string();
-        match head.left(&word) {
-            Some(at) => Err(lost(at)),
-            None => Ok(head),
+        if let Some(at) = head.left(&word) {
+            return Err(lost(at));
         }
+        head.source_names(&own)?;
+        Ok(head)
     });
     let all = found.helpers.iter().chain([&found]);
     let tables = all.filter(|f| !f.tables.is_empty());

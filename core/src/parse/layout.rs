@@ -78,6 +78,7 @@ impl Parser<'_> {
 
     pub(super) fn unused(&self, name: &str) -> Result<(), String> {
         let known = self.record(name).is_some()
+            || self.group(name).is_some()
             || self.enumeration(name).is_ok()
             || self.layouts.iter().any(|l| l.name == name);
         match known {
@@ -202,7 +203,7 @@ impl Parser<'_> {
 
     fn view(&mut self, layout: usize, depth: usize) -> Result<(View, Expr), String> {
         self.expect("(")?;
-        let slice = self.ident()?;
+        let slice = self.place_name()?;
         let own = &self.layouts[layout];
         if self.typed(&slice) != Some(Shape::Slice(own.unit)) {
             let kind = match own.unit.stride {

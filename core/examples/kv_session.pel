@@ -1,11 +1,13 @@
 use system;
+use kv_watch;
 use bytes: copy;
-use btree: btree_commit, btree_undo;
 use btree_store: DAMAGED, SMALL, FULL, CROWDED;
 use server: okay, FAR;
 use resp_wire;
 use kv_protocol;
 use kv_commands: stored;
+
+struct Client { slot: usize, queue: &mut [u8] }
 
 layout Pending { active: u8, bad: u8, count: u32, used: u32 }
 
@@ -49,7 +51,7 @@ fn enqueue(queue: &mut [u8], s: &[u8], out: &mut [u8]) -> usize
     return message(out, b"+QUEUED\r\n");
 }
 
-fn execute(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], count: usize, out: &mut [u8], now: usize) -> (usize, error) with io
+fn execute(writer: Writer, s: &[u8], count: usize, out: &mut [u8], now: usize) -> (usize, error) with io
     requires out.len() >= 1024, s.len() <= FAR, now <= FAR
     ensures result.0 <= out.len()
 {
@@ -60,52 +62,69 @@ fn execute(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], count: usiz
         let req = request(s[at..]);
         if req.state != ReadState::Ready { return (0, DAMAGED); }
         let end = at + req.used;
-        let wrote = stored(t, area, buf, s[at..end], out[n..], req, now)?;
-        if wrote == 0 { return (0, 0); }
-        n = n + wrote;
+        if req.verb == b"unwatch" {
+            n = n + okay(out[n..]);
+        } else {
+            let wrote = stored(writer, s[at..end], out[n..], req, now)?;
+            if wrote == 0 { return (0, 0); }
+            n = n + wrote;
+        }
         at = end;
     }
     if at != s.len() { return (0, DAMAGED); }
     return (n, 0);
 }
 
-fn resolve(t: &mut [u64], area: &mut [u8], out: &mut [u8], n: usize, status: usize) -> (usize, error) with io
+fn resolve(writer: Writer, out: &mut [u8], n: usize, status: usize) -> (usize, error) with io
     requires n <= out.len(), out.len() >= 1024
     ensures result.0 <= out.len()
 {
     if status != 0 || n == 0 {
-        let failure = btree_undo(t, area);
-        if failure != 0 { return (0, failure); }
+        finish_batch(writer, false)?;
         if status == FULL || status == CROWDED || status == SMALL {
             return (message(out, b"-ERR transaction exceeds storage limits\r\n"), 0);
         }
         if status != 0 { return (0, status); }
         return (message(out, b"-ERR reply too large\r\n"), 0);
     }
-    btree_commit(t, area)?;
+    finish_batch(writer, true)?;
     return (n, 0);
 }
 
-fn session(t: &mut [u64], area: &mut [u8], buf: &mut [u8], queue: &mut [u8], s: &[u8], out: &mut [u8], req: Request) -> (usize, error) with io
-    requires out.len() >= 1024, queue.len() >= Pending::SIZE, req.state == ReadState::Ready, s.len() == req.used
+fn session(writer: Writer, client: Client, s: &[u8], out: &mut [u8], req: Request) -> (usize, error) with io
+    requires out.len() >= 1024, client.queue.len() >= Pending::SIZE, req.state == ReadState::Ready, s.len() == req.used
     ensures result.0 <= out.len()
 {
-    let p = Pending::at(queue);
+    let p = Pending::at(client.queue);
     let failure = command_error(out, req.verb, req.count);
     if failure != 0 {
+        if req.verb == b"exec" {
+            reset(client.queue);
+            clear_watches(writer.watches, client.slot);
+            return (message(out, b"-EXECABORT Transaction discarded because of: wrong number of arguments for 'exec' command\r\n"), 0);
+        }
         if p.active == 1 { p.bad = 1; }
         return (failure, 0);
     }
-    if req.verb == b"quit" { return (okay(out), 0); }
+    if req.verb == b"quit" {
+        clear_watches(writer.watches, client.slot);
+        return (okay(out), 0);
+    }
+    if req.verb == b"watch" {
+        if p.active == 1 { return (message(out, b"-ERR WATCH inside MULTI is not allowed\r\n"), 0); }
+        let now = clock_ms()?;
+        return watch_keys(writer, client.slot, s, req, now, out);
+    }
     if req.verb == b"multi" {
         if p.active == 1 { return (message(out, b"-ERR MULTI calls can not be nested\r\n"), 0); }
-        reset(queue);
+        reset(client.queue);
         p.active = 1;
         return (okay(out), 0);
     }
     if req.verb == b"discard" {
         if p.active == 0 { return (message(out, b"-ERR DISCARD without MULTI\r\n"), 0); }
-        reset(queue);
+        reset(client.queue);
+        clear_watches(writer.watches, client.slot);
         return (okay(out), 0);
     }
     if req.verb == b"exec" {
@@ -113,16 +132,24 @@ fn session(t: &mut [u64], area: &mut [u8], buf: &mut [u8], queue: &mut [u8], s: 
         let bad = p.bad;
         let count = p.count;
         let end = Pending::SIZE + p.used;
-        reset(queue);
+        reset(client.queue);
         if bad != 0 {
+            clear_watches(writer.watches, client.slot);
             return (message(out, b"-EXECABORT Transaction discarded because of previous errors.\r\n"), 0);
         }
         let moment = clock_ms()?;
-        let (written, error) = execute(t, area, buf, queue[Pending::SIZE..end], count, out, moment);
-        return resolve(t, area, out, written, error);
+        let stale = conflict(writer.watches, client.slot, moment);
+        clear_watches(writer.watches, client.slot);
+        if stale { return (message(out, b"*-1\r\n"), 0); }
+        let (written, error) = execute(writer, client.queue[Pending::SIZE..end], count, out, moment);
+        return resolve(writer, out, written, error);
     }
-    if p.active == 1 { return (enqueue(queue, s, out), 0); }
+    if p.active == 1 { return (enqueue(client.queue, s, out), 0); }
+    if req.verb == b"unwatch" {
+        clear_watches(writer.watches, client.slot);
+        return (okay(out), 0);
+    }
     let now = clock_ms()?;
-    let (n, code) = stored(t, area, buf, s, out, req, now);
-    return resolve(t, area, out, n, code);
+    let (n, code) = stored(writer, s, out, req, now);
+    return resolve(writer, out, n, code);
 }

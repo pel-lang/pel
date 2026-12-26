@@ -35,7 +35,7 @@ impl<'a> Places<'a> {
         Self(marks.collect())
     }
 
-    pub(super) fn origin(&self, at: usize) -> (usize, &'a str) {
+    pub fn origin(&self, at: usize) -> (usize, &'a str) {
         let after = self.0.partition_point(|mark| mark.0 <= at);
         let Some(&(from, own, name)) = after.checked_sub(1).map(|k| &self.0[k]) else {
             return (at, ".");

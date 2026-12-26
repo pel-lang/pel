@@ -7,6 +7,8 @@ use pel_core::parse::place::{excerpt, placed, Places, MARK};
 use pel_core::Goal;
 use std::{env, fs, io::Write, path::Path, process::ExitCode};
 
+mod obligations;
+
 #[path = "../../prover/src/pool.rs"]
 mod pool;
 
@@ -444,6 +446,17 @@ fn run() -> Result<(), String> {
             let idle = idle.iter().map(|name| format!("{name}\n"));
             return fs::write(out.join("idle.txt"), idle.collect::<String>())
                 .map_err(|e| e.to_string());
+        }
+    }
+    if let [_, action, source, options @ ..] = argv.as_slice() {
+        if action == "units" {
+            let system = match options {
+                [flag, system] if flag == "--system" => system,
+                _ => return Err("expected units SOURCE --system SYSTEM".into()),
+            };
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            print!("{}", obligations::units(&source, system)?);
+            return Ok(());
         }
     }
     if let [_, action, source] = argv.as_slice() {

@@ -533,3 +533,43 @@ fn byte_comparison_names_are_reserved_before_module_qualification() {
     let error = select("equal_slices").unwrap_err();
     assert!(error.contains("reserved for '=='"), "{error}");
 }
+
+#[test]
+fn linked_groups_preserve_nested_positions_and_shared_views() {
+    let leaf = "
+        struct Column { data: &[u8], index: usize }
+        fn pick(a: Column, b: Column) -> usize
+            requires a.index < a.data.len(), b.index < b.data.len()
+            ensures result == a.data[a.index] * 256 + b.data[b.index]
+        {
+            return a.data[a.index] * 256 + b.data[b.index];
+        }";
+    let caller = "
+        struct Column { data: &[u8], index: usize }
+        struct Table { left: Column, right: Column }
+        fn read(t: Table) -> usize
+            requires t.left.index < t.left.data.len(), t.right.index < t.right.data.len()
+            ensures result == t.left.data[t.left.index] * 256 + t.right.data[t.right.index]
+        {
+            return pick(t.left, Column { index: t.right.index, data: t.right.data });
+        }";
+    let flat = caller.replace(
+        "t.left, Column { index: t.right.index, data: t.right.data }",
+        "t.left.data, t.left.index, t.right.data, t.right.index",
+    );
+    let grouped = Program::parse(leaf, &[caller]).unwrap();
+    let explicit = Program::parse(leaf, &[&flat]).unwrap();
+    assert_eq!(grouped.compile().unwrap(), explicit.compile().unwrap());
+    let mut data = [0, 13, 255, 7, 92];
+    for i in 0..4 {
+        for j in 0..4 {
+            let expected = u64::from(data[i]) * 256 + u64::from(data[j + 1]);
+            let result = grouped
+                .evaluate_in(&mut data, &[0..4, 1..5], &[i as u64, j as u64])
+                .unwrap();
+            assert_eq!(result, expected);
+        }
+    }
+    let wrong = caller.replace("data: &[u8], index: usize", "index: usize, data: &[u8]");
+    assert!(Program::parse(leaf, &[&wrong]).is_err());
+}

@@ -289,10 +289,10 @@ takes the other fields from `t`. `==` and `!=` compare all fields. All of
 this also works in contracts, invariants, lemmas and specification
 functions.
 
-A struct has no runtime cost of its own. Each field is a separate word, so a
-struct parameter uses one argument register for each field, and a result
-returns one value for each field. This differs from passing a small C struct
-by value.
+Pel passes each field separately, in declaration order. A nested struct
+contributes its fields in turn. A number takes one argument word and a
+slice takes two. Passing a small C struct by value can use a different
+calling convention.
 
 A slice can hold structs whose fields are all numbers. `a[i].kind` reads one
 field, `a[i].kind = 3` writes one, and `a[i]` stands for the whole struct.
@@ -300,6 +300,45 @@ field, `a[i].kind = 3` writes one, and `a[i]` stands for the whole struct.
 each aligned to its size. A write leaves the padding unchanged.
 [nodes](../core/examples/nodes.pel) keeps equal nodes only once in a slice of
 structs and proves that a new node differs from all earlier ones.
+
+### Structs with borrowed fields
+
+A struct can group slices with related values. Here the caller supplies
+the storage. Passing `job` passes the two slices and the offset without
+copying any bytes from the buffers.
+
+```
+struct Buffers { src: &[u8], dst: &mut [u8] }
+struct Job { data: Buffers, at: usize }
+
+fn transfer(job: Job) -> usize
+    requires job.at < job.data.src.len(), job.at < job.data.dst.len()
+    ensures result == job.data.src[job.at], job.data.dst[job.at] == result
+{
+    job.data.dst[job.at] = job.data.src[job.at];
+    return job.data.dst[job.at];
+}
+
+pub fn first(src: &[u8], dst: &mut [u8]) -> usize
+    stack 512
+    requires src.len() > 0, dst.len() > 0
+    ensures result == src[0], dst[0] == result
+{
+    let data = Buffers { src, dst };
+    return transfer(Job { data, at: 0 });
+}
+```
+
+Use a parameter, a struct literal or an immutable `let` binding. A
+writable slice keeps its permission through an immutable binding. The
+binding fixes which slice the field names. The ordinary [borrowing
+rules](#borrowing-a-slice) apply through the last use. A helper can
+return a view from a named field such as `from job.data.dst`.
+
+A struct containing a slice cannot yet be a result, an element of a
+slice or an array, or a mutable binding. A borrowed struct can have up
+to 64 leaf fields and 32 levels. The [timed store](programs/timed_store.md)
+uses nested structs to share a page cache and scratch space.
 
 ## Arrays in registers
 
@@ -450,9 +489,15 @@ string. The compiler evaluates it and refuses a value that does not fit.
 code, each index needs a proof that it is in range. A table cannot be
 written. Code can pass a whole table to a function that takes a slice.
 
-A byte string can also be the argument for a shared slice of bytes:
+A byte string can also be the argument for a shared slice of bytes, as in
 `write_all(ERRORS, b"cannot read\n")`. The compiler puts all such texts of a
-file into one hidden table and passes a part of it.
+file into one hidden table and passes a part of it. Passing `b""` supplies a
+slice of length zero, even when the same file uses other byte strings.
+
+A table can have zero elements. For example, `const NIL: [u8; 0] = b"";`
+lets a caller pass `NIL` or `NIL[0..0]`. Its length is zero and it takes
+no data bytes in the image. Indexing an empty table is an error in both
+code and specifications.
 
 The table lies in the image after the code, so the claim about exact bytes
 covers its values. The code finds it with `adr` and copies nothing. The claim
@@ -643,9 +688,9 @@ fn split(n: usize, d: usize) -> (usize, usize)
 let (q, r) = split(n, 10);
 ```
 
-A private function takes up to twenty argument words and returns up to
-eight words. A slice takes two words in either direction. A `pub fn`
-returns at most two words, in `x0` and `x1`, like a C struct of two words.
+A private function can return up to eight words. A slice takes two
+words in either direction. A `pub fn` returns at most two words, in `x0`
+and `x1`, like a C struct of two words.
 
 The compiler proves each function once. A call relies only on the
 contract of the called function, and the caller proves what it
@@ -654,8 +699,18 @@ After a call that writes, the bytes outside that part are unchanged.
 One call can take several parts of a writable slice, as in
 `fill(s[0..n], s[n..])`. The caller proves that a written part does not
 overlap another part.
-The first twelve words of the arguments lie in general registers, the others in vector registers, so
-put the slices of a hot loop first.
+
+For a private call the first twelve argument words go in `x0` through
+`x11` and the next eight in `d0` through `d7`. The caller reserves stack
+space for any further words. Its callees share that outgoing space across
+successive calls. Count it in the [stack bound](#stack-frames).
+
+An ordinary private helper has room for up to 256 words, counting its
+inputs and two slots per fixed stack array. Stack size and register
+pressure can impose tighter limits. A helper that takes more than twenty
+words, or needs a local array beyond the first twelve slots, uses an
+extended frame. You can build and run such a program. Pel declines
+machine-code proofs of images using these frames.
 
 The functions share one image. Registers a function does not use keep
 their values across a call. When the general registers run out, the
@@ -864,6 +919,7 @@ fn copy(to: &mut [u8], from: &[u8]) -> usize
 | --- | --- |
 | `requires A, B` | what the caller promises; a caller in Pel must prove it |
 | `ensures A, B` | what holds at every `return` |
+| `changes out[i], buf[lo..hi]` | [the rest of each named slice](changes.md) keeps its entry contents |
 | `releases out[a..b]` | these elements [may hold anything](#released-elements) after the return |
 | `result`, `result.0`, `result.1` | the result, or one of several |
 | `old(x)` | the value at entry, also `old(s[j])` |
@@ -888,7 +944,8 @@ no clause mentions may hold anything afterwards. The contracts of private helper
 somebody who receives the proof does not see them. For a program the claim is
 [another one](#system-calls).
 
-`pel check` and `pel verify` print the claim with every clause as it stands in the source. Below it
+`pel check` and `pel verify` print the claim, expanding `changes` into the bounds and
+postconditions it adds. Below it
 stand the definitions of all names in it, as the compiler resolved them, each from another file with
 the name of that file. If two files give different things the same name, the one from the other file
 is shown as `name_in_file`, also if the function needs only one of them. A contract page and
@@ -1749,9 +1806,15 @@ Group the declarations at the start of a nonrecursive helper, after any
 fixed stack arrays. The argument counts elements. Use a constant, a `usize`
 parameter, or the length of an input slice or earlier page allocation.
 The element type must be an integer. The helper returns `error` or
-`(usize, error)`. Its arguments and temporary slices share twelve argument
-words. Each temporary slice takes one because its length is already known.
-The program entry needs `with io` and a stack bound.
+`(usize, error)`. A helper can request up to twenty temporary slices,
+separately from the input and local array limits. The program entry
+needs `with io` and a stack bound.
+
+The helper reserves three stack words for its return address and results,
+one for each input word and one for each temporary slice address. The
+compiler also counts spills and fixed arrays in the stack bound. For example,
+six input words and seven temporary slices use 128 bytes before spills and
+arrays. The mapped data itself lives outside the stack.
 
 A nonempty slice uses a private anonymous mapping. An empty slice makes
 no system call. The helper can lend the slice to another function. It
@@ -2290,13 +2353,17 @@ and new input form a batch.
 
 | | At most |
 | --- | ---: |
-| words that a public function takes: a number is one, a slice two, a struct one for each field | 20 |
-| words that it returns | 2 |
+| input words of a public function, counting two per slice | 20 |
+| words returned by a public function | 2 |
+| private input and local array slots, counting two per array | 256 |
+| input words in a private call with a proof | 20 |
+| words returned by a private helper | 8 |
 | words that a `spec fn` or lemma takes | 12 |
 | ways through the `if`s of one lemma | 4096; put some of them into a lemma of their own |
 | buffers of a program, beside the command line | 5 |
 | vectors alive at once | 24 |
-| arrays of one function | 4080 bytes |
+| stack frame of one function, including spills and fixed arrays | 36,864 bytes |
+| space before the last fixed array in that frame | 4,080 bytes |
 | machine code of one function with its helpers | 1 MiB |
 | blocks inside blocks | 48 |
 | source | 16 MiB |
@@ -2304,6 +2371,10 @@ and new input form a batch.
 A proof has a limit of steps too. It then says so and does not call the program wrong.
 
 ## A program without a proof
+
+Add [`--obligations FILE`](build-obligations.md) to an executable build
+to record the selected functions, their callers, the input and executable
+hashes and the obligations that remain open. Use fresh names for both files.
 
 A program that is not proved yet can test its own rules while it runs:
 

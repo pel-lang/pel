@@ -135,6 +135,15 @@ read-only caller can pass shared slices more than once or in any order.
 A caller with writable memory keeps each slice in its original argument
 slots and can narrow it for a tail call.
 
+A separate caller can pass a borrowed struct by name, select a nested
+field or build a literal. Declare its types in the caller too. For example,
+given `struct Pair { src: &[u8], dst: &mut [u8] }` and an imported
+`copy(p: Pair)`, a caller with `q: Pair` can write `copy(q)`,
+`copy(Pair { dst: q.dst, src: q.src })` or `copy(q.src, q.dst)`.
+The grouped forms must match the imported declaration in field paths,
+declaration order, element types and permissions. The same rules for
+forwarding slices apply to each field.
+
 A call bound with `let` can keep one argument word live across the call.
 The function it reaches must be read-only and must not bind a call
 itself. It can return a call directly, as `operand` does. [next_line](examples/next_line/main.pel)

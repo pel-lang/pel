@@ -1,0 +1,45 @@
+use byte_set;
+use packed: packed_count, packed_next;
+use ordered: ordered_count;
+use kv_protocol: HASH, MEMBERS, LIST, ORDERED;
+use resp_wire: MAX_STRING, WIDTH;
+
+const NAME_SLOTS: usize = WIDTH / 4;
+const NAME_BYTES: usize = 8 + WIDTH + 4 * NAME_SLOTS;
+
+fn collection_count(data: &[u8], kind: usize) -> (usize, bool)
+    ensures result.1 == true ==> result.0 > 0 && 4 * result.0 <= data.len(),
+        kind == HASH && result.1 == true ==> result.0 % 2 == 0
+{
+    if data.len() == 0 { return (0, false); }
+    if kind == ORDERED { return ordered_count(data); }
+    if kind != HASH && kind != MEMBERS && kind != LIST { return (0, false); }
+    let (count, valid) = packed_count(data);
+    return (count, valid && (kind != HASH || count % 2 == 0));
+}
+
+fn server_record(data: &[u8], kind: usize, slots: &mut [u64], names: &mut [u8]) -> bool
+    requires slots.len() >= NAME_SLOTS, names.len() >= NAME_BYTES
+    ensures result == true ==> data.len() <= WIDTH,
+        result == true && kind == 0 ==> data.len() <= MAX_STRING
+{
+    if kind == 0 { return data.len() <= MAX_STRING; }
+    if data.len() > WIDTH { return false; }
+    let (count, valid) = collection_count(data, kind);
+    if !valid { return false; }
+    if kind == LIST || kind == ORDERED { return true; }
+    let mut seen = set_init(slots, names);
+    let mut at = 0;
+    for i in 0..count
+        invariant at <= data.len(), seen.count <= i, set_valid(slots, names, seen) == true
+    {
+        let (item, fits) = packed_next(data, at);
+        if !fits { return false; }
+        at = item.last;
+        if kind == HASH && i % 2 == 1 { continue; }
+        let (next, change) = set_insert(slots, names, seen, data[item.first..item.last]);
+        if change != Insertion::Added { return false; }
+        seen = next;
+    }
+    return at == data.len();
+}
