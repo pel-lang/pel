@@ -1,0 +1,128 @@
+use system;
+use files: argument, write_all;
+use args: arguments, number_argument;
+use btree_page;
+use btree_store;
+use btree;
+use btree_check: btree_check;
+use btree_archive: ArchiveHeader, EntrySize, ArchiveEnd, ARCHIVE, COMPLETE, ordered_step;
+use timed_store: timed_marker, timed_count, timed_decode, TIMED_DATA, TIMED_PREFIX;
+use xxhash: xxh32;
+
+const FRAMES: usize = 128;
+const STATE: usize = CELLS + 7 * FRAMES;
+const AREA: usize = PAGE * (FIRST_FRAME + FRAMES);
+const RECORD: usize = 262144 + TIMED_PREFIX;
+const ROOM: usize = EntrySize::SIZE + KEY_MOST + RECORD + 4;
+const MANY_PAGES: usize = 1013;
+const BAD_OUTPUT: usize = 1014;
+
+fn emit(bytes: &[u8]) -> error with io {
+    if write_all(OUTPUT, bytes) != 0 { return BAD_OUTPUT; }
+    return 0;
+}
+
+fn write_live(t: &mut [u64], area: &mut [u8], out: &mut [u8], cutoff: usize, count: usize) -> error with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, out.len() >= ROOM, count > 0
+{
+    let mut cursor: [u64; 64];
+    let row = Cursor::at(cursor);
+    row.kept = 0;
+    btree_edge(t, area, cursor, 0)?;
+    let total = Store::at(t).keys;
+    if count > total { return DAMAGED; }
+    let header = ArchiveHeader::at(out);
+    header.magic = ARCHIVE;
+    header.count = count;
+    let check = xxh32(out[..ArchiveHeader::SIZE]);
+    let mut used = ArchiveHeader::SIZE;
+    let mut previous = 0;
+    let mut past = 0;
+    let mut left = count;
+    for i in 0..total
+        invariant used <= out.len(), previous <= past, past <= out.len(), left <= count
+    {
+        ordered_step(t, cursor, area, out[previous..past], total - i)?;
+        let k = row.key_size;
+        let v = row.value_size;
+        if v > RECORD { return SMALL; }
+        let size = EntrySize::SIZE + k + v + 4;
+        if size > out.len() - used {
+            emit(out[..used])?;
+            used = 0;
+        }
+        let key = used + EntrySize::SIZE;
+        let value = key + k;
+        let end = value + v;
+        let at = row.key;
+        copy(out[key..value], area[at..at + k]);
+        previous = key;
+        past = value;
+        btree_value(t, area, cursor, out[value..end])?;
+        if i == 0 {
+            if k != 0 { return DAMAGED; }
+        } else {
+            if k == 0 || out[key] != TIMED_DATA { return DAMAGED; }
+            let entry = timed_decode(out[value..end], v, cutoff)?;
+            if !entry.present { continue; }
+        }
+        if left == 0 { return DAMAGED; }
+        left = left - 1;
+        let sizes = EntrySize::at(out, used);
+        sizes.key = k;
+        sizes.value = v;
+        let sum = xxh32(out[used..end]);
+        out.write_u32_le(end, sum);
+        used = end + 4;
+    }
+    ordered_step(t, cursor, area, out[previous..past], 0)?;
+    if left != 0 { return DAMAGED; }
+    if ArchiveEnd::SIZE > out.len() - used {
+        emit(out[..used])?;
+        used = 0;
+    }
+    let tail = ArchiveEnd::at(out, used);
+    tail.mark = COMPLETE;
+    tail.check = check;
+    return emit(out[..used + ArchiveEnd::SIZE]);
+}
+
+fn export_live(path: &[u8], cutoff: usize) -> error with io {
+    let mut t: [u64] = pages(STATE)?;
+    let mut area: [u8] = pages(AREA)?;
+    let mut room: [u8] = pages(ROOM)?;
+    btree_open(t, area, path, READS)?;
+    defer btree_close(t, area)?;
+    let store = Store::at(t);
+    if store.fell != 0 { return DAMAGED; }
+    timed_marker(t, area)?;
+    let marks = store.pages / 8 + 1;
+    if marks > room.len() { return MANY_PAGES; }
+    btree_check(t, area, room[..marks])?;
+    let live = timed_count(t, area, room[..RECORD], cutoff)?;
+    return write_live(t, area, room, cutoff, live + 1);
+}
+
+fn fail(message: &[u8], code: usize) -> usize with io {
+    if write_all(ERRORS, message) != 0 { return 1; }
+    return code;
+}
+
+pub fn live_archive(args: &[u8]) -> usize with io
+    stack 16384
+    ensures result <= 4
+{
+    let (from, end) = argument(args, 1);
+    let (cutoff, valid) = number_argument(args, 2);
+    if arguments(args) != 3 || from == end || end >= args.len() || !valid {
+        return fail(b"usage: live_archive FILE CUTOFF_MS\n", 2);
+    }
+    let code = export_live(args[from..end + 1], cutoff);
+    if code == 0 { return 0; }
+    if code == DAMAGED { return fail(b"live_archive: invalid or incomplete timed store\n", 3); }
+    if code == SMALL { return fail(b"live_archive: value exceeds 256 KiB\n", 4); }
+    if code == MANY_PAGES { return fail(b"live_archive: too many pages to check\n", 4); }
+    if code == BAD_OUTPUT { return fail(b"live_archive: cannot write archive\n", 1); }
+    if code == AGAIN { return fail(b"live_archive: store is locked\n", 1); }
+    return fail(b"live_archive: file or memory error\n", 1);
+}

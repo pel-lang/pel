@@ -1,0 +1,57 @@
+use packed;
+use system;
+use files;
+
+pub fn packed_driver(args: &[u8]) -> usize with io
+    stack 16384
+{
+    let mut request: [u8; 48];
+    let mut storage: [u8; 541];
+    let mut value: [u8; 541];
+    let mut reply: [u8; 35];
+    loop {
+        let (got, error) = read_some(INPUT, request);
+        if error != 0 { return 1; }
+        if got == 0 { return 0; }
+        let (more, short) = read_all(INPUT, request[got..]);
+        if short != 0 || got + more != request.len() { return 2; }
+        let op = request.read_u64_le(0);
+        let cap = request.read_u64_le(8);
+        let used = request.read_u64_le(16);
+        let from = request.read_u64_le(24);
+        let to = request.read_u64_le(32);
+        let size = request.read_u64_le(40);
+        if cap > 521 || size > value.len() { return 3; }
+        let (n, bad) = read_all(INPUT, storage);
+        if bad != 0 || n != storage.len() { return 4; }
+        let (m, lost) = read_all(INPUT, value[..size]);
+        if lost != 0 || m != size { return 5; }
+        let mut after = used;
+        let mut ok = true;
+        if op == 1 {
+            let (end, changed) = packed_splice(storage[9..9 + cap], used, from, to, value[..size]);
+            after = end;
+            ok = changed;
+        } else if op == 2 {
+            let (end, changed) = packed_erase(storage[9..9 + cap], used, from, to);
+            after = end;
+            ok = changed;
+        } else if op != 0 { return 6; }
+        let mut limit = after;
+        if limit > cap { limit = 0; }
+        let data = storage[9..9 + limit];
+        let (count, valid) = packed_count(data);
+        let (part, found) = packed_next(data, from);
+        reply.write_u64_le(0, after);
+        reply.write_u64_le(8, count);
+        reply.write_u64_le(16, part.first);
+        reply.write_u64_le(24, part.last);
+        reply[32] = 0;
+        reply[33] = 0;
+        reply[34] = 0;
+        if ok { reply[32] = 1; }
+        if valid { reply[33] = 1; }
+        if found { reply[34] = 1; }
+        if write_all(OUTPUT, reply) != 0 || write_all(OUTPUT, storage) != 0 { return 7; }
+    }
+}

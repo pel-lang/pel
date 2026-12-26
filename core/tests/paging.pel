@@ -1,0 +1,85 @@
+use system;
+use files;
+
+fn reverse_words(input: &[u8], out: &mut [u8]) -> error with io
+    requires input.len() == out.len()
+{
+    let mut words: [u64] = pages(input.len())?;
+    if words.len() != input.len() { return 31; }
+    for i in 0..input.len() {
+        if words[i] != 0 { return 32; }
+        words[i] = input[i] | 4294967296;
+    }
+    for i in 0..input.len() {
+        let word = words[words.len() - i - 1];
+        if word < 4294967296 { return 33; }
+        out[i] = word - 4294967296;
+    }
+    return 0;
+}
+
+fn allocate(n: usize, text: &[u8]) -> (usize, error) with io
+    requires n == text.len()
+{
+    let mut space: [u8] = pages(n)?;
+    if space.len() != n { return (0, 36); }
+    for i in 0..n {
+        if space[i] != 0 { return (0, 37); }
+    }
+    reverse_words(text, space)?;
+    write_all(OUTPUT, space)?;
+    return (n, 0);
+}
+
+fn grouped(text: &[u8]) -> (usize, error) with io {
+    let mut space: [u8] = pages(text.len())?;
+    let mut empty: [u32] = pages(0)?;
+    let mut words: [u64] = pages(space.len())?;
+    if space.len() != text.len() || empty.len() != 0 || words.len() != text.len() {
+        return (0, 41);
+    }
+    for i in 0..text.len() {
+        if space[i] != 0 || words[i] != 0 { return (0, 42); }
+        words[i] = text[i] | 4294967296;
+    }
+    for i in 0..text.len() {
+        space[i] = words[text.len() - i - 1] - 4294967296;
+    }
+    write_all(OUTPUT, space)?;
+    return (text.len(), 0);
+}
+
+fn run(text: &[u8], combined: bool) -> (usize, error) with io {
+    if combined { return grouped(text); }
+    return allocate(text.len(), text);
+}
+
+fn large(n: usize) -> error with io {
+    let mut room: [u16] = pages(n)?;
+    if room.len() != n { return 40; }
+    return 0;
+}
+
+fn partial(n: usize) -> (usize, error) with io {
+    let mut space: [u8] = pages(n)?;
+    let mut words: [u64] = pages(1152921504606846976)?;
+    return (space.len() + words.len(), 44);
+}
+
+pub fn fresh(args: &[u8]) -> usize with io
+    stack 16384
+{
+    let (start, end) = argument(args, 1);
+    if args.len() > 0 && args[0] == b'p' {
+        let (unused, failure) = partial(end - start);
+        if unused != 0 { return 45; }
+        return failure;
+    }
+    let (n, code) = run(args[start..end], args.len() > 0 && args[0] == b'g');
+    if code != 0 && n != 0 { return 43; }
+    if code != 0 { return code; }
+    if n != end - start { return 38; }
+    let big = large(9223372036854775808);
+    if big != 12 { return 39; }
+    return 0;
+}

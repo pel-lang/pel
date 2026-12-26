@@ -1,0 +1,78 @@
+use system;
+use files: argument, write_all;
+use args: arguments, number_argument;
+use tcp_service;
+use timed_store: timed_open;
+use btree: btree_close;
+use resp_wire;
+use kv_session: session, reset;
+
+const STATE: usize = 16384;
+const CACHE: usize = 4194304;
+const SCRATCH: usize = 262160;
+
+fn dispatch(t: &mut [u64], area: &mut [u8], buf: &mut [u8], queue: &mut [u8], s: &[u8], out: &mut [u8]) -> (usize, usize, bool, error) with io {
+    let req = request(s);
+    if req.state == ReadState::More && s.len() < WIDTH { return (0, 0, false, 0); }
+    if req.state != ReadState::Ready {
+        return (s.len(), message(out, b"-ERR invalid or oversized request\r\n"), true, 0);
+    }
+    let (written, code) = session(t, area, buf, queue, s[..req.used], out, req);
+    return (req.used, written, req.verb == b"quit" && req.count == 1, code);
+}
+
+fn serve_clients(net: &mut [u64], input: &mut [u8], output: &mut [u8], queues: &mut [u8], t: &mut [u64], area: &mut [u8], buf: &mut [u8]) -> error with io {
+    loop {
+        let turn = tcp_next(net, input, output)?;
+        let slot = turn.slot;
+        let mut queue = queues[slot * WIDTH..(slot + 1) * WIDTH];
+        if turn.fresh { reset(queue); }
+        let s = tcp_request(net, input, slot);
+        let mut out = tcp_reply(net, output, slot);
+        let (used, written, closing, code) = dispatch(t, area, buf, queue, s, out);
+        if code != 0 { return code; }
+        tcp_advance(net, input, slot, used, written, closing)?;
+    }
+}
+
+fn start_server(path: &[u8], port: usize, size: usize, cells: usize) -> error with io {
+    let mut net: [u64] = pages(cells)?;
+    let mut input: [u8] = pages(size)?;
+    let mut output: [u8] = pages(size)?;
+    let mut queues: [u8] = pages(size)?;
+    let mut t: [u64] = pages(STATE)?;
+    let mut area: [u8] = pages(CACHE)?;
+    let mut buf: [u8] = pages(SCRATCH)?;
+    tcp_start(net, port, size / WIDTH, WIDTH)?;
+    defer tcp_stop(net)?;
+    timed_open(t, area, path)?;
+    defer btree_close(t, area)?;
+    return serve_clients(net, input, output, queues, t, area, buf);
+}
+
+fn usage() -> usize with io {
+    if write_all(ERRORS, b"usage: disk_server FILE PORT [CLIENTS]\n") != 0 { return 1; }
+    return 2;
+}
+
+pub fn disk_server(args: &[u8]) -> usize with io
+    stack 65536
+{
+    let n = arguments(args);
+    if n != 3 && n != 4 { return usage(); }
+    let (first, last) = argument(args, 1);
+    let (port, valid) = number_argument(args, 2);
+    if first >= last || last >= args.len() || !valid || port == 0 || port > 65535 { return usage(); }
+    let mut clients = 32;
+    if n == 4 {
+        let (count, ok) = number_argument(args, 3);
+        if !ok { return usage(); }
+        clients = count;
+    }
+    let cells = tcp_cells(clients);
+    if cells == 0 { return usage(); }
+    let status = start_server(args[first..last + 1], port, clients * WIDTH, cells);
+    if status == 0 { return 0; }
+    if write_all(ERRORS, b"disk_server: cannot start or continue serving\n") != 0 { return 1; }
+    return 1;
+}

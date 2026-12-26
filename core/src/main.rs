@@ -175,8 +175,53 @@ fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn focus(name: &str) -> std::io::Result<()> {
+    use std::io::{self, BufRead, Read};
+
+    fn count(input: &mut impl Read) -> io::Result<u32> {
+        let mut bytes = [0; 4];
+        input.read_exact(&mut bytes)?;
+        Ok(u32::from_be_bytes(bytes))
+    }
+
+    fn text(input: &mut impl Read) -> io::Result<String> {
+        let size = count(input)?;
+        let mut data = String::new();
+        if input.take(u64::from(size)).read_to_string(&mut data)? != size as usize {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(data)
+    }
+
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let files = (0..count(&mut input)?)
+        .map(|_| text(&mut input))
+        .collect::<io::Result<Vec<_>>>()?;
+    let used = files.iter().map(String::as_str).collect::<Vec<_>>();
+    let imports = pel_core::parse::module::Imports::new(&used);
+    while !input.fill_buf()?.is_empty() {
+        let source = text(&mut input)?;
+        let (status, body) = match imports.focus(&source, name) {
+            Ok(body) => (0, body),
+            Err(e) => (1, e),
+        };
+        let size = u32::try_from(body.len()).map_err(io::Error::other)?;
+        output.write_all(&[status])?;
+        output.write_all(&size.to_be_bytes())?;
+        output.write_all(body.as_bytes())?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let mut argv = env::args().collect::<Vec<_>>();
+    if let [_, action, name] = argv.as_slice() {
+        if action == "focus" {
+            return focus(name).map_err(|e| e.to_string());
+        }
+    }
     if argv.get(1).is_some_and(|word| word == "switches") {
         print!("{}", pel_core::switch::told());
         return Ok(());
@@ -482,6 +527,12 @@ fn run() -> Result<(), String> {
         _ => Goal::Image,
     };
     let tested = matches!(goal, Goal::Checked | Goal::Needed);
+    let (goal, callers) = match callers {
+        [option, system] if compile && option == "--system" => {
+            (goal.for_system(system)?, &callers[2..])
+        }
+        _ => (goal, callers),
+    };
     if callers.is_empty() && (compile || action == "reference") {
         if let pel_core::Route::Graph(unit) = pel_core::route(&src, goal)? {
             if tested {
@@ -541,7 +592,7 @@ fn main() -> ExitCode {
             let places = Places::of(marked.map_or("", String::as_str));
             let whole = env::args()
                 .nth(1)
-                .is_some_and(|a| matches!(&*a, "select" | "lemmas" | "names" | "told"));
+                .is_some_and(|a| matches!(&*a, "select" | "focus" | "lemmas" | "names" | "told"));
             let e = if whole { e } else { placed(&texts, e) };
             let told = places.told(&e);
             eprintln!(

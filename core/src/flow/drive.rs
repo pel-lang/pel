@@ -43,6 +43,43 @@ pub enum Goal {
     Outline,
     Proof,
     Apart,
+    Program(crate::parse::Kernel, RunChecks),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunChecks {
+    None,
+    All,
+    Needed,
+}
+
+impl Goal {
+    pub fn for_system(self, system: &str) -> Result<Self, String> {
+        let target = match system {
+            "linux" => crate::parse::Kernel::Linux,
+            "macos" => crate::parse::Kernel::Macos,
+            _ => return Err(format!("unknown target system '{system}'")),
+        };
+        let checks = match self {
+            Goal::Image => RunChecks::None,
+            Goal::Checked => RunChecks::All,
+            Goal::Needed => RunChecks::Needed,
+            _ => return Err("a target system is for building programs".into()),
+        };
+        Ok(Self::Program(target, checks))
+    }
+
+    pub(crate) fn split(self) -> (Self, Option<crate::parse::Kernel>) {
+        let Self::Program(target, checks) = self else {
+            return (self, None);
+        };
+        let goal = match checks {
+            RunChecks::None => Self::Image,
+            RunChecks::All => Self::Checked,
+            RunChecks::Needed => Self::Needed,
+        };
+        (goal, Some(target))
+    }
 }
 
 const EXCEEDED: &str = "bytes of stack, but the bound is";
@@ -304,6 +341,7 @@ pub(super) fn arranged(
     probe: &proof::Probe,
 ) -> Result<Unit, String> {
     let src = probe.src;
+    let (goal, target) = goal.split();
     if probe.fine {
         let own = std::iter::once(&mut function.specs);
         let all = own.chain(function.helpers.iter_mut().map(|f| &mut f.specs));
@@ -315,6 +353,7 @@ pub(super) fn arranged(
         goal,
         Goal::Image | Goal::Scalar | Goal::Checked | Goal::Needed
     );
+    let kernel = pages::target(&function, drafted, target)?;
     adopt::turned(&mut function);
     let own = &function.signature;
     let shaded = own.buffers.iter().any(|b| b.shade()) || own.scalars.iter().any(|s| s.shade());
@@ -338,7 +377,10 @@ pub(super) fn arranged(
     };
     let mut facts = inline::expand(&mut function)?;
     prefix::expand(&mut function);
-    if function.helpers.iter().all(|f| f.system.is_none()) && function.signature.words.is_empty() {
+    if kernel.is_none()
+        && function.helpers.iter().all(|f| f.system.is_none())
+        && function.signature.words.is_empty()
+    {
         function.effects = false;
         function.helpers.iter_mut().for_each(|f| f.effects = false);
     }
@@ -580,8 +622,12 @@ pub(super) fn arranged(
         let mut code = found.map_err(named)?;
         let depths = codes.iter().map(|c| c.depth).collect::<Vec<_>>();
         let above = wipe::room(&part.signature);
+        let mut frame = u64::from(code.frame);
+        if let Some(kernel) = kernel.filter(|_| !part.pages.is_empty()) {
+            frame += u64::from(pages::wrap(&mut code, part, kernel)?);
+        }
         code.depth = flow
-            .depth(&depths, index, code.frame, (part.signature.stack, above))
+            .depth(&depths, index, frame, (part.signature.stack, above))
             .map_err(named)?;
         let bound = part.signature.stack;
         if checked && part.signature.cleared {
@@ -739,7 +785,11 @@ fn early(function: &crate::parse::Function) -> Result<Early, String> {
 
 fn open(function: &crate::parse::Function) -> bool {
     let mut ends = function.ensures.iter().map(|(_, c)| c);
-    ends.all(|c| !c.searches() || c.sought().is_some())
+    ends.all(|c| {
+        !c.searches()
+            || c.sought()
+                .is_some_and(|parts| matches!(parts[0].goal.2, crate::parse::Expr::Length(_)))
+    })
 }
 
 pub(crate) fn scans(src: &str) -> bool {
@@ -856,10 +906,9 @@ impl Flow {
         &self,
         callees: &[emit::Depth],
         own: usize,
-        frame: u16,
+        frame: u64,
         (bound, above): (Option<u64>, u64),
     ) -> Result<emit::Depth, String> {
-        let frame = u64::from(frame);
         let mut inner = 0;
         for &k in &self.order {
             let End::Call(index, ..) = self.blocks[k].end else {

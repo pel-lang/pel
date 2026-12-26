@@ -1,0 +1,65 @@
+use system;
+use files;
+use bytes;
+use byte_pool;
+use byte_map;
+
+fn change_code(status: MapChange) -> usize
+{
+    if status == MapChange::Added { return 0; }
+    if status == MapChange::Replaced { return 1; }
+    if status == MapChange::NoSlots { return 2; }
+    if status == MapChange::NoBytes { return 3; }
+    return 4;
+}
+
+pub fn check_map(args: &[u8], input: &mut [u8], slots: &mut [u64], meta: &mut [u64], data: &mut [u8]) -> usize with io
+    stack 16384
+    requires input.len() >= 9, slots.len() == 23, meta.len() == 130, data.len() == 384
+{
+    let mut reply: [u8; 1245];
+    let (end, error) = read_all(INPUT, input);
+    if error != 0 || end == input.len() || end < 8 { return 1; }
+    for i in 0..slots.len() { slots[i] = 999; }
+    for i in 0..meta.len() { meta[i] = 999; }
+    fill(data, 165);
+    let mut s = map_init(slots, meta, data);
+    meta[SERIAL] = input.read_u64_le(0);
+    let mut at = 8;
+    while at < end {
+        if end - at < 11 { return 2; }
+        let op = input[at];
+        let size = input.read_u16_le(at + 1);
+        let value = input.read_u64_le(at + 3);
+        at = at + 11;
+        if size > end - at { return 3; }
+        let key = input[at..at + size];
+        let (before, present) = map_get(slots, meta, data, s, key);
+        let mut code = 7;
+        if op == 0 {
+            let (next, status) = map_put(slots, meta, data, s, key, value);
+            s = next;
+            code = change_code(status);
+        } else if op == 1 {
+            let (next, removed) = map_delete(slots, meta, data, s, key);
+            s = next;
+            code = 6;
+            if removed { code = 5; }
+        } else if op != 2 { return 4; }
+        let (after, found) = map_get(slots, meta, data, s, key);
+        reply[0] = s.capacity;
+        reply[1] = s.count;
+        reply[2] = code;
+        reply[3] = 0;
+        if present { reply[3] = 1; }
+        reply.write_u64_le(4, before);
+        reply[12] = 0;
+        if found { reply[12] = 1; }
+        reply.write_u64_le(13, after);
+        for i in 0..slots.len() { reply.write_u64_le(21 + 8 * i, slots[i]); }
+        for i in 0..meta.len() { reply.write_u64_le(205 + 8 * i, meta[i]); }
+        if write_all(OUTPUT, reply) != 0 || write_all(OUTPUT, data) != 0 { return 5; }
+        at = at + size;
+    }
+    return 0;
+}

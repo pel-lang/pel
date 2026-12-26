@@ -1,5 +1,5 @@
 use super::record::{form, Form, Shape};
-use super::{search, Condition, Expr, Guard, Line, Parser, Stmt};
+use super::{Condition, Expr, Guard, Line, Parser, Stmt};
 use crate::model::{Cmp, Unit, Width};
 
 pub(super) type Mark = (usize, usize);
@@ -73,7 +73,7 @@ impl Parser<'_> {
                 let (name, line) = (self.hidden(), self.line());
                 let mut lines = Vec::new();
                 let stmt = Stmt::Let(name.clone(), x, false, None);
-                search::expand(line, stmt, &mut lines)?;
+                self.searches.expand(line, stmt, &mut lines)?;
                 let count = lines.len();
                 self.pending.splice(*at..*at, lines);
                 *at += count;
@@ -158,7 +158,7 @@ impl Parser<'_> {
         let name = self.hidden();
         let truth = |v| Expr::Variant(Width::Bool, v);
         let start = Stmt::Let(name.clone(), truth(0), true, Some(Width::Bool));
-        search::guard(line, &mut test, &mut self.pending)?;
+        self.searches.guard(line, &mut test, &mut self.pending)?;
         self.pending.push(Line(line, start));
         if matches!(test, Guard::Test(..)) {
             self.pending.push(Line(line, Stmt::Level(true)));
@@ -283,11 +283,11 @@ impl Parser<'_> {
         let name = self.hidden();
         let truth = |v| Expr::Variant(Width::Bool, v);
         let set = || vec![Line(line, Stmt::Set(name.clone(), truth(1)))];
-        search::guard(line, &mut rhs, &mut lines)?;
+        self.searches.guard(line, &mut rhs, &mut lines)?;
         lines.push(Line(line, Stmt::If(rhs, set(), Vec::new())));
         let start = Stmt::Let(name.clone(), truth(0), true, Some(Width::Bool));
         self.pending.push(Line(line, start));
-        search::guard(line, &mut node, &mut self.pending)?;
+        self.searches.guard(line, &mut node, &mut self.pending)?;
         let both = match and {
             true => Stmt::If(node, lines, Vec::new()),
             false => Stmt::If(node, set(), lines),

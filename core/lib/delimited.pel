@@ -1,0 +1,89 @@
+use system;
+use files: read_some;
+use sequence: compact;
+use bytes: find;
+
+struct ReadAhead { first: usize, end: usize }
+enum Ending { More, Final, TooLong }
+enum Limit { Record, Payload }
+
+spec fn fits_buffer(saved: ReadAhead, size: usize) -> bool {
+    saved.first <= saved.end && saved.end <= size && saved.end - saved.first < size
+}
+
+fn read_ahead() -> ReadAhead
+    ensures result.first == 0, result.end == 0
+{
+    return ReadAhead { first: 0, end: 0 };
+}
+
+fn read_records(file: usize, room: &mut [u8], saved: ReadAhead, stop: u8, limit: Limit) -> (&[u8], ReadAhead, Ending, error) with io
+    requires room.len() > 0, saved.first <= saved.end, saved.end <= room.len(),
+        saved.end - saved.first < room.len()
+    ensures result.1.first <= result.1.end, result.1.end <= room.len(),
+        result.1.end - result.1.first < room.len(),
+        result.0 is room[..result.1.first],
+        result.3 == 0 ==> io.faults == old(io.faults),
+        result.3 == 0 && result.2 == Ending::Final ==> io.ended == 1,
+        result.2 == Ending::More ==> result.1.first > 0,
+        result.2 == Ending::More ==> room[result.1.first - 1] == stop,
+        forall j in result.1.first..result.1.end: room[j] != stop,
+        result.3 != 0 || result.2 == Ending::TooLong ==> result.1.first == 0,
+        result.2 == Ending::Final ==> result.1.first == result.1.end,
+        result.2 == Ending::Final && limit == Limit::Payload ==> result.1.end < room.len(),
+        result.3 == 0 && result.2 != Ending::TooLong ==>
+            io.got + (saved.end - saved.first) == old(io.got) + result.1.end,
+        result.3 == 0 && result.2 != Ending::TooLong ==> result.1.end >= saved.end - saved.first,
+        result.3 == 0 && result.2 != Ending::TooLong && result.1.end > saved.end - saved.first ==>
+            io.got <= io.input.len(),
+        forall j in 0..saved.end - saved.first: result.3 == 0 && result.2 != Ending::TooLong ==>
+            room[j] == old(room[saved.first + j]),
+        forall j in saved.end - saved.first..result.1.end: result.3 == 0 && result.2 != Ending::TooLong ==>
+            room[j] == io.input[old(io.got) + (j - (saved.end - saved.first))]
+{
+    let mut extra: [u8; 1];
+    let mut end = compact[u8](room, saved.first, saved.end);
+    loop
+        invariant end < room.len(), io.faults == old(io.faults),
+            io.got + (saved.end - saved.first) == old(io.got) + end,
+            end >= saved.end - saved.first,
+            end > saved.end - saved.first ==> io.got <= io.input.len(),
+            forall j in 0..saved.end - saved.first: room[j] == old(room[saved.first + j]),
+            forall j in saved.end - saved.first..end:
+                room[j] == io.input[old(io.got) + (j - (saved.end - saved.first))]
+    {
+        let mut bound = room.len();
+        if bound - end > 65536 { bound = end + 65536; }
+        let (n, error) = read_some(file, room[end..bound]);
+        if error != 0 { return (room[..0], read_ahead(), Ending::Final, error); }
+        if n == 0 { return (room[..end], ReadAhead { first: end, end: end }, Ending::Final, 0); }
+        let mut at = end + n;
+        while at > end
+            invariant at <= end + n, forall j in at..end + n: room[j] != stop
+        {
+            if room[at - 1] == stop {
+                return (room[..at], ReadAhead { first: at, end: end + n }, Ending::More, 0);
+            }
+            at = at - 1;
+        }
+        end = end + n;
+        if end == room.len() {
+            if limit == Limit::Payload { return (room[..0], read_ahead(), Ending::TooLong, 0); }
+            let (n, error) = read_some(file, extra);
+            if error != 0 || n > 0 { return (room[..0], read_ahead(), Ending::TooLong, error); }
+            return (room[..end], ReadAhead { first: end, end: end }, Ending::Final, 0);
+        }
+    }
+}
+
+fn next_record(records: &[u8], from: usize, stop: u8) -> (&[u8], usize)
+    requires from < records.len()
+    ensures from < result.1, result.1 <= records.len(),
+        result.0 is records[from..result.1],
+        result.1 < records.len() ==> records[result.1 - 1] == stop,
+        forall i in from..result.1 - 1: records[i] != stop
+{
+    let end = from + find(records[from..], stop);
+    if end < records.len() { return (records[from..end + 1], end + 1); }
+    return (records[from..end], end);
+}

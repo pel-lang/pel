@@ -351,6 +351,49 @@ fn run(x_2: usize, x_4: usize, x_2_2: usize) -> usize {
 }
 
 #[test]
+fn a_resident_selection_resolves_names_again_on_each_edit() {
+    let used = [
+        "fn value() -> usize { return 1; }",
+        "fn value() -> usize { return 2; }",
+    ];
+    let index = parse::module::Imports::new(&used);
+    let body = "pub fn run() -> usize { return value(); }";
+    for header in [
+        "use a; use b: value;",
+        "use b; use a: value;",
+        "use a: value; use b;",
+        "use a: absent; use b;",
+        "use a; use b;",
+        "use a;",
+        "use a; use b: value;",
+    ] {
+        let source = format!("{header}\n{body}");
+        assert_eq!(
+            index.focus(&source, "run"),
+            parse::module::select(&source, "run", &used),
+            "{header}"
+        );
+    }
+    let source = format!("use a; use b: value;\n{body}");
+    let broken = format!("{source}\nfn broken() -> usize {{ return ; }}");
+    let selected = index.focus(&broken, "run").unwrap();
+    assert!(selected.contains("return 2;"));
+    assert!(!selected.contains("broken"));
+    assert!(parse::module::select(&broken, "run", &used).is_err());
+    let broken = ["fn wrong( {"];
+    let index = parse::module::Imports::new(&broken);
+    for name in ["first", "second"] {
+        let source = format!("use {name};\n{body}");
+        let problem = index.focus(&source, "run").unwrap_err();
+        assert!(problem.contains(&format!("{name}.pel")));
+        assert_eq!(
+            problem,
+            parse::module::select(&source, "run", &broken).unwrap_err()
+        );
+    }
+}
+
+#[test]
 fn the_other_functions_still_have_to_be_readable() {
     let main = "pub fn run(n: usize) -> usize { return n; }\n";
     let broken = format!("{main}fn broken() -> usize {{ return ; }}");

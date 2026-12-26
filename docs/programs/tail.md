@@ -28,19 +28,19 @@ together fit in 2 MiB.
 
 ```sh
 pel build core/examples/tail.pel tail --out tail \
-  --room chunk=4096 --room line=1048576 --room data=2097152 \
+  --room line=1048576 --room data=2097152 \
   --room meta=41040 --room order=16384
 ```
 
 | Buffer | Space needed |
 | --- | --- |
-| `chunk` | At least one byte for each read. Short reads are allowed. |
 | `line` | The longest input line, including LF when present. A line may span many reads. |
 | `data` | The largest total byte length of any window of up to N consecutive lines. |
 | `meta` | 80 bytes plus 40 per requested line. |
 | `order` | 16 bytes per requested line, at least 16 bytes. |
 
-The first three buffers must each hold at least one byte. The count must
+The [record reader](../reference.md#reading-delimited-records) needs at least
+one byte in `line`. The same minimum applies to `data`. The count must
 fit the metadata and queue even for a short input. Total input can be
 much larger than all the buffers combined. An earlier window that exceeds
 `data` still fails, even if the final window would fit.

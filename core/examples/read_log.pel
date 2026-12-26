@@ -1,0 +1,159 @@
+use system;
+use files;
+use streams;
+use bytes: find;
+use args;
+use numbers: put_number;
+use disk: LOG_HEAD, Place, DAMAGED, LARGE;
+use log: log_head, log_hop;
+use load: log_window;
+use restore: log_entry;
+
+const PAST_END: usize = 1001;
+const FRAME_TOO_BIG: usize = 1002;
+
+struct Selection { first: usize, last: usize }
+
+fn show_count(file: usize, label: &[u8], count: usize) -> error with io
+    requires file < 4294967296
+{
+    let mut text: [u8; 21];
+    let n = put_number(text, 0, count);
+    text[n] = b'\n';
+    write_all(file, label)?;
+    return write_all(file, text[..n + 1]);
+}
+
+fn read_entries(body: &mut [u8], before: usize, take: Selection) -> (usize, error) with io
+    requires body.len() < 9223372036854775808, before < 9223372036854775808
+    ensures result.1 == 0 ==> before < result.0 && result.0 <= before + body.len() / 17,
+        take.first == 0 ==> io.sent == old(io.sent)
+{
+    if body.len() == 0 { return (0, DAMAGED); }
+    let mut count = before;
+    let mut used = 0;
+    let mut at = 0;
+    while at < body.len()
+        invariant used <= at, at <= body.len(), before <= count, count <= before + at / 17
+    {
+        let (mid, end) = log_entry(body, at);
+        if end == 0 || mid != end || body[at] != 1 || body.read_u64_le(at + 9) != 0 {
+            return (0, DAMAGED);
+        }
+        let start = at + 17;
+        if find(body[start..end], b'\n') != end - start { return (0, DAMAGED); }
+        count = count + 1;
+        if take.first != 0 && take.first <= count && count <= take.last {
+            for j in start..end {
+                body[used] = body[j];
+                used = used + 1;
+            }
+            body[used] = b'\n';
+            used = used + 1;
+        }
+        at = end;
+    }
+    if used != 0 { write_all(OUTPUT, body[..used])?; }
+    return (count, 0);
+}
+
+fn archive_size(file: borrow InputFile) -> (usize, error) with io {
+    loop {
+        let (size, code) = file_size(file.number);
+        if code != INTERRUPTED { return (size, code); }
+    }
+}
+
+fn scan_notes(path: &[u8], room: &mut [u8], wanted: Selection) -> (usize, error) with io
+    requires path.len() > 0, path[path.len() - 1] == 0, room.len() >= 56, room.len() < 9223372036854775808
+{
+    let file = input_file(path)?;
+    defer close_input(file)?;
+    let size = archive_size(file)?;
+    if size < LOG_HEAD || size >= 9223372036854775808 { return (0, DAMAGED); }
+    read_from(file.number, room[..LOG_HEAD], 0)?;
+    let (base, first) = log_head(room[..LOG_HEAD]);
+    if base != LOG_HEAD || room.read_u64_le(8) != 1 { return (0, DAMAGED); }
+
+    let mut p = Place { end: LOG_HEAD, seq: 0, prev: first };
+    let mut count = 0;
+    let mut saved = p;
+    let mut skipped = 0;
+    let mut take = Selection { first: 0, last: 0 };
+    while p.end < size {
+        let (n, frames, bad) = log_window(file.number, room, p, size);
+        if bad == LARGE { return (p.end, FRAME_TOO_BIG); }
+        if bad != 0 { return (p.end, bad); }
+        if frames == 0 { return (p.end, DAMAGED); }
+        let mut at = 0;
+        for i in 0..frames {
+            if take.first == 0 && count < wanted.first {
+                saved = p;
+                skipped = count;
+            }
+            let next = log_hop(room[..n], at);
+            if next == 0 { return (p.end, DAMAGED); }
+            let end = at + 24 + room.read_u64_le(at);
+            if room.read_u64_le(at + 16) != 0 { return (p.end, DAMAGED); }
+            for j in end..next - 8 {
+                if room[j] != 0 { return (p.end, DAMAGED); }
+            }
+            let (total, code) = read_entries(room[at + 24..end], count, take);
+            if code != 0 { return (p.end, code); }
+            count = total;
+            p = Place { end: p.end + (next - at), seq: p.seq + 1, prev: room.read_u64_le(next - 8) };
+            at = next;
+            if take.first != 0 && count >= take.last { return (0, 0); }
+        }
+        if p.end == size && wanted.first != 0 && take.first == 0 && count >= wanted.last {
+            p = saved;
+            count = skipped;
+            take = wanted;
+        }
+    }
+    if count < wanted.last { return (count, PAST_END); }
+    show_count(OUTPUT, b"notes\t", count)?;
+    show_count(OUTPUT, b"frames\t", p.seq)?;
+    show_count(OUTPUT, b"bytes\t", size)?;
+    return (0, 0);
+}
+
+fn fail(message: &[u8], status: usize) -> usize with io {
+    if write_all(ERRORS, message) != 0 { return 1; }
+    return status;
+}
+
+fn usage() -> usize with io {
+    return fail(b"usage: read_log FILE [FIRST LAST]\n", 2);
+}
+
+pub fn read_log(args: &[u8], room: &mut [u8]) -> usize with io
+    stack 16384
+    requires room.len() >= 56, room.len() < 9223372036854775808
+    ensures result <= 5, result == 0 ==> io.faults == old(io.faults)
+{
+    let (from, to) = argument(args, 1);
+    if from == to || to >= args.len() { return usage(); }
+    let mut wanted = Selection { first: 0, last: 0 };
+    if to + 1 != args.len() {
+        let (a, left) = number_argument(args, 2);
+        let (b, right) = number_argument(args, 3);
+        if arguments(args) != 4 || !left || !right || a == 0 || a > b { return usage(); }
+        wanted = Selection { first: a, last: b };
+    }
+    let (at, code) = scan_notes(args[from..to + 1], room, wanted);
+    if code == 0 { return 0; }
+    if code == DAMAGED {
+        if show_count(ERRORS, b"read_log: invalid or incomplete log at byte ", at) != 0 { return 1; }
+        return 3;
+    }
+    if code == PAST_END {
+        if show_count(ERRORS, b"read_log: range exceeds note count ", at) != 0 { return 1; }
+        return 4;
+    }
+    if code == FRAME_TOO_BIG {
+        if show_count(ERRORS, b"read_log: frame exceeds room at byte ", at) != 0 { return 1; }
+        return 5;
+    }
+    return fail(b"read_log: I/O error\n", 1);
+}

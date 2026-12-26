@@ -37,7 +37,7 @@ pub use nest::conditional;
 use record::{Form, Record, Shape};
 pub use spec::{Body, Kind, Lemma, Spec, Step};
 use std::sync::Arc;
-pub use system::{Kernel, System, Word};
+pub use system::{Kernel, Pages, System, Word};
 pub(crate) use table::used_slices;
 pub use table::Table;
 pub use together::{Team, COUNT, ROOM, TARGET};
@@ -167,6 +167,7 @@ pub struct Function {
     pub inline: bool,
     pub system: Option<System>,
     pub team: Option<Team>,
+    pub pages: Vec<Pages>,
     pub decreases: Option<(usize, Expr)>,
     pub locals: Vec<(String, Unit, u64)>,
     pub requires: Vec<(usize, Claim)>,
@@ -282,6 +283,7 @@ struct Parser<'a> {
     turn: usize,
     writes: usize,
     fresh: usize,
+    searches: search::Searches,
     finish: usize,
     equality: equal::Equality,
     heads: Vec<head::Head>,
@@ -449,6 +451,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         turn: 0,
         writes: 0,
         fresh: 0,
+        searches: search::Searches::default(),
         finish: 0,
         equality: equal::Equality::default(),
         heads: Vec::new(),
@@ -458,6 +461,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
 #[derive(Clone, Copy)]
 enum Parse {
     Program,
+    Traversal,
     Declaration,
     Interface,
     Readability,
@@ -470,6 +474,10 @@ fn parsed(src: &str, mode: Parse) -> Result<Function, String> {
 
 pub fn parse(src: &str) -> Result<Function, String> {
     parsed(src, Parse::Program)
+}
+
+pub(crate) fn traversal(src: &str) -> Result<Function, String> {
+    parsed(src, Parse::Traversal)
 }
 
 fn validate(src: &str) -> Result<(), String> {
@@ -1119,7 +1127,8 @@ impl<'a> Parser<'a> {
             })?;
         let [a, b, x] = ["first", "second", "chosen"].map(|n| format!("${n}{at}"));
         for (name, value) in [(&a, first), (&b, second)] {
-            search::expand(line, Stmt::Let(name.clone(), value, false, None), out)?;
+            self.searches
+                .expand(line, Stmt::Let(name.clone(), value, false, None), out)?;
         }
         let begin = Stmt::Let(x.clone(), Expr::Name(b), true, None);
         let take = vec![Line(line, Stmt::Set(x.clone(), Expr::Name(a)))];
@@ -1349,7 +1358,7 @@ impl<'a> Parser<'a> {
         self.finish = finish;
         if let Some(mut guard) = rest {
             let mut tail = Vec::new();
-            search::guard(line, &mut guard, &mut tail)?;
+            self.searches.guard(line, &mut guard, &mut tail)?;
             tail.push(Line(
                 line,
                 Stmt::If(guard, body, vec![Line(line, Stmt::Break)]),
@@ -1382,7 +1391,7 @@ impl<'a> Parser<'a> {
         }
         let mut c = self.guard(0, 0)?;
         self.flush(out);
-        search::guard(line, &mut c, out)?;
+        self.searches.guard(line, &mut c, out)?;
         let yes = self.block(depth + 1)?;
         let mut no = Vec::new();
         if self.eat("else") {
@@ -1646,7 +1655,7 @@ impl<'a> Parser<'a> {
                         _ => Stmt::State(claims),
                     };
                     self.flush(&mut out);
-                    search::expand(line, stmt, &mut out)?;
+                    self.searches.expand(line, stmt, &mut out)?;
                     if !self.another() {
                         break;
                     }
@@ -1774,7 +1783,7 @@ impl<'a> Parser<'a> {
                             _ => Expr::Plus(Box::new(at.clone()), Box::new(Expr::Num(offset))),
                         };
                         let write = Stmt::Write(n.clone(), at, Expr::Num(word), Part::Wide(size));
-                        search::expand(line, write, &mut out)?;
+                        self.searches.expand(line, write, &mut out)?;
                     }
                     continue;
                 }
@@ -1994,6 +2003,7 @@ impl<'a> Parser<'a> {
     }
 
     fn function(&mut self, mode: Parse) -> Result<Function, String> {
+        self.searches.traversal = matches!(mode, Parse::Traversal);
         let declaration = matches!(mode, Parse::Declaration | Parse::Interface);
         while self.token() == "fold" {
             let start = self.pos;
@@ -2223,7 +2233,7 @@ impl<'a> Parser<'a> {
                                 signature.add_known(n.clone(), mode, unit, count);
                             }
                             Count::Named(name, times, plus) => {
-                                signature.add_sized(n.clone(), mode, unit);
+                                signature.add_sized(n.clone(), mode, unit, None);
                                 sized.push((n.clone(), name, times, plus));
                             }
                         }
@@ -2425,6 +2435,7 @@ impl<'a> Parser<'a> {
         let end = self.pos;
         self.headed(end);
         let mut locals = Vec::new();
+        let mut pages = Vec::new();
         let system = match outside {
             true => Some(self.system(&signature)?),
             false => None,
@@ -2439,6 +2450,33 @@ impl<'a> Parser<'a> {
             self.expect("{")?;
             while let Some(local) = self.local()? {
                 locals.push(local);
+            }
+            let mut inputs = None;
+            while let Some(page) = self.pages(inputs.as_ref().unwrap_or(&signature))? {
+                let full = inputs.get_or_insert_with(|| signature.clone());
+                page.bind(full);
+                pages.push(page);
+                if full.slots() > crate::model::DIRECT {
+                    return Err("each pages allocation needs a free argument register".into());
+                }
+            }
+            if !pages.is_empty()
+                && (!effects
+                    || !fails
+                    || inline
+                    || decreases.is_some()
+                    || self
+                        .protocols
+                        .get(&name)
+                        .is_some_and(|p| !p.borrowed_only())
+                    || result != Width::Word
+                    || !matches!(&others[..], [] | [Width::Word])
+                    || self.answers.iter().any(|a| !matches!(a, Shape::Scalar(_))))
+            {
+                return Err(
+                    "pages needs a nonrecursive function with io returning error or (usize, error)"
+                        .into(),
+                );
             }
             self.finish = self.finished();
             let mut body = self.rest(0)?;
@@ -2466,6 +2504,7 @@ impl<'a> Parser<'a> {
             inline,
             system,
             team: None,
+            pages,
             decreases,
             locals,
             requires,

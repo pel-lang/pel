@@ -14,11 +14,23 @@ printf 'a\t1\nb\t2\n' | ./btree data.db load
 ./btree data.db check
 ```
 
-`back` lists downwards from a key or from the end. `del` removes a key. `load`
-reads lines with a key, a tab and a value, commits after every 100,000 lines or
-after the given number, and prints how many are confirmed. `check` reads the
-whole tree and the free lists. The status is 1 for a missing key and 2 for damage
-or a failed call.
+`back` lists downwards from a key or from the end. `del` removes a key.
+`check` reads the whole tree and the free lists. The status is 1 for a
+missing key and 2 for damage or a failed call.
+
+## Load tab-separated rows
+
+`load [N]` reads rows from standard input. Each row must end with a newline
+(LF) and fit in `room` minus 64 bytes, including the newline. The first tab
+separates the key from the value. Either can be empty. Additional tabs,
+carriage returns and zero bytes in the value are preserved.
+
+The program commits every `N` rows (100,000 by default) and prints the
+cumulative row count, including overwrites. At EOF it commits any remaining
+rows and prints the total, even if that repeats the last count. Empty input
+prints `0`. A malformed or unterminated row leaves only earlier commits
+in place. For example, with `load 2`, a missing newline on row six leaves
+the first four rows committed and prints `2` and `4` on separate lines.
 
 ## Commit several changes together
 

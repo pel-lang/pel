@@ -6,6 +6,7 @@ use super::{scan, Token};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 pub use claim::{names, told};
 pub(super) use instance::expand;
@@ -194,12 +195,13 @@ fn titled(name: &str, e: String) -> String {
     }
 }
 
+#[derive(Clone)]
 struct Text<'a> {
     name: &'a str,
     source: &'a str,
-    tokens: Vec<Token<'a>>,
-    items: Vec<Item<'a>>,
-    names: HashMap<&'a str, Vec<usize>>,
+    tokens: Rc<Vec<Token<'a>>>,
+    items: Rc<Vec<Item<'a>>>,
+    names: Rc<HashMap<&'a str, Vec<usize>>>,
     uses: Vec<(usize, Vec<&'a str>)>,
 }
 
@@ -227,9 +229,9 @@ impl<'a> Text<'a> {
         Self {
             name,
             source,
-            tokens,
-            items,
-            names,
+            tokens: Rc::new(tokens),
+            items: Rc::new(items),
+            names: Rc::new(names),
             uses,
         }
     }
@@ -470,7 +472,7 @@ fn shared(kind: &str) -> bool {
 }
 
 struct Loader<'a, 'b> {
-    given: std::slice::Iter<'b, &'a str>,
+    given: &'b mut dyn Iterator<Item = Result<Text<'a>, String>>,
     known: BTreeMap<&'a str, Option<usize>>,
     missing: Vec<&'a str>,
     texts: Vec<Text<'a>>,
@@ -494,7 +496,9 @@ impl<'a> Loader<'a, '_> {
                         continue;
                     };
                     self.known.insert(next, None);
-                    let k = self.load(Text::read(next, text)?)?;
+                    let mut text = text.map_err(|e| titled(next, e))?;
+                    text.name = next;
+                    let k = self.load(text)?;
                     self.known.insert(next, Some(k));
                     k
                 }
@@ -653,6 +657,22 @@ spec fn same_as_lemmas(x: usize) -> usize { x }
 fn after_lemmas(x: usize) -> usize ensures result == same_as_lemmas(x) { return x; }
 ";
 
+pub struct Imports<'a>(Vec<Result<Text<'a>, String>>);
+
+fn indexed<'a, 'b>(used: &'b [&'a str]) -> impl Iterator<Item = Result<Text<'a>, String>> + 'b {
+    used.iter().map(|src| Text::read("", src))
+}
+
+impl<'a> Imports<'a> {
+    pub fn new(used: &[&'a str]) -> Self {
+        Self(indexed(used).collect())
+    }
+
+    pub fn focus(&self, src: &str, name: &str) -> Result<String, String> {
+        choose_from(src, name, self.0.iter().cloned()).map(|(text, _, _)| text)
+    }
+}
+
 pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
     let (text, reached, modules) = chosen(src, name, used)?;
     readable(&modules, reached)?;
@@ -663,6 +683,14 @@ fn chosen<'a>(
     src: &'a str,
     name: &str,
     used: &[&'a str],
+) -> Result<(String, Vec<String>, Modules<'a>), String> {
+    choose_from(src, name, indexed(used))
+}
+
+fn choose_from<'a>(
+    src: &'a str,
+    name: &str,
+    given: impl Iterator<Item = Result<Text<'a>, String>>,
 ) -> Result<(String, Vec<String>, Modules<'a>), String> {
     let mut alone = false;
     let mut kind = "lemma";
@@ -687,7 +715,7 @@ fn chosen<'a>(
         kind = "fn";
     }
     alone |= kind == "lemma";
-    let modules = load(main, used)?;
+    let modules = load(main, given)?;
     let root = modules
         .main()
         .items
@@ -761,7 +789,7 @@ fn driven(name: &str, text: &str) -> Result<String, String> {
 }
 
 pub fn lemmas(src: &str, used: &[&str]) -> Result<(String, Vec<String>), String> {
-    let modules = load(Text::read("", src)?, used)?;
+    let modules = load(Text::read("", src)?, indexed(used))?;
     let items = &modules.main().items;
     let of = |kind: &str| {
         (0..items.len())
@@ -812,7 +840,7 @@ impl<'a> Modules<'a> {
 
     fn qualified(&self) -> &HashSet<&'a str> {
         self.qualified.get_or_init(|| {
-            let tokens = self.texts.iter().flat_map(|t| &t.tokens);
+            let tokens = self.texts.iter().flat_map(|t| t.tokens.iter());
             tokens
                 .map(|t| t.1)
                 .filter(|w| w.contains(QUALIFIER))
@@ -821,9 +849,12 @@ impl<'a> Modules<'a> {
     }
 }
 
-fn load<'a>(main: Text<'a>, used: &[&'a str]) -> Result<Modules<'a>, String> {
+fn load<'a>(
+    main: Text<'a>,
+    mut given: impl Iterator<Item = Result<Text<'a>, String>>,
+) -> Result<Modules<'a>, String> {
     let mut loader = Loader {
-        given: used.iter(),
+        given: &mut given,
         known: BTreeMap::new(),
         missing: Vec::new(),
         texts: Vec::new(),
@@ -853,7 +884,7 @@ fn gather(
     full: bool,
     roots: Roots,
 ) -> Result<(String, Vec<String>), String> {
-    let modules = load(Text::read("", src)?, used)?;
+    let modules = load(Text::read("", src)?, indexed(used))?;
     let (roots, root) = roots(&modules.main().items)?;
     let purpose = if full { Purpose::Read } else { Purpose::Proof };
     collect(&modules, purpose, roots, root)

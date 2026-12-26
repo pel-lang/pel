@@ -1,6 +1,6 @@
 use super::record::form;
 use super::{Parser, Stmt};
-use crate::model::Signature;
+use crate::model::{Access, Count, Signature, Unit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kernel {
@@ -15,6 +15,26 @@ pub enum Word {
 }
 
 #[derive(Clone, Debug)]
+pub struct Pages {
+    pub name: String,
+    pub unit: Unit,
+    pub count: Word,
+    pub line: usize,
+}
+
+impl Pages {
+    pub(crate) fn bind(&self, signature: &mut Signature) {
+        let name = self.name.clone();
+        match self.count {
+            Word::Num(n) => signature.add_known(name, Access::Write, self.unit, n),
+            Word::Slot(i) => {
+                signature.add_sized(name, Access::Write, self.unit, Some(Count::of(i)))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct System {
     pub line: usize,
     pub kernel: Kernel,
@@ -23,6 +43,71 @@ pub struct System {
 }
 
 impl Parser<'_> {
+    pub(super) fn pages(&mut self, signature: &Signature) -> Result<Option<Pages>, String> {
+        let token = |n: usize| self.tokens.get(self.pos + n).map_or("", |t| t.1);
+        if [
+            token(0),
+            token(1),
+            token(3),
+            token(4),
+            token(6),
+            token(7),
+            token(8),
+            token(9),
+        ] != ["let", "mut", ":", "[", "]", "=", "pages", "("]
+        {
+            return Ok(None);
+        }
+        let line = self.line();
+        self.pos += 2;
+        let name = self.ident()?;
+        self.pos += 2;
+        let unit = self.unit()?;
+        if unit.record.is_some() {
+            return Err("pages holds a slice of integers".into());
+        }
+        for t in ["]", "=", "pages", "("] {
+            self.expect(t)?;
+        }
+        let count = if let Some(buffer) = signature.buffer(self.token()) {
+            if buffer.ghost || buffer.crew || buffer.table() {
+                return Err("pages needs the length of an input slice".into());
+            }
+            let region = buffer.region;
+            self.pos += 1;
+            for t in [".", "len", "(", ")"] {
+                self.expect(t)?;
+            }
+            match signature.known(region) {
+                Some(n) => Word::Num(n),
+                None => Word::Slot(
+                    signature
+                        .size(region)
+                        .plain()
+                        .ok_or("use a simple slice length for pages")?,
+                ),
+            }
+        } else if let Some(arg) = signature.scalars.iter().find(|s| s.name == self.token()) {
+            if arg.width != crate::model::Width::Word || arg.shade() {
+                return Err("pages needs an unsigned word count".into());
+            }
+            self.pos += 1;
+            Word::Slot(arg.slot)
+        } else {
+            Word::Num(self.fixed()?)
+        };
+        for token in [")", "?", ";"] {
+            self.expect(token)?;
+        }
+        self.declare(&name, super::Shape::Slice(unit))?;
+        Ok(Some(Pages {
+            name,
+            unit,
+            count,
+            line,
+        }))
+    }
+
     pub(super) fn effects(&mut self) -> Result<bool, String> {
         if !self.eat("with") {
             return Ok(false);

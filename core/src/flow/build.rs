@@ -175,6 +175,9 @@ fn extends<T>(known: &[Arc<T>], all: &[Arc<T>]) -> bool {
 
 fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -> Builder<'a> {
     let mut signature = function.signature.clone();
+    for page in &function.pages {
+        page.bind(&mut signature);
+    }
     for (name, unit, count) in &function.locals {
         signature.add_local(name.clone(), *unit, *count);
     }

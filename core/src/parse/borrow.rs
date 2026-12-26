@@ -179,7 +179,7 @@ impl Parser<'_> {
                 let n = self.hidden();
                 self.declare(&n, Shape::Slice(loan.unit))?;
                 let value = std::mem::replace(parent, Expr::Name(n.clone()));
-                super::search::expand(
+                self.searches.expand(
                     line,
                     Stmt::Let(n.clone(), value, loan.input == Access::Write, None),
                     out,

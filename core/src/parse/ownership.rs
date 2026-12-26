@@ -47,6 +47,10 @@ pub(super) struct Protocol {
 }
 
 impl Protocol {
+    pub(super) fn borrowed_only(&self) -> bool {
+        self.inputs.iter().all(|p| p.mode == Mode::Borrow) && self.outputs.is_empty()
+    }
+
     pub(super) fn captures(&self, index: usize) -> bool {
         self.inputs
             .iter()

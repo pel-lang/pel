@@ -6,7 +6,7 @@ use btree;
 use btree_check;
 use btree_archive;
 use btree_batch;
-use sequence: compact;
+use delimited;
 
 const BAD_BATCH: [u8; 26] = b"invalid transaction batch\n";
 const GONE: usize = 1;
@@ -31,9 +31,6 @@ const EXAM: usize = b"check";
 const BATCH: usize = b"batch";
 const DUMP: usize = b"dump";
 const RESTORE: usize = b"restore";
-
-const BOOK: usize = 64;
-const FILLED: usize = 0;
 
 fn tell(text: &[u8], status: usize) -> usize with io {
     if write_all(ERRORS, text) != 0 { return FAILED; }
@@ -125,74 +122,47 @@ fn say_number(out: &mut [u8], number: usize) -> usize with io
     return write_all(OUTPUT, out[at..24]);
 }
 
-fn take_line(t: &mut [u64], area: &mut [u8], line: &[u8]) -> usize with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+fn confirm(t: &mut [u64], area: &mut [u8], out: &mut [u8], count: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, out.len() >= 24
 {
-    let mut k = 0;
-    while k < line.len() {
-        if line[k] == b'\t' { return btree_put(t, area, line[0..k], line[k + 1..line.len()]); }
-        k = k + 1;
-    }
-    return LARGE;
+    let error = btree_commit(t, area);
+    if error != 0 { return verdict(error); }
+    if say_number(out, count) != 0 { return FAILED; }
+    return 0;
 }
 
-fn take_lines(t: &mut [u64], area: &mut [u8], text: &[u8], every: usize, before: usize) -> (usize, usize, usize) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, every > 0
+fn fill(t: &mut [u64], area: &mut [u8], room: &mut [u8], out: &mut [u8], every: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, room.len() > 0, out.len() >= 24, every > 0
 {
-    let mut from = 0;
-    let mut k = 0;
-    let mut count = before;
-    while k < text.len() {
-        if text[k] == b'\n' {
-            let error = take_line(t, area, text[from..k]);
-            if error != 0 { return (from, count, error); }
-            from = k + 1;
-            count = count + 1;
-            if count % every == 0 { return (from, count, 0); }
-        }
-        k = k + 1;
-    }
-    return (from, count, 0);
-}
-
-fn fill(t: &mut [u64], area: &mut [u8], room: &mut [u8], every: usize) -> usize with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, room.len() >= ROOMY, every > 0
-{
-    let half = room.len() - 64;
-    let mut from = 0;
-    let mut have = 0;
     let mut count = 0;
-    loop {
-        if from > 0 {
-            have = compact[u8](room, from, have);
-            from = 0;
-        }
-        if have == half { return verdict(LARGE); }
-        let (got, error) = read_some(INPUT, room[have..half]);
+    let mut saved = read_ahead();
+    loop
+        invariant fits_buffer(saved, room.len()) == true
+    {
+        let (rows, rest, ending, error) = read_records(INPUT, room, saved, b'\n', Limit::Payload);
         if error != 0 { return verdict(error); }
-        if got == 0 {
-            if have > 0 { return verdict(LARGE); }
-            let failed = btree_commit(t, area);
+        if ending == Ending::TooLong { return verdict(LARGE); }
+        let mut at = 0;
+        while at < rows.len()
+            invariant at <= rows.len()
+        {
+            let (row, after) = next_record(rows, at, b'\n');
+            if row[row.len() - 1] != b'\n' { return verdict(LARGE); }
+            let line = row[..row.len() - 1];
+            let tab = line.find(b'\t');
+            if tab == line.len() { return verdict(LARGE); }
+            if count == 18446744073709551615 { return verdict(LARGE); }
+            let failed = btree_put(t, area, line[..tab], line[tab + 1..]);
             if failed != 0 { return verdict(failed); }
-            if say_number(room[half..half + 64], count) != 0 { return FAILED; }
-            return 0;
-        }
-        have = have + got;
-        let mut fuel = have + 1;
-        while fuel > 0 {
-            fuel = fuel - 1;
-            let (used, now, wrong) = take_lines(t, area, room[from..have], every, count);
-            if wrong != 0 { return verdict(wrong); }
-            from = from + used;
-            if now == count || now % every != 0 {
-                count = now;
-                break;
+            count = count + 1;
+            if count % every == 0 {
+                let status = confirm(t, area, out, count);
+                if status != 0 { return status; }
             }
-            count = now;
-            let failed = btree_commit(t, area);
-            if failed != 0 { return verdict(failed); }
-            if say_number(room[half..half + 64], count) != 0 { return FAILED; }
+            at = after;
         }
+        if ending == Ending::Final { return confirm(t, area, out, count); }
+        saved = rest;
     }
 }
 
@@ -243,7 +213,8 @@ fn run_tree(args: &[u8], state: &mut [u64], cursor: &mut [u64], area: &mut [u8],
     if what == LOAD {
         let mut every = number_of(args, key, key_end);
         if every == 0 { every = 100000; }
-        return (fill(state, area, room, every), 0);
+        let end = room.len() - 64;
+        return (fill(state, area, room[..end], room[end..], every), 0);
     }
     if what == EXAM { btree_check(state, area, room)?; }
     if what == BATCH { apply_batch(state, area, room)?; }

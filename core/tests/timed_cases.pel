@@ -1,0 +1,84 @@
+use system;
+use files;
+use btree_page;
+use btree_store;
+use btree;
+use btree_check;
+use timed_store;
+use bytes: copy;
+
+fn timed_steps(t: &mut [u64], area: &mut [u8], input: &mut [u8], buf: &mut [u8]) -> error with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut op: [u8; 25];
+    loop {
+        let n = read_some(INPUT, op)?;
+        if n == 0 { return 0; }
+        let rest = read_all(INPUT, op[n..])?;
+        if n + rest != op.len() { return DAMAGED; }
+        let k = op.read_u32_le(1);
+        let v = op.read_u32_le(5);
+        let now = op.read_u64_le(9);
+        let deadline = op.read_u64_le(17);
+        if k + v > input.len() { return SMALL; }
+        let got = read_all(INPUT, input[..k + v])?;
+        if got != k + v { return DAMAGED; }
+        let key = input[..k];
+        if op[0] == b'P' {
+            timed_put(t, area, key, input[k..k + v], deadline, buf)?;
+        } else if op[0] == b'T' {
+            if buf.len() < v + TIMED_PREFIX { return SMALL; }
+            copy(buf[TIMED_PREFIX..], input[k..k + v]);
+            timed_save(t, area, key, now, deadline, buf, v)?;
+        } else if op[0] == b'K' {
+            let entry = timed_get(t, area, key, buf, now)?;
+            op.write_u64_le(0, entry.kind);
+            write_all(OUTPUT, op[..8])?;
+        } else if op[0] == b'D' {
+            timed_delete(t, area, key)?;
+        } else if op[0] == b'G' || op[0] == b'E' {
+            let entry = timed_get(t, area, key, buf, now)?;
+            if op[0] == b'E' {
+                if entry.present { timed_expire(t, area, key, deadline, buf)?; }
+            } else {
+                op.write_u64_le(0, 0);
+                if entry.present { op.write_u64_le(0, entry.size + 1); }
+                op.write_u64_le(8, entry.deadline);
+                write_all(OUTPUT, op[..16])?;
+                if entry.present { write_all(OUTPUT, timed_value(buf, entry))?; }
+            }
+        } else if op[0] == b'N' {
+            let count = timed_count(t, area, buf, now)?;
+            op.write_u64_le(0, count);
+            write_all(OUTPUT, op[..8])?;
+        } else if op[0] == b'C' {
+            btree_commit(t, area)?;
+        } else if op[0] == b'U' {
+            let code = btree_undo(t, area);
+            if code != 0 { return code; }
+        } else if op[0] == b'V' {
+            btree_check(t, area, buf)?;
+        } else { return DAMAGED; }
+    }
+}
+
+fn timed_session(t: &mut [u64], area: &mut [u8], path: &[u8], input: &mut [u8], buf: &mut [u8]) -> error with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    timed_open(t, area, path)?;
+    defer btree_close(t, area)?;
+    return timed_steps(t, area, input, buf);
+}
+
+pub fn timed_cases(args: &[u8], state: &mut [u64], area: &mut [u8], input: &mut [u8], buf: &mut [u8]) -> usize with io
+    stack 16384
+    requires state.len() >= CELLS + 7 * 128, area.len() >= PAGE * (FIRST_FRAME + 128), input.len() >= 8
+{
+    let (from, end) = argument(args, 1);
+    if from == end || end >= args.len() { return 2; }
+    let code = timed_session(state, area, args[from..end + 1], input, buf);
+    if code == 0 { return 0; }
+    input.write_u64_le(0, code);
+    if write_all(ERRORS, input[..8]) != 0 { return 2; }
+    return 1;
+}

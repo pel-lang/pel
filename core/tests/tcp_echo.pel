@@ -1,0 +1,66 @@
+use system;
+use args: number_argument;
+use bytes: copy;
+use tcp_service;
+
+fn frame(request: &[u8], reply: &mut [u8], binary: bool, count: usize) -> (usize, usize, bool, bool)
+    requires 0 < request.len(), request.len() <= reply.len()
+    ensures result.0 <= request.len(), result.1 <= reply.len()
+{
+    if binary {
+        if request.len() < 4 { return (0, 0, false, false); }
+        let n = request.read_u32_le(0);
+        if n == 4294967295 { return (4, 0, true, true); }
+        if n > request.len() - 4 { return (0, 0, false, false); }
+        let size = copy(reply, request[..4 + n]);
+        return (size, size, false, false);
+    }
+    if reply.len() == 1 && request[0] == 0 { return (1, 0, true, true); }
+    let end = request.find(b'\n');
+    if end == request.len() { return (0, 0, false, false); }
+    let line = request[..end + 1];
+    if line.starts_with(b"!stop\n") { return (line.len(), 0, true, true); }
+    if line.starts_with(b"!skip\n") { return (line.len(), 0, false, false); }
+    if line.starts_with(b"!close\n") { return (line.len(), 0, true, false); }
+    if line.starts_with(b"!count\n") && reply.len() >= 8 {
+        reply.write_u64_le(0, count);
+        return (line.len(), 8, false, false);
+    }
+    let size = copy(reply, line);
+    let last = line.starts_with(b"!bye\n");
+    return (size, size, last, false);
+}
+
+fn talk(t: &mut [u64], input: &mut [u8], output: &mut [u8], binary: bool) -> error with io {
+    let mut seen: [u64; 256];
+    loop {
+        let turn = tcp_next(t, input, output)?;
+        let slot = turn.slot;
+        if turn.fresh { seen[slot] = 0; }
+        let request = tcp_request(t, input, slot);
+        let mut reply = tcp_reply(t, output, slot);
+        let (used, written, closing, stop) = frame(request, reply, binary, seen[slot]);
+        if stop { return 0; }
+        if used > 0 { seen[slot] = seen[slot] + 1; }
+        tcp_advance(t, input, slot, used, written, closing)?;
+    }
+}
+
+pub fn echo_service(args: &[u8], t: &mut [u64], input: &mut [u8], output: &mut [u8]) -> usize with io
+    stack 32768
+{
+    let (port, valid) = number_argument(args, 1);
+    let (clients, sized) = number_argument(args, 2);
+    let (width, bounded) = number_argument(args, 3);
+    let (format, known) = number_argument(args, 4);
+    if !valid || port == 6379 || !sized || !bounded || !known || format > 1 { return 1; }
+    let cells = tcp_cells(clients);
+    if cells == 0 || cells > t.len() || width > 1048576 { return 2; }
+    if input.len() < clients * width || output.len() < clients * width { return 3; }
+    let status = tcp_start(t[..cells], port, clients, width);
+    if status != 0 { return status; }
+    let result = talk(t[..cells], input, output, format == 1);
+    let closed = tcp_stop(t[..cells]);
+    if result != 0 { return result; }
+    return closed;
+}

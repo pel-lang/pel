@@ -1,6 +1,6 @@
 use system;
 use files;
-use bytes;
+use delimited;
 use byte_set;
 
 fn report(message: &[u8], code: usize) -> usize with io
@@ -28,48 +28,35 @@ fn emit(slots: &mut [u64], keys: &mut [u8], s: ByteSet, line: &[u8], n: usize) -
     return (next, 0);
 }
 
-pub fn distinct(args: &[u8], chunk: &mut [u8], line: &mut [u8], slots: &mut [u64], keys: &mut [u8]) -> usize with io
+pub fn distinct(args: &[u8], line: &mut [u8], slots: &mut [u64], keys: &mut [u8]) -> usize with io
     stack 16384
-    requires chunk.len() > 0, line.len() > 0, line.len() < 4294967296, slots.len() >= 8, keys.len() >= 8
+    requires line.len() > 0, line.len() < 4294967296, slots.len() >= 8, keys.len() >= 8
     ensures result <= 2, result == 0 ==> io.ended == 1 && io.faults == old(io.faults)
 {
     let (_, end) = argument(args, 1);
     if end < args.len() { return report(b"usage: distinct\n", 2); }
     let mut s = set_init(slots, keys);
-    let mut have = 0;
+    let mut saved = read_ahead();
     loop
-        invariant have <= line.len(), set_valid(slots, keys, s) == true, io.faults == old(io.faults)
+        invariant fits_buffer(saved, line.len()) == true,
+            set_valid(slots, keys, s) == true, io.faults == old(io.faults)
     {
-        let (n, error) = read_some(INPUT, chunk);
+        let (rows, rest, ending, error) = read_records(INPUT, line, saved, b'\n', Limit::Record);
         if error != 0 { return report(b"distinct: cannot read\n", 1); }
-        if n == 0 {
-            if have == 0 { return 0; }
-            let (_, code) = emit(slots, keys, s, line[..have], have);
-            return code;
-        }
-        let mut from = 0;
-        while from < n
-            invariant from <= n, have <= line.len(), set_valid(slots, keys, s) == true
+        if ending == Ending::TooLong { return report(b"distinct: line too long\n", 1); }
+        let mut at = 0;
+        while at < rows.len()
+            invariant at <= rows.len(), set_valid(slots, keys, s) == true
         {
-            let end = from + find(chunk[from..n], b'\n');
-            let mut size = end - from;
-            if end < n { size = size + 1; }
-            if size > line.len() - have { return report(b"distinct: line too long\n", 1); }
-            if have == 0 && end < n {
-                let (next, code) = emit(slots, keys, s, chunk[from..end + 1], end - from);
-                if code != 0 { return code; }
-                s = next;
-            } else {
-                copy(line[have..have + size], chunk[from..from + size]);
-                have = have + size;
-                if end < n {
-                    let (next, code) = emit(slots, keys, s, line[..have], have - 1);
-                    if code != 0 { return code; }
-                    s = next;
-                    have = 0;
-                }
-            }
-            from = from + size;
+            let (row, after) = next_record(rows, at, b'\n');
+            let mut n = row.len();
+            if row[n - 1] == b'\n' { n = n - 1; }
+            let (next, code) = emit(slots, keys, s, row, n);
+            if code != 0 { return code; }
+            s = next;
+            at = after;
         }
+        if ending == Ending::Final { return 0; }
+        saved = rest;
     }
 }

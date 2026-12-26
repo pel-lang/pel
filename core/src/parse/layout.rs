@@ -71,7 +71,7 @@ impl Parser<'_> {
         let value = self.settled(line, value, out)?;
         if let Ok(limit) = u64::try_from(size.limit() - 1) {
             let fits = Condition(value.clone(), Cmp::Le, Expr::Num(limit));
-            super::search::expand(line, Stmt::Assert(fits), out)?;
+            self.searches.expand(line, Stmt::Assert(fits), out)?;
         }
         Ok(turned(value, size))
     }

@@ -203,7 +203,11 @@ You can also prove code that your C compiler made: [proving your C function](c.m
    a helper promises too little. For a file that has only private functions,
    `pel check FILE` checks each one.
 4. While you change a proof, keep `pel check FILE FUNCTION --watch` open in a second
-   window. It checks again after every save and is faster than a new start.
+   window. It checks again after every save. In a large project, add `--focus`
+   to check just that function or lemma and the definitions it uses. You can keep
+   working while an unrelated function has an unfinished body. Pel still needs
+   to read the imports and find the end of each definition. Run `pel check FILE`
+   to check the file's public functions.
 5. `pel run FILE --checks` tests the same conditions while the program runs, and
    names the line that breaks. A wrong contract shows up fast this way.
 

@@ -286,10 +286,11 @@ impl Signature {
         let found = self.buffers.iter().find(|b| b.region == region);
         found.map_or(Count::of(region.length()), Buffer::count)
     }
-    pub fn add_sized(&mut self, name: String, access: Access, unit: Unit) {
+    pub fn add_sized(&mut self, name: String, access: Access, unit: Unit, size: Option<Count>) {
         self.add_buffer(name, access, unit);
         if let Some(own) = self.buffers.last_mut() {
             own.known = true;
+            own.sized = size;
         }
     }
     pub fn resize(

@@ -1,5 +1,5 @@
 use super::record::{form, Form, Shape};
-use super::{search, Condition, Expr, Guard, Line, Parser, Stmt};
+use super::{Condition, Expr, Guard, Line, Parser, Stmt};
 use crate::model::{Cmp, Width};
 
 impl Parser<'_> {
@@ -38,7 +38,8 @@ impl Parser<'_> {
         let error = all.pop().ok_or("expected an error")?;
         let test = Guard::Test(line, Condition(error.clone(), Cmp::Ne, Expr::Num(0)));
         let failure = self.failed_exit(self.cleanups.len(), line, error)?;
-        search::expand(line, Stmt::If(test, failure, Vec::new()), out)?;
+        self.searches
+            .expand(line, Stmt::If(test, failure, Vec::new()), out)?;
         Ok(Some(all))
     }
 

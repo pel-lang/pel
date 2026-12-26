@@ -1,4 +1,4 @@
-use super::{record, search, Cmp, Condition, Expr, Guard, Line, Parser, Shape, Stmt, Width};
+use super::{record, Cmp, Condition, Expr, Guard, Line, Parser, Shape, Stmt, Width};
 use std::ops::Range;
 
 #[derive(Clone)]
@@ -66,7 +66,7 @@ impl Parser<'_> {
             let local = self.hidden();
             self.declare(&local, shape)?;
             let stmt = Stmt::Let(local.clone(), arg, write, width);
-            search::expand(line, stmt, out)?;
+            self.searches.expand(line, stmt, out)?;
             let signed = matches!(width, Some(Width::Signed(_)));
             arguments.push(Self::known_sign(Expr::Name(local), signed));
         }
@@ -163,12 +163,12 @@ impl Parser<'_> {
         out: &mut Vec<Line>,
     ) -> Result<(), String> {
         if self.cleanups.is_empty() {
-            return search::expand(line, stmt, out);
+            return self.searches.expand(line, stmt, out);
         }
         let exit = match stmt {
             Stmt::Continue | Stmt::Break => {
                 self.unwind(self.turn, None, out)?;
-                return search::expand(line, stmt, out);
+                return self.searches.expand(line, stmt, out);
             }
             Stmt::Return(x) => Stmt::Return(self.outgoing(line, 0, x, out)?),
             Stmt::Give(all) => {
@@ -186,7 +186,7 @@ impl Parser<'_> {
                     _ => Stmt::Give(values),
                 }
             }
-            _ => return search::expand(line, stmt, out),
+            _ => return self.searches.expand(line, stmt, out),
         };
         let primary = match &exit {
             Stmt::Return(value) => Some(value),
@@ -194,6 +194,6 @@ impl Parser<'_> {
             _ => None,
         };
         self.unwind(0, primary, out)?;
-        search::expand(line, exit, out)
+        self.searches.expand(line, exit, out)
     }
 }

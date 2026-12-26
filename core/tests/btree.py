@@ -50,6 +50,24 @@ def killed(tool, file, rng, rounds):
     return confirmed
 
 
+def load_prefixes(tool, folder):
+    prefix = b"b\told\n\t\nb\tnew\n\x00\t\xff\x00\t\r\n"
+    expected = b"\t\n\x00\t\xff\x00\t\r\nb\tnew\n"
+    file = folder / "complete"
+    assert run(tool, file, "load", text=b"") == (0, b"0\n")
+    assert run(tool, file, "load", "2", text=prefix) == (0, b"2\n4\n4\n")
+    assert run(tool, file, "load", text=b"c\tlast\n") == (0, b"1\n")
+    assert run(tool, file, "scan") == (0, expected + b"c\tlast\n")
+    for i, bad in enumerate((b"missing tab\nlater\trow\n", b"cut\tshort", b"x" * 513 + b"\t\n")):
+        file = folder / f"invalid-{i}"
+        text = prefix + b"b\tpending\n" + bad
+        done = subprocess.run([tool, file, "load", "2"], input=text, capture_output=True, timeout=60)
+        assert (done.returncode, done.stdout) == (2, b"2\n4\n")
+        assert done.stderr == b"key, value or line too long\n"
+        assert run(tool, file, "scan") == (0, expected)
+        assert run(tool, file, "check") == (0, b"")
+
+
 def commands(tool, folder, rng):
     file = folder / "store"
     assert run(tool, file, "get", "a")[0] == 2
@@ -72,7 +90,7 @@ def commands(tool, folder, rng):
     assert run(tool, file, "scan") == (0, order) and run(tool, file, "check") == (0, b"")
     wide = bytes(rng.choices(b"abcdefgh", k=300000))
     text = b"b\ttwo\nwide\t" + wide + b"\nmore\t" + wide[::-1] + b"\n"
-    assert run(tool, file, "load", "1", text=text)[0] == 0
+    assert run(tool, file, "load", "1", text=text) == (0, b"1\n2\n3\n3\n")
     assert run(tool, file, "get", "wide") == (0, wide + b"\n")
     assert run(tool, file, "get", "more") == (0, wide[::-1] + b"\n")
     assert run(tool, file, "del", "wide")[0] == run(tool, file, "del", "more")[0] == 0
@@ -95,6 +113,7 @@ def main():
     rng = random.Random(options.seed)
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
+        load_prefixes(options.tool, folder)
         commands(options.tool, folder, rng)
         print(killed(options.tool, folder / "killed", rng, options.rounds), "confirmed")
 

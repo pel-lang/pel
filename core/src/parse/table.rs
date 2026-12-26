@@ -157,6 +157,7 @@ impl Function {
             inline: self.inline,
             system: None,
             team: None,
+            pages: Vec::new(),
             decreases: None,
             locals: Vec::new(),
             name: self.name.clone(),
