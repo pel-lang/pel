@@ -859,16 +859,25 @@ impl super::Condition {
         let Expr::Find(source, needle) = found else {
             return None;
         };
-        let (Expr::Name(source), Expr::Name(_)) = (source.as_ref(), answer) else {
-            return None;
-        };
-        if *op != Cmp::Eq || needle.searches() {
+        if *op != Cmp::Eq || !matches!(answer, Expr::Name(_)) || needle.searches() {
             return None;
         }
         let index = "$index".to_string();
         let at = Box::new(Expr::Name(index.clone()));
-        let read = |at| Expr::At(source.clone(), at, crate::model::Part::Element);
-        let end = Expr::Length(source.clone());
+        let (source, base, end) = match source.as_ref() {
+            Expr::Name(name) => (name, None, Expr::Length(name.clone())),
+            Expr::Slice(name, lo, hi) if !lo.searches() && !hi.searches() => {
+                (name, Some(lo), Expr::Minus(hi.clone(), lo.clone()))
+            }
+            _ => return None,
+        };
+        let read = |at| {
+            let at = match base {
+                None => at,
+                Some(start) => Box::new(Expr::Plus(start.clone(), at)),
+            };
+            Expr::At(source.clone(), at, crate::model::Part::Element)
+        };
         let claim = |range, guards, goal| Claim {
             range,
             guards,

@@ -64,6 +64,8 @@ pub const OPEN: &str = "no proof is available yet for system calls with a stack 
 
 pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     let function = parse::parse(src)?;
+    let requested = goal;
+    let goal = goal.split().0;
     heap::at(function.line);
     let narrow = narrow::Narrow::of(&function)?;
     let stacked = stacked::Stacked::of(&function);
@@ -75,7 +77,13 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     if shade.is_some() && (narrow.is_some() || stacked.is_some()) && !drafted {
         return Err(SHADED.into());
     }
-    let mut unit = match choose(src, goal)? {
+    let mapped = !function.pages.is_empty() || function.helpers.iter().any(|f| !f.pages.is_empty());
+    let route = if mapped {
+        Route::Graph(Box::new(flow::compile(src, requested)?))
+    } else {
+        choose(src, goal)?
+    };
+    let mut unit = match route {
         Route::Graph(unit) => *unit,
         tree => return Ok(tree),
     };
@@ -129,7 +137,7 @@ fn choose(src: &str, goal: Goal) -> Result<Route, String> {
 }
 
 pub fn reference(src: &str) -> Result<model::Model, String> {
-    let function = parse::parse(src)?;
+    let function = parse::traversal(src)?;
     let signature = function.bare().signature;
     if signature.shaded() {
         return Err("ghost parameters need a control graph".into());

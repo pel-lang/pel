@@ -26,6 +26,7 @@ mod linear;
 mod merge;
 pub mod only;
 mod order;
+mod pages;
 mod parts;
 mod prefix;
 mod proof;
@@ -56,7 +57,7 @@ use std::sync::Arc;
 
 use build::build;
 use drive::Part;
-pub use drive::{compile, constants, fits, sizes, Goal};
+pub use drive::{compile, constants, fits, sizes, Goal, RunChecks};
 pub(crate) use drive::{library, scans};
 pub use proof::workers;
 pub(crate) use proof::{File, SPILL};

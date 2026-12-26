@@ -1,0 +1,102 @@
+use system;
+use files;
+use delimited;
+use numbers: put_number, MOST;
+use args;
+use byte_map;
+
+fn report(message: &[u8], code: usize) -> usize with io
+    ensures result == 1 || result == code
+{
+    if write_all(ERRORS, message) != 0 { return 1; }
+    return code;
+}
+
+fn tally_line(slots: &mut [u64], meta: &mut [u64], data: &mut [u8], s: ByteMap, key: &[u8]) -> (ByteMap, usize) with io
+    requires map_valid(slots, meta, data, s) == true
+    ensures map_valid(slots, meta, data, result.0) == true, result.1 <= 1,
+        result.1 == 0 ==> io.faults == old(io.faults)
+{
+    let mut prefix: [u8; 21];
+    let (previous, _) = map_get(slots, meta, data, s, key);
+    if previous == MOST { return (s, report(b"tally: count overflow\n", 1)); }
+    let count = previous + 1;
+    let (next, status) = map_put(slots, meta, data, s, key, count);
+    if status == MapChange::NoSlots { return (s, report(b"tally: no more slots\n", 1)); }
+    if status == MapChange::NoBytes { return (s, report(b"tally: no room for keys\n", 1)); }
+    if status == MapChange::Exhausted { return (s, report(b"tally: allocation counter exhausted\n", 1)); }
+    let n = put_number(prefix, 0, count);
+    prefix[n] = 9;
+    if write_all(OUTPUT, prefix[..n + 1]) != 0 || write_all(OUTPUT, key) != 0 || write_all(OUTPUT, b"\n") != 0 {
+        return (next, report(b"tally: cannot write\n", 1));
+    }
+    return (next, 0);
+}
+
+fn count_lines(line: &mut [u8], slots: &mut [u64], meta: &mut [u64], data: &mut [u8]) -> usize with io
+    requires line.len() > 1, slots.len() >= 8, meta.len() >= 15, data.len() >= 8
+    ensures result <= 2, result == 0 ==> io.ended == 1 && io.faults == old(io.faults)
+{
+    let mut s = map_init(slots, meta, data);
+    let mut saved = read_ahead();
+    loop
+        invariant fits_buffer(saved, line.len()) == true,
+            map_valid(slots, meta, data, s) == true, io.faults == old(io.faults)
+    {
+        let (rows, rest, ending, error) = read_records(INPUT, line, saved, b'\n', Limit::Payload);
+        if error != 0 { return report(b"tally: cannot read\n", 1); }
+        if ending == Ending::TooLong { return report(b"tally: line too long\n", 1); }
+        let mut at = 0;
+        while at < rows.len()
+            invariant at <= rows.len(), map_valid(slots, meta, data, s) == true
+        {
+            let (row, after) = next_record(rows, at, b'\n');
+            let mut n = row.len();
+            if row[n - 1] == b'\n' { n = n - 1; }
+            let (next, code) = tally_line(slots, meta, data, s, row[..n]);
+            if code != 0 { return code; }
+            s = next;
+            at = after;
+        }
+        if ending == Ending::Final { return 0; }
+        saved = rest;
+    }
+}
+
+fn count_in(index: usize, metadata: usize, bytes: usize, length: usize) -> (usize, error) with io
+    requires index >= 8, metadata >= 15, bytes >= 8, length > 1
+{
+    let mut line: [u8] = pages(length)?;
+    let mut slots: [u64] = pages(index)?;
+    let mut meta: [u64] = pages(metadata)?;
+    let mut data: [u8] = pages(bytes)?;
+    let code = count_lines(line, slots, meta, data);
+    return (code, 0);
+}
+
+fn run_tally(keys: usize, bytes: usize, length: usize) -> usize with io
+    requires keys > 0, keys < 4294967296, bytes >= 8, length > 0
+{
+    let (slots, metadata) = map_room(keys);
+    if length == MOST { return report(b"tally: cannot allocate or release memory\n", 1); }
+    let (status, code) = count_in(slots, metadata, bytes, length + 1);
+    if code != 0 { return report(b"tally: cannot allocate or release memory\n", 1); }
+    return status;
+}
+
+pub fn tally(args: &[u8]) -> usize with io
+    stack 16384
+    ensures result <= 2, result == 0 ==> io.ended == 1 && io.faults == old(io.faults)
+{
+    let n = arguments(args);
+    if n == 1 { return run_tally(65536, 16777216, 1048576); }
+    if n == 4 {
+        let (keys, k) = number_argument(args, 1);
+        let (bytes, b) = number_argument(args, 2);
+        let (length, l) = number_argument(args, 3);
+        if k && b && l && keys > 0 && keys < 4294967296 && bytes >= 8 && length > 0 {
+            return run_tally(keys, bytes, length);
+        }
+    }
+    return report(b"usage: tally [MAX_KEYS MAX_BYTES MAX_LINE]\n", 2);
+}

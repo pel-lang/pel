@@ -610,7 +610,9 @@ impl Parser<'_> {
                 return Err(format!("bind a slice with 'let {name}'"));
             }
             self.declare(name, slice)?;
-            return super::search::expand(line, Stmt::Let(name.into(), value, mutable, None), out);
+            return self
+                .searches
+                .expand(line, Stmt::Let(name.into(), value, mutable, None), out);
         }
         if let Some(shape) = shape {
             self.expects(&value, shape)?;
@@ -626,7 +628,9 @@ impl Parser<'_> {
             return Ok(());
         }
         let Some(shape) = shape else {
-            return super::search::expand(line, Stmt::Let(name.into(), value, mutable, None), out);
+            return self
+                .searches
+                .expand(line, Stmt::Let(name.into(), value, mutable, None), out);
         };
         let free = matches!(shape, Shape::Scalar(_));
         for ((part, width), value) in self
@@ -636,7 +640,7 @@ impl Parser<'_> {
         {
             let value = self.received(value, width, free)?;
             let stmt = Stmt::Let(part, value, mutable, Some(width));
-            super::search::expand(line, stmt, out)?;
+            self.searches.expand(line, stmt, out)?;
         }
         Ok(())
     }
@@ -718,7 +722,8 @@ impl Parser<'_> {
         }
         let signed = self.shown(&value) != Width::Word;
         let name = self.hidden();
-        super::search::expand(line, Stmt::Let(name.clone(), value, false, None), out)?;
+        self.searches
+            .expand(line, Stmt::Let(name.clone(), value, false, None), out)?;
         Ok(Self::known_sign(Expr::Name(name), signed))
     }
 
@@ -769,7 +774,7 @@ impl Parser<'_> {
                 Expr::At(name, index, part) => Stmt::Write(name, *index, value, part),
                 _ => return Err("expected a place to assign".into()),
             };
-            super::search::expand(line, stmt, out)?;
+            self.searches.expand(line, stmt, out)?;
         }
         Ok(())
     }
@@ -819,9 +824,9 @@ impl Parser<'_> {
             [(name, _)] => Stmt::BindCall(name.clone(), function, args, false),
             _ => Stmt::Unpack(names, function, args),
         };
-        super::search::expand(line, stmt, out)?;
+        self.searches.expand(line, stmt, out)?;
         if let Some(view) = bind {
-            super::search::expand(line, view, out)?;
+            self.searches.expand(line, view, out)?;
         }
         Ok(all)
     }

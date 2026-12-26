@@ -1,0 +1,188 @@
+use system;
+use files;
+use streams;
+use bytes: copy, find;
+
+const BLOCK: usize = 8388608;
+const BAD_READ: usize = 1001;
+const BAD_WRITE: usize = 1002;
+const BAD_PAGES: usize = 1003;
+const CHANGED: usize = 1004;
+const USAGE: [u8; 33] = b"usage: sort_lines [-u] [--] FILE\n";
+const INPUT_ERROR: [u8; 51] = b"sort_lines: cannot open, size, read or close input\n";
+const OUTPUT_ERROR: [u8; 32] = b"sort_lines: cannot write output\n";
+const PAGE_ERROR: [u8; 46] = b"sort_lines: cannot allocate or release memory\n";
+const CHANGED_ERROR: [u8; 31] = b"sort_lines: input size changed\n";
+
+enum Order { Less, Same, More }
+
+fn compare(data: &[u8], left: usize, right: usize) -> Order
+    requires left < data.len(), right < data.len()
+{
+    let mut a = left;
+    let mut b = right;
+    while a < data.len() && data[a] != b'\n' {
+        if b == data.len() || data[b] == b'\n' { return Order::More; }
+        if data[a] < data[b] { return Order::Less; }
+        if data[a] > data[b] { return Order::More; }
+        a = a + 1;
+        b = b + 1;
+    }
+    if b == data.len() || data[b] == b'\n' { return Order::Same; }
+    return Order::Less;
+}
+
+fn merge_pass(data: &[u8], src: &[u64], dst: &mut [u64], width: usize) -> usize
+    requires src.len() == dst.len(), width > 0, width < src.len(), src.len() < (1 << 60)
+    ensures result == width * 2
+{
+    let mut from = 0;
+    while from < src.len() {
+        let mut mid = from + width;
+        if mid > src.len() { mid = src.len(); }
+        let mut end = mid + width;
+        if end > src.len() { end = src.len(); }
+        let mut a = from;
+        let mut b = mid;
+        for i in from..end {
+            if a == mid || b < end && compare(data, src[a], src[b]) == Order::More {
+                dst[i] = src[b];
+                b = b + 1;
+            } else {
+                dst[i] = src[a];
+                a = a + 1;
+            }
+        }
+        from = end;
+    }
+    return width * 2;
+}
+
+fn write_long(text: &[u8]) -> error with io {
+    let mut from = 0;
+    while text.len() - from > BLOCK {
+        write_all(OUTPUT, text[from..from + BLOCK])?;
+        from = from + BLOCK;
+    }
+    return write_all(OUTPUT, text[from..]);
+}
+
+fn emit(data: &[u8], lines: &[u64], unique: bool) -> error with io {
+    let mut buffer: [u8; 2048];
+    let mut used = 0;
+    for i in 0..lines.len() {
+        let at = lines[i];
+        if unique && i > 0 && compare(data, lines[i - 1], at) == Order::Same { continue; }
+        let size = find(data[at..], b'\n');
+        if size >= buffer.len() - used {
+            write_all(OUTPUT, buffer[..used])?;
+            used = 0;
+        }
+        if size >= buffer.len() { write_long(data[at..at + size])?; }
+        else {
+            copy(buffer[used..used + size], data[at..at + size]);
+            used = used + size;
+        }
+        buffer[used] = b'\n';
+        used = used + 1;
+    }
+    return write_all(OUTPUT, buffer[..used]);
+}
+
+fn index_lines(n: usize, data: &[u8], unique: bool) -> error with io
+    requires n > 0, data.len() > 0
+{
+    let mut lines: [u64] = pages(n)?;
+    let mut work: [u64] = pages(n)?;
+    lines[0] = 0;
+    let mut count = 1;
+    for i in 0..data.len() - 1 {
+        if data[i] == b'\n' {
+            lines[count] = i + 1;
+            count = count + 1;
+        }
+    }
+    let mut width = 1;
+    while width < lines.len() {
+        width = merge_pass(data, lines, work, width);
+        if width >= lines.len() {
+            if emit(data, work, unique) != 0 { return BAD_WRITE; }
+            return 0;
+        }
+        width = merge_pass(data, work, lines, width);
+    }
+    if emit(data, lines, unique) != 0 { return BAD_WRITE; }
+    return 0;
+}
+
+fn check_end(file: borrow InputFile) -> error with io {
+    let mut probe: [u8; 1];
+    let (more, code) = read_some(file.number, probe);
+    if code != 0 { return BAD_READ; }
+    if more != 0 { return CHANGED; }
+    return 0;
+}
+
+fn sort_file(n: usize, file: borrow InputFile, unique: bool) -> error with io {
+    let mut data: [u8] = pages(n)?;
+    let mut at = 0;
+    while at < n {
+        let mut end = n;
+        if n - at > BLOCK { end = at + BLOCK; }
+        if read_from(file.number, data[at..end], at) != 0 { return BAD_READ; }
+        at = end;
+    }
+    check_end(file)?;
+    if n == 0 { return 0; }
+    let mut count = 1;
+    for i in 0..n - 1 {
+        if data[i] == b'\n' { count = count + 1; }
+    }
+    return index_lines(count, data, unique);
+}
+
+fn measure(file: borrow InputFile) -> (usize, error) with io {
+    loop {
+        let (size, code) = file_size(file.number);
+        if code != INTERRUPTED { return (size, code); }
+    }
+}
+
+fn run_sort(path: &[u8], unique: bool) -> error with io
+    requires path.len() > 0, path[path.len() - 1] == 0
+{
+    let file = input_file(path)?;
+    defer close_input(file)?;
+    let size = measure(file)?;
+    check_end(file)?;
+    let code = sort_file(size, file, unique);
+    if code == 0 || code == BAD_READ || code == BAD_WRITE || code == CHANGED { return code; }
+    return BAD_PAGES;
+}
+
+fn tell(message: &[u8], status: usize) -> usize with io {
+    if write_all(ERRORS, message) != 0 { return 1; }
+    return status;
+}
+
+pub fn sort_lines(args: &[u8]) -> usize with io
+    stack 16384
+{
+    let (first, last) = argument(args, 1);
+    let unique = last - first == 2 && args[first] == b'-' && args[first + 1] == b'u';
+    let mut index = 1;
+    if unique { index = 2; }
+    let (a, b) = argument(args, index);
+    let literal = b - a == 2 && args[a] == b'-' && args[a + 1] == b'-';
+    if literal { index = index + 1; }
+    let (from, end) = argument(args, index);
+    if from == end || end >= args.len() || end + 1 != args.len() || !literal && args[from] == b'-' {
+        return tell(USAGE, 2);
+    }
+    let code = run_sort(args[from..end + 1], unique);
+    if code == 0 { return 0; }
+    if code == BAD_WRITE { return tell(OUTPUT_ERROR, 1); }
+    if code == BAD_PAGES { return tell(PAGE_ERROR, 1); }
+    if code == CHANGED { return tell(CHANGED_ERROR, 1); }
+    return tell(INPUT_ERROR, 1);
+}

@@ -3,11 +3,12 @@ use files;
 use bytes;
 use args;
 use byte_pool;
+use delimited;
 
 const LINE_POOL: usize = 1;
 
 struct Window { head: usize, count: usize }
-enum Save { Ok, Full, TooLong, Exhausted, Invalid }
+enum Save { Ok, Full, Exhausted, Invalid }
 
 fn report(message: &[u8], code: usize) -> usize with io
     ensures result == 1 || result == code
@@ -71,46 +72,6 @@ fn keep_line(meta: &mut [u64], data: &mut [u8], order: &mut [u64], w: Window, co
     return (next, Save::Ok);
 }
 
-fn keep_chunk(meta: &mut [u64], data: &mut [u8], order: &mut [u64], w: Window, count: usize,
-    line: &mut [u8], buffered: usize, chunk: &[u8]) -> (Window, usize, Save)
-    requires count > 0, count <= order.len() / 2, w.head < count, w.count <= count,
-        pool_valid(meta) == true, data.len() == meta[LIMIT], buffered <= line.len()
-    ensures pool_valid(meta) == true, result.0.head < count, result.0.count <= count,
-        result.1 <= line.len(), chunk.len() == 0 ==> result.1 == 0
-{
-    if chunk.len() == 0 && buffered != 0 {
-        let (saved, status) = keep_line(meta, data, order, w, count, line[..buffered]);
-        return (saved, 0, status);
-    }
-    let mut window = w;
-    let mut used = buffered;
-    let mut at = 0;
-    while at < chunk.len()
-        invariant at <= chunk.len(), used <= line.len(), window.head < count, window.count <= count
-    {
-        let end = at + find(chunk[at..], b'\n');
-        let mut size = end - at;
-        if end < chunk.len() { size = size + 1; }
-        if size > line.len() - used { return (window, 0, Save::TooLong); }
-        if used == 0 && end < chunk.len() {
-            let (saved, status) = keep_line(meta, data, order, window, count, chunk[at..end + 1]);
-            if status != Save::Ok { return (window, 0, status); }
-            window = saved;
-        } else {
-            copy(line[used..used + size], chunk[at..at + size]);
-            used = used + size;
-            if end < chunk.len() {
-                let (saved, status) = keep_line(meta, data, order, window, count, line[..used]);
-                if status != Save::Ok { return (window, 0, status); }
-                window = saved;
-                used = 0;
-            }
-        }
-        at = at + size;
-    }
-    return (window, used, Save::Ok);
-}
-
 fn output_lines(meta: &[u64], data: &mut [u8], order: &[u64], w: Window, count: usize) -> usize with io
     requires count > 0, count <= order.len() / 2, w.head < count, w.count <= count,
         pool_valid(meta) == true, data.len() == meta[LIMIT]
@@ -125,37 +86,45 @@ fn output_lines(meta: &[u64], data: &mut [u8], order: &[u64], w: Window, count: 
     return 0;
 }
 
-pub fn tail(args: &[u8], chunk: &mut [u8], line: &mut [u8], data: &mut [u8], meta: &mut [u64], order: &mut [u64]) -> usize with io
+pub fn tail(args: &[u8], line: &mut [u8], data: &mut [u8], meta: &mut [u64], order: &mut [u64]) -> usize with io
     stack 16384
-    requires chunk.len() > 0, line.len() > 0, data.len() > 0, meta.len() >= HEADER, order.len() >= 2
+    requires line.len() > 0, data.len() > 0, meta.len() >= HEADER, order.len() >= 2
     ensures result <= 2, result == 0 ==> io.ended == 1 && io.faults == old(io.faults)
 {
     let (count, ok) = count_lines(args);
     if !ok { return report(b"usage: tail [-n count]\n", 2); }
     if count == 0 {
         loop {
-            let (n, error) = read_some(INPUT, chunk);
+            let (n, error) = read_some(INPUT, line);
             if error != 0 { return report(b"tail: cannot read\n", 1); }
             if n == 0 { return 0; }
         }
     }
     let capacity = pool_init(meta, data, LINE_POOL);
     if count > capacity || count > order.len() / 2 { return report(b"tail: too many lines requested\n", 1); }
-    let mut have = 0;
+    let mut saved = read_ahead();
     let mut w = Window { head: 0, count: 0 };
     loop
-        invariant have <= line.len(), w.head < count, w.count <= count,
-            pool_valid(meta) == true, meta[LIMIT] == data.len()
+        invariant fits_buffer(saved, line.len()) == true,
+            w.head < count, w.count <= count, pool_valid(meta) == true, meta[LIMIT] == data.len()
     {
-        let (n, error) = read_some(INPUT, chunk);
+        let (rows, rest, ending, error) = read_records(INPUT, line, saved, b'\n', Limit::Record);
         if error != 0 { return report(b"tail: cannot read\n", 1); }
-        let (saved, used, status) = keep_chunk(meta, data, order, w, count, line, have, chunk[..n]);
-        if status == Save::TooLong { return report(b"tail: line too long\n", 1); }
-        if status == Save::Full { return report(b"tail: no room for retained lines\n", 1); }
-        if status == Save::Exhausted { return report(b"tail: allocation counter exhausted\n", 1); }
-        if status != Save::Ok { return report(b"tail: invalid block\n", 1); }
-        if n == 0 { return output_lines(meta, data, order, saved, count); }
-        w = saved;
-        have = used;
+        if ending == Ending::TooLong { return report(b"tail: line too long\n", 1); }
+        let mut at = 0;
+        while at < rows.len()
+            invariant at <= rows.len(), w.head < count, w.count <= count,
+                pool_valid(meta) == true, meta[LIMIT] == data.len()
+        {
+            let (row, after) = next_record(rows, at, b'\n');
+            let (next, status) = keep_line(meta, data, order, w, count, row);
+            if status == Save::Full { return report(b"tail: no room for retained lines\n", 1); }
+            if status == Save::Exhausted { return report(b"tail: allocation counter exhausted\n", 1); }
+            if status != Save::Ok { return report(b"tail: invalid block\n", 1); }
+            w = next;
+            at = after;
+        }
+        if ending == Ending::Final { return output_lines(meta, data, order, w, count); }
+        saved = rest;
     }
 }

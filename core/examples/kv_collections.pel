@@ -1,0 +1,323 @@
+use bytes: same;
+use packed;
+use ordered;
+use score: score_read, score_put;
+use server: integer, number, none, bulk, mistyped, unfit, word, syntax, ZERO;
+use btree_store: DAMAGED;
+use timed_store;
+use resp_wire;
+use kv_protocol: HASH, MEMBERS, LIST, ORDERED;
+
+struct Change { written: usize, size: usize, changed: bool }
+struct Position { from: usize, field: Packed, value: Packed, found: bool }
+
+fn answer(n: usize) -> Change {
+    return Change { written: n, size: 0, changed: false };
+}
+
+fn too_large(out: &mut [u8]) -> Change {
+    return answer(message(out, b"-ERR value too large\r\n"));
+}
+
+fn type_reply(out: &mut [u8], entry: Timed) -> usize {
+    if !entry.present { return message(out, b"+none\r\n"); }
+    if entry.kind == 0 { return message(out, b"+string\r\n"); }
+    if entry.kind == HASH { return message(out, b"+hash\r\n"); }
+    if entry.kind == MEMBERS { return message(out, b"+set\r\n"); }
+    if entry.kind == LIST { return message(out, b"+list\r\n"); }
+    if entry.kind == ORDERED { return message(out, b"+zset\r\n"); }
+    return message(out, b"-ERR unsupported value type\r\n");
+}
+
+fn locate(data: &[u8], name: &[u8], pairs: bool) -> Position {
+    let blank = Packed { first: data.len(), last: data.len() };
+    let missing = Position { from: data.len(), field: blank, value: blank, found: false };
+    let mut at = 0;
+    while at < data.len() {
+        let (field, ok) = packed_next(data, at);
+        if !ok { return missing; }
+        let mut value = field;
+        if pairs {
+            let (part, valid) = packed_next(data, field.last);
+            if !valid { return missing; }
+            value = part;
+        }
+        if same(data[field.first..field.last], name) {
+            return Position { from: at, field, value, found: true };
+        }
+        at = value.last;
+    }
+    return missing;
+}
+
+fn block_reply(data: &[u8], start: usize, end: usize, out: &mut [u8]) -> usize
+    requires start <= end, out.len() >= 32
+    ensures result <= out.len()
+{
+    let mut n = array_start(out, end - start);
+    let mut at = 0;
+    for i in 0..end {
+        let (part, valid) = packed_next(data, at);
+        if !valid { return 0; }
+        if i >= start {
+            n = bulk(out, n, data[part.first..part.last]);
+            if n == 0 { return 0; }
+        }
+        at = part.last;
+    }
+    return n;
+}
+
+fn lookup_reply(data: &[u8], s: &[u8], req: Request, out: &mut [u8]) -> usize {
+    let mut n = 0;
+    if req.verb == b"hmget" { n = array_start(out, req.count - 2); }
+    let mut at = req.next;
+    for i in 2..req.count {
+        let arg = next_arg(s, at);
+        at = arg.next;
+        let pos = locate(data, s[arg.first..arg.last], req.verb != IS_MEMBER);
+        if req.verb == b"hexists" || req.verb == IS_MEMBER {
+            if pos.found { return number(out, 1); }
+            return number(out, 0);
+        }
+        if out.len() - n < 32 { return 0; }
+        if pos.found {
+            n = bulk(out, n, data[pos.value.first..pos.value.last]);
+            if n == 0 { return 0; }
+        } else {
+            n = n + none(out[n..]);
+        }
+    }
+    return n;
+}
+
+fn update_fields(data: &mut [u8], used: usize, s: &[u8], req: Request, out: &mut [u8]) -> Change {
+    let pairs = req.verb == b"hset" || req.verb == b"hdel";
+    let remove = req.verb == b"srem" || req.verb == b"hdel";
+    let mut at = req.next;
+    let mut n = used;
+    let mut count = 0;
+    while at < s.len() {
+        let arg = next_arg(s, at);
+        if arg.next <= at { return answer(0); }
+        at = arg.next;
+        let name = s[arg.first..arg.last];
+        let pos = locate(data[..n], name, pairs);
+        if remove {
+            if !pos.found { continue; }
+            let (shorter, ok) = packed_erase(data, n, pos.from, pos.value.last);
+            if !ok { return answer(0); }
+            n = shorter;
+            count = count + 1;
+            continue;
+        }
+        let mut from = pos.field.last;
+        let mut to = pos.value.last;
+        if !pos.found {
+            let (longer, fits) = packed_splice(data, n, n, n, name);
+            if !fits { return too_large(out); }
+            n = longer;
+            from = longer;
+            to = longer;
+            count = count + 1;
+        }
+        if pairs {
+            let value = next_arg(s, at);
+            if value.next <= at { return answer(0); }
+            at = value.next;
+            let (size, valid) = packed_splice(data, n, from, to, s[value.first..value.last]);
+            if !valid { return too_large(out); }
+            n = size;
+        }
+    }
+    return Change { written: number(out, count), size: n, changed: count != 0 || req.verb == b"hset" };
+}
+
+fn list_push(data: &mut [u8], used: usize, count: usize, s: &[u8], req: Request, out: &mut [u8]) -> Change {
+    let left = req.verb == b"lpush";
+    let mut at = req.next;
+    let mut extra = 0;
+    for i in 2..req.count {
+        let arg = next_arg(s, at);
+        extra = extra + 4 + (arg.last - arg.first);
+        at = arg.next;
+    }
+    if extra > data.len() - used { return too_large(out); }
+    let mut n = used;
+    if left {
+        packed_move(data, 0, extra, used);
+        n = extra;
+    }
+    at = req.next;
+    for j in 2..req.count {
+        let value = next_arg(s, at);
+        at = value.next;
+        if left { n = n - (4 + value.last - value.first); }
+        let (end, fits) = packed_splice(data, n, n, n, s[value.first..value.last]);
+        if !fits { return too_large(out); }
+        if !left { n = end; }
+    }
+    return Change { written: number(out, count + req.count - 2), size: used + extra, changed: true };
+}
+
+fn list_bound(value: usize, count: usize, after: bool) -> usize
+    ensures result <= count
+{
+    let mut pos = 0;
+    if value < ZERO {
+        if ZERO - value > count { return 0; }
+        pos = count - (ZERO - value);
+    } else {
+        pos = value - ZERO;
+    }
+    if pos >= count { return count; }
+    if after { return pos + 1; }
+    return pos;
+}
+
+fn list_read(data: &mut [u8], used: usize, count: usize, s: &[u8], req: Request, out: &mut [u8]) -> Change {
+    let mut index = 0;
+    if req.verb == b"lindex" || req.verb == b"lrange" {
+        let arg = next_arg(s, req.next);
+        let (valid, value) = integer(s[arg.first..arg.last]);
+        if !valid { return answer(unfit(out)); }
+        index = list_bound(value, count, false);
+        if req.verb == b"lrange" {
+            let stop = next_arg(s, arg.next);
+            let (ok, last) = integer(s[stop.first..stop.last]);
+            if !ok { return answer(unfit(out)); }
+            let end = list_bound(last, count, true);
+            if end <= index { return answer(array_start(out, 0)); }
+            return answer(block_reply(data[..used], index, end, out));
+        }
+        if value < ZERO && ZERO - value > count { return answer(none(out)); }
+    }
+    if index >= count { return answer(none(out)); }
+    if req.verb == b"rpop" { index = count - 1; }
+    let mut at = 0;
+    for i in 0..index {
+        let (item, fits) = packed_next(data[..used], at);
+        if !fits { return answer(0); }
+        at = item.last;
+    }
+    let (target, found) = packed_next(data[..used], at);
+    if !found { return answer(0); }
+    let n = bulk(out, 0, data[target.first..target.last]);
+    if n == 0 || req.verb == b"lindex" { return answer(n); }
+    let (size, success) = packed_erase(data, used, at, target.last);
+    if !success { return answer(0); }
+    return Change { written: n, size, changed: true };
+}
+
+fn ordered_range(data: &[u8], count: usize, s: &[u8], req: Request, out: &mut [u8]) -> usize {
+    let start = next_arg(s, req.next);
+    let stop = next_arg(s, start.next);
+    let (valid, first) = integer(s[start.first..start.last]);
+    let (ok, last) = integer(s[stop.first..stop.last]);
+    if !valid || !ok { return unfit(out); }
+    if req.count > 5 { return syntax(out); }
+    let scores = req.count == 5;
+    if scores {
+        let opt = next_arg(s, stop.next);
+        if opt.last - opt.first != 10 || word(s, opt.first, opt.first + 8) != b"withscor" ||
+            word(s, opt.first + 8, opt.last) != b"es" { return syntax(out); }
+    }
+    let index = list_bound(first, count, false);
+    let end = list_bound(last, count, true);
+    if end <= index { return array_start(out, 0); }
+    let mut length = end - index;
+    if scores { length = length * 2; }
+    let mut n = array_start(out, length);
+    let mut at = 0;
+    for i in 0..end {
+        let item = ordered_next(data, at);
+        if item.next == 0 { return 0; }
+        at = item.next;
+        if i < index { continue; }
+        n = bulk(out, n, data[item.name.first..item.name.last]);
+        if n == 0 { return 0; }
+        if scores {
+            n = score_put(out, n, item.score);
+            if n == 0 { return 0; }
+        }
+    }
+    return n;
+}
+
+fn update_ordered(data: &mut [u8], used: usize, s: &[u8], req: Request, out: &mut [u8]) -> Change {
+    let adding = req.verb == b"zadd";
+    if adding && req.count % 2 != 0 { return answer(syntax(out)); }
+    let mut at = req.next;
+    let mut n = used;
+    let mut count = 0;
+    let mut changed = false;
+    while at < s.len() {
+        let arg = next_arg(s, at);
+        if arg.next <= at { return answer(0); }
+        at = arg.next;
+        if adding {
+            let (valid, score) = score_read(s[arg.first..arg.last]);
+            if valid != 1 { return answer(message(out, b"-ERR value is not a valid float\r\n")); }
+            let name = next_arg(s, at);
+            if name.next <= at { return answer(0); }
+            at = name.next;
+            let (size, edit) = ordered_put(data, n, s[name.first..name.last], score);
+            if edit == OrderedEdit::Full { return too_large(out); }
+            if edit == OrderedEdit::Invalid { return answer(0); }
+            if edit == OrderedEdit::Added { count = count + 1; }
+            if edit != OrderedEdit::Same { changed = true; }
+            n = size;
+        } else {
+            let (size, removed) = ordered_remove(data, n, s[arg.first..arg.last]);
+            if removed {
+                count = count + 1;
+                changed = true;
+            }
+            n = size;
+        }
+    }
+    return Change { written: number(out, count), size: n, changed };
+}
+
+fn collection_count(data: &[u8], kind: usize) -> (usize, bool) {
+    if kind == ORDERED { return ordered_count(data); }
+    return packed_count(data);
+}
+
+fn alter(data: &mut [u8], used: usize, count: usize, s: &[u8], req: Request, out: &mut [u8]) -> Change {
+    let verb = req.verb;
+    if verb == b"zadd" || verb == b"zrem" { return update_ordered(data, used, s, req, out); }
+    if verb == b"zrange" { return answer(ordered_range(data[..used], count, s, req, out)); }
+    if verb == b"zscore" || verb == b"zrank" {
+        let name = next_arg(s, req.next);
+        let (item, rank) = ordered_find(data[..used], s[name.first..name.last]);
+        if item.next == 0 { return answer(none(out)); }
+        if verb == b"zrank" { return answer(number(out, rank)); }
+        return answer(score_put(out, 0, item.score));
+    }
+    if verb == b"hlen" { return answer(number(out, count / 2)); }
+    if verb == b"llen" || verb == b"scard" || verb == b"zcard" { return answer(number(out, count)); }
+    if verb == b"hgetall" || verb == b"smembers" { return answer(block_reply(data[..used], 0, count, out)); }
+    if verb == b"hget" || verb == b"hmget" || verb == b"hexists" || verb == IS_MEMBER {
+        return answer(lookup_reply(data[..used], s, req, out));
+    }
+    if verb == b"lpush" || verb == b"rpush" { return list_push(data, used, count, s, req, out); }
+    if verb == b"lpop" || verb == b"rpop" || verb == b"lindex" || verb == b"lrange" {
+        return list_read(data, used, count, s, req, out);
+    }
+    return update_fields(data, used, s, req, out);
+}
+
+fn collection(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], out: &mut [u8], req: Request, now: usize, kind: usize) -> (usize, error) with io {
+    let key = s[req.first..req.last];
+    let entry = timed_get(t, area, key, buf, now)?;
+    if entry.present && entry.kind != kind { return (mistyped(out), 0); }
+    let (count, valid) = collection_count(buf[TIMED_PREFIX..TIMED_PREFIX + entry.size], kind);
+    if !valid || (entry.present && count == 0) || (kind == HASH && count % 2 != 0) { return (0, DAMAGED); }
+    let result = alter(buf[TIMED_PREFIX..], entry.size, count, s, req, out);
+    if result.changed && result.written != 0 {
+        if result.size == 0 { timed_delete(t, area, key)?; }
+        else { timed_save(t, area, key, kind, entry.deadline, buf, result.size)?; }
+    }
+    return (result.written, 0);
+}

@@ -194,7 +194,8 @@ impl Parser<'_> {
             true => high.clone(),
             false => count.clone(),
         };
-        super::search::expand(line, Stmt::Let(own.clone(), high, false, None), out)?;
+        self.searches
+            .expand(line, Stmt::Let(own.clone(), high, false, None), out)?;
         let tested = self.eat("apart");
         let mut claims = self.each_turn()?;
         self.expect("{")?;
@@ -831,6 +832,7 @@ fn function(name: String, signature: Signature, result: Width, body: Vec<Line>) 
         inline: false,
         system: None,
         team: None,
+        pages: Vec::new(),
         decreases: None,
         locals: Vec::new(),
         fields: Arc::default(),

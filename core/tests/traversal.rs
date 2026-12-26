@@ -1,4 +1,4 @@
-use pel_core::reference;
+use pel_core::{reference, route, Goal};
 
 #[test]
 fn first_matching_byte_from_any_start() {
@@ -78,7 +78,6 @@ fn invalid_exits_and_scope_leaks_are_rejected() {
         "for i in 0..s.len(){ break; continue; } return 0;",
         "for i in 0..s.len(){ break; } continue;",
         "return s.find(false);",
-        "return s.find(1) + s.find(2);",
     ] {
         assert!(
             reference(&format!("fn f(s:&[u8])->usize {{ {body} }}")).is_err(),
@@ -135,7 +134,7 @@ fn searches_a_window_from_its_start() {
 }
 
 #[test]
-fn a_runtime_search_runs_to_the_end() {
+fn runtime_searches_may_have_both_bounds() {
     let source = |at: &str| {
         format!(
             "fn f(s: &[u8], n: usize) -> usize requires n <= s.len() {{ return s[{at}].find(0); }}"
@@ -143,7 +142,17 @@ fn a_runtime_search_runs_to_the_end() {
     };
     assert!(reference(&source("n..")).is_ok());
     assert!(reference(&source("n..s.len()")).is_ok());
-    let err = reference(&source("0..n")).unwrap_err();
-    assert!(err.contains("use s[start..].find(x)"), "{err}");
+    for bounds in ["0..n", "n..n", "..n", "n..s.find(42)"] {
+        route(&source(bounds), Goal::Image).unwrap();
+    }
+    for body in [
+        "return s.find(1) + s.find(2);",
+        "return s[..s.find(1)].find(2);",
+        "let x = s.find(0); return s[..x].find(1);",
+        "let x = s.find(0); return s[x..].find(1);",
+    ] {
+        let text = format!("fn f(s: &[u8]) -> usize {{ {body} }}");
+        route(&text, Goal::Image).unwrap_or_else(|e| panic!("{body} {e}"));
+    }
     assert!(reference("fn f(s: &[u8]) -> usize { return s[0..].len(); }").is_err());
 }

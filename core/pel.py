@@ -28,7 +28,7 @@ import switches
 import unneeded as needless
 from contract import NUMBERS, STACK, Unsaid, declarations, functions
 from check import still
-from verify import ROOT, SYSTEM, Rejected, Session, compiled, declare, digest, imports, proved_native, shared_cache, sources, used_files
+from verify import ROOT, SYSTEM, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
 from workplace import workplace
 
 BIN = ROOT / "target/release"
@@ -227,12 +227,16 @@ def check(args):
         args.seconds = 60 if args.unneeded else 3600
     if args.seconds < 0:
         raise Told("--seconds takes a number from 0 on")
+    if args.focus and (not args.watch or len(args.function) != 1 or args.unneeded or args.lemmas or args.write_contract or args.code):
+        raise Told("--focus needs one name and --watch, without --code, --write-contract, --unneeded or --lemmas")
     if args.unneeded:
         return unneeded(args)
     if args.watch and (args.out or args.json):
         raise Told("--watch goes on until Ctrl-C, use --out and --json without it")
     checker = ROOT / "hol/check.py" if args.python else None
     if args.watch:
+        if args.focus:
+            print("checking only the selected definition and its dependencies", file=sys.stderr)
         with contextlib.suppress(KeyboardInterrupt), Session(BIN, ROOT / "prover/theories", checker) as session:
             watch(args, session)
         return 0
@@ -247,8 +251,21 @@ def check(args):
 
 
 def contents(args):
-    program = sources(args.file, read=read)
-    contract = sources(args.contract, read=read) if args.contract else None
+    if not args.watch:
+        return sources(args.file, read=read), sources(args.contract, read=read) if args.contract else None
+    previous = getattr(args, "module_names", {})
+    current = {}
+
+    def names(text):
+        value = previous.get(text)
+        if value is None:
+            value = module_names(text)
+        current[text] = value
+        return value
+
+    program = sources(args.file, read=read, names=names)
+    contract = sources(args.contract, read=read, names=names) if args.contract else None
+    args.module_names = current
     return program, contract
 
 
@@ -323,7 +340,7 @@ def watch(args, session):
             seen = now
         if now == seen or now != before:
             before = now
-            time.sleep(0.05)
+            time.sleep(0.05 if now == seen else 0.008)
             continue
         report = io.StringIO()
         pending = []
@@ -694,7 +711,7 @@ def proofs(args, session, word, source, known, used, names, client, *, save=None
     session.compiler.early = suspected
     session.heard = heard
     session.without = args.without
-    extra, idle = (b"", []) if args.pages else session.lemmas(source, used)
+    extra, idle = (b"", []) if args.pages or args.focus else session.lemmas(source, used)
     alone = set() if args.pages else set(args.declared.lemmas)
     only = bool(idle) and names == [None] and not own
     for name in [] if only else names:
@@ -702,7 +719,12 @@ def proofs(args, session, word, source, known, used, names, client, *, save=None
         word.start_of(label)
         show(f"{label} ...")
         try:
-            chosen = session.choose(hollow(known[label], args.pages[label]), label, used) if args.pages else session.choose(source, name, used) if name else source
+            if args.pages:
+                chosen = session.choose(hollow(known[label], args.pages[label]), label, used)
+            elif name:
+                chosen = session.choose(source, name, used, focus=args.focus)
+            else:
+                chosen = source
             declared = args.declared if not args.pages and chosen == source else declarations(chosen.decode())
             helpers = within(declared, own)
             reached.update(helpers)
@@ -1253,6 +1275,7 @@ def parser():
     p.add_argument("--write-contract", type=Path, metavar="FILE.peli", help="write the contract of the function to this file and prove it")
     p.add_argument("--python", action="store_true", help="also check the proof with the second checker, written in Python")
     p.add_argument("--lemmas", action="store_true", help="also prove the lemmas that no function uses")
+    p.add_argument("--focus", action="store_true", help="with --watch, check one named function or lemma and its dependencies, leaving unrelated bodies unchecked")
     p.add_argument("--watch", action="store_true", help="stay open and check again each time the file is saved, which is faster than a new start")
     p.add_argument("--unneeded", action="store_true", help="find the help that the proofs do not need: asserts, invariants, lemma calls, clauses of lemmas and of functions that others call")
     p.add_argument("--found", action="store_true", help="show the invariants and lemmas that the compiler found by itself")

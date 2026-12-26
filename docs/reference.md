@@ -870,7 +870,8 @@ fn copy(to: &mut [u8], from: &[u8]) -> usize
 | `forall j in a..b: C` | `C` for each `j` from `a` up to `b - 1`; true for an empty range |
 | `A ==> B` | if `A` then `B` |
 | `a == b` for slices of bytes | same length and same bytes, also for parts such as `s[p..p + key.len()] == key`. The bounds of a part are not checked in a contract; write `5 <= s.len()` beside `s[0..5] == k` |
-| `s.find(x)` | the first place of `x`, or `s.len()`; not inside a `spec fn` |
+| `s.find(x)` | The first index of `x`, or `s.len()` if absent. Unavailable inside a `spec fn`. |
+| `s[lo..hi].find(x)` | The first match in the half-open range, relative to `lo`, or `hi - lo` if absent. |
 | `stack N` | up to `N` bytes of [stack](#stack-frames) |
 | `macos x: char` | only for [code of other compilers](#narrow-arguments-on-macos): the C type of a narrow argument |
 | `same or apart h, g` | only for [code of other compilers](#slices-that-may-be-the-same-memory): the caller may pass one memory for both |
@@ -1724,6 +1725,47 @@ is 0.
 are numbers of errors. A path from the command line already ends with its zero byte:
 `args[from..to + 1]`.
 
+### Temporary page allocations
+
+Use `pages` when a buffer's size depends on the input. The slice belongs to
+the function that requests it. Its elements start at zero. Here each ID
+has one byte. The function returns the index of the first repeated ID, or
+`ids.len()` if every ID is unique. An ID outside the table gives error 22.
+
+```pel
+fn first_repeat(ids: &[u32], limit: usize) -> (usize, error) with io {
+    let mut seen: [u8] = pages(limit)?;
+    for i in 0..ids.len() {
+        let id = ids[i];
+        if id >= limit { return (0, 22); }
+        if seen[id] != 0 { return (i, 0); }
+        seen[id] = 1;
+    }
+    return (ids.len(), 0);
+}
+```
+
+Group the declarations at the start of a nonrecursive helper, after any
+fixed stack arrays. The argument counts elements. Use a constant, a `usize`
+parameter, or the length of an input slice or earlier page allocation.
+The element type must be an integer. The helper returns `error` or
+`(usize, error)`. Its arguments and temporary slices share twelve argument
+words. Each temporary slice takes one because its length is already known.
+The program entry needs `with io` and a stack bound.
+
+A nonempty slice uses a private anonymous mapping. An empty slice makes
+no system call. The helper can lend the slice to another function. It
+cannot return it. On return, including an early return through `?`, Pel
+tries to release each mapping in reverse order. If an allocation fails,
+Pel releases the earlier ones and skips the body. The first error wins.
+If allocation or release alone fails, the numeric result is zero and the
+other result is the system error. A request for at least 2^63 bytes fails
+with error 12 without calling the system to map that slice.
+
+[Sorting lines](programs/sort_lines.md) uses buffers sized by the file
+and its line count. `pel build` supports `pages` on Linux and macOS.
+`pel check` rejects it until the mapping and release have a machine-code proof.
+
 ### Passing an error on
 
 `error` is a type for the last result of a function. It is a `usize` in the
@@ -2207,6 +2249,42 @@ fn report(room: &mut [u8], a: usize, b: usize) -> error with io
 | `copy(to, from)`, `fill(to, value)` | the number of bytes written; 45 and 60 GB/s for long slices (M4 Pro), about half of `memcpy` and `memset` |
 | `same(a, b)`, `starts_with(s, head)` | `bool`: whether `a == b`, and whether `s` begins with `head`. In code, `==` does not compare slices |
 | `find(s, value)` | the first place, or `s.len()` |
+
+### Reading delimited records
+
+`use delimited;` to read lines or other byte records into one writable
+buffer. Start with `let mut saved = read_ahead();`. Each call lends a
+batch of complete records. The next call keeps any unfinished record
+and reads more bytes after it.
+
+```pel
+let (rows, rest, ending, error) = read_records(INPUT, room, saved, b'\n', Limit::Record);
+```
+
+Handle `error` first. On success, `Ending::More` gives at least one
+terminated record. `Ending::Final` means EOF and may include a last
+record without a delimiter. An empty batch at EOF contains no records.
+
+Walk the batch with `let (row, after) = next_record(rows, at, b'\n');`
+while `at < rows.len()`. A row includes its delimiter when present.
+Set `at = after;` after each row. Finish using all views before reusing
+the buffer. On `More`, pass `rest` as the next saved state with the
+same file, buffer and delimiter. `fits_buffer(saved, room.len())` states
+the bounds for the saved range.
+
+| Limit | When a record fills the buffer without a delimiter |
+| --- | --- |
+| `Limit::Record` | Read one more byte. Accept the record at EOF. Any extra byte makes the record too long. |
+| `Limit::Payload` | Reserve one byte for the delimiter. Report the oversized record immediately. |
+
+Stop on `Ending::TooLong` or an I/O error. The reader may have consumed
+part of the offending record. The buffer must hold at least one byte.
+Each read requests at most 64 KiB.
+
+[Distinct](programs/distinct.md) keeps the original ending.
+[Tally](programs/tally.md) counts the bytes before it.
+[The library](../core/lib/delimited.pel) specifies how the pending bytes
+and new input form a batch.
 
 ## Limits
 

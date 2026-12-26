@@ -1,0 +1,342 @@
+use system;
+use sequence: compact;
+
+struct TcpTurn { slot: usize, fresh: bool }
+
+const TCP_COUNT: usize = 0;
+const TCP_WIDTH: usize = 1;
+const TCP_QUEUE: usize = 2;
+const TCP_LISTENER: usize = 3;
+const TCP_READY: usize = 4;
+const TCP_CURSOR: usize = 5;
+const TCP_ACTIVE: usize = 6;
+const TCP_HEADER: usize = 7;
+
+const TCP_FILE: usize = 0;
+const TCP_PHASE: usize = 1;
+const TCP_FIRST: usize = 2;
+const TCP_END: usize = 3;
+const TCP_SENT: usize = 4;
+const TCP_WRITTEN: usize = 5;
+const TCP_FRESH: usize = 6;
+const TCP_FIELDS: usize = 7;
+
+const TCP_FREE: usize = 0;
+const TCP_READING: usize = 1;
+const TCP_BUFFERED: usize = 2;
+const TCP_WRITING: usize = 3;
+const TCP_CLOSING: usize = 4;
+const TCP_INVALID: usize = 22;
+
+fn tcp_cells(clients: usize) -> usize
+    ensures clients == 0 || clients > 256 ==> result == 0,
+        0 < clients && clients <= 256 ==> result == TCP_HEADER + clients * TCP_FIELDS
+{
+    if clients == 0 || clients > 256 { return 0; }
+    return TCP_HEADER + clients * TCP_FIELDS;
+}
+
+spec fn tcp_layout(t: &[u64]) -> bool {
+    TCP_HEADER <= t.len() && 0 < t[TCP_COUNT] && t[TCP_COUNT] <= 256 &&
+        TCP_HEADER + t[TCP_COUNT] * TCP_FIELDS <= t.len() &&
+        0 < t[TCP_WIDTH] && t[TCP_WIDTH] <= 1048576 &&
+        t[TCP_ACTIVE] <= t[TCP_COUNT] && t[TCP_READY] <= t[TCP_COUNT] &&
+        t[TCP_CURSOR] < t[TCP_COUNT]
+}
+
+spec fn tcp_turn(t: &[u64], slot: usize) -> bool {
+    let p = TCP_HEADER + slot * TCP_FIELDS;
+    tcp_layout(t) && slot < t[TCP_COUNT] && t[TCP_ACTIVE] == slot + 1 &&
+        t[p + TCP_PHASE] == TCP_BUFFERED &&
+        t[p + TCP_FIRST] < t[p + TCP_END] && t[p + TCP_END] <= t[TCP_WIDTH]
+}
+
+fn tcp_request(t: &[u64], input: &[u8], slot: usize) -> &[u8] from input
+    requires tcp_turn(t, slot) == true, t[TCP_COUNT] * t[TCP_WIDTH] <= input.len()
+    ensures result.len() > 0, result.len() <= t[TCP_WIDTH],
+        result is input[slot * t[TCP_WIDTH] + t[TCP_HEADER + slot * TCP_FIELDS + TCP_FIRST]..slot * t[TCP_WIDTH] + t[TCP_HEADER + slot * TCP_FIELDS + TCP_END]]
+{
+    let p = TCP_HEADER + slot * TCP_FIELDS;
+    let base = slot * t[TCP_WIDTH];
+    return input[base + t[p + TCP_FIRST]..base + t[p + TCP_END]];
+}
+
+fn tcp_reply(t: &[u64], output: &mut [u8], slot: usize) -> &mut [u8] from output
+    requires tcp_turn(t, slot) == true, t[TCP_COUNT] * t[TCP_WIDTH] <= output.len()
+    ensures result.len() == t[TCP_WIDTH],
+        result is output[slot * t[TCP_WIDTH]..(slot + 1) * t[TCP_WIDTH]],
+        forall i in 0..output.len(): output[i] == old(output[i])
+{
+    let base = slot * t[TCP_WIDTH];
+    return output[base..base + t[TCP_WIDTH]];
+}
+
+fn tcp_watch(queue: usize, file: usize, id: usize, interest: usize) -> error with io {
+    let mut events: [u8; 64];
+    loop {
+        let status = watch_file(queue, file, id, interest, events);
+        if status != INTERRUPTED { return status; }
+    }
+}
+
+fn tcp_bind(file: usize, port: usize) -> error with io
+    requires 0 < port, port <= 65535
+{
+    let mut address: [u8; 16];
+    address.write_u32_le(0, 1);
+    let (_, held) = reuse_address(file, address);
+    if held != 0 { return held; }
+    address.write_u16_le(0, INTERNET);
+    address[2] = port / 256;
+    address[3] = port % 256;
+    address.write(4, b"\x7f\x00\x00\x01");
+    address.write_u64_le(8, 0);
+    let (_, taken) = bind(file, address);
+    if taken != 0 { return taken; }
+    let (_, slow) = never_wait(file);
+    if slow != 0 { return slow; }
+    let (_, deaf) = listen(file);
+    return deaf;
+}
+
+fn tcp_close(file: usize, cause: usize) -> error with io {
+    let (_, status) = close(file);
+    if status != 0 && cause == 0 { return status; }
+    return cause;
+}
+
+fn tcp_start(t: &mut [u64], port: usize, clients: usize, width: usize) -> error with io
+    ensures result == 0 ==> tcp_layout(t) == true && t[TCP_COUNT] == clients && t[TCP_WIDTH] == width,
+        result == 0 ==> t[TCP_ACTIVE] == 0 && t[TCP_READY] == 0,
+        result != 0 && t.len() > 0 ==> t[TCP_COUNT] == 0
+{
+    let cells = tcp_cells(clients);
+    if t.len() == 0 { return TCP_INVALID; }
+    t[TCP_COUNT] = 0;
+    if cells == 0 || cells > t.len() || port == 0 || port > 65535 || width == 0 || width > 1048576 {
+        return TCP_INVALID;
+    }
+    let (file, absent) = socket();
+    if absent != 0 { return absent; }
+    let setup = tcp_bind(file, port);
+    if setup != 0 {
+        return tcp_close(file, setup);
+    }
+    let (queue, unavailable) = events();
+    if unavailable != 0 {
+        return tcp_close(file, unavailable);
+    }
+    let watched = tcp_watch(queue, file, 0, COMES);
+    if watched != 0 {
+        let problem = tcp_close(queue, watched);
+        return tcp_close(file, problem);
+    }
+    for i in 0..cells { t[i] = 0; }
+    t[TCP_COUNT] = clients;
+    t[TCP_WIDTH] = width;
+    t[TCP_QUEUE] = queue;
+    t[TCP_LISTENER] = file;
+    return 0;
+}
+
+fn tcp_drop(t: &mut [u64], p: usize) -> error with io
+    requires p + TCP_FIELDS <= t.len()
+    ensures t[p + TCP_PHASE] == TCP_FREE
+{
+    if t[p + TCP_PHASE] == TCP_FREE { return 0; }
+    t[p + TCP_PHASE] = TCP_FREE;
+    let (_, status) = close(t[p + TCP_FILE]);
+    return status;
+}
+
+fn tcp_stop(t: &mut [u64]) -> error with io
+    ensures t.len() > 0 ==> t[TCP_COUNT] == 0
+{
+    if t.len() == 0 || t[TCP_COUNT] == 0 { return 0; }
+    let clients = t[TCP_COUNT];
+    t[TCP_COUNT] = 0;
+    if clients > 256 || TCP_HEADER + clients * TCP_FIELDS > t.len() { return TCP_INVALID; }
+    let (_, first) = close(t[TCP_LISTENER]);
+    let mut status = first;
+    for i in 0..clients {
+        let closed = tcp_drop(t, TCP_HEADER + i * TCP_FIELDS);
+        if status == 0 { status = closed; }
+    }
+    let (_, last) = close(t[TCP_QUEUE]);
+    if status != 0 { return status; }
+    return last;
+}
+
+fn tcp_install(t: &mut [u64], file: usize) -> error with io
+    requires tcp_layout(t) == true
+{
+    for slot in 0..t[TCP_COUNT] {
+        let p = TCP_HEADER + slot * TCP_FIELDS;
+        if t[p + TCP_PHASE] == TCP_FREE {
+            let (_, blocked) = never_wait(file);
+            if blocked != 0 { return blocked; }
+            let status = tcp_watch(t[TCP_QUEUE], file, slot + 1, COMES);
+            if status != 0 { return status; }
+            t[p + TCP_FILE] = file;
+            t[p + TCP_PHASE] = TCP_READING;
+            t[p + TCP_FIRST] = 0;
+            t[p + TCP_END] = 0;
+            t[p + TCP_FRESH] = 1;
+            return 0;
+        }
+    }
+    return TCP_INVALID;
+}
+
+fn tcp_accept(t: &mut [u64]) -> error with io
+    requires tcp_layout(t) == true
+{
+    for _ in 0..16 {
+        let (file, status) = accept(t[TCP_LISTENER]);
+        if status == AGAIN { return 0; }
+        if status == INTERRUPTED { continue; }
+        if status != 0 { return status; }
+        if tcp_install(t, file) != 0 {
+            let (_, closed) = close(file);
+            if closed != 0 { return closed; }
+        }
+    }
+    return 0;
+}
+
+fn tcp_resume(t: &mut [u64], p: usize) -> usize
+    requires p + TCP_FIELDS <= t.len()
+{
+    if t[p + TCP_FIRST] < t[p + TCP_END] {
+        t[p + TCP_PHASE] = TCP_BUFFERED;
+        t[TCP_READY] = t[TCP_READY] + 1;
+    } else {
+        t[p + TCP_FIRST] = 0;
+        t[p + TCP_END] = 0;
+        t[p + TCP_PHASE] = TCP_READING;
+    }
+    return 0;
+}
+
+fn tcp_transfer(t: &mut [u64], input: &mut [u8], output: &[u8], slot: usize) -> error with io
+    requires tcp_layout(t) == true, slot < t[TCP_COUNT],
+        t[TCP_COUNT] * t[TCP_WIDTH] <= input.len(), t[TCP_COUNT] * t[TCP_WIDTH] <= output.len()
+{
+    let p = TCP_HEADER + slot * TCP_FIELDS;
+    let base = slot * t[TCP_WIDTH];
+    let phase = t[p + TCP_PHASE];
+    let file = t[p + TCP_FILE];
+    if phase == TCP_READING {
+        let end = t[p + TCP_END];
+        let (n, status) = receive(file, input[base + end..base + t[TCP_WIDTH]]);
+        if status == INTERRUPTED || status == AGAIN { return 0; }
+        if status != 0 || n == 0 { return tcp_drop(t, p); }
+        t[p + TCP_END] = end + n;
+        return tcp_resume(t, p);
+    }
+    if phase == TCP_WRITING || phase == TCP_CLOSING {
+        let from = t[p + TCP_SENT];
+        let end = t[p + TCP_WRITTEN];
+        let (n, status) = send(file, output[base + from..base + end]);
+        if status == INTERRUPTED || status == AGAIN { return 0; }
+        if status != 0 || n == 0 { return tcp_drop(t, p); }
+        t[p + TCP_SENT] = from + n;
+        if from + n == end {
+            if phase == TCP_CLOSING { return tcp_drop(t, p); }
+            let watched = tcp_watch(t[TCP_QUEUE], file, slot + 1, COMES);
+            if watched != 0 { return tcp_drop(t, p); }
+            return tcp_resume(t, p);
+        }
+    }
+    return 0;
+}
+
+fn tcp_next(t: &mut [u64], input: &mut [u8], output: &mut [u8]) -> (TcpTurn, error) with io
+    requires tcp_layout(t) == true
+    ensures result.1 == 0 ==> tcp_turn(t, result.0.slot) == true,
+        result.1 == 0 ==> t[TCP_COUNT] * t[TCP_WIDTH] <= input.len() && t[TCP_COUNT] * t[TCP_WIDTH] <= output.len(),
+        t[TCP_COUNT] == old(t[TCP_COUNT]), t[TCP_WIDTH] == old(t[TCP_WIDTH]),
+        forall i in 0..output.len(): output[i] == old(output[i])
+{
+    let mut found: [u8; 1024];
+    let mut limit: [u8; 16];
+    let none = TcpTurn { slot: 0, fresh: false };
+    let clients = t[TCP_COUNT];
+    let bytes = clients * t[TCP_WIDTH];
+    let invalid = t[TCP_ACTIVE] != 0 || input.len() < bytes || output.len() < bytes;
+    loop {
+        let mut pause = 60000;
+        if t[TCP_READY] > 0 || invalid { pause = 0; }
+        let (n, status) = find_events(t[TCP_QUEUE], found, 32, pause, limit);
+        if invalid { return (none, TCP_INVALID); }
+        if status != 0 && status != INTERRUPTED { return (none, status); }
+        let mut incoming = false;
+        if status == 0 {
+            for j in 0..n {
+                let (id, _) = event_of(found, j);
+                if id == 0 {
+                    incoming = true;
+                } else if id <= clients {
+                    let problem = tcp_transfer(t, input, output, id - 1);
+                    if problem != 0 { return (none, problem); }
+                }
+            }
+        }
+        if incoming {
+            let problem = tcp_accept(t);
+            if problem != 0 { return (none, problem); }
+        }
+        if t[TCP_READY] > 0 {
+            for i in 0..clients {
+                let slot = (t[TCP_CURSOR] + i) % clients;
+                let p = TCP_HEADER + slot * TCP_FIELDS;
+                if t[p + TCP_PHASE] == TCP_BUFFERED {
+                    t[TCP_CURSOR] = (slot + 1) % clients;
+                    t[TCP_ACTIVE] = slot + 1;
+                    t[TCP_READY] = t[TCP_READY] - 1;
+                    let fresh = t[p + TCP_FRESH] != 0;
+                    t[p + TCP_FRESH] = 0;
+                    return (TcpTurn { slot: slot, fresh: fresh }, 0);
+                }
+            }
+            return (none, TCP_INVALID);
+        }
+    }
+}
+
+fn tcp_advance(t: &mut [u64], input: &mut [u8], slot: usize, used: usize, written: usize, closing: bool) -> error with io
+    requires tcp_layout(t) == true
+    ensures result == 0 ==> t[TCP_ACTIVE] == 0,
+        t[TCP_COUNT] == old(t[TCP_COUNT]), t[TCP_WIDTH] == old(t[TCP_WIDTH])
+{
+    let width = t[TCP_WIDTH];
+    if slot >= t[TCP_COUNT] || t[TCP_ACTIVE] != slot + 1 || input.len() < t[TCP_COUNT] * width {
+        return TCP_INVALID;
+    }
+    let p = TCP_HEADER + slot * TCP_FIELDS;
+    let first = t[p + TCP_FIRST];
+    let end = t[p + TCP_END];
+    if used > end - first || written > width { return TCP_INVALID; }
+    t[TCP_ACTIVE] = 0;
+    t[p + TCP_FIRST] = first + used;
+    if written > 0 {
+        t[p + TCP_SENT] = 0;
+        t[p + TCP_WRITTEN] = written;
+        t[p + TCP_PHASE] = TCP_WRITING;
+        if closing { t[p + TCP_PHASE] = TCP_CLOSING; }
+        let status = tcp_watch(t[TCP_QUEUE], t[p + TCP_FILE], slot + 1, LEAVES);
+        if status != 0 { return tcp_drop(t, p); }
+        return 0;
+    }
+    if closing { return tcp_drop(t, p); }
+    if used > 0 { return tcp_resume(t, p); }
+    if end - first == width { return tcp_drop(t, p); }
+    let base = slot * width;
+    if first > 0 {
+        let kept = compact[u8](input[base..base + width], first, end);
+        t[p + TCP_FIRST] = 0;
+        t[p + TCP_END] = kept;
+    }
+    t[p + TCP_PHASE] = TCP_READING;
+    return 0;
+}

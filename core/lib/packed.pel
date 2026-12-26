@@ -1,0 +1,118 @@
+use bytes: copy;
+
+struct Packed { first: usize, last: usize }
+
+spec fn packed_fits(data: &[u8], at: usize) -> bool {
+    at + 4 <= data.len() && at + 4 + data.read_u32_le(at) <= data.len()
+}
+
+fn packed_next(data: &[u8], at: usize) -> (Packed, bool)
+    ensures result.1 == packed_fits(data, at),
+        result.0.first <= result.0.last, result.0.last <= data.len(),
+        result.1 == true ==> result.0.first == at + 4,
+        result.1 == true ==> result.0.last == at + 4 + data.read_u32_le(at),
+        result.1 == false ==> result.0.first == 0 && result.0.last == 0
+{
+    let none = Packed { first: 0, last: 0 };
+    if at > data.len() || data.len() - at < 4 { return (none, false); }
+    let first = at + 4;
+    let size = data.read_u32_le(at);
+    if size > data.len() - first { return (none, false); }
+    return (Packed { first: first, last: first + size }, true);
+}
+
+spec fn packed_position(data: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        let at = packed_position(data, n - 1);
+        if packed_fits(data, at) { at + 4 + data.read_u32_le(at) } else { data.len() + 1 }
+    }
+}
+
+pub fn packed_count(data: &[u8]) -> (usize, bool)
+    ensures 4 * result.0 <= packed_position(data, result.0),
+        packed_position(data, result.0) <= data.len(),
+        packed_fits(data, packed_position(data, result.0)) == false,
+        result.1 == (packed_position(data, result.0) == data.len())
+{
+    let mut at = 0;
+    let mut n = 0;
+    while at < data.len()
+        invariant at == packed_position(data, n), 4 * n <= at, at <= data.len()
+    {
+        let (field, ok) = packed_next(data, at);
+        if !ok { return (n, false); }
+        at = field.last;
+        n = n + 1;
+    }
+    return (n, true);
+}
+
+fn packed_move(buf: &mut [u8], src: usize, dst: usize, n: usize) -> usize
+    requires src + n <= buf.len(), dst + n <= buf.len()
+    ensures result == dst + n,
+        forall i in 0..n: buf[dst + i] == old(buf[src + i]),
+        forall i in 0..dst: buf[i] == old(buf[i]),
+        forall i in result..buf.len(): buf[i] == old(buf[i])
+{
+    if dst < src {
+        for i in 0..n
+            invariant forall j in 0..i: buf[dst + j] == old(buf[src + j]),
+                forall j in 0..dst: buf[j] == old(buf[j]),
+                forall j in dst + i..buf.len(): buf[j] == old(buf[j])
+        {
+            buf[dst + i] = buf[src + i];
+        }
+    } else if dst > src {
+        let mut i = n;
+        while i > 0
+            invariant i <= n, forall j in i..n: buf[dst + j] == old(buf[src + j]),
+                forall j in 0..dst + i: buf[j] == old(buf[j]),
+                forall j in dst + n..buf.len(): buf[j] == old(buf[j])
+        {
+            i = i - 1;
+            buf[dst + i] = buf[src + i];
+        }
+    }
+    return dst + n;
+}
+
+spec fn packed_range(capacity: usize, used: usize, from: usize, to: usize) -> bool {
+    from <= to && to <= used && used <= capacity
+}
+
+spec fn packed_room(capacity: usize, used: usize, from: usize, to: usize, size: usize) -> bool {
+    packed_range(capacity, used, from, to) && size < 4294967296 && from + 4 + size + (used - to) <= capacity
+}
+
+pub fn packed_splice(buf: &mut [u8], used: usize, from: usize, to: usize, value: &[u8]) -> (usize, bool)
+    ensures result.1 == packed_room(buf.len(), used, from, to, value.len()),
+        result.1 == true ==> result.0 == from + 4 + value.len() + (used - to) && result.0 <= buf.len(),
+        result.1 == true ==> buf.read_u32_le(from) == value.len(),
+        forall i in 0..from: result.1 == true ==> buf[i] == old(buf[i]),
+        forall i in 0..value.len(): result.1 == true ==> buf[from + 4 + i] == value[i],
+        forall i in 0..used - to: result.1 == true ==> buf[from + 4 + value.len() + i] == old(buf[to + i]),
+        result.1 == false ==> result.0 == used,
+        forall i in 0..buf.len(): result.1 == false || i >= result.0 ==> buf[i] == old(buf[i])
+{
+    if from > to || to > used || used > buf.len() || value.len() >= 4294967296 { return (used, false); }
+    let tail = used - to;
+    let size = 4 + value.len();
+    if size > buf.len() - tail - from { return (used, false); }
+    let end = packed_move(buf, to, from + size, tail);
+    buf.write_u32_le(from, value.len());
+    copy(buf[from + 4..from + size], value);
+    return (end, true);
+}
+
+pub fn packed_erase(buf: &mut [u8], used: usize, from: usize, to: usize) -> (usize, bool)
+    ensures result.1 == packed_range(buf.len(), used, from, to),
+        result.1 == true ==> result.0 == from + (used - to) && result.0 <= used,
+        forall i in 0..from: result.1 == true ==> buf[i] == old(buf[i]),
+        forall i in 0..used - to: result.1 == true ==> buf[from + i] == old(buf[to + i]),
+        result.1 == false ==> result.0 == used,
+        forall i in 0..buf.len(): result.1 == false || i >= result.0 ==> buf[i] == old(buf[i])
+{
+    if from > to || to > used || used > buf.len() { return (used, false); }
+    let end = packed_move(buf, to, from, used - to);
+    return (end, true);
+}

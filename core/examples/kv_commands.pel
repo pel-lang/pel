@@ -1,0 +1,218 @@
+use server: ZERO, FAR, integer, okay, none, number, bulk, unfit, untimely, mistyped;
+use resp_wire;
+use kv_protocol;
+use timed_store;
+use kv_collections: collection, type_reply;
+use bytes: copy;
+
+fn fetch(out: &mut [u8], buf: &[u8], entry: Timed) -> usize
+    requires out.len() >= 32, entry.present == true ==> TIMED_PREFIX + entry.size <= buf.len()
+    ensures result <= out.len()
+{
+    if !entry.present || entry.kind != 0 { return none(out); }
+    return bulk(out, 0, timed_value(buf, entry));
+}
+
+fn set_entry(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+    let key = s[req.first..req.last];
+    let val = next_arg(s, req.next);
+    let (rules, failure) = put_rules(s, val.next, now, out);
+    if failure != 0 { return (failure, 0); }
+    let mut deadline = rules.deadline;
+    let mut n = 0;
+    if rules.need != Presence::Any || rules.previous || rules.keep {
+        let entry = timed_get(t, area, key, buf, now)?;
+        if rules.previous {
+            if entry.kind != 0 { return (mistyped(out), 0); }
+            n = fetch(out, buf, entry);
+            if n == 0 { return (0, 0); }
+        }
+        if (rules.need == Presence::Present && !entry.present) || (rules.need == Presence::Absent && entry.present) {
+            if rules.previous { return (n, 0); }
+            return (none(out), 0);
+        }
+        if rules.keep { deadline = entry.deadline; }
+    }
+    timed_put(t, area, key, s[val.first..val.last], deadline, buf)?;
+    if rules.previous { return (n, 0); }
+    return (okay(out), 0);
+}
+
+fn adjust(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+    let mut by = ZERO + 1;
+    if req.count == 3 {
+        let arg = next_arg(s, req.next);
+        let (valid, amount) = integer(s[arg.first..arg.last]);
+        if !valid { return (unfit(out), 0); }
+        if req.verb == b"decrby" && amount == 0 { return (message(out, b"-ERR decrement would overflow\r\n"), 0); }
+        by = amount;
+    }
+    let key = s[req.first..req.last];
+    let entry = timed_get(t, area, key, buf, now)?;
+    let mut value = ZERO;
+    if entry.kind != 0 { return (mistyped(out), 0); }
+    if entry.present {
+        let (ok, old_number) = integer(timed_value(buf, entry));
+        if !ok { return (unfit(out), 0); }
+        value = old_number;
+    }
+    let (next, fits) = shifted_sum(value, by, req.verb == b"decr" || req.verb == b"decrby");
+    if !fits { return (message(out, b"-ERR increment or decrement would overflow\r\n"), 0); }
+    let n = signed_reply(out, next);
+    timed_put(t, area, key, out[1..n - 2], entry.deadline, buf)?;
+    return (n, 0);
+}
+
+fn expiry(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+    let key = s[req.first..req.last];
+    let mut deadline = 0;
+    if req.verb == b"expire" || req.verb == b"pexpire" {
+        let arg = next_arg(s, req.next);
+        let (valid, value) = integer(s[arg.first..arg.last]);
+        if !valid { return (unfit(out), 0); }
+        let mut scale = 1;
+        if req.verb == b"expire" { scale = 1000; }
+        let (time, fits) = deadline_after(now, value, scale);
+        if !fits { return (untimely(out, req.verb), 0); }
+        deadline = time;
+    }
+    let entry = timed_get(t, area, key, buf, now)?;
+    if req.verb == b"ttl" || req.verb == b"pttl" {
+        if !entry.present { return (signed_reply(out, ZERO - 2), 0); }
+        if entry.deadline == 0 { return (signed_reply(out, ZERO - 1), 0); }
+        let remaining = entry.deadline - now;
+        if req.verb == b"ttl" { return (number(out, (remaining + 500) / 1000), 0); }
+        return (number(out, remaining), 0);
+    }
+    if !entry.present || (req.verb == b"persist" && entry.deadline == 0) { return (number(out, 0), 0); }
+    if req.verb != b"persist" && deadline <= now {
+        timed_delete(t, area, key)?;
+    } else {
+        timed_expire(t, area, key, deadline, buf)?;
+    }
+    return (number(out, 1), 0);
+}
+
+fn request_limit(s: &[u8], req: Request, out: &mut [u8]) -> usize
+    requires out.len() >= 1024
+    ensures result <= out.len()
+{
+    if req.last - req.first > TIMED_KEY { return message(out, b"-ERR key too long\r\n"); }
+    let pairs = req.verb == b"mset" || req.verb == b"msetnx";
+    let single = req.verb == b"set" || req.verb == b"setnx";
+    if !single && !pairs && req.verb != b"mget" && req.verb != b"del" && req.verb != b"exists" {
+        return 0;
+    }
+    let mut at = req.next;
+    for i in 2..req.count {
+        let arg = next_arg(s, at);
+        let size = arg.last - arg.first;
+        if single || (pairs && i % 2 == 0) {
+            if size > MAX_STRING { return message(out, b"-ERR value too large\r\n"); }
+            if single { return 0; }
+        } else if size > TIMED_KEY { return message(out, b"-ERR key too long\r\n"); }
+        at = arg.next;
+    }
+    return 0;
+}
+
+fn many_entries(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+    let mut n = 0;
+    let mut count = req.count - 1;
+    let writing = req.verb == b"mset" || req.verb == b"msetnx";
+    if writing { count = count / 2; }
+    if req.verb == b"msetnx" {
+        let mut check = Argument { first: req.first, last: req.last, next: req.next };
+        for j in 0..count {
+            let old_entry = timed_get(t, area, s[check.first..check.last], buf, now)?;
+            if old_entry.present { return (number(out, 0), 0); }
+            if j + 1 < count {
+                let skip = next_arg(s, check.next);
+                check = next_arg(s, skip.next);
+            }
+        }
+    }
+    if req.verb == b"mget" { n = array_start(out, count); }
+    let mut arg = Argument { first: req.first, last: req.last, next: req.next };
+    for i in 0..count {
+        let key = s[arg.first..arg.last];
+        let mut at = arg.next;
+        if writing {
+            let val = next_arg(s, at);
+            timed_put(t, area, key, s[val.first..val.last], 0, buf)?;
+            at = val.next;
+        } else {
+            let entry = timed_get(t, area, key, buf, now)?;
+            if req.verb == b"mget" {
+                if out.len() - n < 32 { return (0, 0); }
+                let length = fetch(out[n..], buf, entry);
+                if length == 0 { return (0, 0); }
+                n = n + length;
+            } else if entry.present {
+                if req.verb == b"del" { timed_delete(t, area, key)?; }
+                n = n + 1;
+            }
+        }
+        if i + 1 < count { arg = next_arg(s, at); }
+    }
+    if req.verb == b"mget" { return (n, 0); }
+    if req.verb == b"mset" { return (okay(out), 0); }
+    if req.verb == b"msetnx" { return (number(out, 1), 0); }
+    return (number(out, n), 0);
+}
+
+fn single_entry(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+    let key = s[req.first..req.last];
+    let entry = timed_get(t, area, key, buf, now)?;
+    let verb = req.verb;
+    if verb == b"type" { return (type_reply(out, entry), 0); }
+    if verb == b"setnx" {
+        if entry.present { return (number(out, 0), 0); }
+        let value = next_arg(s, req.next);
+        timed_put(t, area, key, s[value.first..value.last], 0, buf)?;
+        return (number(out, 1), 0);
+    }
+    if entry.kind != 0 { return (mistyped(out), 0); }
+    if verb == b"strlen" { return (number(out, entry.size), 0); }
+    if verb == b"append" {
+        let arg = next_arg(s, req.next);
+        let suffix = s[arg.first..arg.last];
+        let end = entry.size + suffix.len();
+        if end > MAX_STRING || end > buf.len() - TIMED_PREFIX { return (message(out, b"-ERR value too large\r\n"), 0); }
+        copy(buf[TIMED_PREFIX + entry.size..], suffix);
+        timed_save(t, area, key, 0, entry.deadline, buf, end)?;
+        return (number(out, end), 0);
+    }
+    let wrote = fetch(out, buf, entry);
+    if verb == b"getdel" && entry.present && wrote != 0 { timed_delete(t, area, key)?; }
+    return (wrote, 0);
+}
+
+fn stored(t: &mut [u64], area: &mut [u8], buf: &mut [u8], s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io
+    requires out.len() >= 1024, s.len() == req.used, req.state == ReadState::Ready, now <= FAR
+    ensures result.0 <= out.len()
+{
+    let verb = req.verb;
+    if verb == b"ping" && req.count == 1 { return (message(out, b"+PONG\r\n"), 0); }
+    if verb == b"ping" || verb == b"echo" { return (bulk(out, 0, s[req.first..req.last]), 0); }
+    if verb == b"dbsize" {
+        let total = timed_count(t, area, buf, now)?;
+        return (number(out, total), 0);
+    }
+    let failure = request_limit(s, req, out);
+    if failure != 0 { return (failure, 0); }
+    let kind = collection_kind(verb);
+    if kind != 0 { return collection(t, area, buf, s, out, req, now, kind); }
+    if verb == b"get" || verb == b"getdel" || verb == b"strlen" || verb == b"append" ||
+        verb == b"setnx" || verb == b"type" {
+        return single_entry(t, area, buf, s, out, req, now);
+    }
+    if verb == b"set" { return set_entry(t, area, buf, s, out, req, now); }
+    if verb == b"incr" || verb == b"decr" || verb == b"incrby" || verb == b"decrby" {
+        return adjust(t, area, buf, s, out, req, now);
+    }
+    if verb == b"ttl" || verb == b"pttl" || verb == b"expire" || verb == b"pexpire" || verb == b"persist" {
+        return expiry(t, area, buf, s, out, req, now);
+    }
+    return many_entries(t, area, buf, s, out, req, now);
+}

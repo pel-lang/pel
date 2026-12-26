@@ -1,0 +1,41 @@
+use system;
+use files;
+use delimited;
+
+pub fn scan(args: &[u8], room: &mut [u8]) -> usize with io
+    stack 8192
+{
+    let mut header: [u8; 24];
+    if args.len() == 0 || room.len() == 0 { return 100; }
+    let stop = args[0];
+    let mut state = read_ahead();
+    loop {
+        let (records, next, ending, error) = read_records(INPUT, room, state, stop, Limit::Record);
+        if next.first != records.len() || next.first > next.end || next.end > room.len() { return 101; }
+        if error != 0 {
+            if records.len() != 0 { return 102; }
+            return error;
+        }
+        if ending == Ending::TooLong {
+            if records.len() != 0 { return 103; }
+            return 256;
+        }
+        if ending == Ending::More && records.len() == 0 { return 104; }
+        let mut at = 0;
+        while at < records.len() {
+            let (line, after) = next_record(records, at, stop);
+            if after <= at || after > records.len() || line.len() != after - at { return 105; }
+            header.write_u64_le(0, line.len());
+            header.write_u64_le(8, next.first);
+            header.write_u64_le(16, next.end);
+            if write_all(ERRORS, header) != 0 { return 106; }
+            if write_all(OUTPUT, line) != 0 { return 107; }
+            at = after;
+        }
+        if ending == Ending::Final {
+            if next.end != next.first { return 108; }
+            return 0;
+        }
+        state = next;
+    }
+}

@@ -207,13 +207,15 @@ def left_out(without, plain):
     return ("--without", ",".join(names)) if names else ()
 
 
-def compiled(tool, chosen, folder, without=""):
+def compiled(tool, chosen, folder, without="", system=None):
     source = Path(chosen).read_bytes()
     env = os.environ.copy()
     tools = toolchain(tool_hashes(tool, tool.parent), tool.parent, env)
     found = decided(shared_cache(), source, tools, without)
     first = left_out(without, found["plain"] if found else "")
     command = [tool, *first, "compile", chosen, folder]
+    if system is not None:
+        command.extend(("--system", system))
     subprocess.run(command, check=True, capture_output=True, env=env)
     image = digest((Path(folder) / "body.bin").read_bytes())
     if found is None:
@@ -296,7 +298,8 @@ def allowed():
 
 
 class Worker:
-    def __init__(self, *args):
+    def __init__(self, *args, env=None):
+        self.env = env
         self.program = Path(args[0])
         self.args = args
         self.start()
@@ -304,7 +307,7 @@ class Worker:
     def start(self):
         self.process = subprocess.Popen(
             self.args,
-            env=child(self.program.parent),
+            env=self.env or child(self.program.parent),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -1149,6 +1152,8 @@ class Session(contextlib.ExitStack):
             self.assemblies = Prover(left, self.store)
             self.linker = (HERE / "proof/deliver.thy").read_bytes()
             self.compiler = Compiler(self.bin / "pel-core", self.store)
+            self.selector = None
+            self.callback(self.close_selector)
             self.hashes = tool_hashes(self.compiler.binary, self.bin, theories)
             self.lock = threading.Lock()
         except BaseException:
@@ -1174,7 +1179,50 @@ class Session(contextlib.ExitStack):
         self.callback(child.close)
         return child
 
-    def choose(self, source, name, used=()):
+    def close_selector(self):
+        if self.selector is not None:
+            _, worker = self.selector
+            self.selector = None
+            worker.close()
+
+    def focus(self, source, name, used):
+        env = child(self.bin)
+        source, used = bytes(source), tuple(map(bytes, used))
+        key = name, used, settings(self.bin, env)
+        if self.selector is not None and self.selector[0] != key:
+            self.close_selector()
+        opening = self.selector is None
+        if opening:
+            self.selector = key, Worker(self.compiler.binary, "focus", name, env=env)
+        _, worker = self.selector
+        pipe = worker.process.stdin
+        try:
+            if opening:
+                pipe.write(word(len(used)))
+                for data in used:
+                    pipe.write(word(len(data)))
+                    pipe.write(data)
+            pipe.write(word(len(source)))
+            pipe.write(source)
+            pipe.flush()
+            status = worker.read(1)
+            body = worker.read(worker.count())
+            if status not in (b"\x00", b"\x01"):
+                raise RuntimeError("invalid selector response")
+        except BaseException as error:
+            worker.stop()
+            self.close_selector()
+            if isinstance(error, (OSError, RuntimeError)):
+                raise Rejected("the compiler stopped before it could select the function") from error
+            raise
+        if status == b"\x01":
+            raise Rejected(body.decode())
+        return body
+
+    def choose(self, source, name, used=(), *, focus=False):
+        if focus:
+            with self.lock:
+                return self.focus(source, name, used)
         request = ("select", source, name, OUTPUT, *used)
         return self.compiler.render(("chosen.pel",), *request)[0]
 
@@ -1880,12 +1928,16 @@ class Sources:
         return [text for _, text in self.modules]
 
 
-def sources(path, system=SYSTEM, *, read=Path.read_bytes):
+def module_names(text):
+    return tuple(re.findall(r"^use (\w+)[;:]", text.decode(), re.MULTILINE))
+
+
+def sources(path, system=SYSTEM, *, read=Path.read_bytes, names=module_names):
     found = {}
     source = read(path)
 
     def visit(text):
-        for name in re.findall(r"^use (\w+)[;:]", text.decode(), re.MULTILINE):
+        for name in names(text):
             if name not in found:
                 near = path.with_name(name + ".pel")
                 for folder in ("lib", "examples"):

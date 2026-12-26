@@ -3633,15 +3633,79 @@ pub fn cleared(out: &mut [u8], s: &mut [u8], m: usize) -> usize
     def test_distinct(self):
         exe, tiny, inspect = (self.work / name for name in ("distinct", "tiny", "check_set"))
         source = EXAMPLES / "distinct.pel"
-        rooms = {"chunk": 4096, "line": (1 << 20) + 1, "slots": 65536, "keys": 1 << 21}
+        rooms = {"line": (1 << 20) + 1, "slots": 65536, "keys": 1 << 21}
         program.build(source, "distinct", SYSTEM, exe, rooms)
-        small = {"chunk": 1, "line": 32, "slots": 64, "keys": 96}
+        small = {"line": 32, "slots": 64, "keys": 96}
         program.build(source, "distinct", SYSTEM, tiny, small)
         for short in ({"slots": 56}, {"keys": 7}):
             with self.assertRaisesRegex(ValueError, "for these rooms"):
                 program.build(source, "distinct", SYSTEM, self.work / "invalid", small | short)
         program.build(CORE / "tests/check_set.pel", "check_set", SYSTEM, inspect, {"input": 65536})
         contained([sys.executable, "-B", CORE / "tests/distinct.py", exe, tiny, inspect], 60)
+
+    def test_packed_contracts(self):
+        path = CORE / "lib/packed.pel"
+        faults = {
+            "packed_count": (
+                ("packed_next", b"if size > data.len() - first", b"if size >= data.len() - first"),
+                ("packed_count", b"if !ok { return (n, false); }", b"if !ok { return (n, true); }"),
+            ),
+            "packed_erase": (("packed_erase", b"if from > to", b"if from >= to"),),
+            "packed_splice": (("packed_splice", b"buf.write_u32_le(from, value.len());", b"buf.write_u32_le(from, 0);"),),
+        }
+        for name, changes in faults.items():
+            with self.subTest(name=name):
+                source = self.session.choose(path.read_bytes(), name, imports(path))
+                self.session.check(source)
+                for place, plain, wrong in changes:
+                    self.assertEqual(source.count(plain), 1)
+                    self.refuse(source, source.replace(plain, wrong), place=place)
+
+    def test_ordered_contracts(self):
+        path = CORE / "lib/ordered.pel"
+        faults = {
+            "ordered_count": (b"return (count, true);", b"return (count, false);"),
+            "ordered_remove": (b"return (size, ok);", b"return (used, ok);"),
+            "ordered_put": (b"change = OrderedEdit::Added;", b"change = OrderedEdit::Changed;"),
+        }
+        for name, (plain, wrong) in faults.items():
+            with self.subTest(name=name):
+                source = self.session.choose(path.read_bytes(), name, imports(path))
+                self.session.check(source)
+                self.assertEqual(source.count(plain), 1)
+                self.refuse(source, source.replace(plain, wrong), place=name)
+
+    @unproved
+    def test_packed_values(self):
+        exe = self.work / "packed"
+        program.build(CORE / "tests/packed_driver.pel", "packed_driver", SYSTEM, exe, {})
+        contained([sys.executable, "-IB", CORE / "tests/packed.py", exe], 90)
+
+    def test_byte_map_contracts(self):
+        path = CORE / "lib/byte_map.pel"
+        for name, plain, wrong in (
+            ("map_room", b"slots = 8;", b"slots = 7;"),
+            ("map_home", b"digest(key) % capacity", b"digest(key) % capacity + 1"),
+            ("map_shift", b"home <= hole && home > at", b"home < hole && home > at"),
+            ("map_key", b"return data[m[d + START] + 8", b"return data[m[d + START] + 7"),
+        ):
+            with self.subTest(name=name):
+                source = self.session.choose(path.read_bytes(), name, imports(path))
+                self.session.check(source)
+                self.assertEqual(source.count(plain), 1)
+                self.refuse(source, source.replace(plain, wrong), place=name)
+
+    @unproved
+    def test_byte_map(self):
+        inspect = self.work / "check_map"
+        program.build(CORE / "tests/check_map.pel", "check_map", SYSTEM, inspect, {"input": 1 << 19})
+        contained([sys.executable, "-B", CORE / "tests/byte_map.py", inspect], 60)
+
+    @unproved
+    def test_tally(self):
+        exe = self.work / "tally"
+        program.build(EXAMPLES / "tally.pel", "tally", SYSTEM, exe, {})
+        contained([sys.executable, "-B", CORE / "tests/tally.py", exe], 60)
 
     def test_byte_pool_contracts(self):
         path = CORE / "lib/byte_pool.pel"
@@ -3660,9 +3724,9 @@ pub fn cleared(out: &mut [u8], s: &mut [u8], m: usize) -> usize
         program.build(CORE / "tests/check_pool.pel", "check_pool", SYSTEM, inspect, {})
         contained([sys.executable, "-B", CORE / "tests/byte_pool.py", inspect], 60)
         source = EXAMPLES / "tail.pel"
-        rooms = {"chunk": 4096, "line": 1 << 20, "data": 1 << 21, "meta": 41040, "order": 16384}
+        rooms = {"line": 1 << 20, "data": 1 << 21, "meta": 41040, "order": 16384}
         program.build(source, "tail", SYSTEM, exe, rooms)
-        small = {"chunk": 3, "line": 64, "data": 64, "meta": 480, "order": 160}
+        small = {"line": 64, "data": 64, "meta": 480, "order": 160}
         program.build(source, "tail", SYSTEM, tiny, small)
         contained([sys.executable, "-B", CORE / "tests/tail.py", exe, tiny], 60)
 
@@ -3902,6 +3966,28 @@ pub fn cleared(out: &mut [u8], s: &mut [u8], m: usize) -> usize
         for name in ("btree", "btree_archive"):
             test = [sys.executable, "-IB", CORE / f"tests/{name}.py", exe]
             contained(test, 600)
+
+    @unproved
+    def test_tcp_service(self):
+        exe = self.work / "echo"
+        rooms = {"t": 16384, "input": 1 << 26, "output": 1 << 26}
+        program.build(CORE / "tests/tcp_echo.pel", "echo_service", SYSTEM, exe, rooms)
+        contained([sys.executable, "-IB", CORE / "tests/tcp_service.py", exe], 120)
+
+    @unproved
+    def test_disk_server(self):
+        tree, data, live, server = (self.work / n for n in ("tree", "data", "live", "server"))
+        rooms = {"state": 1 << 23, "area": 1 << 25, "room": 1 << 27}
+        program.build(EXAMPLES / "btree_tool.pel", "btree", SYSTEM, tree, rooms)
+        rooms = {"state": 1 << 14, "area": 196 * 4096, "input": 1 << 18, "buf": 1 << 17}
+        program.build(CORE / "tests/timed_cases.pel", "timed_cases", SYSTEM, data, rooms)
+        program.build(EXAMPLES / "live_archive.pel", "live_archive", SYSTEM, live, {})
+        program.build(EXAMPLES / "disk_server.pel", "disk_server", SYSTEM, server, {})
+        contained([sys.executable, "-IB", CORE / "tests/timed_store.py", data, tree], 120)
+        contained([sys.executable, "-IB", CORE / "tests/live_archive.py", live, tree, data], 120)
+        contained([sys.executable, "-IB", CORE / "tests/disk_server.py", server, tree, live], 180)
+        if self.mode == "compile" and SYSTEM == "macos" and platform.machine() == "arm64":
+            contained([sys.executable, "-IB", CORE / "tests/disk_interrupt.py", server, BIN / "pel-core"], 90)
 
     @unproved
     def test_tree_diff(self):
@@ -13632,6 +13718,104 @@ pub fn echo(args: &[u8], room: &mut [u8]) -> usize with io stack 512
             run = subprocess.run([out], input=text, capture_output=True, check=True)
             self.assertEqual(run.stdout, re.sub(rb"#[^\n]*", b"", text))
 
+    def test_record_boundaries(self):
+        path = CORE / "lib/delimited.pel"
+        for name, edits in (
+            ("next_record", [(b"records[from..end + 1]", b"records[from..end]")]),
+            ("read_records", [
+                (b"room[at - 1] == stop", b"room[at - 1] != stop"),
+                (b"room[..at], ReadAhead", b"room[..at - 1], ReadAhead"),
+                (b"end = end + n;", b"end = end + n - 1;"),
+            ]),
+        ):
+            for system in (("macos", "linux") if name == "read_records" else (SYSTEM,)):
+                with self.subTest(name=name, system=system):
+                    source = self.session.choose(path.read_bytes(), name, imports(path, system))
+                    self.session.check(source)
+                    for before, after in edits:
+                        self.assertEqual(source.count(before), 1)
+                        self.refuse(source, source.replace(before, after), place=name)
+
+    def test_read_records(self):
+        if platform.machine() not in ("arm64", "aarch64") or sys.platform not in ("linux", "darwin"):
+            self.skipTest("native AArch64 required")
+        path = CORE / "tests/scan.pel"
+        source = self.session.choose(path.read_bytes(), "scan", imports(path, SYSTEM))
+        run = self.trapped(self.work, "scan", source, "scan.c")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn(b"1820 histories", run.stdout)
+
+    def page_source(self, system):
+        path = CORE / "tests/paging.pel"
+        return self.session.choose(path.read_bytes(), "fresh", imports(path, system))
+
+    def test_page_calls(self):
+        if platform.machine() not in ("arm64", "aarch64") or sys.platform not in ("linux", "darwin"):
+            self.skipTest("native AArch64 required")
+        run = self.trapped(self.work, "fresh", self.page_source(SYSTEM), "paging.c")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn(b"612 page histories", run.stdout)
+
+    @unproved
+    def test_page_buffers(self):
+        exe = self.work / "fresh"
+        program.build(CORE / "tests/paging.pel", "fresh", SYSTEM, exe, {})
+        for n in (0, 1, 15, 4097, 20003):
+            data = bytes(33 + (i * 75) % 91 for i in range(n))
+            run = subprocess.run([exe, data], capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, data[::-1], b""))
+
+    @unproved
+    def test_pages_as_the_only_system_call(self):
+        exe = self.work / "silent"
+        program.build(CORE / "tests/zero_pages.pel", "silent", SYSTEM, exe, {})
+        run = subprocess.run([exe], capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
+
+    def test_pages_need_the_program_target(self):
+        source = (CORE / "tests/zero_pages.pel").read_bytes()
+        chosen = self.session.choose(source, "silent")
+
+        def build(text, system):
+            return self.session.compiler.render(("body.bin",), "compile", text, OUTPUT, "--system", system)[0]
+
+        with self.assertRaisesRegex(Rejected, "pages needs a target system"):
+            self.compiled(chosen)
+        with self.assertRaisesRegex(Rejected, "unknown target system"):
+            build(chosen, "unknown")
+        with self.assertRaisesRegex(Rejected, "pages has no machine-code proof"):
+            self.session.check(chosen)
+        linux = build(chosen, "linux")
+        macos = build(chosen, "macos")
+        self.assertNotEqual(linux, macos)
+        self.assertEqual(linux, build(chosen, "linux"))
+        for system, other in (("linux", "macos"), ("macos", "linux")):
+            page = self.page_source(system)
+            self.assertEqual(build(page, system), self.compiled(page))
+            with self.assertRaisesRegex(Rejected, "pages needs one target system"):
+                build(page, other)
+        for old, new, why in (
+            (b"stack 1024", b"", "a stack bound"),
+            (b"stack 1024", b"stack 16", "bytes of stack"),
+            (b"error) with io {", b"error) with io stack 16 {", "bytes of stack"),
+            (b"pages(n)?;", b"pages(n);", "expected '\\?'"),
+            (b"cell(n: usize)", b"cell(n: u32)", "an unsigned word count"),
+            (b"(usize, error) with io", b"(usize, error)", "with io returning error"),
+            (b"(usize, error)", b"(usize, usize)", "with io returning error"),
+            (b"j: usize, k: usize", b"j: usize, k: usize, m: usize", "free argument register"),
+            (b"-> (usize, error)", b"-> (&[u32], error)", "a returned slice"),
+        ):
+            with self.subTest(change=new):
+                self.assertEqual(source.count(old), 1)
+                with self.assertRaisesRegex(Rejected, why):
+                    build(self.session.choose(source.replace(old, new), "silent"), SYSTEM)
+
+    def test_pages_have_no_proof(self):
+        for system in ("macos", "linux"):
+            with self.subTest(system=system):
+                with self.assertRaisesRegex(Rejected, "pages has no machine-code proof"):
+                    self.session.check(self.page_source(system))
+
     def comparison(self, system):
         path = EXAMPLES / "cmp.pel"
         return self.session.choose(path.read_bytes(), "cmp", imports(path, system))
@@ -13680,6 +13864,12 @@ pub fn echo(args: &[u8], room: &mut [u8]) -> usize with io stack 512
         out = self.work / "cmp"
         program.build(EXAMPLES / "cmp.pel", "cmp", SYSTEM, out, {})
         subprocess.run([sys.executable, "-IB", CORE / "tests/compare_files.py", out], check=True, timeout=45)
+
+    @unproved
+    def test_sort_lines(self):
+        exe = self.work / "sort_lines"
+        program.build(EXAMPLES / "sort_lines.pel", "sort_lines", SYSTEM, exe, {})
+        contained([sys.executable, "-IB", CORE / "tests/sort_lines.py", exe], 90)
 
     def test_which_files_were_read(self):
         """With status 0 the named files were opened, all of them in their order, and each was read to its end."""
@@ -13942,6 +14132,39 @@ fn both(room: &mut [u8]) -> usize with io
                         Rejected, "that a call can be answered"
                     ):
                         self.session.check(text)
+
+    @unproved
+    def test_lookup_notes(self):
+        lookup, writer = self.work / "lookup", self.work / "notes"
+        program.build(EXAMPLES / "lookup_notes.pel", "lookup", SYSTEM, lookup, {})
+        rooms = {"room": 1 << 16, "stage": 1 << 17, "out": 4096}
+        program.build(EXAMPLES / "notes.pel", "notes", SYSTEM, writer, rooms)
+        contained([sys.executable, "-IB", CORE / "tests/lookup_notes.py", lookup, writer], 90)
+
+    @unproved
+    def test_read_log(self):
+        reader, tiny, writer = (self.work / name for name in ("read_log", "tiny", "notes"))
+        source = EXAMPLES / "read_log.pel"
+        program.build(source, "read_log", SYSTEM, reader, {})
+        program.build(source, "read_log", SYSTEM, tiny, {"room": 128})
+        with self.assertRaisesRegex(ValueError, "for these rooms"):
+            program.build(source, "read_log", SYSTEM, self.work / "invalid", {"room": 55})
+        rooms = {"room": 1 << 16, "stage": 1 << 17, "out": 4096}
+        program.build(EXAMPLES / "notes.pel", "notes", SYSTEM, writer, rooms)
+        contained([sys.executable, "-IB", CORE / "tests/read_log.py", reader, tiny, writer], 90)
+
+    def test_read_log_io(self):
+        if platform.machine() not in ("arm64", "aarch64") or sys.platform not in ("linux", "darwin"):
+            self.skipTest("native AArch64 required")
+        import mend
+        import read_log
+
+        mend.constants()
+        archive = self.work / "log"
+        archive.write_bytes(read_log.archive([[b"one", b"next"], [b"th\0ree", b"", b"four"]]))
+        run = self.trapped(self.work, "read_log", self.log_example("read_log"), "read_log.c", archive)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        print(run.stdout.decode().strip())
 
     @unproved
     def test_notes_tail(self):
@@ -17141,7 +17364,7 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             (loop.replace(b"s[i] == x", b"s[i] == x && i > at"), "postcondition"),
             (loop.replace(b"in at..", b"in 0.."), ""),
             (patch.replace(b"old(s[at..].find(x))", b"s[at..].find(x)"), ""),
-            (search.replace(b"return s[at..]", b"return s[0..at]"), "runtime search"),
+            (search.replace(b"return s[at..]", b"return s[0..at]"), "postcondition"),
         ):
             self.assertNotIn(source, (search, loop, patch))
             with (
@@ -17149,6 +17372,34 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
                 self.assertRaisesRegex(Rejected, cause),
             ):
                 self.session.check(source)
+
+    def test_search_between_offsets(self):
+        head = (
+            b"fn locate(s: &[u8], lo: usize, hi: usize, x: usize) -> usize "
+            b"requires lo <= hi, hi <= s.len() ensures "
+        )
+        goal = b"result <= hi - lo, result == s[lo..hi].find(x) "
+        search = head + goal + b"{ return s[lo..hi].find(x); }"
+        for source in (
+            search,
+            head + goal + b"{ let row = s[lo..hi]; return row.find(x); }",
+            head + b"result <= hi - lo { let a = s[lo..hi].find(x); "
+            b"let b = s[lo..hi].find(9); if a < b { return a; } return b; }",
+            head + b"result <= s.len() { return s[..s.find(x)].find(9); }",
+            head + b"result <= s.len() { let i = s.find(x); return s[i..].find(0); }",
+        ):
+            with self.subTest(source=source):
+                self.session.check(source)
+        for old, new, cause in (
+            (b"lo <= hi, ", b"", "cannot prove range"),
+            (b", hi <= s.len()", b"", "cannot prove range"),
+            (b"return s[lo..hi]", b"return s[..hi]", "postcondition"),
+            (b"return s[lo..hi]", b"return s[lo..]", "postcondition"),
+            (b"find(x);", b"find(0);", "postcondition"),
+        ):
+            self.assertIn(old, search)
+            with self.subTest(change=old), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(search.replace(old, new))
 
     def test_search_bounds_and_mutation(self):
         for source in (

@@ -4525,9 +4525,16 @@ qed"#,
         let mut proofs = String::new();
         let special = self.flow.ensures.clone();
         let last = clauses.len() - 1;
+        let mut posts = 0..;
         for (i, clause) in clauses[..last].iter().enumerate() {
-            let parts = self.flow.found.get(&i).cloned().unwrap_or_default();
-            if self.private.is_none() && !parts.is_empty() {
+            let parts = self
+                .law
+                .laws
+                .get(i)
+                .filter(|o| self.private.is_none() && o.why == Reason::Postcondition)
+                .and_then(|_| posts.next())
+                .and_then(|n| self.flow.found.get(&n).cloned());
+            if let Some(parts) = parts {
                 proofs.push_str("{ apply find_same");
                 let start = all.first().is_some_and(|&x| self.flow.number(x) == Some(0));
                 for part in &parts {
@@ -4545,7 +4552,10 @@ qed"#,
                             " {{ {{ {proof} }} | {{ rewrite [add_zero]; {proof} }} }}"
                         )
                     } else {
-                        write!(proofs, " {{ {proof} }}")
+                        write!(
+                            proofs,
+                            " {{ {{ {proof} }} | {{ rewrite [add_assoc]; {proof} }} }}"
+                        )
                     }
                     .unwrap();
                 }

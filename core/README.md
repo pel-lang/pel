@@ -182,14 +182,13 @@ and satisfies the [same contract](examples/field_is/interface.peli).
 Both versions pass a borrowed field to [equal](examples/equal/main.pel).
 The proof covers the entire field, including the case with no delimiter.
 
-To search from an offset, write `bytes[at..].find(x)`. The offset must not
-exceed the length. The result counts from `at`, so `bytes.len() - at`
-means no match. `bytes[at..]` is short for `bytes[at..bytes.len()]`.
-A contract can search any slice. A runtime search runs to the end.
+Use `bytes[lo..hi].find(x)` to search a range. The bounds must satisfy
+`lo <= hi` and `hi <= bytes.len()`. The result counts from `lo`. A result of
+`hi - lo` means no match. Omitting `hi` searches to the end.
 
-At runtime, `find` evaluates the offset and the needle once and uses the
-function's one forward loop. Bind its result to reuse the position. For a conditional
-search, put the binding inside the branch that needs it.
+Each search evaluates its bounds and needle once. You can use one search
+to set the limit for another. For example, `line[..line.find(10)].find(9)`
+looks for a tab before the first newline.
 [Replacing a byte](examples/replace_first.pel) uses `old(bytes.find(from))`
 to specify which position changed and a quantified clause to preserve
 every other byte.

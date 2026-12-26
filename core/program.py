@@ -452,10 +452,10 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
             raise
         checks = "checked" if checks is True else checks
         if checks:
-            command = [TOOL, f"compile-{checks}", folder / "chosen.pel", folder]
+            command = [TOOL, f"compile-{checks}", folder / "chosen.pel", folder, "--system", system]
             subprocess.run(command, check=True)
         else:
-            image = compiled(TOOL, folder / "chosen.pel", folder, without)
+            image = compiled(TOOL, folder / "chosen.pel", folder, without, system)
             if say:
                 say(image)
             if facts:

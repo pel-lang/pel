@@ -384,6 +384,64 @@ class Command(unittest.TestCase):
         self.assertEqual(known["read"].source[1], tuple(x.decode() for x in used))
         self.assertEqual(client.source, inputs[3])
 
+    def test_focused_edits(self):
+        main = self.work / "root.pel"
+        left = self.work / "left.pel"
+        right = self.work / "right.pel"
+        body = b"pub fn run(x: usize) -> usize requires x < 10 ensures result == x + 2 { return value(x); }\n"
+        first = b"const STEP: usize = 1;\nfn value(x: usize) -> usize requires x < 10 ensures result == x + STEP { return x + STEP; }\n"
+        left.write_bytes(first)
+        right.write_bytes(first.replace(b"= 1;", b"= 2;"))
+        main.write_bytes(b"use left;\nuse right: value;\n" + body)
+        args = pel.parser().parse_args(["check", str(main), "run", "--watch", "--focus"])
+        with verify.Session(BIN, ROOT / "prover/theories") as session:
+            def edited():
+                files, _ = pel.contents(args)
+                return session.choose(files.source, "run", files.imports(), focus=True)
+
+            original = edited()
+            _, worker = session.selector
+            self.assertEqual(original, session.choose(main.read_bytes(), "run", [left.read_bytes(), right.read_bytes()]))
+            self.assertTrue(session.check(original)["OK"])
+            broken = main.read_bytes() + b"fn idle() -> usize { return ; }\n"
+            with self.assertRaisesRegex(verify.Rejected, "expected a name"):
+                session.choose(broken, "run", [left.read_bytes(), right.read_bytes()])
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                main.write_bytes(broken)
+                selected = pel.wanted(args, pel.contents(args))
+                self.assertFalse(pel.proofs(args, session, pel.Word(0, main), *selected))
+            main.write_bytes(b"use left: value;\nuse right;\n" + body)
+            with self.assertRaisesRegex(verify.Rejected, "postcondition"):
+                session.check(edited())
+            self.assertIs(worker, session.selector[1])
+            main.write_bytes(b"use left;\nuse right: absent;\n" + body)
+            with self.assertRaisesRegex(verify.Rejected, "absent"):
+                edited()
+            main.write_bytes(b"use left;\nuse right: value;\n" + body)
+            self.assertEqual(edited(), original)
+            stamp = right.stat()
+            right.write_bytes(first.replace(b"= 1;", b"= 3;"))
+            os.utime(right, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            with self.assertRaisesRegex(verify.Rejected, "postcondition"):
+                session.check(edited())
+            self.assertIsNotNone(worker.process.poll())
+            right.write_bytes(first.replace(b"= 1;", b"= 2;"))
+            self.assertEqual(edited(), original)
+            _, stopped = session.selector
+            stopped.process.terminate()
+            stopped.process.wait(timeout=5)
+            with self.assertRaisesRegex(verify.Rejected, "compiler stopped"):
+                edited()
+            self.assertEqual(edited(), original)
+            _, clean = session.selector
+            with mock.patch.dict(os.environ, {"PEL_BLOCKS": "0" if os.environ.get("PEL_BLOCKS") != "0" else "1"}):
+                self.assertEqual(edited(), original)
+                self.assertIsNotNone(clean.process.poll())
+                _, last = session.selector
+        self.assertEqual(last.process.returncode, 0)
+        for options in (["run"], ["--watch"], ["run", "--watch", "--lemmas"]):
+            self.assertIn("--focus needs one name", self.pel("check", main, *options, "--focus", status=2))
+
     def test_a_concurrent_contract_write_is_preserved(self):
         page = self.work / "claim.peli"
         pel.save_contract(page, b"first")
@@ -942,9 +1000,13 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
     def test_a_build_knows_a_check_with_another_search(self):
         """How long a check looked for invariants does not matter for what it accepted."""
         (self.work / "own.pel").write_text("pub fn own(args: &[u8]) -> usize with io { return args.len(); }\n")
-        self.assertIn("no check of it is known here", self.pel("build", "own.pel"))
-        self.pel("check", "own.pel", "--find", "0")
-        self.assertIn("the one that 'pel check' accepted here", self.pel("build", "own.pel"))
+        with mock.patch.dict(os.environ, PEL_CACHE=str(self.work / "cache")):
+            self.assertIn("no check of it is known here", self.pel("build", "own.pel"))
+            self.pel("check", "own.pel", "--find", "0")
+            self.assertIn("the one that 'pel check' accepted here", self.pel("build", "own.pel"))
+            with mock.patch.dict(os.environ, PEL_CACHE=str(self.work / "other")):
+                self.assertIn("no check of it is known here", self.pel("build", "own.pel"))
+            self.assertIn("the one that 'pel check' accepted here", self.pel("build", "own.pel"))
 
     def test_pel_build_writes_one_file(self):
         (self.work / "pair.pel").write_text(PAIR)

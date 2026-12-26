@@ -1,0 +1,121 @@
+use server: integer, word, unfit, untimely, arity, syntax, ZERO, FAR;
+use resp_wire;
+
+const HASH: usize = 1;
+const MEMBERS: usize = 2;
+const LIST: usize = 3;
+const ORDERED: usize = 4;
+
+fn collection_kind(verb: usize) -> usize {
+    if verb == b"hset" || verb == b"hget" || verb == b"hdel" || verb == b"hlen" ||
+        verb == b"hexists" || verb == b"hmget" || verb == b"hgetall" { return HASH; }
+    if verb == b"sadd" || verb == b"srem" || verb == b"scard" || verb == b"smembers" ||
+        verb == IS_MEMBER { return MEMBERS; }
+    if verb == b"lpush" || verb == b"rpush" || verb == b"lpop" || verb == b"rpop" ||
+        verb == b"llen" || verb == b"lindex" || verb == b"lrange" { return LIST; }
+    if verb == b"zadd" || verb == b"zrem" || verb == b"zscore" || verb == b"zcard" ||
+        verb == b"zrank" || verb == b"zrange" { return ORDERED; }
+    return 0;
+}
+
+enum Presence { Any, Absent, Present }
+
+struct PutRules { need: Presence, deadline: usize, keep: bool, previous: bool }
+
+fn command_error(out: &mut [u8], verb: usize, n: usize) -> usize
+    requires out.len() >= 1024
+    ensures result <= out.len()
+{
+    let mut valid = false;
+    if verb == b"get" || verb == b"incr" || verb == b"decr" ||
+        verb == b"ttl" || verb == b"pttl" || verb == b"persist" || verb == b"echo" ||
+        verb == b"strlen" || verb == b"getdel" || verb == b"type" || verb == b"hlen" ||
+        verb == b"hgetall" || verb == b"scard" || verb == b"smembers" || verb == b"llen" ||
+        verb == b"lpop" || verb == b"rpop" || verb == b"zcard" {
+        valid = n == 2;
+    } else if verb == b"zadd" || verb == b"zrange" {
+        valid = n >= 4;
+    } else if verb == b"hset" {
+        valid = n >= 4 && n % 2 == 0;
+    } else if verb == b"lrange" {
+        valid = n == 4;
+    } else if verb == b"hdel" || verb == b"hmget" || verb == b"sadd" || verb == b"srem" ||
+        verb == b"lpush" || verb == b"rpush" || verb == b"set" || verb == b"zrem" {
+        valid = n >= 3;
+    } else if verb == b"del" || verb == b"exists" || verb == b"mget" {
+        valid = n > 1;
+    } else if verb == b"mset" || verb == b"msetnx" {
+        valid = n > 2 && n % 2 == 1;
+    } else if verb == b"pexpire" || verb == b"expire" || verb == b"incrby" || verb == b"decrby" ||
+        verb == b"hget" || verb == b"hexists" || verb == IS_MEMBER || verb == b"lindex" ||
+        verb == b"append" || verb == b"setnx" || verb == b"zrank" || verb == b"zscore" {
+        valid = n == 3;
+    } else if verb == b"ping" {
+        valid = n <= 2;
+    } else if verb == b"dbsize" || verb == b"multi" || verb == b"exec" || verb == b"discard" || verb == b"quit" {
+        valid = n == 1;
+    } else {
+        return message(out, b"-ERR unknown command\r\n");
+    }
+    if valid { return 0; }
+    if verb == IS_MEMBER { return message(out, b"-ERR wrong number of arguments for 'sismember' command\r\n"); }
+    return arity(out, verb);
+}
+
+fn shifted_sum(value: usize, by: usize, subtract: bool) -> (usize, bool)
+    ensures result.1 == false ==> result.0 == value
+{
+    let mut amount = 0;
+    if by < ZERO { amount = ZERO - by; } else { amount = by - ZERO; }
+    if (by < ZERO) != subtract {
+        if amount > value { return (value, false); }
+        return (value - amount, true);
+    }
+    if amount > 18446744073709551615 - value { return (value, false); }
+    return (value + amount, true);
+}
+
+fn deadline_after(now: usize, value: usize, units: usize) -> (usize, bool)
+    requires now <= FAR, units > 0
+    ensures result.1 == true ==> result.0 >= now && result.0 <= FAR
+{
+    if value <= ZERO { return (now, true); }
+    let amount = value - ZERO;
+    if amount > (FAR - now) / units { return (0, false); }
+    return (now + amount * units, true);
+}
+
+fn put_rules(s: &[u8], from: usize, now: usize, out: &mut [u8]) -> (PutRules, usize)
+    requires s.len() > 0, s.len() <= FAR, from <= s.len(), now <= FAR, out.len() >= 1024
+    ensures result.1 <= out.len()
+{
+    let mut rules = PutRules { need: Presence::Any, deadline: 0, keep: false, previous: false };
+    let mut at = from;
+    while at < s.len() {
+        let opt = next_arg(s, at);
+        if opt.next <= at { return (rules, syntax(out)); }
+        let flag = word(s, opt.first, opt.last);
+        at = opt.next;
+        if flag == b"nx" && rules.need != Presence::Present {
+            rules.need = Presence::Absent;
+        } else if flag == b"xx" && rules.need != Presence::Absent {
+            rules.need = Presence::Present;
+        } else if flag == b"get" {
+            rules.previous = true;
+        } else if flag == b"keepttl" && rules.deadline == 0 {
+            rules.keep = true;
+        } else if (flag == b"ex" || flag == b"px") && !rules.keep && rules.deadline == 0 && at < s.len() {
+            let duration = next_arg(s, at);
+            if duration.next <= at { return (rules, syntax(out)); }
+            let (ok, value) = integer(s[duration.first..duration.last]);
+            if !ok { return (rules, unfit(out)); }
+            let mut scale = 1;
+            if flag == b"ex" { scale = 1000; }
+            let (expires, valid) = deadline_after(now, value, scale);
+            if !valid || expires <= now { return (rules, untimely(out, b"set")); }
+            rules.deadline = expires;
+            at = duration.next;
+        } else { return (rules, syntax(out)); }
+    }
+    return (rules, 0);
+}

@@ -1,0 +1,80 @@
+use bytes: copy;
+use server: parse, word, item, digits, number, bulk, ZERO, FAR;
+
+const WIDTH: usize = 262144;
+const MAX_STRING: usize = WIDTH - 32;
+const IS_MEMBER: usize = 1;
+
+enum ReadState { More, Ready, Invalid }
+
+struct Request {
+    state: ReadState, used: usize, count: usize, verb: usize,
+    first: usize, last: usize, next: usize,
+}
+
+struct Argument { first: usize, last: usize, next: usize }
+
+fn request(s: &[u8]) -> Request
+    requires s.len() <= FAR
+    ensures result.state == ReadState::Ready ==> result.used > 0 && result.used <= s.len(),
+        result.state == ReadState::Ready ==> result.count > 0 && result.next <= result.used,
+        result.first <= result.last, result.last <= s.len()
+{
+    let empty = Request { state: ReadState::More, used: 0, count: 0, verb: 0, first: 0, last: 0, next: 0 };
+    if s.len() == 0 { return empty; }
+    if s[0] != b'*' { return Request { state: ReadState::Invalid, ..empty }; }
+    let (code, used, count, a, b, first, last, next) = parse(s);
+    if code == 0 { return empty; }
+    if code != 1 || count == 0 { return Request { state: ReadState::Invalid, ..empty }; }
+    let mut verb = word(s, a, b);
+    if b - a == 9 && word(s, a, a + 8) == b"sismembe" && word(s, a + 8, b) == b'r' {
+        verb = IS_MEMBER;
+    }
+    return Request { state: ReadState::Ready, used, count, verb, first, last, next };
+}
+
+fn next_arg(s: &[u8], at: usize) -> Argument
+    requires at <= s.len(), s.len() > 0, s.len() <= FAR
+    ensures at <= result.first, result.first <= result.last, result.last <= s.len(),
+        at <= result.next, result.next <= s.len()
+{
+    let (next, first, last) = item(s, at);
+    return Argument { first, last, next };
+}
+
+fn message(out: &mut [u8], text: &[u8]) -> usize
+    ensures result <= out.len(), result != 0 ==> result == text.len()
+{
+    if text.len() > out.len() { return 0; }
+    return copy(out, text);
+}
+
+fn array_start(out: &mut [u8], n: usize) -> usize
+    requires out.len() >= 32
+    ensures result >= 4, result <= 23
+{
+    out[0] = b'*';
+    let at = digits(out, 1, n);
+    out.write(at, b"\r\n");
+    return at + 2;
+}
+
+fn signed_text(out: &mut [u8], shifted: usize) -> usize
+    requires out.len() >= 21
+    ensures result > 0, result <= 21
+{
+    if shifted >= ZERO { return digits(out, 0, shifted - ZERO); }
+    out[0] = b'-';
+    return digits(out, 1, ZERO - shifted);
+}
+
+fn signed_reply(out: &mut [u8], shifted: usize) -> usize
+    requires out.len() >= 32
+    ensures result >= 4, result <= 24
+{
+    if shifted >= ZERO { return number(out, shifted - ZERO); }
+    out[0] = b':';
+    let n = signed_text(out[1..], shifted);
+    out.write(1 + n, b"\r\n");
+    return n + 3;
+}

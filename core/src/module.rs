@@ -15,7 +15,7 @@ impl Program {
             return Err("expected at most eight callers".into());
         }
         let mut imports = Vec::new();
-        let mut previous = parse::parse(leaf)?;
+        let mut previous = parse::traversal(leaf)?;
         let front = Narrow::of(&previous)?.map_or_else(Vec::new, |n| n.code());
         let mut entry = model::elaborate(&previous)?;
         for text in callers {
@@ -71,7 +71,7 @@ impl Program {
 }
 
 fn outermost(text: &str) -> Result<parse::Function, String> {
-    let function = parse::parse(text)?;
+    let function = parse::traversal(text)?;
     if Narrow::of(&function)?.is_some() {
         return Err("a separately proved caller takes its numbers as usize".into());
     }

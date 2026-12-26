@@ -1,0 +1,40 @@
+fn cell(n: usize) -> (usize, error) with io {
+    let mut a: [u32] = pages(n)?;
+    if n == 0 { return (a.len(), 0); }
+    if a.len() != n || a[n - 1] != 0 { return (0, 74); }
+    a[n - 1] = 1;
+    return (a[n - 1], 0);
+}
+
+fn copy_fixed(src: &[u8; 3]) -> error with io {
+    let mut dst: [u8] = pages(src.len())?;
+    if dst.len() != 3 { return 76; }
+    for i in 0..3 { dst[i] = src[i]; }
+    if dst[2] != b'l' { return 77; }
+    return 0;
+}
+
+fn high(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize,
+    g: usize, h: usize, i: usize, j: usize, k: usize) -> error with io
+{
+    let mut words: [u64] = pages(k)?;
+    if a != 1 || b != 2 || c != 3 || d != 4 || e != 5 { return 78; }
+    if f != 6 || g != 7 || h != 8 || i != 9 || j != 10 || k != 11 { return 79; }
+    if words.len() != 11 || words[10] != 0 { return 80; }
+    words[0] = j;
+    if words[0] != 10 { return 81; }
+    return 0;
+}
+
+pub fn silent(args: &[u8]) -> usize with io
+    stack 1024
+{
+    let (empty, first) = cell(0);
+    if first != 0 || empty != 0 { return 73; }
+    let (value, code) = cell(args.len());
+    if code != 0 { return code; }
+    if value != 1 { return 75; }
+    let second = copy_fixed(b"pel");
+    if second != 0 { return second; }
+    return high(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+}

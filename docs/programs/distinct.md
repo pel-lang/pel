@@ -22,21 +22,21 @@ Choose their sizes in bytes at build time, for example with
 
 ```sh
 pel build core/examples/distinct.pel distinct --out distinct \
-  --room chunk=65536 --room line=1048576 \
+  --room line=1048576 \
   --room slots=8388608 --room keys=67108864
 ```
 
 | Buffer | Use |
 | --- | --- |
-| `chunk` | One read, at least one byte. Short reads are allowed. |
 | `line` | Longest line in bytes, including the LF if present. From one byte through 2^32 − 1. |
 | `slots` | Eight bytes per index slot, at least 64 bytes. Use a power of two for the full reservation. |
 | `keys` | Eight header bytes, then eight bytes plus the key length for each different line. |
 
-A line can span any number of reads. The limit for a line applies even
-when it fits in one read. Repeated lines consume no further set storage.
+The [record reader](../reference.md#reading-delimited-records) lends complete
+lines from one buffer. A line can span any number of short reads. Repeated
+lines consume no further set storage.
 The example allows up to 1,048,576 different lines if their records fit in
-64 MiB. Total input can be larger than all four buffers together.
+64 MiB. Total input can be larger than all three buffers together.
 
 The exit status is 0 on success, 2 for extra arguments and 1 for an I/O
 error, an oversized line or exhausted set storage. A diagnostic names
