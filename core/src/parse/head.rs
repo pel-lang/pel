@@ -1,15 +1,34 @@
-use super::{scan, scope, Parser, Token};
+use super::{scan, scope, Parse, Parser, Token};
+use crate::model::{Size, Width};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-const KINDS: [&str; 5] = ["decreases", "requires", "example", "ensures", "releases"];
+const KINDS: [&str; 8] = [
+    "macos",
+    "same",
+    "beside",
+    "decreases",
+    "requires",
+    "example",
+    "ensures",
+    "releases",
+];
+
+#[derive(Clone, Debug)]
+pub(crate) enum Count {
+    Fixed(u64),
+    Named(String, u64, u64),
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Head {
     pub name: String,
     pub own: Range<usize>,
     pub parameters: Vec<Range<usize>>,
+    pub counts: BTreeMap<String, Count>,
     pub results: Vec<Range<usize>>,
+    pub passed: Vec<Vec<(String, &'static str)>>,
+    pub given: Vec<Vec<(String, &'static str)>>,
     pub stack: Option<Range<usize>>,
     pub clauses: Vec<(&'static str, Range<usize>)>,
     words: Vec<String>,
@@ -51,6 +70,26 @@ impl Head {
         }
         parts.next().map(|r| r.start)
     }
+}
+
+fn kind(width: Width) -> &'static str {
+    match width {
+        Width::Bool => "bool",
+        Width::Byte => "u8",
+        Width::Half => "u16",
+        Width::Long => "u32",
+        Width::Word => "u64",
+        Width::Enum(_) => "enum",
+        Width::Vector(_) | Width::Signed(Size::Quad) => "vector",
+        Width::Signed(Size::Byte) => "i8",
+        Width::Signed(Size::Half) => "i16",
+        Width::Signed(Size::Word) => "i32",
+        Width::Signed(Size::Double) => "i64",
+    }
+}
+
+pub(super) fn kinds(parts: Vec<(String, Width)>) -> Vec<(String, &'static str)> {
+    parts.into_iter().map(|(n, w)| (n, kind(w))).collect()
 }
 
 impl Parser<'_> {
@@ -98,7 +137,12 @@ pub(crate) fn told(src: &str, declaration: bool) -> Result<Told, String> {
         false => scope::renamed(src)?,
     };
     let text = renamed.as_deref().unwrap_or(src);
-    let (found, heads) = super::equal::headed(text, declaration)?;
+    let mode = if declaration {
+        Parse::Declaration
+    } else {
+        Parse::Program
+    };
+    let (found, heads) = super::equal::headed(text, mode)?;
     let own = scan(src)?;
     let mut places = BTreeMap::new();
     for (k, w) in own.windows(2).enumerate() {

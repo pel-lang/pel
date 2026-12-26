@@ -13,11 +13,16 @@ impl Flow {
                 Node::Add(sum, _) => Some(sum),
                 _ => None,
             },
-            Node::Add(sum, bit) => match self.node(bit) {
-                Node::Decide(..) => Some(sum),
-                _ => None,
-            },
+            Node::Add(sum, bits) => self.adds_bits(bits).then_some(sum),
             _ => None,
+        }
+    }
+
+    fn adds_bits(&self, x: Term) -> bool {
+        match self.node(x) {
+            Node::Decide(..) => true,
+            Node::Add(a, b) => self.adds_bits(a) && self.adds_bits(b),
+            _ => false,
         }
     }
 
@@ -130,6 +135,30 @@ impl Flow {
 }
 
 impl Solver<'_> {
+    pub(super) fn thinned(flow: &Flow, known: &Known, goal: &Claim) -> Option<Known> {
+        if !flow.turning || goal.bound.is_some() {
+            return None;
+        }
+        let kinds = |c: &Claim| {
+            let mut used = BTreeSet::new();
+            for fact in c.guards.iter().chain([&c.goal]) {
+                flow.keys(fact.0, &mut used);
+                flow.keys(fact.2, &mut used);
+            }
+            let mut nodes = used.iter().map(|&x| flow.node(x));
+            let lanes = nodes.any(|n| matches!(n, Node::Lane(..)));
+            let mut nodes = used.iter().map(|&x| flow.node(x));
+            (lanes, nodes.any(|n| matches!(n, Node::Spec(..))))
+        };
+        let (lanes, specs) = kinds(goal);
+        let mut near = known.clone();
+        near.claims.retain(|c| {
+            let own = kinds(c);
+            !own.0 && (specs || !own.1)
+        });
+        (!lanes && near.claims.len() < known.claims.len()).then_some(near)
+    }
+
     pub(super) fn signed_total(&mut self, s: &mut State, x: Term, v: Term) -> bool {
         let zero = self.flow.constant(0);
         let bits = self.flow.constant(32);

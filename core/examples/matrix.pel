@@ -44,10 +44,10 @@ fn check(out: usize, a: usize, b: usize, v: &[View]) -> Answer
     return Answer::Ok;
 }
 
-const DEPTH: usize = 56;
+const DEPTH: usize = 240;
 const WIDTH: usize = 16;
-const SUMS: usize = 896;
-const HEIGHT: usize = 128;
+const SUMS: usize = 3840;
+const HEIGHT: usize = 512;
 
 spec fn dot(a: &[u32], b: &[u32], at: usize, from: usize, stride: usize, n: usize) -> usize {
     if n == 0 { 0 } else { dot(a, b, at, from, stride, n - 1) + a[at + n - 1] * b[from + (n - 1) * stride] }
@@ -91,7 +91,7 @@ lemma apart(p: usize, n: usize, s: usize)
 }
 
 fn kernel(out: &mut [u32], so: usize, a: &[u32], sa: usize, p: &[u32], n: usize, keep: usize) -> usize
-    requires keep <= 4294967295, n <= 56, p.len() >= WIDTH * n, 3 * sa + n <= a.len(), 16 <= so, 3 * so + 16 <= out.len()
+    requires keep <= 4294967295, n <= DEPTH, p.len() >= WIDTH * n, 3 * sa + n <= a.len(), 16 <= so, 3 * so + 16 <= out.len()
     ensures forall r in 0..4, c in 0..16: out[r * so + c] == ((old(out[r * so + c]) & keep) + dot(a, p, r * sa, c, WIDTH, n)) % 4294967296,
         forall r in 0..3, t in r * so + 16..(r + 1) * so: out[t] == old(out[t]),
         forall t in 3 * so + 16..out.len(): out[t] == old(out[t])
@@ -338,7 +338,7 @@ lemma unpacked(a: &[u32], panel: &[u32], b: &[u32], at: usize, q: usize, j: usiz
 }
 
 fn layer(out: &mut [u32], a: &[u32], b: &[u32], v: &[View], p: usize, n: usize) -> usize
-    stack 8000
+    stack 17008
     requires v.len() == 3, 1 <= n, n <= DEPTH, 1 <= v[0].rows, 1 <= v[0].columns, v[0].columns <= v[0].stride,
         (v[0].rows - 1) * v[0].stride + v[0].columns <= out.len(), (v[0].rows - 1) * v[1].stride + p + n <= a.len(),
         p * v[2].stride + (n - 1) * v[2].stride + v[0].columns <= b.len()
@@ -346,7 +346,7 @@ fn layer(out: &mut [u32], a: &[u32], b: &[u32], v: &[View], p: usize, n: usize) 
         forall t in 0..out.len(): p > 0 && t % v[0].stride < v[0].columns && t / v[0].stride < v[0].rows ==> out[t] == (old(out[t]) + dot(a, b, t / v[0].stride * v[1].stride + p, p * v[2].stride + t % v[0].stride, v[2].stride, n)) % 4294967296,
         forall t in 0..out.len(): t % v[0].stride >= v[0].columns || t / v[0].stride >= v[0].rows ==> out[t] == old(out[t])
 {
-    let mut room: [u32; 960];
+    let mut room: [u32; 3904];
     let so = v[0].stride;
     let sa = v[1].stride;
     let sb = v[2].stride;
@@ -421,14 +421,6 @@ lemma joined(a: &[u32], b: &[u32], at: usize, from: usize, s: usize, p: usize, n
     induction n;
 }
 
-lemma small(x: usize, y: usize)
-    requires x <= 4294967295, y <= 4294967295
-    ensures x * y <= 18446744065119617025
-{
-    ordered(x, 4294967295, y);
-    ordered(y, 4294967295, 4294967295);
-}
-
 pub fn matrix_plain(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
     ensures shaped(v) == false ==> result == Answer::Shape,
         shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == false ==> result == Answer::Space,
@@ -465,18 +457,17 @@ pub fn matrix_plain(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
             let mut sum = 0;
             let mut k = 0;
             while k < inner
-                invariant k <= inner, sum == dot(a, b, i * sa, j, sb, k) % 4294967296
+                invariant k <= inner, sum % 4294967296 == dot(a, b, i * sa, j, sb, k) % 4294967296
             {
                 ordered(k, inner - 1, sb);
                 let x = a[i * sa + k];
                 let y = b[k * sb + j];
-                small(x, y);
-                sum = (sum + x * y) % 4294967296;
+                sum = sum.wrapping_add(x.wrapping_mul(y));
                 k = k + 1;
             }
             forall t in 0..out.len(): placed(t, so, i);
             forall t in 0..out.len(): placed(t, so, i + 1);
-            out[i * so + j] = sum as u32;
+            out[i * so + j] = (sum % 4294967296) as u32;
             j = j + 1;
         }
         i = i + 1;
@@ -485,7 +476,7 @@ pub fn matrix_plain(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
 }
 
 pub fn matrix_multiply(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
-    stack 9008
+    stack 18000
     ensures shaped(v) == false ==> result == Answer::Shape,
         shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == false ==> result == Answer::Space,
         shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == true ==> result == Answer::Ok,

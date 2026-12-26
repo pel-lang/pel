@@ -18,7 +18,10 @@ impl Lean {
         let mut flow = flow.clone();
         flow.ids = linear::Quick::default();
         flow.memory = std::cell::RefCell::default();
-        let all = flow.nodes.iter().enumerate();
+        let apart = flow.apart.iter().filter(|_| flow.keeping);
+        let apart = apart.copied().collect::<Vec<_>>();
+        let own = |n: usize| apart.iter().all(|r| n < r.0 || r.1 <= n);
+        let all = flow.nodes.iter().enumerate().filter(|(n, _)| own(*n));
         let one = |x: &Term| flow.number(*x) == Some(1);
         let less = all.clone().filter_map(|(n, node)| match node {
             Node::Sub(x, by) if one(by) => Some((*x, Term(n))),
@@ -55,6 +58,7 @@ impl Lean {
 
 pub(super) struct Reach {
     seen: BTreeSet<Term>,
+    joined: BTreeSet<Term>,
     near: usize,
     walk: Vec<Term>,
     specs: Vec<usize>,
@@ -128,7 +132,8 @@ impl Reach {
         let def = &flow.specs[k];
         self.definition(def);
         let own = |l: &&std::sync::Arc<Proved>| {
-            l.keeps.is_some_and(|w| w.0 == k) || def.locates() && l.locates()
+            let keeps = l.joins.is_none() && l.keeps.is_some_and(|w| w.0 == k);
+            keeps || def.locates() && l.locates()
         };
         flow.lemmas.iter().filter(own).for_each(|l| self.proved(l));
     }
@@ -177,6 +182,7 @@ impl Reach {
         let flow = &lean.flow;
         let mut out = Self {
             seen: BTreeSet::new(),
+            joined: BTreeSet::new(),
             near: 0,
             walk: Vec::new(),
             specs: Vec::new(),
@@ -201,7 +207,27 @@ impl Reach {
         let signs = out.walk[..out.near].iter();
         out.next.extend(signs.filter_map(|x| lean.signs.get(x)));
         out.all(flow);
+        out.join(lean);
         out
+    }
+
+    fn join(&mut self, lean: &Lean) {
+        let own = |l: &&std::sync::Arc<Proved>| {
+            l.joins.is_some() && l.keeps.is_some_and(|w| self.specs.contains(&w.0))
+        };
+        let lemmas = lean.flow.lemmas.iter().filter(own).cloned();
+        let lemmas = lemmas.collect::<Vec<_>>();
+        if lemmas.is_empty() {
+            return;
+        }
+        let before = (self.walk.len(), self.specs.len());
+        lemmas.iter().for_each(|l| self.proved(l));
+        self.all(&lean.flow);
+        self.joined = self.walk.split_off(before.0).into_iter().collect();
+        for x in &self.joined {
+            self.seen.remove(x);
+        }
+        self.specs.truncate(before.1);
     }
 
     pub fn plain(&self, lean: &Lean) -> Option<Flow> {
@@ -246,18 +272,20 @@ impl Reach {
             out.extend(u32::try_from(rank).expect("specifications").to_le_bytes());
         }
         out.push(u8::from(flow.turned && self.turned(flow)));
-        out.push(u8::from(flow.laned()));
+        let own = u8::from(flow.bare) + 2 * u8::from(flow.others);
+        out.push(u8::from(flow.laned()) + 2 * own);
         for &x in &self.walk[self.near..] {
             out.extend(flow.show(x, &plain).bytes());
             out.push(0);
         }
-        out.extend(format!("{:?}", flow.rooms).bytes());
+        out.extend(format!("{:?}{:?}", flow.rooms, flow.twins).bytes());
         out
     }
 
     pub fn flow(&self, Lean { flow: lean, .. }: &Lean) -> Flow {
         let mut flow = lean.clone();
-        let own = self.seen.iter().map(|&x| (lean.node(x), x));
+        let own = self.seen.iter().chain(&self.joined);
+        let own = own.map(|&x| (lean.node(x), x));
         flow.ids.extend(own);
         flow.turned &= self.turned(lean);
         flow

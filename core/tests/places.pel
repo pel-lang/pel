@@ -193,3 +193,15 @@ pub fn emptied(s: &mut [u8], a: usize, b: usize) -> usize
 {
     return a;
 }
+fn read_four(x: &[u8; 4]) -> usize {
+    return x[3];
+}
+pub fn fixed_length(s: &mut [u8], a: usize, b: usize) -> usize {
+    return read_four(s[0..a]);
+}
+fn take_count(n: usize, x: &[u8; n]) -> usize {
+    return x.len();
+}
+pub fn counted_length(s: &mut [u8], a: usize, b: usize) -> usize {
+    return take_count(b, s[0..a]);
+}

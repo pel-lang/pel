@@ -1,7 +1,8 @@
 use super::array::{owner, path};
-use super::{Expr, Guard, Line, Parser, Stmt};
+use super::{Definitions, Expr, Guard, Line, Parser, Stmt};
 use crate::model::{Cmp, Part, Size, Unit, Width};
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -55,6 +56,7 @@ impl Record {
 
 #[derive(Clone)]
 pub(super) struct Form {
+    pub loan: Option<super::borrow::Loan>,
     pub name: String,
     pub params: Vec<Shape>,
     pub results: Vec<Shape>,
@@ -67,8 +69,8 @@ pub(super) struct Form {
     pub access: Vec<bool>,
 }
 
-pub(super) fn form<'a>(forms: &'a [Form], name: &str) -> Option<&'a Form> {
-    forms.iter().find(|f| f.name == name)
+pub(super) fn form<'a>(forms: &'a Definitions<Form>, name: &str) -> Option<&'a Form> {
+    forms.named(name)
 }
 
 pub(super) fn mentions(e: &Expr, names: &[String]) -> bool {
@@ -277,6 +279,14 @@ impl Parser<'_> {
         self.scalar().map(Shape::Scalar)
     }
 
+    pub(super) fn cells(&self) -> Arc<[Vec<(u64, String)>]> {
+        let all = self.records.iter().map(|record| {
+            let leaves = record.leaves.iter();
+            leaves.map(|l| (l.offset, l.path.clone())).collect()
+        });
+        all.collect()
+    }
+
     pub(super) fn stored(&self, record: usize) -> Result<Unit, String> {
         let own = &self.records[record];
         if own.leaves.iter().any(|l| l.width.size().is_none()) {
@@ -317,7 +327,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn apart(&self, name: &str) -> Result<(), String> {
-        match self.constants.iter().any(|c| c.0 == name) {
+        match self.constants.named(name).is_some() {
             true => Err(format!("'{name}' is a constant, choose another name")),
             false => Ok(()),
         }
@@ -408,7 +418,9 @@ impl Parser<'_> {
         let mut found = vec![None; self.records[k].leaves.len()];
         while !self.eat("}") {
             if self.eat("..") {
-                let Expr::Record(other, all) = self.expr(depth + 1)? else {
+                let spread = self.expr(depth + 1)?;
+                self.plain_value(&spread)?;
+                let Expr::Record(other, all) = spread else {
                     return Err("expected a struct after '..'".into());
                 };
                 if other != k {
@@ -433,6 +445,7 @@ impl Parser<'_> {
                     *slot = Some(self.held(mark, own)?);
                 }
             }
+            self.plain_value(&value)?;
             self.expects(&value, shape)?;
             let widths = self.parts("", shape).into_iter().map(|p| p.1);
             let widths = widths.collect::<Vec<_>>();
@@ -523,9 +536,16 @@ impl Parser<'_> {
         }
     }
 
+    pub(super) fn result_parts(&self, shape: Shape) -> Vec<(String, Width)> {
+        match shape {
+            Shape::Slice(_) => vec![("start".into(), Width::Word), ("end".into(), Width::Word)],
+            _ => self.parts("", shape),
+        }
+    }
+
     pub(super) fn answer(&mut self) -> Result<Expr, String> {
         let total = self.answers.iter();
-        let total = total.map(|&s| self.parts("", s).len()).sum::<usize>();
+        let total = total.map(|&s| self.result_parts(s).len()).sum::<usize>();
         let name = |k: usize| match total {
             1 => "result".into(),
             _ => format!("result.{k}"),
@@ -539,10 +559,11 @@ impl Parser<'_> {
                 return Err(format!("unknown result {at}"));
             }
             for &shape in &self.answers[..at] {
-                from += self.parts("", shape).len();
+                from += self.result_parts(shape).len();
             }
         }
         match self.answers.get(at) {
+            Some(Shape::Slice(_)) => self.borrowed_length(from),
             Some(&Shape::Record(k)) => {
                 let all = 0..self.records[k].leaves.len();
                 let all = all.map(|i| Expr::Name(name(from + i))).collect();
@@ -581,6 +602,16 @@ impl Parser<'_> {
         mutable: bool,
         out: &mut Vec<Line>,
     ) -> Result<(), String> {
+        if let Expr::Slice(base, ..) = &value {
+            let Some(slice @ Shape::Slice(_)) = self.typed(base) else {
+                return Err(format!("'{base}' is not a slice"));
+            };
+            if shape.is_some() {
+                return Err(format!("bind a slice with 'let {name}'"));
+            }
+            self.declare(name, slice)?;
+            return super::search::expand(line, Stmt::Let(name.into(), value, mutable, None), out);
+        }
         if let Some(shape) = shape {
             self.expects(&value, shape)?;
         }
@@ -590,6 +621,10 @@ impl Parser<'_> {
         };
         let own = self.shown(&value);
         self.declare(name, shape.unwrap_or(Shape::Scalar(own)))?;
+        if self.transfer(name, &value)? {
+            out.push(Line(line, Stmt::Let(name.into(), value, mutable, None)));
+            return Ok(());
+        }
         let Some(shape) = shape else {
             return super::search::expand(line, Stmt::Let(name.into(), value, mutable, None), out);
         };
@@ -636,7 +671,7 @@ impl Parser<'_> {
 
     pub(super) fn field(&self, name: &str) -> Option<Width> {
         if name == "result" || name.starts_with("result.") {
-            let all = self.answers.iter().flat_map(|&s| self.parts("", s));
+            let all = self.answers.iter().flat_map(|&s| self.result_parts(s));
             let at = name.strip_prefix("result.").map_or(Ok(0), str::parse);
             return all.map(|p| p.1).nth(at.ok()?);
         }
@@ -698,6 +733,7 @@ impl Parser<'_> {
             Expr::Record(k, _) => Shape::Record(*k),
             _ => Shape::Scalar(Width::Word),
         };
+        self.plain_value(&value)?;
         self.expects(&value, shape)?;
         let places = self.spread(vec![place]);
         let mut values = self.spread(vec![value]);
@@ -742,17 +778,28 @@ impl Parser<'_> {
         &mut self,
         line: usize,
         function: String,
-        args: Vec<Expr>,
+        mut args: Vec<Expr>,
         out: &mut Vec<Line>,
     ) -> Result<Vec<Expr>, String> {
-        let results = match form(&self.functions, &function) {
-            Some(form) => form.results.clone(),
-            None => vec![Shape::Scalar(Width::Word)],
+        let (results, loan) = match form(&self.functions, &function) {
+            Some(form) => (form.results.clone(), form.loan.clone()),
+            None => (vec![Shape::Scalar(Width::Word)], None),
         };
+        self.flush(out);
         let mut all = Vec::new();
         let mut names = Vec::new();
-        for shape in results {
+        let mut bind = None;
+        for (index, shape) in results.into_iter().enumerate() {
+            if let Shape::Slice(_) = shape {
+                let loan = loan.as_ref().ok_or("missing source of a returned slice")?;
+                let lent = self.lend(loan, line, &mut args, out)?;
+                all.push(lent.value);
+                names.extend(lent.names);
+                bind = Some(lent.bind);
+                continue;
+            }
             let name = self.hidden();
+            self.track_return(&function, index, &name);
             let own = self.parts(&name, shape).into_iter().map(|p| p.0);
             let own = own.collect::<Vec<_>>();
             all.push(match shape {
@@ -772,8 +819,10 @@ impl Parser<'_> {
             [(name, _)] => Stmt::BindCall(name.clone(), function, args, false),
             _ => Stmt::Unpack(names, function, args),
         };
-        self.flush(out);
         super::search::expand(line, stmt, out)?;
+        if let Some(view) = bind {
+            super::search::expand(line, view, out)?;
+        }
         Ok(all)
     }
 }

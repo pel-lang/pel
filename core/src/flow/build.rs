@@ -1,18 +1,28 @@
+mod borrow;
+
 use super::sieve::Clause;
 use super::spec::{tag, Actual, Env, Tag};
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
-use crate::model::{Access, Cmp, Part, Reason, Region, Signature, Size, Unit, Width, GHOST, WORDS};
+use crate::model::{
+    Access, Buffer, Cmp, Part, Reason, Region, Signature, Size, Unit, Width, GHOST, WORDS,
+};
 use crate::parse::{Condition, Expr, Function, Guard, Lemma, Line, Op, Spec, Stmt};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
+
+#[derive(Copy, Clone)]
+enum Origin {
+    Snapshot(borrow::Interval),
+    Borrow(usize, bool),
+}
 
 #[derive(Clone)]
 pub(super) struct Slot {
     pub term: Term,
     pub tag: Tag,
     mutable: bool,
-    region: Option<Region>,
+    origin: Option<Origin>,
     width: Width,
 }
 
@@ -67,6 +77,7 @@ pub(super) struct Builder<'a> {
     pub flow: Flow,
     loops: Vec<Loop<'a>>,
     frames: Vec<Frame>,
+    views: Vec<borrow::View>,
     line: usize,
     spent: Vec<bool>,
     brief: bool,
@@ -169,6 +180,13 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
     }
     let own = signature.buffers.iter();
     let fixed = own.filter_map(|b| Some((b.region.0, b.fixed?))).collect();
+    let own = signature.buffers.iter();
+    let tabled = own.filter_map(|b| Some((b.region, function.table(b.region)?.spec)));
+    let tabled = tabled.collect();
+    let known = signature.buffers.iter().filter(|b| b.known);
+    let known = known.map(|b| b.region.0).collect();
+    let sizes = signature.buffers.iter();
+    let sizes = sizes.filter_map(|b| Some((b.region.0, b.sized?))).collect();
     let units = signature.buffers.iter().map(|b| (b.region.0, b.unit));
     let units = units.collect();
     Builder {
@@ -179,11 +197,15 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
         flow: Flow {
             units,
             fixed,
+            tabled,
+            known,
+            sizes,
             answers: function.results().len(),
             ..Flow::default()
         },
         loops: Vec::new(),
         frames: Vec::new(),
+        views: Vec::new(),
         line: function.line,
         spent: Vec::new(),
         brief: false,
@@ -285,6 +307,9 @@ impl<'a> Builder<'a> {
         self.flow = Flow {
             units: own.units,
             fixed: own.fixed,
+            tabled: own.tabled,
+            known: own.known,
+            sizes: own.sizes,
             answers: own.answers,
             sources: own.sources,
             ..proved.clone()
@@ -302,9 +327,15 @@ impl<'a> Builder<'a> {
         for buffer in self.signature.buffers.clone() {
             let n = self.flow.length(buffer.region);
             self.flow.rooms.push(buffer.region);
+            if let Some(cells) = buffer.unit.record.and_then(|k| f.cells.get(k)) {
+                let all = &mut self.flow.titles.cells;
+                all.insert(buffer.region.0, cells.clone());
+            }
             let args = &mut self.flow.titles.args;
             args.insert(buffer.region.0, buffer.name.clone());
-            args.insert(buffer.region.length(), format!("{}.len()", buffer.name));
+            if let Some(length) = buffer.length() {
+                args.insert(length, format!("{}.len()", buffer.name));
+            }
             let given = f.table(buffer.region).is_none() && buffer.fixed.is_none() && !buffer.ghost;
             if self.tested && given {
                 let line = f.body.first().map_or(0, |l| l.0);
@@ -336,10 +367,25 @@ impl<'a> Builder<'a> {
                     term,
                     tag: tag(scalar.width),
                     mutable: false,
-                    region: None,
+                    origin: None,
                     width: scalar.width,
                 },
             );
+        }
+        for (name, slot) in f.signature.places() {
+            let base = self.flow.term(Node::Arg(slot));
+            let size = self.flow.extent(crate::model::Region(slot));
+            let end = self.flow.term(Node::Add(base, size));
+            self.flow.globals.push(Fact(end, Cmp::Le, max));
+            let own = Slot {
+                term: base,
+                tag: tag(Width::Word),
+                mutable: false,
+                origin: None,
+                width: Width::Word,
+            };
+            self.flow.titles.seats.insert(slot, name.clone());
+            names.insert(name, own);
         }
         let entry = self.block(None, None);
         let memory = self.flow.term(Node::Memory);
@@ -517,9 +563,20 @@ impl<'a> Builder<'a> {
         }
         let mut words = Vec::new();
         let mut windows = Vec::new();
-        for ((_, scalar, buffer), arg) in slots.into_iter().zip(args) {
+        let mut counts = BTreeMap::new();
+        for slot in given.buffers.iter().filter_map(|b| Some(b.sized?.slot)) {
+            let own = slots.iter().position(|s| s.0 == slot);
+            let own = own.ok_or("missing length")?;
+            if let Entry::Vacant(place) = counts.entry(slot) {
+                place.insert(self.expr(s, &args[own])?);
+            }
+        }
+        for ((slot, scalar, buffer), arg) in slots.into_iter().zip(args) {
             if let Some(scalar) = scalar {
-                let (x, tag) = self.expr(s, arg)?;
+                let (x, tag) = match counts.get(&slot) {
+                    Some(&found) => found,
+                    None => self.expr(s, arg)?,
+                };
                 if tag != super::spec::tag(scalar.width) {
                     return Err(format!("incompatible argument for '{}'", scalar.name));
                 }
@@ -529,17 +586,19 @@ impl<'a> Builder<'a> {
                 words.push(x);
             }
             if let Some(buffer) = buffer {
-                let (region, start, len) = self.window(s, arg)?;
-                if self.flow.unit(region) != buffer.unit {
-                    return Err(format!("'{}' has another element type", buffer.name));
+                let count = buffer.sized.map(|size| counts[&size.slot].0);
+                let (_, window) = self.window(s, arg, buffer, count)?;
+                let (region, start, len, _) = window;
+                if given
+                    .returned
+                    .is_some_and(|view| view.source == buffer.region)
+                    && self.function.table(region).is_some()
+                {
+                    return Err("cannot borrow a constant table".into());
                 }
                 env.units.insert(buffer.name.clone(), buffer.unit);
                 raw.units.insert(buffer.name.clone(), buffer.unit);
-                let write = buffer.access == Access::Write;
-                if write && !self.signature.writes(region) {
-                    return Err(format!("'{}' needs a writable slice", buffer.name));
-                }
-                self.apart(s.block, &mut windows, (region, start, len, write))?;
+                self.apart(s.block, &mut windows, window)?;
                 let memory = self.flow.blocks[s.block].left.ok_or("missing memory")?;
                 raw.slices
                     .insert(buffer.name.clone(), (memory, region, start, len));
@@ -548,7 +607,9 @@ impl<'a> Builder<'a> {
                     .insert(buffer.name.clone(), (memory, region, start, len));
                 let base = self.flow.term(Node::Arg(region.0));
                 words.push(self.flow.term(Node::Add(base, start)));
-                words.push(len);
+                if !buffer.known {
+                    words.push(len);
+                }
             }
         }
         if let Some((line, measure)) = &callee.decreases {
@@ -669,6 +730,32 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
+    fn returning(&mut self, line: usize, s: Cursor, values: &[Expr]) -> Result<(), String> {
+        let view = self
+            .function
+            .signature
+            .returned
+            .filter(|_| self.frames.is_empty());
+        if let (None, [value]) = (view, values) {
+            let one = self.expr(&s, value)?;
+            return self.leave(line, s, &[one]);
+        }
+        let mut found = Vec::with_capacity(values.len() + usize::from(view.is_some()));
+        for (at, e) in values.iter().enumerate() {
+            if let Some(view) = view.filter(|v| v.slot == at) {
+                let span @ (region, lo, hi) = self.interval(&s, e)?;
+                self.access(&s, borrow::base(e)?, span, view.access == Access::Write)?;
+                if region != view.source {
+                    return Err("returned slice does not come from its declared input".into());
+                }
+                found.extend([(lo, None), (hi, None)]);
+            } else {
+                found.push(self.expr(&s, e)?);
+            }
+        }
+        self.leave(line, s, &found)
+    }
+
     fn leave(&mut self, line: usize, mut s: Cursor, found: &[(Term, Tag)]) -> Result<(), String> {
         let Some(frame) = self.frames.last() else {
             let all = self.results(s.block, self.function.results(), found)?;
@@ -710,26 +797,18 @@ impl<'a> Builder<'a> {
         let Some(Line(_, Stmt::If(guard, yes, _))) = rest.first() else {
             return None;
         };
-        (returns(yes) && self.holds(s, guard)).then_some(yes)
+        (returns(yes) && self.known(s, guard) == Some(true)).then_some(yes)
     }
 
-    fn value(&self, s: &Cursor, e: &Expr) -> Option<u64> {
+    fn value(&self, s: &Cursor, e: &Expr) -> Option<(u64, Tag)> {
         match e {
-            Expr::Num(n) | Expr::Variant(_, n) => Some(*n),
-            Expr::Name(name) => self.flow.number(s.names.get(name)?.term),
-            _ => None,
-        }
-    }
-
-    fn holds(&self, s: &Cursor, guard: &Guard) -> bool {
-        match guard {
-            Guard::Test(_, Condition(a, op, b)) => {
-                let sides = self.value(s, a).zip(self.value(s, b));
-                sides.is_some_and(|(a, b)| op.test(a, b))
+            Expr::Num(n) => Some((*n, None)),
+            Expr::Variant(width, n) => Some((*n, tag(*width))),
+            Expr::Name(name) => {
+                let slot = s.names.get(name).filter(|slot| slot.origin.is_none())?;
+                Some((self.flow.number(slot.term)?, slot.tag))
             }
-            Guard::Or(a, b) => self.holds(s, a) || self.holds(s, b),
-            Guard::And(a, b) => self.holds(s, a) && self.holds(s, b),
-            Guard::Not(_) | Guard::Do(..) => false,
+            _ => None,
         }
     }
 
@@ -750,7 +829,7 @@ impl<'a> Builder<'a> {
                 term: zero,
                 tag: tag(*width),
                 mutable: *mutable,
-                region: None,
+                origin: None,
                 width: *width,
             };
             outer.insert(name.clone(), slot);
@@ -763,25 +842,37 @@ impl<'a> Builder<'a> {
             names: outer,
         };
         let mut inside = self.lines(inside, &inline.head)?;
-        let inside = inside.pop().ok_or("missing arguments")?;
-        let outer = inside.names.clone();
+        let mut inside = inside.pop().ok_or("missing arguments")?;
         self.line = line;
         let mut windows = Vec::new();
-        for window in &inline.windows {
-            let (region, start, len) = self.window(&inside, &window.part)?;
-            if self.flow.unit(region) != window.unit {
-                return Err(format!("'{}' has another element type", window.name));
-            }
-            if window.writes && !self.signature.writes(region) {
-                return Err(format!("'{}' needs a writable slice", window.name));
-            }
-            let new = (region, start, len, window.writes);
-            self.apart(inside.block, &mut windows, new)?;
+        let mut intervals = Vec::new();
+        for formal in &inline.windows {
+            let count = formal
+                .count
+                .as_ref()
+                .and_then(|n| inside.names.get(n))
+                .map(|s| s.term);
+            let (span, window) = self.window(&inside, &formal.part, &formal.buffer, count)?;
+            self.apart(inside.block, &mut windows, window)?;
+            intervals.push(span);
         }
+        for (formal, span) in inline.windows.iter().zip(intervals) {
+            let source = borrow::base(&formal.part)?;
+            let write = formal.buffer.access == Access::Write;
+            self.attach(&mut inside, &formal.binding, source, span, write)?;
+            if let Some(saved) = &formal.snapshot {
+                self.snapshot(&mut inside, saved, span)?;
+            }
+        }
+        let outer = inside.names.clone();
         for (at, claim) in &inline.requires {
             let env = self.environment(&inside);
             let claim = self.flow.claim(&env, claim)?;
+            let item = self.flow.blocks[inside.block].items.len();
             self.require(inside.block, *at, Reason::Precondition, claim);
+            if self.flow.blocks[inside.block].items.len() > item {
+                self.flow.sources.inlined.insert((inside.block, item), line);
+            }
         }
         self.flow.rich = true;
         let results = inline.results.iter().map(|(n, _, k)| (n.clone(), *k));
@@ -956,23 +1047,97 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn window(&mut self, s: &Cursor, arg: &Expr) -> Result<(Region, Term, Term), String> {
+    fn slice(&mut self, s: &Cursor, name: &str) -> Result<(Region, Term, Term), String> {
+        if let Some(Origin::Borrow(k, _)) = s.names.get(name).and_then(|v| v.origin) {
+            return Ok(self.views[k].interval);
+        }
+        let region = self.region(name)?;
+        Ok((region, self.flow.constant(0), self.count(region)))
+    }
+
+    fn interval(&mut self, s: &Cursor, arg: &Expr) -> Result<(Region, Term, Term), String> {
         match arg {
-            Expr::Name(name) => {
-                let region = self.region(name)?;
-                Ok((region, self.flow.constant(0), self.count(region)))
-            }
+            Expr::Name(name) => self.slice(s, name),
             Expr::Slice(name, lo, hi) => {
-                let region = self.region(name)?;
-                let all = self.count(region);
+                let (region, base, end) = self.slice(s, name)?;
+                if matches!(&**lo, Expr::Num(0)) && matches!(&**hi, Expr::Length(n) if n == name) {
+                    return Ok((region, base, end));
+                }
+                let all = self.flow.term(Node::Sub(end, base));
                 let (lo, hi) = (self.scalar(s, lo)?, self.scalar(s, hi)?);
                 self.need(s.block, Reason::Range, Fact(lo, Cmp::Le, hi));
                 self.need(s.block, Reason::Range, Fact(hi, Cmp::Le, all));
-                let first = self.flow.scaled(lo, self.flow.unit(region));
-                Ok((region, first, self.flow.term(Node::Sub(hi, lo))))
+                let first = self.flow.term(Node::Add(base, lo));
+                let last = self.flow.term(Node::Add(base, hi));
+                Ok((region, first, last))
             }
-            _ => Err("expected a byte slice".into()),
+            _ => Err("expected a slice".into()),
         }
+    }
+
+    fn window(
+        &mut self,
+        s: &Cursor,
+        arg: &Expr,
+        buffer: &Buffer,
+        count: Option<Term>,
+    ) -> Result<(borrow::Interval, Window), String> {
+        let span @ (region, first, last) = self.interval(s, arg)?;
+        if self.flow.unit(region) != buffer.unit {
+            return Err(format!("'{}' has another element type", buffer.name));
+        }
+        let write = buffer.access == Access::Write;
+        if !self.views.is_empty() {
+            self.access(s, borrow::base(arg)?, span, write)?;
+        }
+        let start = self.flow.scaled(first, self.flow.unit(region));
+        let len = self.flow.term(Node::Sub(last, first));
+        if write && !self.signature.writes(region) {
+            return Err(format!("'{}' needs a writable slice", buffer.name));
+        }
+        let len = match buffer.fixed.filter(|_| buffer.known) {
+            Some(n) => {
+                if let Some(m) = self.flow.number(len).filter(|&m| m != n) {
+                    return Err(format!(
+                        "'{}' is a slice of {n} elements and gets {m}",
+                        buffer.name
+                    ));
+                }
+                let count = self.flow.constant(n);
+                self.need(s.block, Reason::Length, Fact(len, Cmp::Eq, count));
+                count
+            }
+            None => match buffer.sized {
+                Some(size) => {
+                    let count = self.flow.counted(count.ok_or("missing length")?, size);
+                    self.need(s.block, Reason::Length, Fact(len, Cmp::Eq, count));
+                    count
+                }
+                None => len,
+            },
+        };
+        Ok((span, (region, start, len, write)))
+    }
+
+    fn snapshot(
+        &mut self,
+        s: &mut Cursor,
+        name: &str,
+        span: borrow::Interval,
+    ) -> Result<(), String> {
+        self.fresh(s, name)?;
+        let term = self.current(s.block, span.0);
+        s.names.insert(
+            name.to_owned(),
+            Slot {
+                term,
+                tag: None,
+                mutable: false,
+                origin: Some(Origin::Snapshot(span)),
+                width: Width::Word,
+            },
+        );
+        Ok(())
     }
 
     fn environment(&mut self, s: &Cursor) -> Env {
@@ -993,15 +1158,31 @@ impl<'a> Builder<'a> {
             env.before.insert(name.clone(), old);
         }
         for (name, slot) in &s.names {
-            let Some(region) = slot.region else {
-                env.scalars.insert(name.clone(), (slot.term, slot.tag));
-                continue;
+            let (memory, region, start, len) = match slot.origin {
+                None => {
+                    env.scalars.insert(name.clone(), (slot.term, slot.tag));
+                    continue;
+                }
+                Some(origin) => {
+                    let (saved, (region, lo, hi)) = match origin {
+                        Origin::Snapshot(span) => (true, span),
+                        Origin::Borrow(k, _) => (false, self.views[k].interval),
+                    };
+                    let start = self.flow.scaled(lo, self.flow.unit(region));
+                    let len = self.flow.term(Node::Sub(hi, lo));
+                    let memory = if !self.signature.writes(region) {
+                        entry
+                    } else if saved {
+                        slot.term
+                    } else {
+                        self.current(s.block, region)
+                    };
+                    (memory, region, start, len)
+                }
             };
-            let len = self.flow.length(region);
-            let writable = self.signature.writes(region);
-            let memory = if writable { slot.term } else { entry };
             env.units.insert(name.clone(), self.flow.unit(region));
-            env.slices.insert(name.clone(), (memory, region, zero, len));
+            env.slices
+                .insert(name.clone(), (memory, region, start, len));
         }
         env
     }
@@ -1161,13 +1342,13 @@ impl<'a> Builder<'a> {
                 let slot = s
                     .names
                     .get(name)
-                    .filter(|slot| slot.region.is_none())
+                    .filter(|slot| slot.origin.is_none())
                     .ok_or_else(|| format!("expected a scalar in scope, found '{name}'"))?;
                 return Ok((slot.term, slot.tag));
             }
             Expr::Length(name) => {
-                let region = self.region(name)?;
-                return Ok((self.flow.length(region), None));
+                let (_, lo, hi) = self.slice(s, name)?;
+                return Ok((self.flow.term(Node::Sub(hi, lo)), None));
             }
             Expr::Old(inner) => return self.expr(s, inner),
             Expr::Lane(op, all) => return self.laned(s, *op, all),
@@ -1175,9 +1356,13 @@ impl<'a> Builder<'a> {
                 return self.part(s, name, index);
             }
             Expr::At(name, index, part) => {
-                let region = self.region(name)?;
+                let (region, lo, hi) = self.slice(s, name)?;
+                let len = self.flow.term(Node::Sub(hi, lo));
+                let start = self.flow.scaled(lo, self.flow.unit(region));
                 let place = self.scalar(s, index)?;
-                let (index, size) = self.reach(s.block, region, place, *part)?;
+                let (within, size) = self.reach(s.block, region, len, place, *part)?;
+                self.element_access(s, name, (region, lo, place), size, false)?;
+                let index = self.flow.term(Node::Add(start, within));
                 let memory = self.current(s.block, region);
                 let value = self.flow.term(Node::Load(memory, region, index, size));
                 if let Part::Lanes(lane) = *part {
@@ -1258,12 +1443,12 @@ impl<'a> Builder<'a> {
         &mut self,
         block: usize,
         region: Region,
+        length: Term,
         index: Term,
         part: Part,
     ) -> Result<(Term, Size), String> {
         let unit = self.flow.unit(region);
         let (offset, size) = unit.part(part)?;
-        let length = self.count(region);
         let fact = if size == Size::Quad {
             let count = self.flow.constant(16 / unit.stride);
             let end = self.flow.term(Node::Add(index, count));
@@ -1291,19 +1476,22 @@ impl<'a> Builder<'a> {
         value: &Expr,
         part: Part,
     ) -> Result<(), String> {
-        let region = self
-            .region(name)
-            .ok()
-            .filter(|&r| self.signature.writes(r))
-            .ok_or_else(|| format!("'{name}' is not a writable range"))?;
+        let (region, lo, hi) = self
+            .slice(s, name)
+            .map_err(|_| format!("'{name}' is not a writable range"))?;
         let place = self.scalar(s, index)?;
-        let (index, size) = self.reach(s.block, region, place, part)?;
+        let length = self.flow.term(Node::Sub(hi, lo));
+        let (within, size) = self.reach(s.block, region, length, place, part)?;
+        self.element_access(s, name, (region, lo, place), size, true)?;
+        let start = self.flow.scaled(lo, self.flow.unit(region));
+        let index = self.flow.term(Node::Add(start, within));
         let value = match (self.expr(s, value)?, part) {
             ((x, None), part) if !matches!(part, Part::Lanes(_)) => x,
             ((x, Some(Width::Vector(own))), Part::Lanes(lane)) if own == lane => x,
             (_, Part::Lanes(_)) => return Err("expected a vector of this type".into()),
             _ => return Err("expected a number".into()),
         };
+        let value = self.flow.once(value);
         if let Ok(limit) = u64::try_from(size.limit() - 1) {
             let limit = self.flow.constant(limit);
             self.need(s.block, size.reason(), Fact(value, Cmp::Le, limit));
@@ -1469,18 +1657,23 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn condition(&mut self, s: &Cursor, c: &Condition) -> Result<Fact, String> {
-        let (a, left) = self.expr(s, &c.0)?;
-        let (b, right) = self.expr(s, &c.2)?;
+    fn comparable(left: Tag, op: Cmp, right: Tag) -> Result<(), String> {
         if left != right {
             return Err("incompatible types in comparison".into());
         }
         if let Some(Width::Vector(_)) = left {
             return Err("compare vectors with eq, lt, le, gt or ge, which give a mask".into());
         }
-        if left.is_some() && !matches!(c.1, Cmp::Eq | Cmp::Ne) {
+        if left.is_some() && !matches!(op, Cmp::Eq | Cmp::Ne) {
             return Err("booleans and enum variants support only equality and inequality".into());
         }
+        Ok(())
+    }
+
+    fn condition(&mut self, s: &Cursor, c: &Condition) -> Result<Fact, String> {
+        let (a, left) = self.expr(s, &c.0)?;
+        let (b, right) = self.expr(s, &c.2)?;
+        Self::comparable(left, c.1, right)?;
         Ok(self.flow.prepared(Fact(a, c.1, b)))
     }
 
@@ -1491,7 +1684,7 @@ impl<'a> Builder<'a> {
         let (first, tag) = self.expr(s, value)?;
         if s.names
             .get(name)
-            .is_none_or(|slot| (slot.term, &slot.tag) != (first, &tag))
+            .is_none_or(|slot| !slot.mutable || (slot.term, &slot.tag) != (first, &tag))
         {
             return Ok(false);
         }
@@ -1841,11 +2034,20 @@ impl<'a> Builder<'a> {
     }
 
     fn lines(&mut self, mut s: Cursor, lines: &'a [Line]) -> Result<Vec<Cursor>, String> {
+        let releases = borrow::releases(lines);
         for (at, Line(line, stmt)) in lines.iter().enumerate() {
+            if let Some(names) = releases.get(&at) {
+                for name in names {
+                    s.release(name);
+                }
+            }
             self.line = *line;
             crate::heap::at(*line);
             let rest = &lines[at + 1..];
             match stmt {
+                Stmt::Let(name, e @ Expr::Slice(..), writable, None) => {
+                    self.borrow(&mut s, name, e, *writable)?;
+                }
                 Stmt::Let(name, e, mutable, width) => {
                     let (term, tag) = self.expr(&s, e)?;
                     if let Some(width) = *width {
@@ -1866,7 +2068,7 @@ impl<'a> Builder<'a> {
                             term,
                             tag,
                             mutable: *mutable,
-                            region: None,
+                            origin: None,
                             width: width.unwrap_or(Width::Word),
                         },
                     );
@@ -1885,7 +2087,7 @@ impl<'a> Builder<'a> {
                             term: *term,
                             tag: *tag,
                             mutable: *mutable,
-                            region: None,
+                            origin: None,
                             width: Width::Word,
                         },
                     );
@@ -1908,7 +2110,7 @@ impl<'a> Builder<'a> {
                                 term,
                                 tag,
                                 mutable: *mutable,
-                                region: None,
+                                origin: None,
                                 width: Width::Word,
                             },
                         );
@@ -1950,15 +2152,18 @@ impl<'a> Builder<'a> {
                 Stmt::State(claims) => {
                     self.flow.rich = true;
                     let env = self.environment(&s);
+                    let why = match super::adopt::written_out() {
+                        true => Reason::Invariant,
+                        false => Reason::Assertion,
+                    };
                     for claim in claims {
                         let claim = self.flow.claim(&env, claim)?;
                         self.shown.push((s.block, claim.clone()));
-                        self.require(s.block, *line, Reason::Assertion, claim);
+                        self.require(s.block, *line, why, claim);
                     }
                 }
                 Stmt::Return(e) => {
-                    let found = [self.expr(&s, e)?];
-                    self.leave(*line, s, &found)?;
+                    self.returning(*line, s, std::slice::from_ref(e))?;
                     return Ok(Vec::new());
                 }
                 Stmt::Inline(inline) => {
@@ -1968,11 +2173,7 @@ impl<'a> Builder<'a> {
                     s = next;
                 }
                 Stmt::Give(values) => {
-                    let found = values
-                        .iter()
-                        .map(|e| self.expr(&s, e))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    self.leave(*line, s, &found)?;
+                    self.returning(*line, s, values)?;
                     return Ok(Vec::new());
                 }
                 Stmt::If(guard, yes, no) if self.decided(&s, guard).is_some() => {
@@ -2116,24 +2317,8 @@ impl<'a> Builder<'a> {
                     self.write(&s, name, index, value, *part)?;
                 }
                 Stmt::Snapshot(name, from) => {
-                    let region = self.region(from)?;
-                    if s.names.contains_key(name)
-                        || self.signature.buffer(name).is_some()
-                        || name == "result"
-                    {
-                        return Err(format!("reserved or repeated binding '{name}'"));
-                    }
-                    let term = self.current(s.block, region);
-                    s.names.insert(
-                        name.clone(),
-                        Slot {
-                            term,
-                            tag: None,
-                            mutable: false,
-                            region: Some(region),
-                            width: Width::Word,
-                        },
-                    );
+                    let span = self.slice(&s, from)?;
+                    self.snapshot(&mut s, name, span)?;
                 }
             }
         }
@@ -2185,7 +2370,7 @@ impl<'a> Builder<'a> {
                     term,
                     tag: None,
                     mutable: false,
-                    region: None,
+                    origin: None,
                     width: Width::Word,
                 },
             );
@@ -2360,7 +2545,8 @@ impl<'a> Builder<'a> {
     fn known(&self, s: &Cursor, guard: &Guard) -> Option<bool> {
         match guard {
             Guard::Test(_, Condition(a, op, b)) => {
-                let (a, b) = self.value(s, a).zip(self.value(s, b))?;
+                let ((a, left), (b, right)) = self.value(s, a).zip(self.value(s, b))?;
+                Self::comparable(left, *op, right).ok()?;
                 Some(op.test(a, b))
             }
             Guard::Or(a, b) => match (self.known(s, a), self.known(s, b)) {

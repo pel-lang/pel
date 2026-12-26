@@ -63,13 +63,30 @@ proof
     { simp [halting_def, halted_def, h6, h7]; { assumption | { rewrite [stir_twice, h4] } } } }
 qed
 
-theorem covered_deeper: !k' accepted effect laws used image n' requested shown claim room.
-  covered k' accepted effect laws used image ==> used <= room ==>
+theorem beside_off: !s room used a bytes R W h. constant_at a bytes R W h ==> room <= s ==> used <= room ==> permits W (DIFF s room) room ==>
+  constant_at a bytes (off_stack R (DIFF s room) (DIFF s used)) (off_stack W (DIFF s room) (DIFF s used)) h
+proof
+  intro; unfold_at h1 [constant_at_def, permits_def, untouched_def]; unfold_at h4 [permits_def]; have low "used <= s" { arith }; unfold [constant_at_def, permits_def, untouched_def, off_stack_def]
+  have dry "!q. a <= q /\ q < a + extent bytes ==> ~W q" { assumption }
+  have open "!i. i < extent bytes ==> R (a + i)" { assumption }
+  have wet "!i. i < room ==> W (DIFF s room + i)" { assumption }
+  split { assumption }; split { assumption }
+  split
+  { intro; split { apply open; assumption } { intro
+      have at "W (DIFF s room + DIFF (a + i) (DIFF s room))" { apply wet; diffs; arith }
+      have same "DIFF s room + DIFF (a + i) (DIFF s room) = a + i" { diffs; arith }
+      unfold_at at [same]
+      have no "~W (a + i)" { apply dry >> arith }; absurd } }
+  { intro; intro; have no "~W q" { apply dry >> assumption }; absurd }
+qed
+
+theorem covered_deeper_at: !p k' accepted effect laws used image n' requested shown claim room.
+  covered_at p k' accepted effect laws used image ==> used <= room ==>
   (!R W r h. requested R W r h ==> room <= r 31 /\ permits W (DIFF (r 31) room) room /\ accepted (off_stack R (DIFF (r 31) room) (DIFF (r 31) used)) (off_stack W (DIFF (r 31) room) (DIFF (r 31) used)) r h) ==>
   (!R W r h t. requested R W r h ==> effect r h t ==> promises k' laws r h t ==> shown r h t /\ promises n' claim r h t) ==>
-  covered n' requested shown claim room image
+  covered_at p n' requested shown claim room image
 proof
-  intro; unfold [covered_def]; intro
+  intro; unfold [covered_at_def]; intro
   have from "room <= r 31 /\ permits W (DIFF (r 31) room) room /\ accepted (off_stack R (DIFF (r 31) room) (DIFF (r 31) used)) (off_stack W (DIFF (r 31) room) (DIFF (r 31) used)) r h" { apply h3; assumption }
   cases from
   have high "r 31 = room + DIFF (r 31) room" { apply diff_spec; assumption }
@@ -102,7 +119,7 @@ proof
       split { intro; have two "R q /\ ~(DIFF (r 31) room <= q /\ q < DIFF (r 31) used)" { apply sub_a; assumption }; cases two; absurd } { intro; have two "W q /\ ~(DIFF (r 31) room <= q /\ q < DIFF (r 31) used)" { apply sub_b; assumption }; cases two; absurd } } }
   have fits "lo + used <= r 31" { arith }
   have claim "!G K. K 0 = Mach r z c p h nf vf ==> disturbed A B lo G K ==> (!n q. G n q < 256) ==> ?n t. (!m. m < n ==> p <= place_of (K m) /\ place_of (K m) < p + extent image) /\ (!m. m <= n ==> stack_top (K m) <= r 31 /\ r 31 <= stack_top (K m) + used) /\ agrees lo (r 31) t (K n) /\ effect r h t /\ promises k' laws r h t"
-  { intro; unfold_at h1 [covered_def]; apply h1 "A" "B" "r" "z" "c" "p" "h" "nf" "vf" "lo" "G" "K" >> assumption }
+  { intro; unfold_at h1 [covered_at_def]; apply h1 "A" "B" "r" "z" "c" "h" "nf" "vf" "lo" "G" "K" >> assumption }
   have finish "!n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) ==> (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + used) ==> agrees lo (r 31) t (k n) ==> effect r h t ==> promises k' laws r h t ==> ?n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) /\ (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + room) /\ agrees lo (r 31) t (k n) /\ shown r h t /\ promises n' claim r h t"
   { intro; exists "n"; exists "t"; split { assumption }
     split { intro; have two "stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + used" { have all "!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + used" { assumption }; apply all; assumption }; cases two; split { assumption } { arith } }
@@ -135,6 +152,15 @@ proof
   { have goes "disturbed A B lo g k" { apply run_lesser "R" "W" { assumption } { assumption } { assumption } { intro; intro; have none "~(?m. halts A B lo g k m)" { assumption }; apply none; exists "m"; assumption } }
     have got "?n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) /\ (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + used) /\ agrees lo (r 31) t (k n) /\ effect r h t /\ promises k' laws r h t" { apply claim "g" "k" >> assumption }
     cases got; apply finish "n" "t" >> assumption }
+qed
+
+theorem covered_deeper: !k' accepted effect laws used image n' requested shown claim room.
+  covered k' accepted effect laws used image ==> used <= room ==>
+  (!R W r h. requested R W r h ==> room <= r 31 /\ permits W (DIFF (r 31) room) room /\ accepted (off_stack R (DIFF (r 31) room) (DIFF (r 31) used)) (off_stack W (DIFF (r 31) room) (DIFF (r 31) used)) r h) ==>
+  (!R W r h t. requested R W r h ==> effect r h t ==> promises k' laws r h t ==> shown r h t /\ promises n' claim r h t) ==>
+  covered n' requested shown claim room image
+proof
+  intro; apply covered_each; intro; apply covered_deeper_at "p" "k'" "accepted" "effect" "laws" "used" { apply covered_here; assumption } { assumption } { assumption } { assumption }
 qed
 
 theorem permits_level: !R a n d. permits R a n ==> permits (off_stack R d d) a n

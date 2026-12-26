@@ -13,3 +13,9 @@ define off_stack (R:num -> bool) lo hi x = (R x /\ ~(lo <= x /\ x < (hi:num)));
 
 theorem same_place: !U s t. same_on U s t ==> place_of s = place_of t
 proof intro; unfold_at h1 [same_on_def]; have a "s = Mach r z c p h nf vf" { assumption }; have b "t = Mach r z c p g nf vf" { assumption }; rewrite [a, b, place_of_def] qed
+
+theorem covered_each: !regs inputs effects laws room image. (!p. covered_at p regs inputs effects laws room image) ==> covered regs inputs effects laws room image
+proof intro; unfold_at h1 [covered_at_def]; unfold [covered_def]; intro; apply h1 "p" "R" "W" "r" "z" "c" "h" "nf" "vf" "lo" "g" "k" >> assumption qed
+
+theorem covered_here: !p regs inputs effects laws room image. covered regs inputs effects laws room image ==> covered_at p regs inputs effects laws room image
+proof intro; unfold_at h1 [covered_def]; unfold [covered_at_def]; intro; apply h1 "R" "W" "r" "z" "c" "p" "h" "nf" "vf" "lo" "g" "k" >> assumption qed

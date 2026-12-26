@@ -1,11 +1,15 @@
 use super::emit::{Choice, Segment};
 use super::*;
 use crate::arm::scalar::{At, Scalar, Second};
-use crate::arm::{Insn, Reg};
+use crate::arm::{Insn, Reg, FRAME, HALVES, SLOT};
+use crate::model::Width;
 
 use crate::parse::{Condition, Expr, Function, Guard, Line, Stmt};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
+
+mod sure;
+mod vector;
 
 const HALF: u64 = 1 << 32;
 
@@ -28,10 +32,22 @@ pub(crate) fn raw() -> bool {
     RAW.load(Ordering::Relaxed)
 }
 
-pub const SHAPES: usize = 3;
+pub const SHAPES: [usize; 5] = [WRITTEN + 1, 0, 1, 2, WRITTEN];
+const WRITTEN: usize = 3;
+const WAYS: usize = 64;
+const HOPS: usize = 256;
+const TURNS: u64 = 64;
 
 pub fn turn(shape: usize) {
     TURNED.store(shape, Ordering::Relaxed);
+}
+
+pub(super) fn written_out() -> bool {
+    TURNED.load(Ordering::Relaxed) == WRITTEN
+}
+
+pub(super) fn alone() -> bool {
+    TURNED.load(Ordering::Relaxed) > WRITTEN
 }
 
 pub fn reached() -> usize {
@@ -42,8 +58,95 @@ pub(super) fn turned(function: &mut Function) {
     match TURNED.load(Ordering::Relaxed) {
         0 => {}
         1 => turn_all(&mut function.body, &foot),
-        _ => turn_all(&mut function.body, &ahead),
+        2 => turn_all(&mut function.body, &ahead),
+        WRITTEN => function.body = write_out(&function.body, &mut 0),
+        _ => {
+            let line = function.body.first().map_or(function.line, |l| l.0);
+            let zero = |width: Width| match width {
+                Width::Bool | Width::Enum(_) => Expr::Variant(width, 0),
+                _ => Expr::Num(0),
+            };
+            let mut all = function.results().into_iter().map(zero).collect::<Vec<_>>();
+            let last = match all.len() {
+                1 => Stmt::Return(all.remove(0)),
+                _ => Stmt::Give(all),
+            };
+            function.body = vec![Line(line, last)];
+        }
     }
+}
+
+fn write_out(lines: &[Line], copies: &mut usize) -> Vec<Line> {
+    let mut out = Vec::new();
+    for Line(line, stmt) in lines {
+        match stmt {
+            Stmt::If(test, yes, no) => {
+                let both = Stmt::If(test.clone(), write_out(yes, copies), write_out(no, copies));
+                out.push(Line(*line, both));
+            }
+            Stmt::While(test, body) => {
+                out.push(Line(
+                    *line,
+                    Stmt::While(test.clone(), write_out(body, copies)),
+                ));
+            }
+            Stmt::For(var, low, high, body) => {
+                let body = write_out(body, copies);
+                match (low, high) {
+                    (Expr::Num(low), Expr::Num(high))
+                        if high.saturating_sub(*low) <= TURNS && !stops(&body) =>
+                    {
+                        each_turn(*line, var, *low..*high, body, (&mut out, copies));
+                    }
+                    _ => {
+                        let own = Stmt::For(var.clone(), low.clone(), high.clone(), body);
+                        out.push(Line(*line, own));
+                    }
+                }
+            }
+            _ => out.push(Line(*line, stmt.clone())),
+        }
+    }
+    out
+}
+
+fn each_turn(
+    line: usize,
+    var: &str,
+    range: std::ops::Range<u64>,
+    mut body: Vec<Line>,
+    (out, copies): (&mut Vec<Line>, &mut usize),
+) {
+    let mut all = Vec::new();
+    if let Some(Line(_, Stmt::Invariant(claims))) = body.first_mut() {
+        all = claims.drain(..).map(|c| c.1).collect();
+        body.remove(0);
+    }
+    body.insert(
+        0,
+        Line(line, Stmt::Let(var.into(), Expr::Num(0), false, None)),
+    );
+    for k in range {
+        *copies += 1;
+        let mut turn = crate::parse::turn::copied(&body, *copies);
+        if let Some(Line(_, Stmt::Let(_, value, ..))) = turn.first_mut() {
+            *value = Expr::Num(k);
+        }
+        out.extend(turn);
+        let mut now = all.clone();
+        now.iter_mut().for_each(|c| c.settle(var, k + 1));
+        if !now.is_empty() {
+            out.push(Line(line, Stmt::State(now)));
+        }
+    }
+}
+
+fn stops(lines: &[Line]) -> bool {
+    lines.iter().any(|l| match &l.1 {
+        Stmt::Continue | Stmt::Break => true,
+        Stmt::If(_, yes, no) => stops(yes) || stops(no),
+        _ => false,
+    })
 }
 
 type Shape = dyn Fn(usize, Condition, Condition, Vec<Line>, Option<Stmt>) -> Stmt;
@@ -87,7 +190,7 @@ fn ahead(
     mut body: Vec<Line>,
     start: Option<Stmt>,
 ) -> Stmt {
-    let mut turn = crate::parse::turn::copied(&body);
+    let mut turn = crate::parse::turn::copied(&body, 1);
     if matches!(turn.first(), Some(Line(_, Stmt::Invariant(_)))) {
         turn.remove(0);
     }
@@ -169,12 +272,24 @@ struct Walk<'a> {
     plan: BTreeMap<usize, Vec<Term>>,
     known: Vec<Fact>,
     open: Vec<(usize, usize, State)>,
+    free: bool,
+    split: Option<Fact>,
+    turns: usize,
 }
 
 struct Stop {
     at: usize,
     state: State,
+    memory: Option<Term>,
     flags: Option<Flags>,
+}
+
+struct Access {
+    spot: Term,
+    size: Size,
+    signed: bool,
+    next: Option<(Reg, Term)>,
+    given: Option<Vec<Term>>,
 }
 
 #[derive(Clone, Copy)]
@@ -182,14 +297,15 @@ struct Flags {
     a: Term,
     b: Term,
     ordered: bool,
+    signed: bool,
     wide: bool,
 }
 
-pub(super) fn adopt(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), String> {
     let words = bytes
         .chunks(4)
         .map(|w| w.try_into().map(u32::from_le_bytes));
-    let code = words
+    let mut code = words
         .enumerate()
         .map(|(i, word)| {
             let word = word.map_err(|_| "the code does not end with a whole word".to_string())?;
@@ -199,7 +315,25 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
     let steps = code.iter().map(|op| op.scalar());
     let steps = steps.collect::<Option<Vec<_>>>();
-    let steps = steps.ok_or("a word has no reading here".to_string())?;
+    let mut steps = steps.ok_or("a word has no reading here".to_string())?;
+    let far = |s: &Scalar| matches!(s, Scalar::Place(..));
+    if let Some(i) = steps.iter().position(far) {
+        if part.law.signature.beside.all.is_empty() {
+            let word = code[i].encode();
+            return Err(format!(
+                "the word {word:08x} at byte {} {}",
+                4 * i,
+                kind(word)
+            ));
+        }
+        let placed = steps.iter().filter(|s| far(s)).flat_map(|s| s.written());
+        let placed = placed.collect::<Vec<_>>();
+        for op in &mut code {
+            if matches!(op, Insn::Addi(_, n, _) if placed.contains(n)) {
+                *op = Insn::Plain(op.encode());
+            }
+        }
+    }
     let kept = |r: &Reg| (18..31).contains(r);
     let writes = steps
         .iter()
@@ -209,8 +343,30 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
             "the code writes register {r} at byte {at}, and a proved function leaves registers 18 to 30 as they were"
         ));
     }
-    let heads = heads(&steps);
-    let paces = paces(&steps);
+    let low = |r: &Reg| (SLOT + 8..SLOT + 16).contains(r);
+    let writes = steps
+        .iter()
+        .map(|step| step.written().into_iter().find(low));
+    if let Some((at, r)) = writes.enumerate().find_map(|(i, r)| Some((4 * i, r?))) {
+        return Err(format!(
+            "the code writes register v{} at byte {at}, and a proved function leaves all 16 bytes of v8 to v15 as they were, where a C compiler keeps only the lower 8",
+            r - SLOT
+        ));
+    }
+    part.code.touched.retain(|&r| r < 31);
+    part.code.linked = false;
+    part.code.kept.clear();
+    part.code.left.clear();
+    part.code.spots.clear();
+    let frame = framed(&steps, part.law.signature.stack)?;
+    (part.code.frame, part.code.cells) = (frame, frame);
+    (part.code.own, part.code.base) = (0, 0);
+    part.code.depth = super::emit::Depth {
+        unit: 0,
+        base: frame.into(),
+    };
+    let mut starts = heads(&steps);
+    let mut speeds = paces(&steps);
     let mut start = State::new();
     for (&x, &r) in &part.code.segments[&part.flow.order[0]].entry {
         start.insert(r, x);
@@ -242,7 +398,13 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
             start.insert(r, x);
         }
     }
-    let live = live(&steps);
+    part.flow.bare = alone();
+    part.flow.others = true;
+    part.flow.twins.clone_from(&part.law.signature.twins);
+    if !alone() && !part.flow.twins.is_empty() {
+        return Err("'same or apart' has no reading here for code with a loop".into());
+    }
+    let mut needed = live(&steps);
     let mut guesses = vec![Vec::new()];
     let mut tried = 0;
     let mut last = (0, "the code has no reading".to_string());
@@ -256,9 +418,9 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
             law: &part.law,
             code: &code,
             steps: &steps,
-            paces: &paces,
-            live: &live,
-            heads: heads.clone(),
+            paces: &speeds,
+            live: &needed,
+            heads: starts.clone(),
             raws: &raws,
             at: BTreeMap::new(),
             segments: BTreeMap::new(),
@@ -269,6 +431,9 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
             plan: BTreeMap::new(),
             known: Vec::new(),
             open: Vec::new(),
+            free,
+            split: None,
+            turns: 0,
         };
         match walk.whole(start.clone(), &guess) {
             Ok(()) => {
@@ -286,10 +451,20 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
                     .collect();
                 part.code
                     .touched
-                    .extend(code.iter().flat_map(|op| op.written()));
+                    .extend(steps.iter().flat_map(|step| step.written()));
                 part.code.size = 4 * code.len();
                 part.code.flat = code;
                 return Ok(());
+            }
+            Err(Wrong::Sure(at)) => {
+                let Scalar::Test(_, far) = steps[at] else {
+                    return Err("an unknown branch".into());
+                };
+                steps[at] = Scalar::Sure(far);
+                starts = heads(&steps);
+                speeds = paces(&steps);
+                needed = live(&steps);
+                guesses = vec![Vec::new()];
             }
             Err(Wrong::More(n)) => {
                 for i in (0..n).rev() {
@@ -331,6 +506,38 @@ fn kind(word: u32) -> &'static str {
 }
 
 impl Flow {
+    pub(super) fn unplaced(&self) -> super::emit::Code {
+        let mut code = super::emit::Code::again(&[]);
+        code.placed.clone_from(&self.order);
+        let all = self.order.iter().map(|&k| (k, Segment::default()));
+        code.segments = all.collect();
+        code
+    }
+
+    pub(super) fn older(&mut self, load: Term) -> Vec<Term> {
+        let mut all = Vec::new();
+        let mut at = load;
+        while let Node::Load(memory, region, index, size) = self.node(at) {
+            let Node::Store(before, other, place, value, width) = self.node(memory) else {
+                break;
+            };
+            if self.bare && (region, index, size) == (other, place, width) {
+                all.push(value);
+                break;
+            }
+            let [(first, a), (second, b)] = [index, place].map(|x| self.slid_from(x));
+            let away = region != other
+                || first == second && (a + size.bytes() <= b || b + width.bytes() <= a);
+            let kinds = [size, width].map(|s| s == Size::Byte);
+            if !self.bare || !away || kinds[0] != kinds[1] {
+                break;
+            }
+            at = self.term(Node::Load(before, region, index, size));
+            all.push(at);
+        }
+        all
+    }
+
     fn untangled(&mut self) {
         for k in self.order.clone() {
             let End::Branch(fact, yes, no) = self.blocks[k].end else {
@@ -363,6 +570,7 @@ impl Flow {
 
 enum Wrong {
     More(usize),
+    Sure(usize),
     Not(String),
 }
 
@@ -378,9 +586,17 @@ fn lands(steps: &[Scalar], at: usize) -> Option<(usize, bool)> {
     step.lands(at).filter(|_| !step.step()).filter(inside)
 }
 
+fn target(at: usize, far: i64) -> usize {
+    at.wrapping_add_signed(far as isize / 4)
+}
+
 fn nexts(steps: &[Scalar], i: usize) -> impl Iterator<Item = usize> {
     let step = steps[i];
-    let (far, near) = match lands(steps, i) {
+    let sure = match step {
+        Scalar::Sure(far) => Some(target(i, far)),
+        _ => None,
+    };
+    let (far, near) = match lands(steps, i).or(sure.map(|to| (to, true))) {
         Some((to, always)) => (Some(to), !always),
         None => (None, step != Scalar::Ret),
     };
@@ -408,6 +624,37 @@ fn heads(steps: &[Scalar]) -> BTreeSet<usize> {
     out
 }
 
+fn framed(steps: &[Scalar], room: Option<u64>) -> Result<u16, String> {
+    let moves = |s: &Scalar| matches!(s, Scalar::Frame(..));
+    let Some(&Scalar::Frame(true, n)) = steps.first() else {
+        return match steps.iter().any(moves) {
+            true => Err("the code moves the stack pointer after its first word".into()),
+            false => Ok(0),
+        };
+    };
+    let returns = (1..steps.len()).filter(|&i| steps[i] == Scalar::Ret);
+    let left = returns
+        .clone()
+        .filter(|i| steps[i - 1] == Scalar::Frame(false, n));
+    let inside = (0..steps.len()).filter_map(|i| lands(steps, i).map(|x| x.0));
+    let straight = inside.clone().all(|to| to > 0 && steps[to] != Scalar::Ret);
+    if steps.iter().filter(|s| moves(s)).count() != 1 + returns.clone().count()
+        || left.count() != returns.count()
+        || !straight
+    {
+        return Err("the code moves the stack pointer in a way that has no reading here".into());
+    }
+    match room {
+        None => Err(format!(
+            "the code uses {n} bytes of stack, and the function does not say 'stack {n}'"
+        )),
+        Some(most) if n > most => Err(format!(
+            "the code uses {n} bytes of stack, and the function allows {most}"
+        )),
+        _ => u16::try_from(n).map_err(|_| "a frame too large for this reading".into()),
+    }
+}
+
 fn paces(steps: &[Scalar]) -> BTreeMap<Reg, i64> {
     let mut all = BTreeMap::<Reg, Vec<Option<i64>>>::new();
     for step in steps {
@@ -432,20 +679,10 @@ fn live(steps: &[Scalar]) -> Vec<BTreeSet<Reg>> {
         for i in (0..steps.len()).rev() {
             let step = steps[i];
             let mut now = BTreeSet::new();
-            let mut nexts = Vec::new();
-            match lands(steps, i) {
-                _ if step == Scalar::Ret => {
-                    now.insert(0);
-                }
-                Some((to, always)) => {
-                    nexts.push(to);
-                    if !always {
-                        nexts.push(i + 1);
-                    }
-                }
-                None => nexts.push(i + 1),
+            if step == Scalar::Ret {
+                now.insert(0);
             }
-            for to in nexts.into_iter().filter(|&to| to < steps.len()) {
+            for to in nexts(steps, i) {
                 now.extend(out[to].iter().copied());
             }
             for r in step.written() {
@@ -495,6 +732,11 @@ impl Walk<'_> {
             };
         }
         self.at.insert(k, at);
+        if alone() {
+            self.made.clear();
+            self.passed.clear();
+            self.plan.clear();
+        }
         let mut segment = Segment {
             offset: 4 * at,
             ..Segment::default()
@@ -526,15 +768,39 @@ impl Walk<'_> {
         for x in state.values_mut() {
             *x = self.settled(*x);
         }
+        for (h, g) in self.flow.twins.clone() {
+            let [h, g] = [h, g].map(|slot| self.flow.term(Node::Arg(slot)));
+            if self.known.contains(&Fact(g, Cmp::Eq, h)) {
+                state.values_mut().filter(|x| **x == g).for_each(|x| *x = h);
+            }
+        }
         segment.entry = state.iter().map(|(&r, &x)| (x, r)).collect();
         segment.seats = state.iter().map(|(&r, &x)| (r, x)).collect();
         match end {
-            End::Return(..) => {
+            End::Return(..) if alone() && self.splits(k, at, &state, &mut segment)? => {}
+            End::Return(line, answers) => {
+                let count = answers.len();
                 let stop = self.run(at, state, memory, |i, step| i > at && step == Scalar::Ret)?;
+                if let Some(&x) = stop.state.get(&0).filter(|_| !self.free) {
+                    let lane = matches!(self.flow.node(x), Node::Lane(..));
+                    if lane && answers.first() != Some(&x) {
+                        return Err(Wrong::Not("the code returns a lane of a vector".into()));
+                    }
+                }
                 if self.code.get(stop.at) != Some(&Insn::Ret) {
                     return Err(Wrong::Not("a branch before the return".into()));
                 }
                 segment.code = self.code[at..=stop.at].to_vec();
+                if let Some(last) = stop.memory.filter(|_| memory.is_some()) {
+                    self.leaves_with(k, last);
+                }
+                let given = (0..count as Reg).map(|r| stop.state.get(&r).copied());
+                if let Some(all) = given.collect::<Option<Vec<_>>>().filter(|_| self.free) {
+                    self.flow.blocks[k].end = End::Return(line, all);
+                }
+                if alone() {
+                    self.told_of(k);
+                }
             }
             End::Jump(to, _) => {
                 let placed = self.at.get(&to).copied();
@@ -602,17 +868,329 @@ impl Walk<'_> {
         segment.wraps = sums.map(|(&i, _)| i).collect();
         let passed = self.passed.iter().filter(|i| own.contains(i));
         segment.passed = passed.map(|i| i - at).collect();
+        let sure = |i: &&usize| matches!(self.steps[at + **i], Scalar::Sure(_));
+        segment.hops = segment.passed.iter().filter(sure).copied().collect();
         let plan = self.plan.iter().filter(|e| own.contains(e.0));
         segment.plan = plan.map(|(&i, all)| (i - at, all.clone())).collect();
         self.segments.insert(k, segment);
         Ok(())
     }
 
+    fn pair(&mut self) -> Option<Fact> {
+        let all = self.flow.twins.clone().into_iter();
+        let all = all.map(|(h, g)| {
+            let [h, g] = [h, g].map(|slot| self.flow.term(Node::Arg(slot)));
+            Fact(g, Cmp::Eq, h)
+        });
+        let all = all.collect::<Vec<_>>();
+        let open = |f: &Fact| !self.known.contains(f) && !self.known.contains(&f.invert());
+        all.into_iter().find(open)
+    }
+
+    fn splits(
+        &mut self,
+        k: usize,
+        at: usize,
+        state: &State,
+        segment: &mut Segment,
+    ) -> Result<bool, Wrong> {
+        let memory = self.flow.blocks[k].memory;
+        self.split = self.pair();
+        let made = match self.split {
+            Some(_) => Err(Wrong::Not("two slices may be the same".into())),
+            None => self.run(at, state.clone(), memory, |_, _| false),
+        };
+        let (fact, branch) = match (made, self.split.take()) {
+            (Err(_), Some(fact)) => (fact, false),
+            (Err(e), None) => return Err(e),
+            (Ok(stop), _) => match self.steps[stop.at] {
+                Scalar::Ret => return Ok(false),
+                step => {
+                    let Some((to, always)) = lands(self.steps, stop.at) else {
+                        return Err(Wrong::Not("the code leaves in the middle".into()));
+                    };
+                    let test = match always {
+                        true => None,
+                        false => Some(self.test(step, &stop)?),
+                    };
+                    match test.filter(|t| !self.flow.entails(&self.known, *t)) {
+                        None => return self.hop(k, at, to, stop, segment).map(|()| true),
+                        Some(test) => (test, true),
+                    }
+                }
+            },
+        };
+        if self.flow.blocks.len() > WAYS + self.turns {
+            return Err(Wrong::Not(match self.heads.is_empty() {
+                true => "the code has too many ways".into(),
+                false => "the code repeats itself".into(),
+            }));
+        }
+        let [yes, no] = [fact, fact.invert()].map(|via| {
+            let own = self.flow.fork(Some(k), Some(via), k);
+            self.flow.blocks[own].line = self.flow.blocks[k].line;
+            self.flow.blocks[own].entries = vec![k];
+            self.flow.blocks[own].end = self.flow.blocks[k].end.clone();
+            let place = self.flow.order.iter().position(|b| *b == k);
+            let place = place.map_or(0, |at| at + 1);
+            self.flow.order.insert(place, own);
+            own
+        });
+        self.flow.blocks[k].end = End::Branch(fact, yes, no);
+        if branch {
+            let all = self.taken(at, state, memory, (fact, yes, no), None, segment)?;
+            self.open.extend(all);
+        } else {
+            let to = at + usize::from(matches!(self.steps[at], Scalar::Frame(true, _)));
+            segment.code = self.code[at..to].to_vec();
+            self.arms.extend([yes, no]);
+            self.open.push((no, to, state.clone()));
+            self.open.push((yes, to, state.clone()));
+        }
+        Ok(true)
+    }
+
+    fn hop(
+        &mut self,
+        k: usize,
+        at: usize,
+        to: usize,
+        stop: Stop,
+        segment: &mut Segment,
+    ) -> Result<(), Wrong> {
+        self.turns += 1;
+        if self.turns > HOPS {
+            return Err(Wrong::Not("the code repeats itself".into()));
+        }
+        let own = self.flow.fork(Some(k), None, k);
+        self.flow.blocks[own].line = self.flow.blocks[k].line;
+        self.flow.blocks[own].entries = vec![k];
+        self.flow.blocks[own].end = self.flow.blocks[k].end.clone();
+        let place = self.flow.order.iter().position(|b| *b == k);
+        self.flow.order.insert(place.map_or(0, |at| at + 1), own);
+        self.flow.blocks[k].end = End::Jump(own, Vec::new());
+        segment.code = self.code[at..=stop.at].to_vec();
+        if let Some(last) = stop.memory.filter(|_| self.flow.blocks[k].memory.is_some()) {
+            self.leaves_with(k, last);
+            self.flow.blocks[own].memory = Some(last);
+            self.flow.blocks[own].left = Some(last);
+        }
+        let mut terms = Vec::new();
+        for &x in stop.state.values() {
+            self.flow.subterms(x, &mut terms);
+        }
+        terms.sort_unstable();
+        terms.dedup();
+        self.read_whole(k, &terms, &[]);
+        self.typed(k, terms);
+        self.open.push((own, to, stop.state));
+        Ok(())
+    }
+
+    fn told_of(&mut self, k: usize) {
+        let block = &self.flow.blocks[k];
+        let (left, memory) = (block.left, block.memory);
+        let End::Return(_, answer) = block.end.clone() else {
+            return;
+        };
+        let first = self.flow.term(Node::Memory);
+        let left = left.or(memory).unwrap_or(first);
+        let mut terms = Vec::new();
+        let laws = self.law.laws.iter();
+        let laws = laws.filter_map(|o| self.flow.adopt(self.law, o));
+        let mut claims = laws.collect::<Vec<_>>();
+        claims.extend(self.flow.ensures.iter().cloned());
+        claims.retain(|c| c.bound.is_none());
+        for claim in claims {
+            let claim = self.flow.finished(&claim, &answer, left);
+            for Fact(a, _, b) in claim.guards.iter().chain([&claim.goal]) {
+                self.flow.subterms(*a, &mut terms);
+                self.flow.subterms(*b, &mut terms);
+            }
+        }
+        terms.sort_unstable();
+        terms.dedup();
+        terms.retain(|&x| {
+            let mut own = Vec::new();
+            self.flow.subterms(x, &mut own);
+            let bound = |y: &Term| matches!(self.flow.node(*y), Node::Param(_));
+            !own.iter().any(|y| bound(y) && !self.raws.contains_key(y))
+        });
+        let mut made = Vec::new();
+        for &x in &answer {
+            self.flow.subterms(x, &mut made);
+        }
+        self.read_whole(k, &terms, &made);
+        self.typed(k, terms);
+        let mut tested = Vec::new();
+        for Fact(a, _, b) in self.flow.facts_before(k) {
+            self.flow.subterms(a, &mut tested);
+            self.flow.subterms(b, &mut tested);
+        }
+        tested.sort_unstable();
+        tested.dedup();
+        tested.reverse();
+        let zero = self.flow.constant(0);
+        let mixes = |x: &Term| {
+            matches!(
+                self.flow.node(*x),
+                Node::Mod(..) | Node::Bits(Logic::Or | Logic::Xor, ..)
+            )
+        };
+        tested.retain(mixes);
+        for x in tested
+            .into_iter()
+            .filter(|_| self.flow.bare)
+            .collect::<Vec<_>>()
+        {
+            let none = match self.flow.node(x) {
+                Node::Mod(..) => Fact(x, Cmp::Ne, zero),
+                _ => Fact(x, Cmp::Eq, zero),
+            };
+            let known = self.flow.facts_after(k);
+            if !known.contains(&none) && !self.flow.entails(&known, none) {
+                continue;
+            }
+            for axiom in self.flow.axioms(x, false) {
+                if axiom.guards == [none] && !self.flow.facts_after(k).contains(&axiom.fact) {
+                    self.flow.blocks[k].items.push(Item::Typed(x, axiom.fact));
+                }
+            }
+        }
+    }
+
+    fn typed(&mut self, k: usize, terms: Vec<Term>) {
+        for x in terms {
+            for axiom in self.flow.axioms(x, false) {
+                let before = self.flow.facts_after(k);
+                let sure = |g: &Fact| before.contains(g) || self.flow.entails(&before, *g);
+                let known = before.contains(&axiom.fact) || self.flow.vague(x, &axiom.fact);
+                if !known && axiom.guards.iter().all(sure) {
+                    let block = &mut self.flow.blocks[k];
+                    block.items.push(Item::Typed(x, axiom.fact));
+                }
+            }
+        }
+    }
+
+    fn read_whole(&mut self, k: usize, terms: &[Term], made: &[Term]) {
+        for &x in terms.iter().filter(|_| self.flow.bare).collect::<Vec<_>>() {
+            let Node::Load(memory, region, index, size) = self.flow.node(x) else {
+                continue;
+            };
+            let Ok(most) = u64::try_from(size.limit() - 1) else {
+                continue;
+            };
+            let last = self.flow.constant(size.bytes() - 1);
+            let last = self.flow.term(Node::Add(index, last));
+            let inside = Fact(last, Cmp::Lt, self.flow.extent(region));
+            let small = Fact(x, Cmp::Le, self.flow.constant(most));
+            let mut known = self.flow.facts_after(k);
+            known.extend(self.known.iter().copied());
+            let first = matches!(self.flow.node(memory), Node::Memory);
+            let mut parts = Vec::new();
+            self.flow.subterms(index, &mut parts);
+            let gaps = parts.iter().all(|y| match self.flow.node(*y) {
+                Node::Sub(a, b) => self.flow.entails(&known, Fact(b, Cmp::Le, a)),
+                _ => true,
+            });
+            let fits = gaps && self.flow.entails(&known, inside);
+            let whole = self.counted(region, index, size, inside);
+            if !fits && !made.contains(&x) {
+                continue;
+            }
+            let block = &mut self.flow.blocks[k];
+            if !fits {
+                let need = Item::Need(block.line, crate::model::Reason::Access, whole.into());
+                block.items.push(need);
+            }
+            if first && !known.contains(&small) {
+                block.items.push(Item::Typed(x, small));
+            }
+        }
+    }
+
+    fn counted(&mut self, region: Region, index: Term, size: Size, inside: Fact) -> Fact {
+        let width = self.flow.constant(size.bytes());
+        let first = match (self.flow.node(index), self.flow.number(index)) {
+            (Node::Mul(i, n), _) if n == width => i,
+            (_, Some(at)) if at % size.bytes() == 0 => self.flow.constant(at / size.bytes()),
+            _ => return inside,
+        };
+        Fact(first, Cmp::Lt, self.flow.length(region))
+    }
+
+    fn astray(&mut self, k: usize, x: Term) -> Option<Fact> {
+        let Node::Store(_, region, index, _, size) = self.flow.node(x) else {
+            return None;
+        };
+        if !self.flow.bare {
+            return None;
+        }
+        let end = self.flow.constant(size.bytes() - 1);
+        let end = self.flow.term(Node::Add(index, end));
+        let inside = Fact(end, Cmp::Lt, self.flow.extent(region));
+        let mut known = self.flow.facts_after(k);
+        known.extend(self.known.iter().copied());
+        (!self.flow.entails(&known, inside)).then(|| self.counted(region, index, size, inside))
+    }
+
+    fn leaves_with(&mut self, k: usize, last: Term) {
+        let mut all = Vec::new();
+        let mut at = last;
+        while let Node::Store(before, ..) = self.flow.node(at) {
+            all.push(at);
+            at = before;
+        }
+        let block = &mut self.flow.blocks[k];
+        let old = |x: &Term| {
+            let same = |i: &Item| matches!(i, Item::Write(y) if y == x);
+            block.items.iter().any(same)
+        };
+        all.retain(|x| !old(x));
+        if self.flow.blocks[k].left != Some(last) {
+            let mut read = Vec::new();
+            for &x in &all {
+                if let Node::Store(_, _, _, value, Size::Byte) = self.flow.node(x) {
+                    self.flow.subterms(value, &mut read);
+                }
+            }
+            read.sort_unstable();
+            read.dedup();
+            let most = self.flow.constant(u64::from(u8::MAX));
+            if !self.flow.bare {
+                read.clear();
+            }
+            for x in read {
+                let first = |flow: &Flow, m| matches!(flow.node(m), Node::Memory);
+                if matches!(self.flow.node(x), Node::Load(m, _, _, Size::Byte) if first(self.flow, m))
+                {
+                    let typed = Item::Typed(x, Fact(x, Cmp::Le, most));
+                    self.flow.blocks[k].items.push(typed);
+                } else if let Node::Bits(..) = self.flow.node(x) {
+                    let all = self.flow.axioms(x, false).into_iter();
+                    let all = all.filter(|a| a.guards.is_empty());
+                    let all = all.map(|a| Item::Typed(x, a.fact));
+                    self.flow.blocks[k].items.extend(all);
+                }
+            }
+            for x in all.into_iter().rev() {
+                if let Some(whole) = self.astray(k, x) {
+                    let line = self.flow.blocks[k].line;
+                    let need = Item::Need(line, crate::model::Reason::Access, whole.into());
+                    self.flow.blocks[k].items.push(need);
+                }
+                self.flow.blocks[k].items.push(Item::Write(x));
+            }
+            self.flow.blocks[k].left = Some(last);
+        }
+    }
+
     fn chooses(&self, at: usize) -> bool {
         let straight = (at..self.steps.len())
             .take_while(|&i| self.steps[i] != Scalar::Ret && lands(self.steps, i).is_none());
         let mut straight = straight.map(|i| self.steps[i]);
-        straight.any(|step| matches!(step, Scalar::Choice(..)))
+        straight.any(|step| matches!(step, Scalar::Choice(..) | Scalar::Also(..)))
     }
 
     fn joints(&self, at: usize) -> Vec<usize> {
@@ -794,9 +1372,17 @@ impl Walk<'_> {
                     a,
                     b,
                     ordered,
+                    signed,
                     wide,
                 } = flags()?;
-                let up = |flow: &mut Flow, x| flow.term(Node::Bits(Logic::Flip, x, zero));
+                let up = |flow: &mut Flow, x| {
+                    if wide {
+                        return flow.term(Node::Bits(Logic::Flip, x, zero));
+                    }
+                    let [half, all] = [HALF / 2, HALF].map(|n| flow.constant(n));
+                    let sum = flow.term(Node::Add(x, half));
+                    flow.term(Node::Mod(sum, all))
+                };
                 match cond {
                     0 => Fact(a, Cmp::Eq, b),
                     1 => Fact(a, Cmp::Ne, b),
@@ -804,7 +1390,7 @@ impl Walk<'_> {
                     3 if ordered => Fact(a, Cmp::Lt, b),
                     8 if ordered => Fact(b, Cmp::Lt, a),
                     9 if ordered => Fact(a, Cmp::Le, b),
-                    10..14 if ordered && wide => {
+                    10..14 if signed => {
                         let (a, b) = (up(self.flow, a), up(self.flow, b));
                         match cond {
                             10 => Fact(b, Cmp::Le, a),
@@ -822,34 +1408,19 @@ impl Walk<'_> {
 
     fn held(&self, state: &State, r: Reg, at: usize) -> Result<Term, String> {
         let x = state.get(&r).copied();
+        let name = match r {
+            32.. => format!("v{}", r - 32),
+            31 => "sp".to_string(),
+            _ => format!("x{r}"),
+        };
         x.ok_or(format!(
-            "byte {} reads register {r}, which holds no known value",
+            "byte {} reads register {name}, which holds no known value",
             4 * at
         ))
     }
 
     fn top(&self, x: Term) -> u64 {
-        match self.flow.node(x) {
-            Node::Num(n) => n,
-            Node::Load(_, _, _, size) if size.bytes() < 8 => u64::MAX >> (64 - 8 * size.bytes()),
-            Node::Mod(a, m) => match self.flow.number(m) {
-                Some(m) if m > 0 => self.top(a).min(m - 1),
-                _ => u64::MAX,
-            },
-            Node::Div(a, d) => match self.flow.number(d) {
-                Some(d) if d > 0 => self.top(a) / d,
-                _ => self.top(a),
-            },
-            Node::Add(a, b) => self.top(a).saturating_add(self.top(b)),
-            Node::Mul(a, b) => self.top(a).saturating_mul(self.top(b)),
-            Node::Sub(a, _) => self.top(a),
-            Node::Bits(Logic::And, a, b) => self.top(a).min(self.top(b)),
-            Node::Bits(Logic::Or | Logic::Xor, a, b) => {
-                let most = self.top(a).max(self.top(b));
-                u64::MAX.checked_shr(most.leading_zeros()).unwrap_or(0)
-            }
-            _ => u64::MAX,
-        }
+        self.flow.ceiling(x)
     }
 
     fn fits(&mut self, x: Term, most: u64) -> bool {
@@ -917,6 +1488,34 @@ impl Walk<'_> {
         self.flow.term(Node::Mod(x, size))
     }
 
+    fn pieces(&mut self, x: Term, count: u64) -> Vec<Term> {
+        let zero = self.flow.constant(0);
+        let ring = self.flow.constant(256);
+        let mut out = Vec::new();
+        for j in 0..count {
+            let unit = 1u64 << (8 * j);
+            out.push(match self.flow.node(x) {
+                Node::Load(memory, region, index, size) if size.bytes() > 1 => {
+                    if j < size.bytes() {
+                        let j = self.flow.constant(j);
+                        let at = self.flow.term(Node::Add(index, j));
+                        let byte = Node::Load(memory, region, at, Size::Byte);
+                        self.flow.term(byte)
+                    } else {
+                        zero
+                    }
+                }
+                _ if self.flow.ceiling(x) < unit => zero,
+                _ => {
+                    let unit = self.flow.constant(unit);
+                    let high = self.flow.term(Node::Div(x, unit));
+                    self.flow.term(Node::Mod(high, ring))
+                }
+            });
+        }
+        out
+    }
+
     fn paired(&mut self, node: fn(Term, Term) -> Node, x: Term, y: Term) -> Term {
         let turned = !self.flow.ids.contains_key(&node(x, y));
         match turned && self.flow.ids.contains_key(&node(y, x)) {
@@ -956,17 +1555,23 @@ impl Walk<'_> {
         let Ok((region, index)) = self.spot(x) else {
             return false;
         };
-        let mut placed = self.law.signature.placed();
-        let Some(stride) = placed.find(|b| b.region == region).map(|b| b.unit.stride) else {
+        if !self.law.signature.placed().any(|b| b.region == region) {
             return false;
-        };
-        let (count, stride) = (Node::Arg(region.0 + 1), self.flow.constant(stride));
-        let count = self.flow.term(count);
-        let room = self.flow.term(Node::Mul(count, stride));
+        }
+        let room = self.flow.extent(region);
         self.flow.entails(&self.known, Fact(index, Cmp::Le, room))
     }
 
     fn bounded(&mut self, x: Term) -> Term {
+        if let Node::Sub(a, k) = self.flow.node(x) {
+            let far = self.flow.number(k).filter(|k| *k > 0 && alone());
+            if let Some(far) = far.filter(|_| !self.flow.entails(&self.known, Fact(k, Cmp::Le, a)))
+            {
+                let far = self.flow.constant(far.wrapping_neg());
+                let sum = self.flow.term(Node::Add(a, far));
+                return self.flow.term(Node::Wrap(sum));
+            }
+        }
         if self.spot(x).is_err() || self.inside(x) {
             return x;
         }
@@ -1007,6 +1612,34 @@ impl Walk<'_> {
         }
     }
 
+    fn bit(&mut self, x: Term, at: usize) -> Result<Term, String> {
+        if !alone() || self.flow.number(x).is_some() || !self.fits(x, 1) {
+            return Ok(x);
+        }
+        let (zero, one) = (self.flow.constant(0), self.flow.constant(1));
+        let none = Fact(x, Cmp::Eq, zero);
+        if self.flow.entails(&self.known, none) {
+            Ok(zero)
+        } else if self.flow.entails(&self.known, Fact(one, Cmp::Le, x)) {
+            Ok(one)
+        } else {
+            self.split = Some(none);
+            Err(format!(
+                "the mask at byte {} depends on a test that is not in the source at this place",
+                4 * at
+            ))
+        }
+    }
+
+    fn turned_back(&self, x: Term, y: Term) -> Option<Term> {
+        let from = |a: Term, b: Term| match self.flow.node(a) {
+            Node::Bits(Logic::Xor, p, q) if p == b => Some(q),
+            Node::Bits(Logic::Xor, p, q) if q == b => Some(p),
+            _ => None,
+        };
+        from(x, y).or_else(|| from(y, x))
+    }
+
     fn same(&mut self, x: Term, y: Term) -> bool {
         let (x, y) = (self.settled(x), self.settled(y));
         self.alike(x, y)
@@ -1019,6 +1652,18 @@ impl Walk<'_> {
             64.. => x,
             _ if self.fits(x, (1 << count) - 1) => x,
             _ => self.rest(x, 1 << count),
+        }
+    }
+
+    fn field(&mut self, x: Term, from: u8, to: u8) -> Term {
+        let most = to.lt(&64).then(|| self.flow.constant(1 << to));
+        let low = most.map(|most| Node::Mod(x, most));
+        match low.filter(|low| from > 0 && self.flow.ids.contains_key(low)) {
+            Some(low) => {
+                let (low, down) = (self.flow.term(low), self.flow.constant(1 << from));
+                self.flow.term(Node::Div(low, down))
+            }
+            None => self.part(x, from, to - from),
         }
     }
 
@@ -1220,16 +1865,55 @@ impl Walk<'_> {
                 return Err(Wrong::Not("the code runs over its end".into()));
             };
             if done(at, step) || step == Scalar::Ret {
-                return Ok(Stop { at, state, flags });
+                return Ok(Stop {
+                    at,
+                    state,
+                    memory,
+                    flags,
+                });
             }
             if let Some((_, always)) = lands(self.steps, at) {
-                let stop = Stop { at, state, flags };
+                let stop = Stop {
+                    at,
+                    state,
+                    memory,
+                    flags,
+                };
+                if !always && self.always(step, &stop) {
+                    return Err(Wrong::Sure(at));
+                }
                 if always || !self.excluded(step, &stop) {
                     return Ok(stop);
                 }
                 self.passed.insert(at);
                 state = stop.state;
                 at += 1;
+                continue;
+            }
+            if let Scalar::Sure(far) = step {
+                let step = Scalar::Test(0, far);
+                let real = self.code[at].scalar().unwrap_or(step);
+                let stop = Stop {
+                    at,
+                    state,
+                    memory,
+                    flags,
+                };
+                if !self.always(real, &stop) {
+                    return Err(Wrong::Not(format!(
+                        "the branch at byte {} is not taken on every way",
+                        4 * at
+                    )));
+                }
+                if target(at, far) <= at {
+                    return Err(Wrong::Not(format!(
+                        "the branch at byte {} always goes back",
+                        4 * at
+                    )));
+                }
+                state = stop.state;
+                self.passed.insert(at);
+                at = target(at, far);
                 continue;
             }
             self.act(at, step, &mut state, &mut memory, &mut flags)?;
@@ -1265,7 +1949,12 @@ impl Walk<'_> {
             Scalar::Jump(4) => return Ok(()),
             Scalar::Zero(..) | Scalar::Bit(..) | Scalar::Test(..) => {
                 let (state, flags) = (state.clone(), *flags);
-                let stop = Stop { at, state, flags };
+                let stop = Stop {
+                    at,
+                    state,
+                    memory: *memory,
+                    flags,
+                };
                 self.test(step, &stop)?;
                 return match self.excluded(step, &stop) {
                     true => {
@@ -1282,6 +1971,7 @@ impl Walk<'_> {
                 return Err(format!("the jump at byte {} leaves the code", 4 * at));
             }
             Scalar::Const(d, k) => (d, self.flow.constant(k)),
+            Scalar::Place(page, d, off) => (d, self.beside(at, page, off)?),
             Scalar::Insert(_, d, lane, k) => {
                 let old = get(self, d)?;
                 let Some(old) = self.flow.number(old) else {
@@ -1293,7 +1983,19 @@ impl Walk<'_> {
             Scalar::Sum(wide, minus, set, d, n, second) => {
                 let x = get(self, n)?;
                 let x = self.low(wide, x);
-                let all = self.second(wide, second, false, &get)?;
+                let mut all = self.second(wide, second, false, &get)?;
+                let one = self.flow.constant(1);
+                let x = match minus && !set && all[0] == one {
+                    true => self.bit(x, at)?,
+                    false => x,
+                };
+                if minus && !set && x == zero {
+                    let y = self.bit(all[0], at)?;
+                    let plain = matches!(second, Second::Reg(_, _, 0));
+                    if plain {
+                        all = vec![y, y];
+                    }
+                }
                 let y = all[0];
                 plan.push(x);
                 plan.extend(&all);
@@ -1302,12 +2004,23 @@ impl Walk<'_> {
                         a: x,
                         b: y,
                         ordered: true,
+                        signed: true,
                         wide,
                     });
                 }
-                let value = if !minus {
+                let value = if let Some(by) = self.landed(x, y).filter(|_| wide && !minus) {
+                    self.shifted(x, by)
+                } else if let (false, true, Some(a), Some(b)) =
+                    (minus, set, self.flow.number(x), self.flow.number(y))
+                {
+                    let most = if wide { u64::MAX } else { HALF - 1 };
+                    self.flow.constant(a.wrapping_add(b) & most)
+                } else if !minus {
                     let sum = self.paired(Node::Add, x, y);
                     self.cut(wide, sum)
+                } else if let (Some(0), Some(n)) = (self.flow.number(x), self.flow.number(y)) {
+                    let most = if wide { u64::MAX } else { HALF - 1 };
+                    self.flow.constant(n.wrapping_neg() & most)
                 } else if y == zero || self.flow.entails(&self.known, Fact(y, Cmp::Le, x)) {
                     self.flow.term(Node::Sub(x, y))
                 } else if d == 31 {
@@ -1320,7 +2033,58 @@ impl Walk<'_> {
                     let rest = self.flow.term(Node::Sub(sum, y));
                     self.low(false, rest)
                 };
+                self.distant(value);
+                if set && !minus && matches!(second, Second::Const(_)) {
+                    *flags = Some(Flags {
+                        a: value,
+                        b: zero,
+                        ordered: false,
+                        signed: false,
+                        wide,
+                    });
+                }
                 (d, value)
+            }
+            Scalar::Also(wide, n, second, cond, rest) => {
+                let stop = Stop {
+                    at,
+                    state: state.clone(),
+                    memory: *memory,
+                    flags: *flags,
+                };
+                let test = self.test(Scalar::Test(cond, 4), &stop)?;
+                let way = if self.flow.entails(&self.known, test) {
+                    1
+                } else if self.flow.entails(&self.known, test.invert()) {
+                    0
+                } else {
+                    self.split = Some(test);
+                    return Err(format!(
+                        "the compare at byte {} depends on a test that is not in the source at this place",
+                        4 * at
+                    ));
+                };
+                let x = get(self, n)?;
+                let x = self.low(wide, x);
+                let y = self.second(wide, second, false, &get)?[0];
+                let one = self.flow.constant(1);
+                let (same, more) = (rest >> 2 & 1 == 1, rest >> 1 & 1 == 1);
+                let (a, b) = match (way, same, more) {
+                    (1, ..) => (x, y),
+                    (_, true, _) => (zero, zero),
+                    (_, _, true) => (one, zero),
+                    _ => (zero, one),
+                };
+                *flags = Some(Flags {
+                    a,
+                    b,
+                    ordered: way == 1 || !same || more,
+                    signed: way == 1,
+                    wide,
+                });
+                let mark = self.flow.constant(way);
+                self.plan.insert(at, vec![x, y, a, b, mark]);
+                return Ok(());
             }
             Scalar::Logic(wide, kind, not, d, n, second) => {
                 let x = get(self, n)?;
@@ -1335,7 +2099,10 @@ impl Walk<'_> {
                     } else {
                         self.flow.constant(HALF - 1)
                     };
-                    y = self.flow.term(Node::Sub(most, y));
+                    y = match (self.flow.number(most), self.flow.number(y)) {
+                        (Some(a), Some(b)) if b <= a => self.flow.constant(a - b),
+                        _ => self.flow.term(Node::Sub(most, y)),
+                    };
                 }
                 let op = match kind {
                     1 => Logic::Or,
@@ -1349,9 +2116,14 @@ impl Walk<'_> {
                 let low = low.filter(|size| size.is_power_of_two());
                 let value = match (x == zero, op) {
                     (true, Logic::And) => zero,
+                    _ if y == zero && op == Logic::And => zero,
+                    _ if y == zero => x,
                     _ if low.is_some_and(|size| self.fits(x, size - 1)) => x,
                     _ if low.is_some() => self.rest(x, low.expect("a size")),
                     (true, _) => y,
+                    _ if op == Logic::Xor && self.turned_back(x, y).is_some() => {
+                        self.turned_back(x, y).expect("a value")
+                    }
                     _ => {
                         let node = match op {
                             Logic::Or => |x, y| Node::Bits(Logic::Or, x, y),
@@ -1366,6 +2138,7 @@ impl Walk<'_> {
                         a: value,
                         b: zero,
                         ordered: false,
+                        signed: false,
                         wide,
                     });
                 }
@@ -1377,7 +2150,7 @@ impl Walk<'_> {
                 plan.push(x);
                 let bits = if wide { 64 } else { 32 };
                 let value = match (kind, r <= s) {
-                    (2, true) => self.part(x, r, s - r + 1),
+                    (2, true) => self.field(x, r, s + 1),
                     (2, false) if s + 1 == r => self.times(wide, x, bits - r),
                     (2, false) => {
                         let part = self.part(x, 0, s + 1);
@@ -1410,12 +2183,38 @@ impl Walk<'_> {
                 };
                 (d, value)
             }
+            Scalar::One(wide, kind, d, n) => {
+                let order: &[usize] = match (wide, kind) {
+                    (false, 2) => &[3, 2, 1, 0],
+                    (true, 3) => &[7, 6, 5, 4, 3, 2, 1, 0],
+                    (false, 1) => &[1, 0, 3, 2],
+                    _ => return Err("a count of bits has no reading here".into()),
+                };
+                let x = get(self, n)?;
+                let x = self.low(wide, x);
+                let bytes = self.pieces(x, order.len() as u64);
+                let mut value = zero;
+                for (j, &from) in order.iter().enumerate() {
+                    let unit = self.flow.constant(1 << (8 * j));
+                    let part = self.flow.term(Node::Mul(bytes[from], unit));
+                    value = match self.flow.number(part) {
+                        Some(0) => value,
+                        _ => self.flow.term(Node::Add(value, part)),
+                    };
+                }
+                plan.push(x);
+                plan.extend(bytes);
+                (d, value)
+            }
             Scalar::Two(wide, kind, d, n, m) => {
                 let (x, y) = (get(self, n)?, get(self, m)?);
                 let (x, y) = (self.low(wide, x), self.low(wide, y));
                 plan.extend([x, y]);
                 let bits = if wide { 64 } else { 32 };
                 let power = |walk: &mut Self| {
+                    if let Some(by) = walk.flow.number(y).filter(|by| *by < bits) {
+                        return walk.flow.constant(1 << by);
+                    }
                     let by = walk.part(y, 0, if wide { 6 } else { 5 });
                     let by = if walk.fits(y, bits - 1) { y } else { by };
                     walk.flow.term(Node::Pow2(by))
@@ -1433,6 +2232,10 @@ impl Walk<'_> {
                         self.cut(wide, product)
                     }
                     9 => {
+                        let by = power(self);
+                        self.flow.term(Node::Div(x, by))
+                    }
+                    10 if self.fits(x, (1 << (bits - 1)) - 1) => {
                         let by = power(self);
                         self.flow.term(Node::Div(x, by))
                     }
@@ -1463,6 +2266,57 @@ impl Walk<'_> {
                 };
                 (d, value)
             }
+            Scalar::Pair(kind, load, pair, n, At::Near(way, by)) => {
+                let size = if kind == 2 { Size::Double } else { Size::Word };
+                let from = self.stripped(get(self, n)?);
+                let moved = self.shifted(from, by.cast_signed());
+                let (spot, next) = match way {
+                    0 => (moved, None),
+                    1 => (moved, Some(moved)),
+                    _ => (from, Some(self.bounded(moved))),
+                };
+                let access = Access {
+                    spot,
+                    size,
+                    signed: kind == 1,
+                    next: next.map(|x| (n, x)),
+                    given: match load {
+                        true => None,
+                        false => Some(vec![get(self, pair[0])?, get(self, pair[1])?]),
+                    },
+                };
+                return self.several(at, &pair, access, plan, (state, memory));
+            }
+            Scalar::Frame(..) => return Ok(()),
+            Scalar::Memory(size, kind, t, 31, At::Near(0, by)) => {
+                let seat = match size {
+                    3 if by % 8 == 0 => FRAME + (by / 8) as Reg,
+                    2 if by % 4 == 0 => HALVES + (by / 4) as Reg,
+                    _ => return Err("such a place on the stack has no reading here".into()),
+                };
+                let (from, width) = crate::arm::seat(seat).unwrap_or_default();
+                if kind == 0 {
+                    let value = get(self, t)?;
+                    let value = match width {
+                        8 => value,
+                        _ => self.part(value, 0, 32),
+                    };
+                    state.retain(|&r, _| {
+                        crate::arm::seat(r).is_none_or(|(a, w)| a + w <= from || from + width <= a)
+                    });
+                    state.insert(seat, value);
+                    self.plan.insert(at, vec![value]);
+                    return Ok(());
+                }
+                let own = state.get(&seat).copied();
+                let own = own.ok_or(format!(
+                    "byte {} reads a place on the stack that the code did not write in this way",
+                    4 * at
+                ))?;
+                plan.push(own);
+                let value = if kind == 1 { own } else { self.signed(own, 32) };
+                (t, value)
+            }
             Scalar::Memory(size, kind, t, n, place) => {
                 let size = [Size::Byte, Size::Half, Size::Word, Size::Double][usize::from(size)];
                 let from = self.stripped(get(self, n)?);
@@ -1482,6 +2336,19 @@ impl Walk<'_> {
                         (self.flow.term(Node::Add(from, all[0])), None)
                     }
                 };
+                if let (true, Size::Double) = (self.halved(spot), size) {
+                    let access = Access {
+                        spot,
+                        size,
+                        signed: kind == 2,
+                        next: next.map(|x| (n, x)),
+                        given: match kind {
+                            0 => Some(vec![get(self, t)?]),
+                            _ => None,
+                        },
+                    };
+                    return self.several(at, &[t], access, plan, (state, memory));
+                }
                 let (region, index) = self.spot(spot)?;
                 if kind == 0 {
                     let old = memory.ok_or("a store without a memory".to_string())?;
@@ -1504,6 +2371,8 @@ impl Walk<'_> {
                 let from = memory.filter(|_| self.law.signature.writes(region));
                 let from = from.unwrap_or_else(|| self.flow.term(Node::Memory));
                 let made = self.flow.term(Node::Load(from, region, index, size));
+                plan.insert(0, made);
+                let made = self.flow.older(made).pop().unwrap_or(made);
                 let bits = 8 * size.bytes() as u8;
                 let value = match kind {
                     1 => made,
@@ -1511,7 +2380,6 @@ impl Walk<'_> {
                     _ if self.fits(made, (1 << (bits - 1)) - 1) => made,
                     _ => return Err("a signed load of a half word has no reading here".into()),
                 };
-                plan.insert(0, made);
                 if let Some(next) = next {
                     plan.push(next);
                     state.insert(n, next);
@@ -1522,6 +2390,7 @@ impl Walk<'_> {
                 let stop = Stop {
                     at,
                     state: state.clone(),
+                    memory: *memory,
                     flags: *flags,
                 };
                 let test = self.test(Scalar::Test(cond, 4), &stop)?;
@@ -1540,6 +2409,7 @@ impl Walk<'_> {
                 } else if with(test) {
                     2
                 } else {
+                    self.split = Some(test);
                     return Err(format!(
                         "the choice at byte {} is not in the source at this place",
                         4 * at
@@ -1549,6 +2419,23 @@ impl Walk<'_> {
                 plan.extend([x, y, other, mark]);
                 (d, if way % 2 == 1 { x } else { other })
             }
+            Scalar::Quads(size, load, regs, n, place) => {
+                return self.quads(at, (size, load, regs), (n, place), state, memory);
+            }
+            Scalar::Group(group, n, place) => {
+                return self.group(at, group, (n, place), state, *memory);
+            }
+            Scalar::Lanes(op) => {
+                let d = op.written().ok_or("a word without a result".to_string())?;
+                (d, self.lanes(at, op, state)?)
+            }
+            Scalar::Low(op) => {
+                let d = op.written().ok_or("a word without a result".to_string())?;
+                let whole = self.lanes(at, op, state)?;
+                plan.push(whole);
+                (d, self.below(whole))
+            }
+            Scalar::Single(op) => (op.written(), self.single(at, op, state)?),
             _ => return Err(format!("the word at byte {} has no reading here", 4 * at)),
         };
         plan.push(value);
@@ -1558,6 +2445,131 @@ impl Walk<'_> {
             state.insert(d, value);
         }
         Ok(())
+    }
+
+    fn halved(&mut self, spot: Term) -> bool {
+        let Ok((region, _)) = self.spot(spot) else {
+            return false;
+        };
+        let mut placed = self.law.signature.placed();
+        placed.any(|b| b.region == region && b.unit.record.is_none() && b.unit.stride == 4)
+    }
+
+    fn several(
+        &mut self,
+        at: usize,
+        regs: &[Reg],
+        access: Access,
+        rest: Vec<Term>,
+        (state, memory): (&mut State, &mut Option<Term>),
+    ) -> Result<(), String> {
+        let Access {
+            spot,
+            size,
+            signed,
+            next,
+            given,
+        } = access;
+        let halved = size == Size::Double && self.halved(spot);
+        let (part, count) = if halved { (Size::Word, 2) } else { (size, 1) };
+        let (width, bits) = (part.bytes(), 8 * part.bytes() as u8);
+        if given.is_none() && regs.contains(&31) {
+            return Err("a load into no register has no reading here".into());
+        }
+        let (mut nodes, mut values) = (Vec::new(), Vec::new());
+        for j in 0..regs.len() {
+            let mut whole = Vec::new();
+            for k in 0..count {
+                let far = (j as u64 * count + k) * width;
+                let place = self.shifted(spot, far.cast_signed());
+                let (region, index) = self.spot(place)?;
+                if let Some(given) = &given {
+                    let own = given[j];
+                    let old = memory.ok_or("a store without a memory")?;
+                    let value = match size {
+                        Size::Double if count == 1 => own,
+                        _ => self.part(own, bits * k as u8, bits),
+                    };
+                    let node = self.known_store(Node::Store(old, region, index, value, part));
+                    *memory = Some(node);
+                    nodes.push(node);
+                    continue;
+                }
+                let from = memory.filter(|_| self.law.signature.writes(region));
+                let from = from.unwrap_or_else(|| self.flow.term(Node::Memory));
+                let made = self.flow.term(Node::Load(from, region, index, part));
+                nodes.push(made);
+                whole.push(self.flow.older(made).pop().unwrap_or(made));
+            }
+            match whole[..] {
+                [one] if signed => values.push(self.signed(one, bits)),
+                [one] => values.push(one),
+                [low, high] => {
+                    let step = self.flow.constant(HALF);
+                    let high = self.flow.term(Node::Mul(high, step));
+                    values.push(self.flow.term(Node::Add(low, high)));
+                }
+                _ => {}
+            }
+        }
+        if let Some((n, next)) = next {
+            state.insert(n, next);
+        }
+        for (&t, &value) in regs.iter().zip(&values) {
+            state.insert(t, value);
+        }
+        let plan = nodes.into_iter().chain(next.map(|x| x.1));
+        self.plan
+            .insert(at, plan.chain(rest).chain(values).collect());
+        Ok(())
+    }
+
+    fn beside(&mut self, at: usize, page: bool, off: i64) -> Result<Term, String> {
+        let signature = &self.law.signature;
+        let here = 4 * at as i64;
+        let far = match (page, signature.beside.page) {
+            (true, Some(k)) => here + off - (k as i64 + here) % 4096,
+            _ => here + off,
+        };
+        let known = signature.beside.all.iter().filter_map(|(to, name, _)| {
+            let own = signature.buffer(name)?;
+            let size = own.fixed? * own.unit.stride;
+            Some((own.region.0, to.cast_signed(), size.cast_signed()))
+        });
+        let known = known.collect::<Vec<_>>();
+        let own = self.steps[at].written().first().copied();
+        let more = self.steps[at + 1..].iter().find_map(|s| match *s {
+            Scalar::Sum(_, false, _, _, n, Second::Const(k)) if Some(n) == own => Some(k as i64),
+            Scalar::Memory(_, _, _, n, At::Near(0, k)) if Some(n) == own => Some(k as i64),
+            Scalar::Pair(_, _, _, n, At::Near(0, k)) if Some(n) == own => Some(k as i64),
+            _ => None,
+        });
+        let whole = far + more.filter(|_| page).unwrap_or(0);
+        let inside = |x: &&(usize, i64, i64)| (0..x.2).contains(&(whole - x.1));
+        let near = |x: &&(usize, i64, i64)| page && (0..4096).contains(&(x.1 - far));
+        let found = known
+            .iter()
+            .find(inside)
+            .or_else(|| known.iter().find(near));
+        let &(slot, to, _) = found.ok_or_else(|| {
+            format!(
+                "the word at byte {} takes an address outside of the code",
+                4 * at
+            )
+        })?;
+        let base = self.flow.term(Node::Arg(slot));
+        Ok(match far - to {
+            0 => base,
+            by => self.shifted(base, by),
+        })
+    }
+
+    fn landed(&self, x: Term, y: Term) -> Option<i64> {
+        let Node::Sub(base, _) = self.flow.node(x) else {
+            return None;
+        };
+        let table = matches!(self.flow.node(base), Node::Arg(slot) if slot >= crate::model::TABLES);
+        self.flow.number(y).filter(|_| table).map(|k| k as i64)
     }
 
     fn shifted(&mut self, x: Term, by: i64) -> Term {
@@ -1619,7 +2631,13 @@ impl Walk<'_> {
 
     fn spot(&mut self, x: Term) -> Result<(crate::model::Region, Term), String> {
         let (Some(region), all, more) = self.flat(x) else {
-            return Err("an address without a slice".into());
+            let mut told = self.flat(x).1.into_iter();
+            return Err(match told.find_map(|y| self.flow.followed(y)) {
+                Some(name) => format!(
+                    "the code follows '{name}' as a pointer, and here it is a number: nothing is known of the memory behind it"
+                ),
+                None => "an address without a slice".into(),
+            });
         };
         let mut index = self.flow.constant(0);
         for y in all {

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import queue
+from itertools import islice
 from pathlib import Path
 import re
 import shutil
@@ -156,12 +157,20 @@ def shared_cache():
     return (Path(base) if base else Path.home() / ".cache") / "pel"
 
 
-def toolchain(compiler, binaries, theories=ROOT / "prover/theories"):
+def tool_hashes(compiler, binaries, theories=ROOT / "prover/theories"):
     tools = [compiler, *(binaries / n for n in ("pel-prover", "pel-receive"))]
     texts = [*(HERE / "proof").rglob("*.thy"), *Path(theories).rglob("*.thy")]
-    known = switches.names(binaries) - {"PEL_FIND"}
-    chosen = sorted(row for row in os.environ.items() if row[0] in known)
-    return identity(chosen, *(digest(p.read_bytes()) for p in (*tools, *sorted(texts))))
+    return tuple(digest(p.read_bytes()) for p in (*tools, *sorted(texts)))
+
+
+def settings(binaries, env):
+    known = switches.names(binaries)
+    return tuple(sorted(row for row in env.items() if row[0] in known))
+
+
+def toolchain(hashes, binaries, env):
+    chosen = [row for row in settings(binaries, env) if row[0] != "PEL_FIND"]
+    return identity(chosen, *hashes)
 
 
 def decision(cache, source, tools, without=""):
@@ -173,7 +182,11 @@ def decided(cache, source, tools, without=""):
         return None
     try:
         found = json.loads(decision(cache, source, tools, without).read_text())
-        return found if set(found) == {"image", "plain"} else None
+        if not isinstance(found, dict) or set(found) != {"image", "plain"}:
+            return None
+        if found["plain"] not in ("", "vectors", "haste"):
+            return None
+        return found if re.fullmatch("[0-9a-f]{64}", found["image"]) else None
     except (OSError, ValueError, TypeError):
         return None
 
@@ -190,16 +203,18 @@ def decide(cache, source, tools, image, plain, without=""):
 
 
 def left_out(without, plain):
-    names = sorted({*without.split(","), *(["vectors"] if plain else [])} - {""})
+    names = sorted({*without.split(","), *plain.split(",")} - {""})
     return ("--without", ",".join(names)) if names else ()
 
 
 def compiled(tool, chosen, folder, without=""):
     source = Path(chosen).read_bytes()
-    found = decided(shared_cache(), source, toolchain(tool, tool.parent), without)
-    first = left_out(without, found and found["plain"])
+    env = os.environ.copy()
+    tools = toolchain(tool_hashes(tool, tool.parent), tool.parent, env)
+    found = decided(shared_cache(), source, tools, without)
+    first = left_out(without, found["plain"] if found else "")
     command = [tool, *first, "compile", chosen, folder]
-    subprocess.run(command, check=True, capture_output=True)
+    subprocess.run(command, check=True, capture_output=True, env=env)
     image = digest((Path(folder) / "body.bin").read_bytes())
     if found is None:
         return f"image {image}, no check of it is known here"
@@ -223,9 +238,9 @@ def artifact(path, limit):
         raise Rejected(f"cannot read {path.name}: {e.strerror}") from e
 
 
-def invoke(*args, home=None, early=None):
+def invoke(*args, home=None, early=None, env=None):
     home = home or Path(args[0]).parent
-    kept = child(home) | ({"PEL_EARLY": "1"} if early else {})
+    kept = (env or child(home)) | ({"PEL_EARLY": "1"} if early else {})
     pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
     with tempfile.TemporaryFile() as out, subprocess.Popen(
         args, env=kept, stdin=subprocess.DEVNULL, **pipes | {"stdout": out}
@@ -592,7 +607,7 @@ def crew_files():
 
 
 def calm_files(text=b" covered 1\ndefine lowered ", page=b" covered 1"):
-    runs, laws = b" covered 1" in text, b" covered 1" in page
+    runs, laws = (re.search(rb" covered(_at p)? 1", each) is not None for each in (text, page))
     names = ["threads/grants", "calm/start"] * (runs or laws) + ["calm/runs"] * runs + ["calm/page"] * laws
     names += ["calm/front"] * (runs and re.search(rb"^define (lowered|ghosts_typed) ", text, re.M) is not None)
     return [(HERE / f"proof/{name}.thy").read_bytes() for name in names]
@@ -628,6 +643,9 @@ def theory_files(theories, model):
         if name == "machine":
             inputs.append((HERE / "proof/target.thy").read_bytes())
         yield name, inputs
+
+
+DOUBTS = 4
 
 
 def explain(error, origins, reasons="", given=False):
@@ -951,6 +969,7 @@ class Compiler:
         self.lock = threading.Lock()
         self.calls = self.hits = 0
         self.early = None
+        self.env = None
         self.relations = {
             mode: (
                 (HERE / f"proof/{mode}.thy").read_bytes(),
@@ -970,7 +989,8 @@ class Compiler:
         ] if proof else None
 
     def render(self, outputs, *args):
-        key = (outputs, args)
+        env = self.env or child(self.home)
+        key = (outputs, args, settings(self.home, env))
         with self.lock:
             self.calls += 1
             if key in self.entries:
@@ -987,7 +1007,7 @@ class Compiler:
                     command.append(path)
                 else:
                     command.append(folder if arg is OUTPUT else arg)
-            invoke(self.binary, *command, home=self.home, early=self.early)
+            invoke(self.binary, *command, env=env, early=self.early)
             result = tuple((folder / path).read_bytes() for path in outputs)
         size = sum(len(b) for b in (*args, *result) if isinstance(b, bytes))
         with self.lock:
@@ -1092,7 +1112,7 @@ class Session(contextlib.ExitStack):
         self.division = "split" if apart else "prove"
         self.asked = ("frames",) if frames else ()
         self.weakened = []
-        self.plain = False
+        self.plain = ""
         self.without = ""
         self.chosen = False
         self.heard = None
@@ -1129,7 +1149,7 @@ class Session(contextlib.ExitStack):
             self.assemblies = Prover(left, self.store)
             self.linker = (HERE / "proof/deliver.thy").read_bytes()
             self.compiler = Compiler(self.bin / "pel-core", self.store)
-            self.tools = toolchain(self.compiler.binary, self.bin, theories)
+            self.hashes = tool_hashes(self.compiler.binary, self.bin, theories)
             self.lock = threading.Lock()
         except BaseException:
             self.close()
@@ -1139,6 +1159,10 @@ class Session(contextlib.ExitStack):
         if self.receiver and self.receiver.last and not self.receiver.last.done():
             self.receiver.stop()
         return super().__exit__(*exc)
+
+    @property
+    def tools(self):
+        return toolchain(self.hashes, self.bin, self.compiler.env or os.environ)
 
     def line(self):
         goals, units = self.stored
@@ -1255,10 +1279,27 @@ class Session(contextlib.ExitStack):
             raise failures[0]
         return [job.result()[0] for job in jobs.values()]
 
+    def doubt(self, common, folder):
+        rows = (folder / "reasons.txt").read_text().split("\n")
+        left = {row.split("\x1f")[0] for row in rows if row.endswith("\x1fopen")}
+        if not left:
+            return
+        for name in ("pieces.thy", "candidate.thy"):
+            text = (folder / name).read_text()
+            terms = "\n".join(re.findall(r"^define .*?;$", text, re.M | re.S))
+            claims = re.finditer(r"^theorem checked_(\d+): .*?^qed$", text, re.M | re.S)
+            for claim in islice((c for c in claims if c[1] in left), DOUBTS):
+                try:
+                    self.candidate.build("doubt", common, [f"{terms}\n{claim[0]}\n".encode()])
+                except Unplaced as e:
+                    if re.search(rf": checked_{claim[1]}: (?:line \d+: )?(?:unsolved goal|close:)", str(e)):
+                        raise
+
     def certify(self, common, folder, renew, parts):
         start = time.perf_counter()
         while True:
             try:
+                self.doubt(common, folder)
                 node, hit = self.candidate.build(
                     "candidate",
                     common,
@@ -1305,20 +1346,28 @@ class Session(contextlib.ExitStack):
         if (policy is None) != (proof is None):
             raise Rejected("a policy and its proof must be supplied together")
         with self.lock:
-            receipt = self.attempt(
-                bytes(source),
-                frozen(image),
-                output,
-                None if policy is None else (policy, bytes(proof)),
-                relation,
-                interface,
-                compact,
-                chain(interface, callers),
-                callee,
-            )
-            for prover in (self.candidate, self.parts):
-                prover.shrink(KEPT)
-            return receipt
+            self.compiler.env = child(self.bin)
+            try:
+                source = bytes(source)
+                callers = chain(interface, callers)
+                made = self.attempt(
+                    source,
+                    frozen(image),
+                    output,
+                    None if policy is None else (policy, bytes(proof)),
+                    relation,
+                    interface,
+                    compact,
+                    callers,
+                    callee,
+                )
+                if image is None and not self.scalar and not callers and not callee:
+                    decide(self.cache, source, self.tools, made["Image"], self.plain, self.without)
+                return made
+            finally:
+                self.compiler.env = None
+                for prover in (self.candidate, self.parts):
+                    prover.shrink(KEPT)
 
     def select(self, text):
         self.outline(text.read_bytes(), text.parent)
@@ -1580,22 +1629,42 @@ class Session(contextlib.ExitStack):
         binary.write_bytes(image)
         return hits
 
+    def fallback(self, source, output, client, *rest):
+        with contextlib.ExitStack() as work:
+            backup = None
+            if output is not None:
+                parent = destination(output).parent
+                folder = work.enter_context(tempfile.TemporaryDirectory(dir=parent))
+                backup = Path(folder) / "scalar"
+            start = len(self.weakened)
+            self.plain = "vectors"
+            made = self.twice(source, None, backup, client, *rest)
+            scalar = self.places, self.found, self.chosen
+            notes = self.weakened[start:]
+            del self.weakened[start:]
+            try:
+                self.plain = "haste"
+                return self.twice(source, None, output, client, *rest)
+            except Rejected:
+                self.plain = "vectors"
+                self.places, self.found, self.chosen = scalar
+                self.weakened[start:] = notes
+                self.weakened.append("the proof of the faster code failed, so the code follows the source line by line")
+                if backup is not None:
+                    backup.rename(destination(output))
+                return made
+
     def attempt(self, source, image, output, client, *rest):
-        self.places, self.given, self.plain = "", image is not None, False
+        self.places, self.given, self.plain = "", image is not None, ""
+        start = len(self.weakened)
         try:
             try:
-                made = self.twice(source, image, output, client, *rest)
+                return self.twice(source, image, output, client, *rest)
             except Rejected:
                 if image is not None or not self.woven(source):
                     raise
-                self.plain = True
-                made = self.twice(source, image, output, client, *rest)
-                self.weakened.append("the proof of the faster code failed, so the code follows the source line by line")
-            linked = rest[-1]
-            if image is None and not self.scalar and not linked:
-                kept = self.cache, source, self.tools, made["Image"], self.plain
-                decide(*kept, self.without)
-            return made
+                del self.weakened[start:]
+                return self.fallback(source, output, client, *rest)
         except Unplaced as e:
             if client is None:
                 told = Rejected(placed(str(e), self.places, self.given), str(e))
@@ -1605,9 +1674,23 @@ class Session(contextlib.ExitStack):
         except Refused as e:
             raise broken(e, placed("", self.places, self.given)) from e
 
+    def open(self, source, name):
+        """The first claim of this function for which the search finds no proof, the called functions known by their contracts."""
+        files = "open.txt", "origins.tsv", "reasons.txt"
+        stored = (self.cache,) if self.cache else ()
+        for plain in ("", "vectors"):
+            rest = left_out(self.without, plain)
+            missing, *rows = (text.decode() for text in self.compiler.render(files, *rest, "open", source, name, OUTPUT, *stored))
+            if not missing:
+                return None
+            told = explained(Unplaced(f"checked_{missing.split()[0]}: "), *rows, False)
+            if not self.woven(source):
+                break
+        return str(told)
+
     def woven(self, source):
         try:
-            rows = self.compiler.render(("facts.txt",), *left_out(self.without, False), "compile", source, OUTPUT)[0].decode()
+            rows = self.compiler.render(("facts.txt",), *left_out(self.without, ""), "compile", source, OUTPUT)[0].decode()
         except Rejected:
             return False
         return any("\tone by one\t" not in row for row in rows.splitlines())
@@ -1737,11 +1820,16 @@ class Session(contextlib.ExitStack):
             )
 
 
-def publish(output, folder, proofs, receipt, request, compact):
+def destination(output):
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"destination already exists: {output}")
+    return output
+
+
+def publish(output, folder, proofs, receipt, request, compact):
+    output = destination(output)
     with tempfile.TemporaryDirectory(dir=output.parent) as parent:
         target = Path(parent) / "export"
         target.mkdir()
@@ -1783,25 +1871,40 @@ def write_bundle(output, folder, proofs, receipt, request, compact):
 SYSTEM = "macos" if sys.platform == "darwin" else "linux"
 
 
-def used_files(path, system=SYSTEM):
-    found = {}
+@dataclass(frozen=True)
+class Sources:
+    source: bytes
+    modules: tuple[tuple[Path, bytes], ...]
 
-    def visit(source):
-        for name in re.findall(r"^use (\w+)[;:]", source.read_text(), re.MULTILINE):
+    def imports(self):
+        return [text for _, text in self.modules]
+
+
+def sources(path, system=SYSTEM, *, read=Path.read_bytes):
+    found = {}
+    source = read(path)
+
+    def visit(text):
+        for name in re.findall(r"^use (\w+)[;:]", text.decode(), re.MULTILINE):
             if name not in found:
-                own = HERE / "system" / (system + ".pel")
                 near = path.with_name(name + ".pel")
                 for folder in ("lib", "examples"):
                     near = near if near.exists() else HERE / folder / f"{name}.pel"
-                found[name] = own if name == "system" else near
-                visit(found[name])
+                own = HERE / "system" / (system + ".pel") if name == "system" else near
+                data = source if own == path else read(own)
+                found[name] = (own, data)
+                visit(data)
 
-    visit(path)
-    return list(found.values())
+    visit(source)
+    return Sources(source, tuple(found.values()))
+
+
+def used_files(path, system=SYSTEM):
+    return [file for file, _ in sources(path, system).modules]
 
 
 def imports(path, system=SYSTEM):
-    return [file.read_bytes() for file in used_files(path, system)]
+    return sources(path, system).imports()
 
 
 def public(source):

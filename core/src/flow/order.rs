@@ -157,6 +157,7 @@ fn chained(part: &Function, claim: &Claim) -> Option<Order> {
             steps: Vec::new(),
             rule: None,
             keeps: None,
+            joins: None,
             line: 0,
         },
         slice,

@@ -1,7 +1,8 @@
 use super::Parser;
 
-const STARTS: [&str; 15] = [
+const STARTS: [&str; 16] = [
     "let",
+    "defer",
     "if",
     "for",
     "while",

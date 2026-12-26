@@ -1,4 +1,6 @@
 use super::*;
+use crate::model::Width;
+use crate::parse::Expr;
 
 #[derive(Clone)]
 pub(super) struct Part {
@@ -47,6 +49,14 @@ const EXCEEDED: &str = "bytes of stack, but the bound is";
 
 const BRIEF: usize = 50_000_000;
 
+pub fn constants(src: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let function = crate::parse::parse(src)?;
+    let flow = build::contract(&function, false)?;
+    let data = super::data::Data::new(&function, &flow, false)?;
+    let named = data.blocks.iter().filter(|b| b.beside.is_some());
+    Ok(named.map(|b| (b.name.clone(), b.held())).collect())
+}
+
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
     let made = compiled(src, goal, false);
     let outside = |e: &String| e.contains(super::carry::OUTSIDE);
@@ -69,7 +79,10 @@ fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
     (first.candidate, first.files) = (String::new(), Vec::new());
     if !fine && first.finer {
         let next = attempted(src, goal, (None, brief, true), memo);
-        if let Some(next) = next.ok().filter(|next| next.lacking.is_empty() && next.image == first.image) {
+        if let Some(next) = next
+            .ok()
+            .filter(|next| next.lacking.is_empty() && next.image == first.image)
+        {
             return Ok(next);
         }
     }
@@ -85,6 +98,10 @@ fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
         return Ok(next);
     }
     suspect(src, &first, asked.hopeless());
+    let haste = super::facts::Licence::Haste.open();
+    if haste && super::facts::scalar(|| fails(src, goal, &first, fine)) {
+        return Ok(first);
+    }
     let long = left.map(|_| attempted(src, goal, (Some(&asked), None, fine), memo));
     let long = long.and_then(Result::ok).filter(same);
     if let Some(mut found) = long {
@@ -106,6 +123,35 @@ fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
     }
     found.reasons = asked.noted(&found.reasons);
     Ok(found)
+}
+
+fn fails(src: &str, goal: Goal, first: &Unit, fine: bool) -> bool {
+    let memo = &cache::Memo::default();
+    let Ok(plain) = attempted(src, Goal::Image, (None, None, fine), memo) else {
+        return false;
+    };
+    if plain.image == first.image {
+        return false;
+    }
+    let brief = Some(BRIEF);
+    let Ok(plain) = attempted(src, goal, (None, brief, fine), memo) else {
+        return false;
+    };
+    if !lacks(&plain) || memo.tired() {
+        return false;
+    }
+    let asked = grow::Asked::new(&plain, crate::switch::number("PEL_FIND"));
+    let next = attempted(src, goal, (Some(&asked), brief, fine), memo);
+    next.is_ok_and(|next| lacks(&next)) && !memo.tired()
+}
+
+fn lacks(found: &Unit) -> bool {
+    let lemma = |n: usize| {
+        let own = format!("{n}\t");
+        let row = found.origins.lines().find(|r| r.starts_with(&own));
+        row.is_some_and(|r| r.split('\t').nth(2) == Some("Lemma"))
+    };
+    found.lacking.iter().any(|(n, _)| !lemma(*n))
 }
 
 fn suspect(src: &str, found: &Unit, hard: Option<usize>) {
@@ -496,12 +542,15 @@ pub(super) fn arranged(
         let codes = parts.iter().map(|p| &p.code).collect::<Vec<_>>();
         let mode = emit::Mode {
             private,
-            roomy: tall || checked,
+            roomy: tall || checked || adopt::given().is_some(),
             recursive,
             upper: tight && private && calls,
             deep,
         };
-        let found = flow.emit(&codes, mode);
+        let found = match flow.emit(&codes, mode) {
+            Err(e) if adopt::given().is_some() && emit::crowded(&e) => Ok(flow.unplaced()),
+            found => found,
+        };
         let direct = flow.blocks.iter().filter_map(|b| match b.end {
             End::Call(i, ..) => Some(i),
             _ => None,
@@ -563,7 +612,7 @@ pub(super) fn arranged(
         }
     }
     let needed = parts.last().map_or(0, |p| p.code.depth.base);
-    if needed > 0 && function.signature.stack.is_none() && !checked {
+    if needed > 0 && function.signature.stack.is_none() && !checked && adopt::given().is_none() {
         return Err(format!(
             "'{}' needs a stack bound of {needed} bytes",
             function.name
@@ -573,7 +622,10 @@ pub(super) fn arranged(
         let [part] = &mut parts[..] else {
             return Err("only a function without calls is compared with other code".into());
         };
-        adopt::adopt(part, bytes)?;
+        let said = |e: &Expr| matches!(e, Expr::Name(own) if own.starts_with("result"));
+        let free = !function.ensures.iter().any(|(_, c)| c.any(said));
+        let free = free && function.results() == [Width::Word] || adopt::alone();
+        adopt::adopt(part, bytes, free)?;
     }
     let last = parts.len() - 1;
     let mut data = data::Data::new(&function, &parts[last].flow, checked)?;
@@ -714,10 +766,7 @@ pub(crate) fn scans(src: &str) -> bool {
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
     let example = function.example()?;
-    let given = function.requires.iter().all(|(_, c)| c.plain().is_some());
-    let plain_ends = !function.ensures.iter().any(|(_, c)| c.specified());
-    let within = function.helpers.iter().all(|f| f.system.is_none());
-    if given && plain_ends && within && function.others.is_empty() {
+    if function.plain_contract() {
         return Ok(crate::model::Library {
             example,
             ..Default::default()
@@ -779,7 +828,7 @@ pub fn fits(src: &str, rooms: &[u64]) -> Result<(), String> {
     };
     let look = |gap: &sample::Gap| match *gap {
         sample::Gap::Argument(r) => given(r),
-        sample::Gap::Byte(region, _) => given(region.length()).map(|_| 0),
+        sample::Gap::Byte(region, _) => given(flow.size(region).slot).map(|_| 0),
         _ => None,
     };
     for (line, claim) in flow.duties.clone() {

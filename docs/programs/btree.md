@@ -6,7 +6,7 @@ proof yet**, not even for memory safety.
 
 ```sh
 pel build core/examples/btree_tool.pel btree \
-  --room area=268435456 --room room=134217728 --out btree
+  --room state=8388608 --room area=268435456 --room room=134217728 --out btree
 ./btree data.db put colour blue
 ./btree data.db get colour
 printf 'a\t1\nb\t2\n' | ./btree data.db load
@@ -19,6 +19,71 @@ reads lines with a key, a tab and a value, commits after every 100,000 lines or
 after the given number, and prints how many are confirmed. `check` reads the
 whole tree and the free lists. The status is 1 for a missing key and 2 for damage
 or a failed call.
+
+## Commit several changes together
+
+`batch` reads one transaction from standard input. Frame each command as
+a RESP2 array of bulk strings. Begin with `MULTI`, send any number of
+`SET key value` and `DEL key` commands, then finish with `EXEC` and EOF.
+Keys and values can contain any byte. Deleting a missing key succeeds.
+
+```sh
+{
+  printf '*1\r\n$5\r\nMULTI\r\n'
+  printf '*3\r\n$3\r\nSET\r\n$3\r\nred\r\n$1\r\n1\r\n'
+  printf '*2\r\n$3\r\nDEL\r\n$4\r\nblue\r\n'
+  printf '*1\r\n$4\r\nEXEC\r\n'
+} | ./btree data.db batch
+./btree data.db get red
+```
+
+Each command must fit in `room`. The program applies changes in order and
+commits once. An incomplete command, a read error, an unknown operation
+or even one extra byte after `EXEC` aborts the batch. On success the
+program exits with status 0 and prints nothing. Check the file again
+after a failed sync.
+
+## Binary backup and restore
+
+`dump` writes an ordered stream to standard output. It preserves every
+byte of a key and value, including zeros, tabs and newlines. `restore`
+reads that stream from standard input. Use a new path or an empty tree.
+
+```sh
+./btree data.db dump > snapshot.bin &&
+./btree fresh.db restore < snapshot.bin &&
+./btree fresh.db check
+```
+
+For compressed backups, [stage the output and check the entire pipeline](backup.md).
+A decoder can emit the last record before it discovers a bad checksum.
+
+The new tree holds the live entries. It does not copy the original pages,
+free lists or transaction numbers. A restore commits once, after the end
+record and EOF. It rejects truncated records, bad checksums, duplicate or
+out-of-order keys and extra bytes. A failed restore can leave an empty
+file or uncommitted pages. It never intentionally replaces a nonempty
+tree. As with any commit, inspect the tree again after a failed sync.
+
+The transfer buffers one record at a time or more. A record needs
+`12 + key.len() + value.len()` bytes of `room`. Increase `--room room`
+on both builds if a single record is larger than the buffer. The whole
+archive can be much larger than memory.
+
+The [format](../../core/examples/btree_archive.pel) uses little-endian
+integers and XXH32 with seed zero. The checksums are for accidental damage.
+
+| Part | Bytes |
+| --- | --- |
+| Header | `PelTree1` and a 64-bit entry count |
+| Each entry | 32-bit key length, 32-bit value length, key, value and a 32-bit checksum over both lengths and both strings |
+| End | `done` and a 32-bit checksum of the header |
+
+[Tests](../../core/tests/btree_archive.py) use an independent encoder and
+interrupt the process during restore. The transfer and the tree as a whole
+have no machine-code proof.
+
+## Store interface
 
 | Function | Use |
 | --- | --- |

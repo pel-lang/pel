@@ -6,7 +6,7 @@
 #define EACH(f) f(given) f(answer) f(call) f(inlined) f(result) f(asserted) f(entered) f(turned) \
   f(counted) f(shown) f(proved) f(shorter) f(deep) f(viewed) f(narrow) f(filled) f(flag) f(kind) f(all) f(named) f(ruled) f(signs) f(roomy) \
   f(sums) f(equal) f(apart) f(either) f(hidden) f(left) \
-  f(emptied)
+  f(emptied) f(fixed_length) f(counted_length)
 #define DECLARE(name) uint64_t name(uint8_t *, uint64_t, uint64_t, uint64_t);
 #define RUN(name) \
   if (!strcmp(given_name, #name)) printf("%llu\n", (unsigned long long)name(s, 8, a, b));

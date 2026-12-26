@@ -1,6 +1,6 @@
 use super::head::Head;
 use super::record::Shape;
-use super::{tokenize, Condition, Expr, Function, Parser};
+use super::{tokenize, Condition, Expr, Function, Parse, Parser};
 use crate::model::{Cmp, Unit, Width};
 use std::cell::Cell;
 
@@ -31,6 +31,7 @@ spec fn equal_slices(a: &[u8], b: &[u8]) -> bool {
 #[derive(Default)]
 pub(super) struct Equality {
     known: Option<usize>,
+    loading: bool,
     wanted: Cell<bool>,
     foreign: Cell<bool>,
 }
@@ -43,6 +44,15 @@ impl Equality {
     fn missing(&self) -> bool {
         self.wanted.get() && !self.foreign.get()
     }
+}
+
+pub(super) fn user_definition(name: &str) -> Result<(), String> {
+    if [PLACE, EQUAL, RULE].contains(&name) {
+        return Err(format!(
+            "'{name}' is reserved for '==' on byte slices, choose another one"
+        ));
+    }
+    Ok(())
 }
 
 impl Parser<'_> {
@@ -79,12 +89,11 @@ impl Parser<'_> {
         Ok(Some(Condition(Expr::Spec(k, both), Cmp::Eq, truth)))
     }
 
-    pub(super) fn taken(&self, name: &str) -> String {
-        match self.equality.known.is_some() && [PLACE, EQUAL, RULE].contains(&name) {
-            true => {
-                format!("'{name}' is the name of a part of '==' for slices, choose another one")
-            }
-            false => format!("duplicate specification function '{name}'"),
+    pub(super) fn user_definition(&self, name: &str) -> Result<(), String> {
+        if self.equality.loading {
+            Ok(())
+        } else {
+            user_definition(name)
         }
     }
 
@@ -92,7 +101,9 @@ impl Parser<'_> {
         let own = tokenize(MEANING)?.tokens;
         let mut lines = own.into_iter().map(|t| (0, t.1)).collect();
         std::mem::swap(&mut self.tokens, &mut lines);
+        self.equality.loading = true;
         self.items(&mut Vec::new())?;
+        self.equality.loading = false;
         self.tokens = lines;
         self.pos = 0;
         self.equality.known = self.known(EQUAL);
@@ -100,18 +111,14 @@ impl Parser<'_> {
     }
 }
 
-pub(super) fn parsed(src: &str) -> Result<Function, String> {
-    headed(src, false).map(|x| x.0)
-}
-
-pub(super) fn headed(src: &str, declaration: bool) -> Result<(Function, Vec<Head>), String> {
+pub(super) fn headed(src: &str, mode: Parse) -> Result<(Function, Vec<Head>), String> {
     let run = |mut p: Parser| {
-        let found = p.function(declaration);
+        let found = p.function(mode);
         let found = found.map_err(|e| format!("line {}: {e}", p.line()))?;
-        Ok::<_, String>((found, p.equality.missing() && !declaration, p.heads))
+        Ok::<_, String>((found, p.equality.missing(), p.heads))
     };
     let (found, missing, heads) = run(tokenize(src)?)?;
-    if !missing {
+    if !missing || matches!(mode, Parse::Interface) && found.plain_contract() {
         return Ok((found, heads));
     }
     let p = tokenize(src)?.acquainted()?;

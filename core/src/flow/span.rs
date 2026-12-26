@@ -142,7 +142,12 @@ impl<'a> Span<'a> {
                 let index = self.value(index, frame)?;
                 let (region, at) = self.place(region, index, frame)?;
                 let room = region.0 >= 2 && region.0 < WORDS;
-                let count = (self.size)(region.length()).filter(|_| room)?;
+                let known = self.flow.fixed.get(&region.0).copied();
+                let count = known.or_else(|| {
+                    let count = self.flow.size(region);
+                    (self.size)(count.slot).and_then(|n| count.value(n))
+                });
+                let count = count.filter(|_| room)?;
                 let limit = count.checked_mul(self.flow.unit(region).stride)?;
                 let end = at.1.checked_add(size.bytes())?;
                 (end <= limit).then_some((0, 0))

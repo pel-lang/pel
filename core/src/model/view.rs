@@ -24,7 +24,7 @@ impl Builder<'_> {
         if self.function.signature.unit(region) != Unit::BYTE {
             return Err("compare slices of wide elements by index".into());
         }
-        let extent = self.term(Value::Argument(region.length()));
+        let extent = self.count(region);
         let (start, length) = if let Some((lo, hi)) = bounds {
             let start = self.expr(s, lo, mode)?;
             self.number(start)?;

@@ -1,0 +1,82 @@
+spec fn checksum(start: usize, s: &[u8], n: usize) -> usize {
+    if n == 0 { start } else { (checksum(start, s, n - 1) * 31 + s[n - 1]) % 65521 }
+}
+
+fn add(s: &[u8], start: usize) -> usize
+    requires start < 65521
+    ensures result == checksum(start, s, s.len()), result < 65521
+{
+    let mut sum = start;
+    for i in 0..s.len()
+        invariant sum == checksum(start, s, i), sum < 65521
+    {
+        sum = (sum * 31 + s[i]) % 65521;
+    }
+    return sum;
+}
+
+pub fn in_two_parts(s: &[u8], cut: usize) -> usize
+    requires cut <= s.len()
+    ensures result == checksum(1, s, s.len())
+{
+    let sum = add(s[0..cut], 1);
+    return add(s[cut..s.len()], sum);
+}
+
+pub fn in_blocks(s: &[u8]) -> usize
+    ensures result == checksum(1, s, s.len())
+{
+    let mut sum = 1;
+    let mut at = 0;
+    while at < s.len()
+        invariant at <= s.len(), sum < 65521, sum == checksum(1, s, at)
+    {
+        let mut next = s.len();
+        if s.len() - at > 64 { next = at + 64; }
+        sum = add(s[at..next], sum);
+        at = next;
+    }
+    return sum;
+}
+
+struct Quote { open: bool, escaped: bool }
+
+spec fn turn(q: Quote, c: usize) -> Quote {
+    if q.escaped { Quote { open: q.open, escaped: false } }
+    else { if c == b'\\' { Quote { open: q.open, escaped: true } }
+    else { if c == b'"' { Quote { open: !q.open, escaped: false } } else { q } } }
+}
+
+spec fn quote(start: Quote, s: &[u8], n: usize) -> Quote {
+    if n == 0 { start } else { turn(quote(start, s, n - 1), s[n - 1]) }
+}
+
+spec fn commas(start: Quote, s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { commas(start, s, n - 1) + if s[n - 1] == b',' && !quote(start, s, n - 1).open { 1 } else { 0 } }
+}
+
+fn count(s: &[u8], start: Quote) -> (usize, Quote)
+    ensures result.0 == commas(start, s, s.len()), result.1 == quote(start, s, s.len()), result.0 <= s.len()
+{
+    let mut found = 0;
+    let mut q = start;
+    for i in 0..s.len()
+        invariant found == commas(start, s, i), q == quote(start, s, i), found <= i
+    {
+        let c = s[i];
+        if c == b',' && !q.open { found = found + 1; }
+        if q.escaped { q = Quote { open: q.open, escaped: false }; }
+        else if c == b'\\' { q = Quote { open: q.open, escaped: true }; }
+        else if c == b'"' { q = Quote { open: !q.open, escaped: false }; }
+    }
+    return (found, q);
+}
+
+pub fn fields(s: &[u8], cut: usize) -> usize
+    requires cut <= s.len()
+    ensures result == commas(Quote { open: false, escaped: false }, s, s.len())
+{
+    let (first, q) = count(s[0..cut], Quote { open: false, escaped: false });
+    let (rest, last) = count(s[cut..s.len()], q);
+    return first + rest;
+}

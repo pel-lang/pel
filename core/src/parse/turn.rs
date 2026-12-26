@@ -49,6 +49,19 @@ impl Claim {
         });
     }
 
+    pub(crate) fn settle(&mut self, name: &str, value: u64) {
+        let mut set = |e: &mut Expr| {
+            if matches!(e, Expr::Name(own) if own == name) {
+                *e = Expr::Num(value);
+            }
+        };
+        if let Some((_, low, high)) = &mut self.range {
+            visit(low, &mut set);
+            visit(high, &mut set);
+        }
+        self.each(&mut set);
+    }
+
     pub(super) fn turns(&self, var: &str, name: &str, low: Expr, high: Expr) -> Self {
         let mut all = self.clone();
         all.rename(var, name);
@@ -67,12 +80,13 @@ fn leaves(lines: &[Line]) -> bool {
 
 struct Copied {
     names: BTreeSet<String>,
+    times: usize,
 }
 
 impl Copied {
     fn mark(&self, name: &mut String) {
         if self.names.contains(name.as_str()) {
-            name.push('#');
+            name.push_str(&"#".repeat(self.times));
         }
     }
 
@@ -180,7 +194,7 @@ impl Copied {
     }
 }
 
-pub(crate) fn copied(lines: &[Line]) -> Vec<Line> {
+pub(crate) fn copied(lines: &[Line], times: usize) -> Vec<Line> {
     let mut names = BTreeSet::new();
     for Line(_, stmt) in lines {
         match stmt {
@@ -193,7 +207,7 @@ pub(crate) fn copied(lines: &[Line]) -> Vec<Line> {
     }
     names.remove("_");
     let mut all = lines.to_vec();
-    Copied { names }.lines(&mut all);
+    Copied { names, times }.lines(&mut all);
     all
 }
 

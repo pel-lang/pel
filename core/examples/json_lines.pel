@@ -1,0 +1,250 @@
+use document;
+use find;
+use files;
+use sequence: compact;
+use system;
+use numbers: put_number, MOST;
+
+const MAX_PATH: usize = 16384;
+const MAX_LINE: usize = 1048576;
+const PATH_WORDS: usize = MAX_PATH + 200;
+const LINE_WORDS: usize = MAX_LINE + 200;
+
+const BAD_INPUT: usize = 1;
+const BAD_ARGUMENT: usize = 2;
+const FAILED: usize = 3;
+const LINE_NAME: [u8; 10] = b"json_lines";
+const USAGE_HEAD: [u8; 7] = b"usage: ";
+const USAGE_TAIL: [u8; 13] = b" '[\"key\",0]'\n";
+const INVALID_PATH: [u8; 52] = b": expected a JSON array of keys or unsigned indices\n";
+const LONG_PATH: [u8; 27] = b": path exceeds 16384 bytes\n";
+const LINE_PREFIX: [u8; 7] = b": line ";
+const BAD_JSON: [u8; 15] = b": invalid JSON\n";
+const TOO_BIG: [u8; 22] = b": number out of range\n";
+const LINE_LIMIT: [u8; 29] = b": line exceeds 1048576 bytes\n";
+const READ_ERROR: [u8; 14] = b": read failed\n";
+const WRITE_ERROR: [u8; 15] = b": write failed\n";
+const MISSING: [u8; 5] = b"null\n";
+const INTERNAL_ERROR: [u8; 22] = b": cannot locate value\n";
+const OVERFLOW: [u8; 17] = b": too many lines\n";
+
+fn complaint(prefix: &[u8], message: &[u8], status: usize) -> usize with io {
+    if write_all(ERRORS, prefix) != 0 { return FAILED; }
+    if write_all(ERRORS, message) != 0 { return FAILED; }
+    return status;
+}
+
+fn line_error(name: &[u8], line: usize, message: &[u8], status: usize) -> usize with io {
+    let mut digits: [u8; 20];
+    let end = put_number(digits, 0, line);
+    if write_all(ERRORS, name) != 0 { return FAILED; }
+    if write_all(ERRORS, LINE_PREFIX) != 0 { return FAILED; }
+    return complaint(digits[..end], message, status);
+}
+
+fn valid_path(path: &[u64]) -> bool {
+    if path[2] & 255 != ARRAY { return false; }
+    let mut i = 4;
+    while i < path[0] {
+        let tag = path[i] & 255;
+        if tag != TEXT && tag != DECODED && tag != NATURAL { return false; }
+        i = i + 2;
+    }
+    return true;
+}
+
+fn array_entry(tape: &[u64], e: usize, index: usize) -> usize {
+    if tape[e] & 255 != ARRAY || index >= tape[e] >> 8 { return 0; }
+    let mut i = e + 2;
+    for k in 0..index {
+        let tag = tape[i] & 255;
+        if tag == OBJECT || tag == ARRAY { i = tape[i + 1]; }
+        else { i = i + 2; }
+    }
+    return i;
+}
+
+fn object_entry(tape: &[u64], out: &[u8], text: &[u8], e: usize, key: &[u8]) -> usize {
+    let (found, next) = find(tape, out, text, e, key);
+    if found != Found::Value { return 0; }
+    return next;
+}
+
+fn lookup(path: &[u64], keys: &[u8], arg: &[u8], tape: &[u64], out: &[u8], text: &[u8]) -> usize {
+    let mut e = 2;
+    let mut i = 4;
+    while i < path[0] {
+        let tag = path[i] & 255;
+        let value = path[i + 1];
+        if tag == NATURAL {
+            e = array_entry(tape, e, value);
+        } else {
+            let end = value + (path[i] >> 8);
+            if tag == TEXT { e = object_entry(tape, out, text, e, arg[value..end]); }
+            else { e = object_entry(tape, out, text, e, keys[value..end]); }
+        }
+        if e == 0 { return 0; }
+        i = i + 2;
+    }
+    return e;
+}
+
+fn open_path(name: &[u8], args: &[u8], tape: &mut [u64], out: &mut [u8]) -> (&[u8] from args, usize) with io
+    requires tape.len() >= PATH_WORDS, out.len() >= MAX_PATH
+    ensures result.0.len() <= MAX_PATH
+{
+    let (from, end) = argument(args, 1);
+    if end >= args.len() || end + 1 != args.len() {
+        if write_all(ERRORS, USAGE_HEAD) != 0 { return (args[..0], FAILED); }
+        return (args[..0], complaint(name, USAGE_TAIL, BAD_ARGUMENT));
+    }
+    if end - from > MAX_PATH { return (args[..0], complaint(name, LONG_PATH, BAD_ARGUMENT)); }
+    let (reply, _) = json_read(tape[..PATH_WORDS], out[..MAX_PATH], args[from..end]);
+    if reply != Reply::Ok || !valid_path(tape[..PATH_WORDS]) {
+        return (args[..0], complaint(name, INVALID_PATH, BAD_ARGUMENT));
+    }
+    return (args[from..end], 0);
+}
+
+struct InputLines { at: usize, end: usize, line: usize, eof: bool }
+
+fn start_lines() -> InputLines {
+    return InputLines { at: 0, end: 0, line: 0, eof: false };
+}
+
+fn read_line(name: &[u8], room: &mut [u8], before: InputLines) -> (InputLines, usize, usize) with io
+    requires before.at <= before.end, before.end <= room.len(), before.line < MOST, room.len() == MAX_LINE + 1
+    ensures result.1 <= result.0.at, result.0.at <= result.0.end, result.0.end <= room.len(),
+        result.2 == 0 && result.1 == result.0.at ==> result.0.eof == true,
+        result.2 == 0 && result.1 < result.0.at ==> room[result.0.at - 1] == 10
+{
+    if before.eof { return (before, before.at, 0); }
+    let mut next = before;
+    next.line = before.line + 1;
+    let mut i = before.at;
+    loop {
+        while i < next.end {
+            if room[i] == b'\n' {
+                let start = next.at;
+                next.at = i + 1;
+                return (next, start, 0);
+            }
+            i = i + 1;
+        }
+        if next.at > 0 {
+            next.end = compact[u8](room, next.at, next.end);
+            next.at = 0;
+            i = next.end;
+        }
+        if next.end == room.len() { return (next, 0, line_error(name, next.line, LINE_LIMIT, BAD_INPUT)); }
+        let (got, code) = read_some(INPUT, room[next.end..]);
+        if code != 0 { return (next, 0, line_error(name, next.line, READ_ERROR, FAILED)); }
+        if got == 0 {
+            next.eof = true;
+            if next.end > 0 {
+                room[next.end] = b'\n';
+                next.at = next.end + 1;
+                next.end = next.at;
+            }
+            return (next, 0, 0);
+        }
+        next.end = next.end + got;
+    }
+}
+
+fn next_record(name: &[u8], arg: &[u8], tape: &mut [u64], out: &mut [u8], room: &mut [u8], before: InputLines)
+    -> (&mut [u8] from room, InputLines, usize, usize) with io
+    requires before.at <= before.end, before.end <= room.len(), before.line < MOST,
+        tape.len() == PATH_WORDS + LINE_WORDS, out.len() == MAX_PATH + MAX_LINE, room.len() == MAX_LINE + 1
+    ensures result.1.at <= result.1.end, result.1.end <= room.len(),
+        result.3 == 0 && result.0.len() == 0 ==> result.1.eof == true,
+        result.0.len() > 0 ==> result.1.line == before.line + 1
+{
+    let (next, start, status) = read_line(name, room, before);
+    if status != 0 || start == next.at { return (room[..0], next, 0, status); }
+    let text = room[start..next.at - 1];
+    let (reply, _) = json_read(tape[PATH_WORDS..], out[MAX_PATH..], text);
+    if reply == Reply::Range { return (room[..0], next, 0, line_error(name, next.line, TOO_BIG, BAD_INPUT)); }
+    if reply != Reply::Ok { return (room[..0], next, 0, line_error(name, next.line, BAD_JSON, BAD_INPUT)); }
+    let e = lookup(tape[..PATH_WORDS], out[..MAX_PATH], arg, tape[PATH_WORDS..], out[MAX_PATH..], text);
+    return (room[start..next.at], next, e, 0);
+}
+
+fn scalar_end(text: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    if text[start] == b'"' {
+        while i < text.len() {
+            if text[i] == b'"' { return i + 1; }
+            if text[i] == b'\\' { i = i + 1; }
+            i = i + 1;
+        }
+    } else {
+        while i < text.len() {
+            let c = text[i];
+            if c <= b' ' || c == b',' || c == b']' || c == b'}' { return i; }
+            i = i + 1;
+        }
+    }
+    return i;
+}
+
+fn source_span(text: &[u8], wanted: usize) -> (usize, usize) {
+    let mut i = 0;
+    let mut e = 2;
+    let mut start = text.len();
+    let mut depth = 0;
+    while i < text.len() {
+        let c = text[i];
+        if c <= b' ' || c == b',' || c == b':' {
+            i = i + 1;
+            continue;
+        }
+        if c == b']' || c == b'}' {
+            i = i + 1;
+            if depth > 0 {
+                depth = depth - 1;
+                if depth == 0 { return (start, i); }
+            }
+            continue;
+        }
+        if e == wanted { start = i; }
+        if c == b'[' || c == b'{' {
+            if e >= wanted { depth = depth + 1; }
+            i = i + 1;
+        } else {
+            i = scalar_end(text, i);
+            if e == wanted { return (start, i); }
+        }
+        e = e + 2;
+    }
+    return (0, 0);
+}
+
+fn project(row: &mut [u8], e: usize, line: usize) -> usize with io {
+    if e == 0 {
+        if write_all(OUTPUT, MISSING) != 0 { return line_error(LINE_NAME, line, WRITE_ERROR, FAILED); }
+        return 0;
+    }
+    let (start, end) = source_span(row[..row.len() - 1], e);
+    if end <= start || end >= row.len() { return line_error(LINE_NAME, line, INTERNAL_ERROR, FAILED); }
+    row[end] = b'\n';
+    if write_all(OUTPUT, row[start..end + 1]) != 0 { return line_error(LINE_NAME, line, WRITE_ERROR, FAILED); }
+    return 0;
+}
+
+pub fn json_lines(args: &[u8], tape: &mut [u64], out: &mut [u8], room: &mut [u8]) -> usize with io
+    stack 8192
+    requires tape.len() == PATH_WORDS + LINE_WORDS, out.len() == MAX_PATH + MAX_LINE, room.len() == MAX_LINE + 1
+{
+    let (arg, code) = open_path(LINE_NAME, args, tape, out);
+    if code != 0 { return code; }
+    let mut rows = start_lines();
+    while rows.line < MOST {
+        let (mut row, next, e, status) = next_record(LINE_NAME, arg, tape, out, room, rows);
+        if status != 0 || row.len() == 0 { return status; }
+        let result = project(row, e, next.line);
+        if result != 0 { return result; }
+        rows = next;
+    }
+    return complaint(LINE_NAME, OVERFLOW, FAILED);
+}

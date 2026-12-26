@@ -26,6 +26,46 @@ impl Region {
     }
 }
 
+pub fn address(name: &str) -> String {
+    format!("address({name})")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Count {
+    pub slot: usize,
+    pub times: u64,
+    pub plus: u64,
+}
+
+impl Count {
+    pub fn of(slot: usize) -> Self {
+        let (times, plus) = (1, 0);
+        Self { slot, times, plus }
+    }
+    pub fn plain(self) -> Option<usize> {
+        (self == Self::of(self.slot)).then_some(self.slot)
+    }
+    pub fn value(self, n: u64) -> Option<u64> {
+        n.checked_mul(self.times)?.checked_add(self.plus)
+    }
+    pub fn text(self, own: &str) -> String {
+        let own = match self.times {
+            1 => own.to_string(),
+            times => format!("{own} * {times}"),
+        };
+        match self.plus {
+            0 => own,
+            plus => format!("({own} + {plus})"),
+        }
+    }
+    pub fn room(self, stride: u64) -> String {
+        match (self.text(&word(self.slot)), stride) {
+            (text, 1) => text,
+            (text, stride) => format!("{text} * {stride}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Buffer {
     pub name: String,
@@ -33,6 +73,8 @@ pub struct Buffer {
     pub access: Access,
     pub unit: Unit,
     pub fixed: Option<u64>,
+    pub known: bool,
+    pub sized: Option<Count>,
     pub ghost: bool,
     pub crew: bool,
 }
@@ -46,6 +88,18 @@ impl Buffer {
     }
     pub fn stream(&self) -> bool {
         self.ghost && self.region.0 < TABLES
+    }
+    pub fn words(&self) -> usize {
+        match self.known {
+            true => 1,
+            false => 2,
+        }
+    }
+    pub fn count(&self) -> Count {
+        self.sized.unwrap_or(Count::of(self.region.length()))
+    }
+    pub fn length(&self) -> Option<usize> {
+        (!self.known).then(|| self.region.length())
     }
 }
 
@@ -63,11 +117,49 @@ impl Scalar {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct Beside {
+    pub page: Option<u64>,
+    pub all: Vec<(u64, String, Vec<u8>)>,
+}
+
+impl Beside {
+    pub fn of(&self, name: &str) -> Option<u64> {
+        self.all.iter().find(|x| x.1 == name).map(|x| x.0)
+    }
+
+    pub fn defined(&self, lead: &str, asked: &str) -> String {
+        let given = "(R:num -> bool) (W:num -> bool)";
+        let mut out = String::new();
+        let page = self.page.map(|n| format!("MOD p 4096 = {n}"));
+        let mut facts = page.into_iter().collect::<Vec<_>>();
+        for (k, (far, _, bytes)) in self.all.iter().enumerate() {
+            let text = crate::flow::data::literal(bytes);
+            out.push_str(&format!("define {lead}held{k} = {text};\n"));
+            facts.push(format!("constant_at (WADD p {far}) {lead}held{k} R W h"));
+        }
+        let facts = facts.join(" /\\ ");
+        out + &format!("define {lead}beside p {given} (h:num -> num) = {facts};\ndefine {asked}_here p {given} (r:num -> num) (h:num -> num) = {asked} R W r h /\\ {lead}beside p R W h;\n")
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct Returned {
+    pub source: Region,
+    pub access: Access,
+    pub slot: usize,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Signature {
+    pub returned: Option<Returned>,
     pub buffers: Vec<Buffer>,
     pub scalars: Vec<Scalar>,
     pub stack: Option<u64>,
     pub cleared: bool,
+    pub extended: Vec<(String, bool)>,
+    pub beside: Beside,
+    pub twins: Vec<(usize, usize)>,
+    pub addressed: bool,
     pub words: Vec<String>,
 }
 
@@ -77,7 +169,27 @@ impl Signature {
     }
     pub fn slots(&self) -> usize {
         let scalars = self.scalars.iter().filter(|s| !s.shade());
-        2 * self.real().count() + scalars.count()
+        let words = self.real().map(Buffer::words);
+        words.sum::<usize>() + scalars.count()
+    }
+    pub fn places(&self) -> impl Iterator<Item = (String, usize)> + '_ {
+        let all = self
+            .placed()
+            .filter(|b| self.addressed && !b.ghost && !b.table());
+        all.map(|b| (address(&b.name), b.region.0))
+    }
+    pub fn twin(&self, a: usize, b: usize) -> Option<(usize, usize)> {
+        let mut all = self.twins.iter().copied();
+        all.find(|&pair| pair == (a, b) || pair == (b, a))
+    }
+    pub fn gap(&self, h: usize, g: usize) -> String {
+        let (first, last) = (h.min(g), h.max(g));
+        let [first, last] = [first, last].map(|slot| {
+            let own = self.buffers.iter().find(|b| b.region.0 == slot);
+            let room = own.map_or(String::new(), |b| self.room(b.region));
+            format!("({}) ({room})", crate::arm::word(slot))
+        });
+        format!("separate {first} {last}")
     }
     pub fn real(&self) -> impl Iterator<Item = &Buffer> {
         self.buffers.iter().filter(|b| !b.ghost)
@@ -94,6 +206,8 @@ impl Signature {
                 access: Access::Read,
                 unit: Unit::BYTE,
                 fixed: None,
+                known: false,
+                sized: None,
                 ghost: true,
                 crew: false,
             });
@@ -106,6 +220,8 @@ impl Signature {
             access: Access::Read,
             unit,
             fixed: Some(count),
+            known: false,
+            sized: None,
             ghost: true,
             crew: false,
         });
@@ -126,6 +242,8 @@ impl Signature {
             access: Access::Read,
             unit,
             fixed: None,
+            known: false,
+            sized: None,
             ghost: true,
             crew: false,
         });
@@ -153,6 +271,65 @@ impl Signature {
         let found = self.buffers.iter().find(|b| b.region == region);
         found.and_then(|b| b.fixed)
     }
+    pub fn known(&self, region: Region) -> Option<u64> {
+        let found = self.buffers.iter().find(|b| b.region == region);
+        found.filter(|b| b.known).and_then(|b| b.fixed)
+    }
+    pub fn add_known(&mut self, name: String, access: Access, unit: Unit, count: u64) {
+        self.add_buffer(name, access, unit);
+        if let Some(own) = self.buffers.last_mut() {
+            own.fixed = Some(count);
+            own.known = true;
+        }
+    }
+    pub fn size(&self, region: Region) -> Count {
+        let found = self.buffers.iter().find(|b| b.region == region);
+        found.map_or(Count::of(region.length()), Buffer::count)
+    }
+    pub fn add_sized(&mut self, name: String, access: Access, unit: Unit) {
+        self.add_buffer(name, access, unit);
+        if let Some(own) = self.buffers.last_mut() {
+            own.known = true;
+        }
+    }
+    pub fn resize(
+        &mut self,
+        name: &str,
+        (count, times, plus): (&str, u64, u64),
+    ) -> Result<(), String> {
+        if self.buffer(count).is_some() {
+            return Err(format!(
+                "the length of '{name}' is a number, and '{count}' is a slice"
+            ));
+        }
+        let own = self.scalars.iter().find(|s| s.name == count);
+        let own = own.ok_or_else(|| {
+            format!("the length of '{name}' names '{count}', and that is no constant and no number among the parameters")
+        })?;
+        if own.shade() {
+            return Err(format!(
+                "the length of '{name}' has to be passed, and '{count}' is a ghost"
+            ));
+        }
+        if !matches!(
+            own.width,
+            Width::Byte | Width::Half | Width::Long | Width::Word
+        ) {
+            return Err(format!("the length of '{name}' is a usize, u8, u16, u32 or u64, and '{count}' has another type"));
+        }
+        let slot = own.slot;
+        let size = self.buffer(name).map_or(1, |b| b.unit.stride);
+        let one = u128::from(times) + u128::from(plus);
+        if one * u128::from(size) >= 1 << 63 {
+            return Err(format!(
+                "the length of '{name}' would be too large for memory if '{count}' is 1"
+            ));
+        }
+        let count = Count { slot, times, plus };
+        let found = self.buffers.iter_mut().filter(|b| b.name == name);
+        found.for_each(|b| b.sized = Some(count));
+        Ok(())
+    }
     pub fn add_local(&mut self, name: String, unit: Unit, count: u64) {
         self.add_buffer(name, Access::Write, unit);
         if let Some(own) = self.buffers.last_mut() {
@@ -164,10 +341,7 @@ impl Signature {
         if let Some(count) = self.fixed(region) {
             return (count * stride).to_string();
         }
-        match stride {
-            1 => word(region.length()),
-            stride => format!("{} * {stride}", word(region.length())),
-        }
+        self.size(region).room(stride)
     }
     pub fn wide(&self) -> bool {
         self.buffers.iter().any(|b| b.unit != Unit::BYTE)
@@ -179,6 +353,8 @@ impl Signature {
             access,
             unit,
             fixed: None,
+            known: false,
+            sized: None,
             ghost: false,
             crew: false,
         });
@@ -227,14 +403,11 @@ impl Signature {
         if self.dark() > LIT {
             return Err("at most 32 ghost parameters".into());
         }
-        let far = |b: &Buffer| b.fixed.is_some() && b.region.length() >= DIRECT;
+        let far = |b: &Buffer| b.fixed.is_some() && !b.known && b.region.length() >= DIRECT;
         if self.real().any(far) {
             return Err("a local array must lie in the first twelve words of its function: slices and arrays take two words each".into());
         }
-        if self
-            .stack
-            .is_some_and(|n| n % 16 != 0 || n > STACK)
-        {
+        if self.stack.is_some_and(|n| n % 16 != 0 || n > STACK) {
             return Err("a stack bound is a multiple of 16 bytes up to 1048576".into());
         }
         let mut names = std::collections::BTreeSet::from(["result"]);

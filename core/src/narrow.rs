@@ -110,13 +110,15 @@ pub(crate) fn steps(text: &str, kind: &str) -> Result<String, String> {
 }
 
 pub(crate) const ASKED: &str = "define guaranteed image = request image;";
+const SEATS: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 30, 31];
 const FREELY: &str = "(\\r h answer after. T)";
 const KEPT: &str =
-    "simp [front_code_def, all_keep_sp_def, keeps_sp_def, akeeps_sp_def, vkeeps_sp_def]";
+    "simp [front_code_def, all_keep_sp_def, keeps_sp_def, akeeps_sp_def, vkeeps_sp_def, wkeeps_sp_def]";
 
 pub struct Narrow {
     words: Vec<(Reg, u8)>,
     data: bool,
+    extended: Vec<(Reg, u8, bool)>,
 }
 
 pub(crate) fn small(signature: &Signature) -> Vec<(Reg, u8)> {
@@ -151,7 +153,16 @@ impl Narrow {
         let scalars = signature.scalars.iter().filter(|v| !v.shade());
         let words = scalars.filter_map(|v| bits(v.width).map(|n| (input(v.slot), n)));
         let words = words.collect::<Vec<_>>();
-        (!words.is_empty()).then_some(Self { words, data })
+        let known = signature.extended.iter().filter_map(|(name, sign)| {
+            let own = signature.scalars.iter().find(|v| v.name == *name)?;
+            Some((input(own.slot), bits(own.width)?, *sign))
+        });
+        let extended = known.collect();
+        (!words.is_empty()).then_some(Self {
+            words,
+            data,
+            extended,
+        })
     }
 
     fn lowered(&self) -> String {
@@ -204,7 +215,7 @@ impl Narrow {
 
     pub(crate) fn widened(&self, text: &str, second: &str) -> String {
         let more = if second.is_empty() { "" } else { "answer1 " };
-        let (lowered, bounded) = (self.lowered(), self.bounded());
+        let (lowered, bounded) = (self.lowered(), self.bounded() + &self.duties());
         let text = Self::outside(text);
         format!(
             "{text}
@@ -254,6 +265,62 @@ proof
     cases both; unfold [import_asked_def]; split {{ assumption }} {{ rewrite [h7]; assumption }} }}
   {{ intro; have both "policy_lowered r = r /\ policy_bounded r" {{ apply import_calm "R" "W" "r" "h"; assumption }}
     cases both; unfold_at h7 [import_wanted_def, h8]; assumption }}
+qed
+"#
+        )
+    }
+
+    fn duties(&self) -> String {
+        let all = self.extended.iter().map(|&(r, size, sign)| {
+            let low = format!("MOD (r {r}) {}", 1u64 << 32);
+            let small = format!("{low} < {}", 1u64 << size);
+            match sign {
+                true => {
+                    let least = (1u64 << 32) - (1u64 << (size - 1));
+                    format!(" /\\ ({} <= {low} ==> {least} <= {low})", 1u64 << size)
+                }
+                false => format!(" /\\ {small}"),
+            }
+        });
+        all.collect()
+    }
+
+    pub(crate) fn seats() -> String {
+        let all = SEATS.iter().map(|r| format!("seat{r}"));
+        all.collect::<Vec<_>>().join(", ")
+    }
+
+    pub(crate) fn raised(&self) -> String {
+        let seats = SEATS.iter().map(|&r| {
+            let size = self.words.iter().find(|w| usize::from(w.0) == r);
+            let value = size.map_or(format!("r {r}"), |w| format!("MOD (r {r}) {}", 1u64 << w.1));
+            format!("theorem seat{r}: !(r:num -> num). policy_lowered r {r} = {value}\nproof intro; simp [policy_lowered_def, UPDATE_def] qed\n\n")
+        });
+        let seats = seats.collect::<String>();
+        let calm = self.calm().replace("lowered", "policy_lowered");
+        format!(
+            r#"{seats}theorem mod_small: !x n. x < n ==> MOD x n = x
+proof intro; apply arith_mod "x" "n" "0" "x" >> arith qed
+
+theorem keep_same: !(r:num -> num) k v. v = r k ==> UPDATE r k v = r
+proof
+  intro; ext; simp [UPDATE_def]
+  cases "x = k" {{ rewrite [h2, h1]; simp }} {{ ifs >> simp }}
+qed
+
+theorem asked_small: !(R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num). asked_low R W r h ==> policy_lowered r = r /\ policy_bounded r
+proof
+  intro; unfold_at h1 [asked_low_def]
+{calm}  split {{ assumption }} {{ unfold [policy_bounded_def, WORD_def]; conjs >> {{ arith | {{ intro; arith }} }} }}
+qed
+
+theorem witness_all: available
+proof
+  note live witness_request; unfold_at live [available_low_def]
+  unfold [available_def]; exists "r"; exists "h"
+  have both "policy_lowered r = r /\ policy_bounded r" {{ apply asked_small "\i. T" "\i. T" "r" "h"; assumption }}
+  cases both
+  unfold [asked_def]; split {{ assumption }} {{ rewrite [h2]; assumption }}
 qed
 "#
         )

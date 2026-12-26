@@ -73,6 +73,7 @@ pub(super) struct Walk<'a> {
     pub opened: &'a [Summary],
     pub count: usize,
     pub why: Option<String>,
+    pub within: Option<Size>,
     pub until: Option<usize>,
 }
 
@@ -195,23 +196,31 @@ impl Value {
 }
 
 impl Value {
-    pub fn gain(self: &Rc<Self>, own: usize) -> Summary {
-        let free = |x: &Rc<Self>| (!x.carries()).then(|| x.clone());
+    pub fn gains(self: &Rc<Self>, own: usize) -> Option<Vec<Rc<Self>>> {
         match &**self {
-            Self::Carried(p) => (*p == own).then(|| Self::Number(0).into()),
-            Self::Round(x) => x.gain(own),
+            Self::Carried(p) => (*p == own).then(Vec::new),
+            Self::Round(x) => x.gains(own),
             Self::Make(Work::Add, a, b, _) => {
                 let (a, b) = match a.carries() {
                     true => (a, b),
                     false => (b, a),
                 };
-                let (a, b) = (a.gain(own)?, free(b)?);
-                match *a {
-                    Self::Number(0) => Some(b),
-                    _ => None,
-                }
+                let mut all = a.gains(own).filter(|_| !b.carries())?;
+                all.push(b.clone());
+                Some(all)
             }
-            Self::Pick(c, a, b) if !c.carries() => Some(Self::pick(c, a.gain(own)?, b.gain(own)?)),
+            Self::Pick(c, a, b) if !c.carries() => {
+                let (a, b) = (a.gains(own)?, b.gains(own)?);
+                let part = |all: &[Rc<Self>], i: usize| match all.get(i) {
+                    Some(x) => x.clone(),
+                    None => Self::Number(0).into(),
+                };
+                let all = 0..a.len().max(b.len());
+                Some(
+                    all.map(|i| Self::pick(c, part(&a, i), part(&b, i)))
+                        .collect(),
+                )
+            }
             _ => None,
         }
     }
@@ -403,6 +412,7 @@ impl Flow {
             opened,
             count: 0,
             why: None,
+            within: None,
             until: None,
         };
         let first = self.order[0];
@@ -417,7 +427,15 @@ impl Flow {
     fn roof(&self, x: Term) -> Option<u64> {
         match self.node(x) {
             Node::Num(n) => Some(n),
-            Node::Load(.., size) => u64::try_from(size.limit() - 1).ok(),
+            Node::Load(_, region, _, size) => {
+                let top = self.tabled.get(&region).and_then(|&k| self.top(k));
+                top.or(u64::try_from(size.limit() - 1).ok())
+            }
+            Node::Wrap(a) => self.roof(a),
+            Node::Bits(Logic::Or | Logic::Xor, a, b) => {
+                let most = self.roof(a)?.max(self.roof(b)?);
+                Some(most.checked_add(1)?.checked_next_power_of_two()? - 1)
+            }
             Node::Add(a, b) => self.roof(a)?.checked_add(self.roof(b)?),
             Node::Mul(a, b) => self.roof(a)?.checked_mul(self.roof(b)?),
             Node::Sub(a, _) => self.roof(a),
@@ -441,6 +459,28 @@ impl Flow {
         sizes.into_iter().find(fits).unwrap_or(Size::Double)
     }
 
+    fn low_part(&self, mask: Term) -> Option<Size> {
+        let sizes = [Size::Byte, Size::Half, Size::Word];
+        let most = u128::from(self.number(mask)?);
+        sizes.into_iter().find(|size| most < size.limit())
+    }
+
+    fn seen_low(
+        &mut self,
+        walk: &mut Walk,
+        block: usize,
+        x: Term,
+        mask: Term,
+        state: &State,
+    ) -> Option<Rc<Value>> {
+        let within = walk.within;
+        walk.within = self.low_part(mask).or(within);
+        let x = self.seen_as(walk, block, x, state);
+        walk.within = within;
+        let mask = Value::Number(self.number(mask)?).into();
+        Some(Value::Make(Work::And, x?, mask, Size::Byte).into())
+    }
+
     fn seen_as(
         &mut self,
         walk: &mut Walk,
@@ -461,7 +501,10 @@ impl Flow {
             None => true,
         };
         if let Some(n) = self.number(x) {
-            return Some(Value::Number(n).into());
+            let most = walk
+                .within
+                .and_then(|size| u64::try_from(size.limit() - 1).ok());
+            return Some(Value::Number(n & most.unwrap_or(u64::MAX)).into());
         }
         if !moved(self, x) {
             if self.lasting(walk.header?, x) {
@@ -508,12 +551,18 @@ impl Flow {
                 let a = self.seen_as(walk, block, a, state)?;
                 return Some(Value::Signed(a).into());
             }
+            Node::Wrap(a) if walk.within.is_some() || self.roof(a).is_some() => {
+                return self.seen_as(walk, block, a, state)
+            }
             Node::Wrap(a) => {
                 let a = self.seen_as(walk, block, a, state)?;
                 return match &*a {
                     Value::Make(Work::Add, ..) if a.carries() => Some(Value::Round(a).into()),
                     _ => walk.refuse("a value wraps around inside a turn"),
                 };
+            }
+            Node::Bits(Logic::And, a, b) if self.low_part(b).is_some() => {
+                return self.seen_low(walk, block, a, b, state);
             }
             Node::Bits(Logic::And, a, b) => (Work::And, a, b),
             Node::Bits(Logic::Or, a, b) => (Work::Or, a, b),
@@ -525,7 +574,10 @@ impl Flow {
                 let Some(k) = self.number(b).filter(|n| n.is_power_of_two()) else {
                     return walk.refuse("a division has no form for several values at once");
                 };
-                let a = self.seen_as(walk, block, a, state)?;
+                let within = walk.within.take();
+                let a = self.seen_as(walk, block, a, state);
+                walk.within = within;
+                let a = a?;
                 let k = Value::Number(k.trailing_zeros().into()).into();
                 return Some(Value::Make(Work::Right, a, k, Size::Byte).into());
             }
@@ -533,9 +585,8 @@ impl Flow {
                 let Some(k) = self.number(b).filter(|n| n.is_power_of_two()) else {
                     return walk.refuse("a division has no form for several values at once");
                 };
-                let a = self.seen_as(walk, block, a, state)?;
-                let k = Value::Number(k - 1).into();
-                return Some(Value::Make(Work::And, a, k, Size::Byte).into());
+                let k = self.constant(k - 1);
+                return self.seen_low(walk, block, a, k, state);
             }
             _ => {
                 let text = self.spelled(x);
@@ -543,7 +594,11 @@ impl Flow {
             }
         };
         let size = match op {
-            Work::Add | Work::Sub | Work::Mul => self.lane_room(block, x),
+            Work::Add | Work::Sub | Work::Mul => {
+                let room = self.lane_room(block, x);
+                let low = walk.within.filter(|low| low.bytes() < room.bytes());
+                low.unwrap_or(room)
+            }
             _ => Size::Byte,
         };
         let a = self.seen_as(walk, block, a, state)?;

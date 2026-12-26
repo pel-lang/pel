@@ -7,12 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
-const BYTES: Kind = Kind::Slice(Unit::BYTE);
+pub(super) const BYTES: Kind = Kind::Slice(Unit::BYTE);
 const WAYS: usize = 3;
 const DEEP: usize = 8;
 const PATHS: usize = 64;
 
-type Map = BTreeMap<String, Expr>;
+pub(super) type Map = BTreeMap<String, Expr>;
 type Spot = (usize, usize);
 
 #[derive(Clone)]
@@ -41,11 +41,11 @@ struct Maker<'a> {
     ends: BTreeMap<Spot, Expr>,
 }
 
-fn name(text: &str) -> Expr {
+pub(super) fn name(text: &str) -> Expr {
     Expr::Name(text.into())
 }
 
-fn plus(a: Expr, b: Expr) -> Expr {
+pub(super) fn plus(a: Expr, b: Expr) -> Expr {
     match (a, b) {
         (Expr::Num(0), x) | (x, Expr::Num(0)) => x,
         (a, b) => Expr::Plus(Box::new(a), Box::new(b)),
@@ -63,7 +63,7 @@ fn same(a: &Expr, b: &Expr) -> bool {
     format!("{a:?}") == format!("{b:?}")
 }
 
-fn full(e: &Expr, map: &Map) -> Option<Expr> {
+pub(super) fn full(e: &Expr, map: &Map) -> Option<Expr> {
     let mut e = e.clone();
     fill(&mut e, map).then_some(e)
 }
@@ -75,7 +75,7 @@ fn first(guard: &Guard) -> Option<&str> {
     }
 }
 
-fn falling(spec: &Spec) -> Option<&str> {
+pub(super) fn falling(spec: &Spec) -> Option<&str> {
     match &spec.body {
         Body::If(guard, ..) => first(guard),
         _ => None,
@@ -394,6 +394,7 @@ impl Maker<'_> {
                     steps: steps.collect(),
                     rule: None,
                     keeps: Some((k, at)),
+                    joins: None,
                     line: spec.line,
                 },
                 needs: needs.clone(),
@@ -432,6 +433,12 @@ pub(super) fn made(function: &Function, known: &dyn Fn(usize) -> bool) -> Vec<Ma
         }
     }
     let mut made = maker.made;
+    let more = super::chain::lemmas(&function.specs, made.len(), &mut taken);
+    made.extend(more.into_iter().map(|own| Made {
+        lemma: own.lemma,
+        needs: own.needs,
+        asked: true,
+    }));
     for i in (0..made.len()).rev() {
         if made[i].asked {
             for n in made[i].needs.clone() {
@@ -476,7 +483,8 @@ fn sifted(made: Vec<Made>, good: &mut dyn FnMut(&Made) -> bool) -> Vec<Made> {
 pub(super) fn proved(made: Vec<Made>, good: &dyn Fn(&str) -> bool) -> Vec<Made> {
     let mut spots = BTreeSet::new();
     sifted(made, &mut |own| {
-        let new = own.lemma.keeps.is_none_or(|spot| spots.insert(spot));
+        let spot = own.lemma.keeps.map(|spot| (spot, own.lemma.joins));
+        let new = spot.is_none_or(|spot| spots.insert(spot));
         new && good(&own.lemma.name)
     })
 }

@@ -1,0 +1,58 @@
+use json_lines;
+use document: TEXT, DECODED;
+use btree_page: KEY_MOST;
+use server: bulk;
+use system;
+use files;
+use numbers: MOST;
+
+const BATCH_NAME: [u8; 10] = b"json_batch";
+const MULTI: [u8; 15] = b"*1\r\n$5\r\nMULTI\r\n";
+const EXEC: [u8; 14] = b"*1\r\n$4\r\nEXEC\r\n";
+const KEY_MISSING: [u8; 22] = b": key path is missing\n";
+const KEY_TYPE: [u8; 23] = b": key must be a string\n";
+const KEY_LENGTH: [u8; 24] = b": key exceeds 512 bytes\n";
+const BAD_FRAME: [u8; 22] = b": cannot frame record\n";
+
+fn put_record(frame: &mut [u8], tape: &[u64], out: &[u8], text: &[u8], e: usize, line: usize) -> usize with io {
+    if e == 0 { return line_error(BATCH_NAME, line, KEY_MISSING, BAD_INPUT); }
+    let tag = tape[e] & 255;
+    if tag != TEXT && tag != DECODED { return line_error(BATCH_NAME, line, KEY_TYPE, BAD_INPUT); }
+    let size = tape[e] >> 8;
+    if size > KEY_MOST { return line_error(BATCH_NAME, line, KEY_LENGTH, BAD_INPUT); }
+    let from = tape[e + 1];
+    frame.write(0, b"*3\r\n$3\r\nSET\r\n");
+    let mut at = 0;
+    if tag == TEXT { at = bulk(frame, 13, text[from..from + size]); }
+    else { at = bulk(frame, 13, out[from..from + size]); }
+    if at == 0 { return line_error(BATCH_NAME, line, BAD_FRAME, FAILED); }
+    let end = bulk(frame, at, text);
+    if end == 0 { return line_error(BATCH_NAME, line, BAD_FRAME, FAILED); }
+    if write_all(OUTPUT, frame[..end]) != 0 { return line_error(BATCH_NAME, line, WRITE_ERROR, FAILED); }
+    return 0;
+}
+
+pub fn json_batch(args: &[u8], tape: &mut [u64], out: &mut [u8], room: &mut [u8], frame: &mut [u8]) -> usize with io
+    stack 8192
+    requires tape.len() == PATH_WORDS + LINE_WORDS, out.len() == MAX_PATH + MAX_LINE,
+        room.len() == MAX_LINE + 1, frame.len() == MAX_LINE + KEY_MOST + 96
+{
+    let (arg, code) = open_path(BATCH_NAME, args, tape, out);
+    if code != 0 { return code; }
+    if write_all(OUTPUT, MULTI) != 0 { return complaint(BATCH_NAME, WRITE_ERROR, FAILED); }
+    let mut rows = start_lines();
+    while rows.line < MOST {
+        let (mut row, next, e, status) = next_record(BATCH_NAME, arg, tape, out, room, rows);
+        if status != 0 { return status; }
+        if row.len() == 0 {
+            if write_all(OUTPUT, EXEC) != 0 { return complaint(BATCH_NAME, WRITE_ERROR, FAILED); }
+            return 0;
+        }
+        let mut end = row.len() - 1;
+        if !next.eof && end > 0 && row[end - 1] == b'\r' { end = end - 1; }
+        let result = put_record(frame, tape[PATH_WORDS..], out[MAX_PATH..], row[..end], e, next.line);
+        if result != 0 { return result; }
+        rows = next;
+    }
+    return complaint(BATCH_NAME, OVERFLOW, FAILED);
+}

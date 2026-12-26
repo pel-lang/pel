@@ -110,6 +110,57 @@ proof
   { simp }
 qed
 
+theorem wmoved_enough: !x A l k t n a v r z c p h nf vf.
+  (!q. ~A q ==> wmoved l k t n a v (spare q) anywhere r z c p x nf vf = wmoved l k t n a v anywhere anywhere r z c p x nf vf) ==>
+  wmoved l k t n a v A anywhere r z c p h nf vf = wmoved l k t n a v anywhere anywhere r z c p h nf vf
+proof
+  intro; unfold_at h1 [wmoved_def]; unfold [wmoved_def]
+  cases "l = 1"
+  { cases "aok anywhere r n a k"
+    { have yes "aok A r n a k"
+      { apply aok_enough { assumption }
+        { intro; have no "~aok (spare (a + j)) r n a k" { apply aok_spare; assumption }
+          note w h1 "a + j"; simp_at w [h2, h3, no, mach_Mach_inj]; note o onward "p"; arith } }
+      simp [h2, h3, yes] }
+    { have no "~aok A r n a k" { intro; have up "aok anywhere r n a k" { apply aok_every "A"; assumption }; absurd }
+      simp [h2, h3, no] } }
+  { simp }
+qed
+
+theorem wmore_enough: !x A l b g k y t n a v r z c p h nf vf.
+  (!q. ~A q ==> wmore l b g k y t n a v (spare q) anywhere r z c p x nf vf = wmore l b g k y t n a v anywhere anywhere r z c p x nf vf) ==>
+  wmore l b g k y t n a v A anywhere r z c p h nf vf = wmore l b g k y t n a v anywhere anywhere r z c p h nf vf
+proof
+  intro; unfold_at h1 [wmore_def]; unfold [wmore_def]
+  cases "l = 1"
+  { cases "aok anywhere r n a (y * g)"
+    { have yes "aok A r n a (y * g)"
+      { apply aok_enough { assumption }
+        { intro; have no "~aok (spare (a + j)) r n a (y * g)" { apply aok_spare; assumption }
+          note w h1 "a + j"; simp_at w [h2, h3, no, mach_Mach_inj]; note o onward "p"; arith } }
+      simp [h2, h3, yes] }
+    { have no "~aok A r n a (y * g)" { intro; have up "aok anywhere r n a (y * g)" { apply aok_every "A"; assumption }; absurd }
+      simp [h2, h3, no] } }
+  { simp }
+qed
+
+theorem wpaired_enough: !x A l k t u n a v r z c p h nf vf.
+  (!q. ~A q ==> wpaired l k t u n a v (spare q) anywhere r z c p x nf vf = wpaired l k t u n a v anywhere anywhere r z c p x nf vf) ==>
+  wpaired l k t u n a v A anywhere r z c p h nf vf = wpaired l k t u n a v anywhere anywhere r z c p h nf vf
+proof
+  intro; unfold_at h1 [wpaired_def]; unfold [wpaired_def]
+  cases "l = 1"
+  { cases "aok anywhere r n a (2 * k)"
+    { have yes "aok A r n a (2 * k)"
+      { apply aok_enough { assumption }
+        { intro; have no "~aok (spare (a + j)) r n a (2 * k)" { apply aok_spare; assumption }
+          note w h1 "a + j"; simp_at w [h2, h3, no, mach_Mach_inj]; note o onward "p"; arith } }
+      simp [h2, h3, yes] }
+    { have no "~aok A r n a (2 * k)" { intro; have up "aok anywhere r n a (2 * k)" { apply aok_every "A"; assumption }; absurd }
+      simp [h2, h3, no] } }
+  { simp }
+qed
+
 theorem wmany_enough: !x A l g k t n a r z c p h nf vf.
   (!q. ~A q ==> wmany l g k t n a (spare q) anywhere r z c p x nf vf = wmany l g k t n a anywhere anywhere r z c p x nf vf) ==>
   wmany l g k t n a A anywhere r z c p h nf vf = wmany l g k t n a anywhere anywhere r z c p h nf vf
@@ -132,7 +183,7 @@ theorem wgo_enough: !v g A r z c p h nf vf.
   wgo v A anywhere r z c p h nf vf = wgo v anywhere anywhere r z c p h nf vf
 proof
   apply winstr_induct
-  repeat { intro; rewrite [wgo_def] >> { { unfold_at h1 [wgo_def]; apply wmem_enough "g" >> assumption } | { unfold_at h1 [wgo_def]; apply wpair_enough "g" >> assumption } | { unfold_at h1 [wgo_def]; apply wmany_enough "g" >> assumption } | { simp } } }
+  repeat { intro; rewrite [wgo_def] >> { { unfold_at h1 [wgo_def]; apply wmem_enough "g" >> assumption } | { unfold_at h1 [wgo_def]; apply wpair_enough "g" >> assumption } | { unfold_at h1 [wgo_def]; apply wmany_enough "g" >> assumption } | { unfold_at h1 [wgo_def]; apply wmoved_enough "g" >> assumption } | { unfold_at h1 [wgo_def]; apply wmore_enough "g" >> assumption } | { unfold_at h1 [wgo_def]; apply wpaired_enough "g" >> assumption } | { simp } } }
 qed
 
 theorem go_enough: !i g A r z c p h nf vf.

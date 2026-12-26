@@ -63,6 +63,7 @@ impl Parser<'_> {
     fn word(&mut self, signature: &Signature) -> Result<Word, String> {
         if let Some(buffer) = signature.buffer(self.token()) {
             let region = buffer.region;
+            let known = signature.known(region);
             self.pos += 1;
             if !self.eat(".") {
                 return Ok(Word::Slot(region.0));
@@ -70,7 +71,9 @@ impl Parser<'_> {
             for token in ["len", "(", ")"] {
                 self.expect(token)?;
             }
-            return Ok(Word::Slot(region.length()));
+            let size = signature.size(region).plain();
+            let size = size.ok_or("write the formula in place of this length")?;
+            return Ok(known.map_or(Word::Slot(size), Word::Num));
         }
         let scalar = signature.scalars.iter().find(|s| s.name == self.token());
         if let Some(scalar) = scalar {

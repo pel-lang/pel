@@ -1064,9 +1064,17 @@ impl Flow {
                 let seen = self.seen(w, *fact, &mut near);
                 let yes = self.turn(w, yes, near)?;
                 let mut near = path;
-                near.push(fact.invert());
+                let other = fact.invert();
+                near.push(other);
+                let given = if other.1 == Cmp::Eq {
+                    let equality = self.state(other, &plain);
+                    let n = w.fresh();
+                    format!("have equal{n} \"{equality}\" {{ apply affirmative; assumption }}; ")
+                } else {
+                    String::new()
+                };
                 let no = self.turn(w, no, near)?;
-                Some(format!("apply if_frame {{ {lines}{rules} }} {{ intro; {seen}{yes} }} {{ intro; {no} }}"))
+                Some(format!("apply if_frame {{ {lines}{rules} }} {{ intro; {seen}{yes} }} {{ intro; {given}{no} }}"))
             }
         }
     }
@@ -1484,14 +1492,40 @@ impl Flow {
             let x = self.term(Node::Param(p));
             near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
         }
-        let (text, n) = (self.announce(&need, &plain), w.fresh());
-        let known = match w.ranges.is_empty() && w.def.still.is_empty() {
-            true => self.exactly(&near, need.goal, w.def.fine),
-            false => self.follows(&near, need.goal),
+        let exact = w.ranges.is_empty() && w.def.still.is_empty();
+        let fine = w.def.fine;
+        let enough = |flow: &mut Flow, facts: &[Fact]| match exact {
+            true => flow.exactly(facts, need.goal, fine),
+            false => flow.follows(facts, need.goal),
         };
+        let mut known = enough(self, &near);
+        let mut opened = String::new();
+        if !known {
+            let mark = self.mark();
+            let count = w.count;
+            for f in path[..base].iter().chain(&need.guards) {
+                let before = near.len();
+                for x in [f.0, f.2] {
+                    opened.push_str(&self.mosts(w, x, &mut near));
+                }
+                if near.len() > before && enough(self, &near) {
+                    known = true;
+                    break;
+                }
+            }
+            self.forget(mark);
+            if !known {
+                w.count = count;
+            }
+        }
+        let (text, n) = (self.announce(&need, &plain), w.fresh());
         if known {
             let open = if need.is_plain() { "" } else { "intro; " };
-            write!(lines, "have inside{n} \"{text}\" {{ {open}{NEAR} }}; ").unwrap();
+            write!(
+                lines,
+                "have inside{n} \"{text}\" {{ {open}{opened}{NEAR} }}; "
+            )
+            .unwrap();
         } else {
             let claim = match (need.bound, w.def.descent) {
                 (None, _) => {

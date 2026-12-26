@@ -6,7 +6,7 @@ need() {
   $1: $2"
 }
 need cargo "install Rust, https://rustup.rs"
-need go "install Go 1.21 or later, https://go.dev/dl"
+need go "install Go 1.24 or later, https://go.dev/dl"
 need cc "install a C compiler, on macOS with: xcode-select --install"
 need python3 "install Python 3.10 or later"
 if command -v python3 > /dev/null 2>&1 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then

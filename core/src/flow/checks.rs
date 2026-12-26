@@ -110,6 +110,7 @@ pub(super) fn title(why: Reason) -> &'static str {
     match why {
         Reason::Access => "an index is outside its slice",
         Reason::Range => "a range is outside its slice",
+        Reason::Length => "a slice has another length",
         Reason::Disjoint => "two slices of a call overlap",
         Reason::Byte => "a value does not fit into a byte",
         Reason::Narrowing => "a value does not fit into its type",
@@ -273,6 +274,7 @@ impl Flow {
             }
             Reason::Subtraction if self.sums(goal) => {}
             Reason::Range
+            | Reason::Length
             | Reason::Byte
             | Reason::Narrowing
             | Reason::Subtraction
@@ -412,7 +414,6 @@ impl Flow {
                 let given = given.chain(typed);
                 items.splice(0..0, given.collect::<Vec<_>>());
             }
-            let called = self.called(k);
             let left = match &self.blocks[k].end {
                 End::Return(line, values) => {
                     seen.given.extend(values);
@@ -453,6 +454,13 @@ impl Flow {
                                     rows.tests += 1;
                                     let own = self.constant(rows.tests as u64);
                                     let x = self.term(Node::Decide(own, Cmp::Eq, own));
+                                    let called = place.and_then(|p| {
+                                        self.sources
+                                            .inlined
+                                            .get(&p)
+                                            .copied()
+                                            .or_else(|| self.called(k))
+                                    });
                                     let text = match called {
                                         Some(at) if *why == Reason::Precondition => {
                                             format!("line {at}: the precondition in line {line} is false

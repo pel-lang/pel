@@ -113,6 +113,9 @@ pub fn split(s: &[u8], out: &mut [u64]) -> bool
     requires out.len() == 3
 ```
 
+`&[u8; 32]` becomes `const uint8_t key[32]`, a pointer without a length. `&mut [Range; 1]` becomes
+`struct Range r[1]`, a pointer to one struct.
+
 A struct as a parameter becomes one argument for each field, and a slice of structs a pointer
 to a C struct with the same fields.
 
@@ -125,8 +128,9 @@ then nothing is proved. The caller also promises that
   written, and that does not pass the end of the address space,
 - every slice is shorter than 2^63 bytes,
 - a `&mut` slice overlaps no other slice,
-- the stack has room for `N` bytes if the function says `stack N`. Without it the
-  function uses no stack.
+- the stack has room for `N` bytes below the stack pointer if the function says `stack N`.
+  A call with more than eight argument words also needs space for the remaining words
+  starting at the stack pointer, even when the function has no stack frame.
 
 To see that a proof belongs to the object file, look for the proved code in the
 finished program: `pel verify BUNDLE FILE --program PROGRAM`.
@@ -137,17 +141,16 @@ The first result is in `x0`, the second in `x1`. A slice is two arguments, addre
 struct. A function takes up to twenty words. The names of an `enum` count from 0 in their order, and
 `false` and `true` are 0 and 1. A function keeps the registers that the platform protects.
 
-The C calling convention leaves the upper bits of a narrow argument
-undefined. The entry code of a public function clears them: 32, 48 or 56
-bits, one instruction for each narrow argument. The contract describes the
-low bits, so every caller that follows the convention is covered. A `bool` or
-an enum uses the low 8 bits. They must hold a valid value: this is a
-precondition, as in C and Rust. A narrow result is extended with zeros to all
-of x0, which is more than C asks for. An image from elsewhere must start with
-the same entry code. This matters on macOS: there the caller must extend a
-narrow argument to 32 bits, and C compilers use that. The contract does not
-promise it, so such code has no proof here. Take the argument as `usize` and
-cut it inside. A separately proved caller and a public function with
+Use the generated header. For signed numbers passed by value it declares `int64_t`,
+even for `i8`, `i16` and `i32`. The caller supplies all 64 bits. Signed results
+also use `int64_t`.
+
+For a narrow unsigned argument the entry code clears the upper bits that C may
+leave undefined. The contract describes the low bits. A `bool` or an enum uses
+the low 8 bits, which must hold a valid value. A narrow unsigned result is
+extended with zeros to all of x0. On macOS the caller must extend an argument
+of 8 or 16 bits to 32 bits, and C compilers use that. Our code does not need it.
+Code of other compilers may: see [`macos`](reference.md#narrow-arguments-on-macos). A separately proved caller and a public function with
 `io` take their numbers as `usize`.
 
 C passes the first eight words in registers and the others on its stack. The entry

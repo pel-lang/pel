@@ -4,12 +4,15 @@ import subprocess
 import tempfile
 from functools import cached_property
 from pathlib import Path
+from typing import NamedTuple
 
 CORE = Path(__file__).resolve().parent.parent / "target/release/pel-core"
 STACK = 4096
 ANYTHING = "may hold anything afterwards, also data that the function has read"
+VALUE = "it may be any value, also data that the function has read"
 END = r"(?:[^,:()]|\((?:[^()]|\([^()]*\))*\))"
-CLAUSES = ("decreases", "requires", "example", "ensures", "releases")
+CLAUSES = ("macos", "same", "decreases", "requires", "example", "ensures", "releases")
+EXTENDED = {"u8": "char", "u16": "short", "bool": "bool"}
 NUMBERS = {"usize": "size_t", "error": "size_t", "bool": "bool"} | {
     f"{sign}{bits}": f"{'u' if sign == 'u' else ''}int{bits}_t"
     for sign in "ui"
@@ -36,6 +39,9 @@ extern "C" {{
 """
 
 
+VALID = "A slice is valid if the caller gives a pointer and the number of elements behind it that may be read, for &mut also written. It has less than 2^63 bytes."
+
+
 class Unsaid(Exception):
     pass
 
@@ -52,12 +58,26 @@ def ask(action, text, *rest, used=()):
     return json.loads(done.stdout)
 
 
-def listed(text, kind="fn"):
-    return [row for row in ask("names", text) if row["kind"] == kind]
+PASSED = {"u8", "u16", "u32", "u64", "i64", "bool", "enum"}
+SMALL = {"i8", "i16", "i32"}
 
 
-def functions(text, *used, private=False):
-    rows = [row for row in listed(text) if not row["inline"]]
+class Declarations(NamedTuple):
+    functions: tuple
+    lemmas: tuple
+
+
+def declarations(text):
+    rows = ask("names", text)
+    return Declarations(
+        tuple(row for row in rows if row["kind"] == "fn"),
+        tuple(row["name"] for row in rows if row["kind"] == "lemma"),
+    )
+
+
+def functions(text, *used, private=False, declared=None):
+    items = declared if declared is not None else declarations(text)
+    rows = [row for row in items.functions if not row["inline"]]
     chosen = rows if private else [row for row in rows if row["public"]] or rows[-1:]
     return {row["name"]: Contract(row, text, used) for row in chosen}
 
@@ -66,15 +86,28 @@ def names(items):
     return " and ".join(filter(None, (", ".join(items[:-1]), *items[-1:])))
 
 
+def alike(kinds, own):
+    """One number, or two of which one has 64 bits: only these were compared with C and found the same."""
+    return len(kinds) in (1, 2) and set(kinds) <= own and (len(kinds) == 1 or bool({"u64", "i64"} & set(kinds)))
+
+
+def argument_words(rows):
+    return sum(2 if kind in ("slice", "threads") else 1 for _, kind in rows)
+
+
 class Contract:
     def __init__(self, row, text, used):
         self.name, self.public = row["name"], row["public"]
+        self.may_alias = row.get("aliasing", True)
         self.source = text, used
 
     @cached_property
     def answer(self):
         try:
-            return ask("told", self.source[0], self.name, used=self.source[1]), ""
+            row = ask("told", self.source[0], self.name, used=self.source[1])
+            if any(kind == "beside" for kind, _ in row["clauses"]):
+                raise Unsaid(f"the clause 'beside' of '{self.name}' is written by the tool from a linked file, leave it out")
+            return row, ""
         except Unsaid as e:
             return None, str(e)
 
@@ -95,11 +128,13 @@ class Contract:
     requires = property(lambda self: self.clauses["requires"])
     ensures = property(lambda self: self.clauses["ensures"])
     releases = property(lambda self: self.clauses["releases"])
+    macos = property(lambda self: self.clauses["macos"])
     acts = property(lambda self: self.row["io"])
     stack = property(lambda self: self.row["stack"])
     cleared = property(lambda self: self.row["cleared"])
     tables = property(lambda self: self.row["tables"])
     parameters = property(lambda self: [(p["name"], p["type"]) for p in self.row["parameters"] if not p["ghost"]])
+    counts = property(lambda self: {p["name"]: p["count"] for p in self.row["parameters"] if "count" in p})
     ghosts = property(lambda self: [(p["name"], p["type"]) for p in self.row["parameters"] if p["ghost"]])
 
     @property
@@ -136,45 +171,180 @@ class Contract:
         return [name for name, kind in self.parameters if kind.startswith("&mut")]
 
     @property
+    def twins(self):
+        return [[part.strip() for part in text.split("apart", 1)[1].split(",")] for text in self.clauses["same"]]
+
+    @property
+    def near(self):
+        kinds = dict(self.parameters)
+        return [(h, g) for h in self.written for g in self.read if h in self.counts and kinds[g] == kinds[h].replace("&mut ", "&") and [h, g] not in self.twins and [g, h] not in self.twins]
+
+    @property
+    def apart(self):
+        return f"{'overlaps' if len(self.written) == 1 else 'overlap'} no other slice"
+
+    def alone(self):
+        text = f"{names(self.written)} {self.apart}"
+        if not self.twins:
+            return text
+        rest = [name for pair in self.twins for name in pair if name not in self.written]
+        both = " and ".join(f"{a} and {b} are the same memory or do not overlap" for a, b in self.twins)
+        return both if len(self.slices) == len(rest) + 1 else f"{text} but {names(rest)}, and {both}"
+
+    @property
+    def sizes(self):
+        found = {name: re.search(r"; (.+)\]$", kind) for name, kind in self.parameters if name in self.counts}
+        return {name: each[1] for name, each in found.items() if each}
+
+    @property
     def slices(self):
         return self.read + self.written
+
+    @property
+    def lasting(self):
+        return [name for name, count in self.counts.items() if isinstance(count, int)]
+
+    @property
+    def named(self):
+        found = {}
+        for name, count in self.counts.items():
+            if isinstance(count, str):
+                found.setdefault(count, []).append(name)
+        return found
+
+    def fixed(self, all):
+        return f"{names(all)} {'is' if len(all) == 1 else 'are'} only a pointer: the type says how many elements are behind it, and no register holds the number."
+
+    def shared(self):
+        return [f"{names(all)} {'is only a pointer' if len(all) == 1 else 'are only pointers'}: {count} says how many elements are behind {'it' if len(all) == 1 else 'each'}." for count, all in self.named.items()]
+
+    @property
+    def valid(self):
+        loose = [name for name in self.slices if name not in self.counts]
+        if not loose and len(self.lasting) == len(self.counts):
+            return "A slice is valid if the caller gives a pointer to as many elements as its type says. They may be read, for &mut also written. No register holds the number."
+        said = VALID if loose else "A slice is valid if the caller gives a pointer to its elements. They may be read, for &mut also written. It has less than 2^63 bytes."
+        return " ".join([said, *([self.fixed(self.lasting)] if self.lasting else []), *self.shared()])
 
     def meaning(self):
         for each in self.row["definitions"]:
             first, line, rest = each["text"].partition("\n")
             yield first + f"  // {each['file']}" * bool(each["file"]) + line + rest
 
-    def page(self):
+    @property
+    def extended(self):
+        known = {text.partition(":")[0].strip(): " ".join(text.partition(":")[2].split()) for text in self.macos}
+        return {name: known.get(name, EXTENDED[kind]) for name, kind in self.parameters if kind in EXTENDED}
+
+    @property
+    def guesses(self):
+        first = self.extended
+        plain = {name: f"unsigned {kind}" if kind in ("char", "short") else kind for name, kind in first.items()}
+        return [first] if self.macos or plain == first else [first, plain]
+
+    def page(self, extended=None):
         self.sure()
         found = [each["text"] for each in self.row["definitions"]]
-        return "\n\n".join((*found, self.row["head"] + ";\n"))
+        head = self.row["head"]
+        if extended is not None:
+            own = r"\s*,\s*".join(re.escape(text) for text in self.macos)
+            head = re.sub(rf"\s+macos\s+{own}", "", head, count=1) if own else head
+            if extended:
+                at = re.search(r"\s+(?:same or|requires|ensures|example|decreases|releases)\b|$", head).start()
+                said = ", ".join(f"{name}: {kind}" for name, kind in extended.items())
+                head = f"{head[:at]} macos {said}{head[at:]}"
+            text = "\n\n".join((*found, head + ";\n"))
+            if functions(text)[self.name].macos != [f"{name}: {kind}" for name, kind in extended.items()]:
+                raise Unsaid(f"the clause 'macos' of '{self.name}' cannot be changed")
+            return text
+        return "\n\n".join((*found, head + ";\n"))
 
-    def told(self, everything=False, room=None, moves=False):
+    @property
+    def passed(self):
+        """The numbers of each value that is passed, by the kinds that the compiler found."""
+        return [(p["name"], p["passed"]) for p in self.row["parameters"] if not p["ghost"]]
+
+    @cached_property
+    def stacked(self):
+        return 0 if self.acts else max(0, sum(argument_words(rows) for _, rows in self.passed) - 8)
+
+    @property
+    def given(self):
+        return [row for rows in self.row["given"] for row in rows]
+
+    @property
+    def filled(self):
+        """Signed numbers of a small type: the claim is about the whole register, and C fills only 32 bits of it."""
+        return {name: kind for _, rows in self.passed for name, kind in rows if kind in SMALL}
+
+    def foreign(self):
+        """What C passes in another way: all that is not in the lists of what was compared with C."""
+        for name, rows in self.passed:
+            kinds = ["u32" if kind in SMALL else kind for _, kind in rows]
+            if kinds not in (["slice"], ["pointer"]) and not alike(kinds, PASSED):
+                yield name, kinds
+        kinds = [kind for _, kind in self.given]
+        if not alike(kinds, PASSED | SMALL):
+            yield "the result", kinds
+
+    def places(self):
+        """For a caller in C: where the numbers are, if a value goes another way there."""
+        foreign = dict(self.foreign())
+        own, moved, at = [], [], 0
+        for name, rows in self.passed:
+            size = argument_words(rows)
+            where = names([f"x{k}" if k < 8 else f"place {k - 8} on the stack" for k in range(at, at + size)])
+            vector = any(kind == "vector" for _, kind in rows)
+            own.append(f"nothing for {name}, which takes the place of {where}" if vector else f"{name} in {where}")
+            if name in foreign or at == 7 and len(rows) == 2:
+                moved.append(name)
+            at += size
+        if moved:
+            yield f"this code takes {names(own)}, one number each. C passes {names(moved)} in another way, and then also what stands behind"
+        if "the result" in foreign:
+            yield f"this code gives the result back in {names([f'x{k}' for k in range(len(self.given))])}, one number each. C returns a struct with such numbers in another way"
+
+    def duties(self):
+        if self.stacked:
+            yield f"the stack pointer is a multiple of 16 and the {8 * self.stacked} bytes starting there are readable"
+        for name in self.filled:
+            yield f"{name} is passed as int64_t: the caller fills all 64 bits"
+        for text in self.macos:
+            name, kind = (part.strip() for part in text.split(":"))
+            how = "with zeros" if kind == "bool" or kind.startswith("unsigned") else "with zeros or with copies of its sign"
+            yield f"for macOS only: the caller has extended {name}, a C '{kind}', to 32 bits {how}, as compilers for macOS do"
+
+    def told(self, everything=False, room=None, moves=False, beside=False):
         self.sure()
         slices = self.slices
         values = any(kind == "bool" or kind in self.enums for _, whole in self.parameters for _, kind in self.fields(whole))
         valid = " and ".join(["slices"] * bool(slices) + ["values"] * values)
         when = "For every call" + (f" with valid {valid}" if valid else "")
         if self.written and len(slices) > 1:
-            when += f", where {names(self.written)} {'overlaps' if len(self.written) == 1 else 'overlap'} no other slice"
+            when += f", where {self.alone()}"
         if self.ghosts:
             when += f", and for any {names([name for name, _ in self.ghosts])} (not passed by the call),"
         lines = [self.signature, when + (" and" * bool(valid) + " with" if self.requires else "") + ":"]
-        lines += [f"    {text}" for text in self.requires]
-        if self.requires:
+        lines[1] = lines[1][:-1] + (" and" * bool(valid) + " with:") if (duties := [*self.duties()]) and not self.requires else lines[1]
+        lines += [f"    {text}" for text in (*self.requires, *duties)]
+        if self.requires or duties:
             lines.append("this holds:")
         stack, cleared = self.stack, self.cleared
         covered = (stack or room) and not cleared and not self.acts and not any(kind == "&mut Threads" for _, kind in self.parameters)
+        reads = list(slices)
+        if self.stacked:
+            reads.append("the last argument word on the stack" if self.stacked == 1 else f"the last {self.stacked} argument words on the stack")
         if covered:
-            access = f"it reads only {names([*slices, 'its own code with its tables'])}"
+            own = ["its own code with its tables", *["the constants named below"] * bool(beside)]
+            access = f"it reads only {names([*reads, *own])}"
         else:
-            access = f"it reads only {names(slices)}" if slices else "it reads no memory" if not self.tables else "it reads nothing"
+            access = f"it reads only {names(reads)}" if reads else "it reads no memory" if not self.tables else "it reads nothing"
             access += " and its own constant tables" * self.tables
         access += f" and writes only {names(self.written)}" if self.written else " and writes nothing"
         if stack == "0":
-            access += ", also nothing on the stack"
+            access += ", with no stack frame" if self.stacked else ", also nothing on the stack"
         elif stack or room:
-            access += f", with up to {stack or room} bytes of stack"
+            access += f", with up to {stack or room} bytes " + ("below the stack pointer" if self.stacked else "of stack")
         lines.append(f"  - {access}")
         if self.acts:
             lines.append("  - it makes only the system calls that its files declare, each with allowed arguments")
@@ -211,6 +381,7 @@ class Contract:
             parts = [re.match(rf"forall (\w+) in 0\s*\.\.({END}+?)[,:].*\b{name}\[\1\]", text) for text in spoken]
             end = parts[0][2].strip() if len(parts) == 1 and parts[0] else f"{name}.len()"
             same = {f"{name}.len() == {end}", f"{end} == {name}.len()"} & set(self.requires)
+            same = same or end in (str(self.counts.get(name)), self.sizes.get(name))
             if end != f"{name}.len()" and not same:
                 yield f"{name}[{end}..{name}.len()]"
 
@@ -225,10 +396,13 @@ class Contract:
             parts.append(f"each element of {name}" + " that these lines do not name" * bool(spoken))
         return [f"{part} {ANYTHING}" for part in parts]
 
+    def unnamed(self):
+        named = not self.result or re.search(r"\bresult\b", " ".join(self.ensures))
+        return [] if named else [f"the result: {VALUE}"]
+
     def silent(self, shared=False, alone=False):
-        text = " ".join(self.ensures)
-        words = set(re.findall(r"\w+", text))
-        silent = ["what the result means"] if self.result and "result" not in words else []
+        words = set(re.findall(r"\w+", " ".join(self.ensures)))
+        silent = self.unnamed()
         unknown = [name for name in self.written if name not in words]
         if alone or self.row["spills"]:
             silent += self.loose()
@@ -238,6 +412,9 @@ class Contract:
         if self.acts:
             silent += ["what it prints or writes to files"] * ("io" not in words)
             silent.append("that it ends whatever the system answers")
+            bound = [re.fullmatch(r"result (<=?|==) (\d\w*)", part) for text in self.ensures for part in text.split(" && ")]
+            if "result" in words and not any(m and int(m[2], 16 if m[2].startswith("0x") else 10) + (m[1] != "<") <= 256 for m in bound):
+                silent.append("that only the result 0 is status 0: a command ends with the lowest 8 bits, 256 is 0 too (write 'result <= 255')")
         if self.row["history"]:
             silent.append("what the names after 'io.' stand for, see 'system io' in the files that it uses")
         helpers = self.row["helpers"]
@@ -245,7 +422,7 @@ class Contract:
             few = ", ".join(helpers[:3]) + (" and others" if len(helpers) > 3 else "")
             silent.append(f"the contracts of helpers ({few}), which are proved but not visible to a recipient")
         if silent and not self.ensures:
-            silent[0] += " (write 'ensures' to say it)"
+            silent[0] += f" (write 'ensures' to say {'which' if self.unnamed() else 'it'})"
         if shared:
             silent.append("what happens if a signal handler runs on this stack during the call")
         return silent or ["anything beyond these lines"]
@@ -265,7 +442,7 @@ class Contract:
         self.sure()
         layouts, given, enums = {}, [], []
         for name, kind in self.parameters:
-            found = re.fullmatch(r"&(mut )?\[(\w+)\]", kind)
+            found = re.fullmatch(r"&(mut )?\[(\w+)(; .+)?\]", kind)
             if not found:
                 for more, inner in self.fields(kind):
                     enums += [inner] * (inner in self.enums)
@@ -278,7 +455,11 @@ class Contract:
                     raise KeyError(found[2])
                 layouts[found[2]] = "".join(f"    {NUMBERS[inner]} {more[1:]};\n" for more, inner in rows)
                 cell = f"struct {found[2]}"
-            given += [f"{'' if found[1] else 'const '}{cell} *{name}", f"size_t {name}_len"]
+            cell = ("" if found[1] else "const ") + cell
+            if name in self.lasting:
+                given.append(f"{cell} {name}[{self.counts[name]}]")
+            else:
+                given += [f"{cell} *{name}"] + [f"size_t {name}_len"] * (name not in self.counts)
         back = self.row["results"]
         words = [
             (more[1:] if len(back) == 1 else (("first", "second", "")[min(k, 2)] + more), inner)
@@ -289,20 +470,24 @@ class Contract:
             raise KeyError(self.result)
         enums += [inner for _, inner in words if inner in self.enums]
         lines = [f" * {word} {text}" for word, texts in (("requires", self.requires), ("ensures", self.ensures), ("releases", self.releases)) for text in texts]
+        lines += [f" * {text}" for text in self.duties()]
         lines += [" * with io"] * self.acts
         lines += [f" * stack {self.stack}{' cleared' * self.cleared}"] * bool(self.stack)
         lines += [f" * {text}" for text in self.aside]
         lines += [f" * for any {name}: {kind}, which the call does not pass" for name, kind in self.ghosts]
-        loose = [*self.free(), *(self.loose() if self.row["spills"] else [])]
+        loose = [*self.unnamed(), *self.free(), *(self.loose() if self.row["spills"] else [])]
         lines += [" *", *(f" * For the caller: {text}." for text in loose)] if loose else []
         rows = [row for text in self.meaning() for row in text.split("\n")]
         lines += [" *", " * In these lines:", *(f" *   {row}".rstrip() for row in rows)] if rows else []
         if self.slices:
-            lines += [" *", " * For the caller: a slice is a pointer and the number of elements behind it."]
-            lines.append(" * It may be read, has less than 2^63 bytes and does not pass the end of memory.")
+            loose = len(self.slices) > len(self.counts)
+            told = ["a slice is a pointer and the number of elements behind it."] * loose
+            told += [f"{name} is a pointer to {self.counts[name]} element{'s' * (self.counts[name] > 1)}; no argument holds the number." for name in self.lasting]
+            told += self.shared()
+            lines += [" *", f" * For the caller: {told[0]}", *(f" * {text}" for text in told[1:])]
+            lines.append(f" * {'Each' if len(self.slices) > 1 else 'It'} may be read, has less than 2^63 bytes and does not pass the end of memory.")
             if self.written:
-                many = len(self.written) > 1
-                lines.append(f" * {names(self.written)} may also be written and {'overlap' if many else 'overlaps'} no other slice.")
+                lines.append(f" * {names(self.written)} may also be written; {self.alone()}." if self.twins else f" * {names(self.written)} may also be written and {self.apart}.")
         lines = lines[1:] if lines[:1] == [" *"] else lines
         body = ""
         for name in dict.fromkeys(enums):

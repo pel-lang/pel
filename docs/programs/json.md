@@ -1,5 +1,10 @@
 # Reading JSON
 
+For a stream of records, [`json_lines`](#selecting-values-from-json-lines)
+can extract a field or an array element from each line of standard input.
+[`json_batch`](#importing-json-lines-into-a-b-tree) uses that same path
+to store complete records by key in one transaction.
+
 [tape](../../core/examples/tape.pel) parses a JSON text and writes the positions of
 its tokens into a `u32` slice. The contract fixes each entry: a token
 starts at entry `k`, and exactly `k` tokens start before it. The four
@@ -236,3 +241,104 @@ number brings the product so close to an integer that the error could matter.
 The method is that of Eisel and Lemire (Number Parsing at a Gigabyte per Second,
 2021). That it needs no second attempt is the result of Mushtak and Lemire (Fast
 Number Parsing Without Fallback, 2023).
+
+## Selecting values from JSON Lines
+
+[`json_lines`](../../core/examples/json_lines.pel) takes one path and writes
+one JSON value per input line. For example, this extracts the price of the
+first item in each order.
+
+```sh
+pel build core/examples/json_lines.pel json_lines --out json_lines
+printf '%s\n' '{"items":[{"price":18446744073709551617}]}' \
+              '{"items":[]}' \
+              '{"items":[{"price":3.7500e-2}]}' |
+    ./json_lines '["items",0,"price"]'
+```
+
+```text
+18446744073709551617
+null
+3.7500e-2
+```
+
+The path is a JSON array. A string selects an object key and an integer
+selects a zero-based array index. Thus `["0"]` and `[0]` mean different
+things. Use `[]` for the whole record. Indices range from 0 through
+2^64 − 1. The reader treats `-0` as 0. Fractions and exponents are invalid
+in indices. Keys match after decoding JSON escapes, including `\u0000`.
+If a key occurs more than once, the last match wins.
+
+Each missing key, out-of-bounds index or step on the wrong type gives
+`null`, just like a selected JSON null. On a match the program copies the
+value directly from the input, with its quotes, escapes, number spelling
+and any white space inside arrays or objects. The program adds one LF.
+For example, a selected string containing `\n` stays on one output line.
+
+The program reads the path once and reuses fixed buffers for successive
+records. It processes each complete line as it arrives and accepts a final
+line without LF. Each record may contain up to 1 MiB before LF, including
+any CR. Empty input succeeds with no output. A blank line is invalid.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | All records were processed. |
+| 1 | A record exceeded the size limit, failed JSON validation, or contained a number outside the reader's range, even in an unselected field. |
+| 2 | The path was missing, invalid or longer than 16 KiB, or the command received extra arguments. |
+| 3 | A read, write or internal operation failed. A failed write can leave a partial line. |
+
+The command validates the whole record with `json_read` before emitting
+a value. On a bad record it stops, reports the one-based line number on
+standard error and leaves earlier results on standard output. Closing the
+downstream end of a pipe can terminate the command with `SIGPIPE`.
+
+The [native tests](../../core/tests/json_lines.py) compare results with
+Python and exercise fragmented input and I/O failures. The command is
+unproved.
+
+## Importing JSON Lines into a B-tree
+
+[`json_batch`](../../core/examples/json_batch.pel) reads JSON Lines from
+standard input and writes a binary RESP2 transaction for
+[`btree FILE batch`](btree.md#commit-several-changes-together). In Bash,
+run the following in a directory with no existing `orders.db`.
+
+```bash
+set -eo pipefail
+pel build core/examples/json_batch.pel json_batch --out json_batch
+pel build core/examples/btree_tool.pel btree --room state=8388608 \
+  --room area=33554432 --room room=134217728 --out btree
+./json_batch '["order","id"]' <<'END' | ./btree orders.db batch
+{"order":{"id":"A"},"total":4.00}
+{"order":{"id":"B"},"total":5.50}
+{"order":{"id":"A"},"total":4.25}
+END
+./btree orders.db get A
+```
+
+The last command prints `{"order":{"id":"A"},"total":4.25}`. Each record
+replaces the value at its key. When several records have the same key,
+the last wins. Other keys in an existing store stay in place.
+
+- The path, record limits and exit statuses follow `json_lines` above.
+  The selected value must be a JSON string. Its decoded UTF-8 bytes form
+  the key, from 0 to 512 bytes. Escaped zeros, tabs and newlines work.
+  A missing key, a key of another type or a longer key gives status 1.
+- The value contains the original record without its LF or CRLF
+  terminator. This preserves white space, escapes and number spelling.
+  A final record without LF is accepted.
+- After checking the path, `json_batch` writes `MULTI`, one `SET` per
+  record, then `EXEC` only after a clean end of input. Empty input gives
+  an empty transaction. On a bad record or read error, the importer
+  stops before `EXEC`. The B-tree rejects the incomplete batch and
+  retains the previous committed entries.
+
+Check the status of both commands. If a program feeding `json_batch`
+fails after a complete record, the importer can see ordinary EOF and
+the B-tree can commit that prefix. Shell `pipefail` reports the failure
+but cannot undo a commit. For such a source, save its output to a file
+and check its exit status before importing the file.
+
+The [native tests](../../core/tests/json_batch.py) compare RESP2 frames
+and reopened B-tree dumps with Python, including after an invalid final
+record or a broken pipe. The importer and the B-tree remain unproved.

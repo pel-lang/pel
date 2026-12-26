@@ -1,0 +1,29 @@
+use arena;
+use bytes;
+
+pub fn append_note(s: &mut [u8], used: usize, kind: usize, key: &[u8], value: &[u8], time: usize) -> (usize, error)
+    requires used <= s.len(), kind < 256, key.len() < 4294967296, value.len() < 4294967296
+    ensures 17 + key.len() + value.len() <= s.len() - used ==> result.1 == 0,
+        17 + key.len() + value.len() > s.len() - used ==> result.1 == 1,
+        result.1 != 0 ==> result.0 == used,
+        result.1 == 0 ==> result.0 == used + 17 + key.len() + value.len(),
+        result.1 == 0 ==> s[used] == kind,
+        result.1 == 0 ==> s.read_u32_le(used + 1) == key.len(),
+        result.1 == 0 ==> s.read_u32_le(used + 5) == value.len(),
+        result.1 == 0 ==> s.read_u64_le(used + 9) == time,
+        forall j in 0..key.len(): result.1 == 0 ==> s[used + 17 + j] == key[j],
+        forall j in 0..value.len(): result.1 == 0 ==> s[used + 17 + key.len() + j] == value[j],
+        forall j in 0..used: s[j] == old(s[j]),
+        forall j in result.0..s.len(): s[j] == old(s[j])
+{
+    let n = 17 + key.len() + value.len();
+    let (mut record, next, code) = reserve[u8](s, used, n);
+    if code != 0 { return (next, code); }
+    record[0] = kind;
+    record.write_u32_le(1, key.len());
+    record.write_u32_le(5, value.len());
+    record.write_u64_le(9, time);
+    copy(record[17..17 + key.len()], key);
+    copy(record[17 + key.len()..], value);
+    return (next, 0);
+}

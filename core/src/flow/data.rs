@@ -10,9 +10,11 @@ const WIDE: usize = 1 << 24;
 
 pub(super) struct Block {
     pub name: String,
+    pub label: String,
     pub slot: usize,
     pub size: Size,
     pub offset: usize,
+    pub beside: Option<u64>,
     pub values: Vec<u64>,
 }
 
@@ -26,6 +28,10 @@ pub(super) struct Data {
 }
 
 impl Data {
+    pub fn inner(&self) -> bool {
+        self.blocks.iter().any(|b| b.beside.is_none())
+    }
+
     pub fn new(function: &Function, flow: &Flow, checked: bool) -> Result<Self, String> {
         let mut out = Self {
             checked,
@@ -52,11 +58,16 @@ impl Data {
                 }
                 values.push(value);
             }
+            let beside = &owner.signature.beside;
+            let held = beside.all.iter().position(|x| x.1 == table.name);
+            let label = held.map_or(format!("data{}", out.blocks.len()), |k| format!("held{k}"));
             out.blocks.push(Block {
+                label,
                 name: table.name.clone(),
                 slot,
                 size: table.size,
                 offset: 0,
+                beside: beside.of(&table.name),
                 values,
             });
         }
@@ -67,7 +78,7 @@ impl Data {
         let most = if self.checked { WIDE } else { emit::CODE };
         emit::layout(parts, 4 * self.entry.len(), most)?;
         self.code = parts[0].code.size;
-        if self.blocks.is_empty() {
+        if !self.inner() {
             return Ok(());
         }
         for block in &mut self.blocks {
@@ -140,6 +151,19 @@ pub(crate) fn literal(bytes: &[u8]) -> String {
 }
 
 impl Block {
+    pub fn place(&self) -> String {
+        match self.beside {
+            Some(far) => format!("(WADD p {far})"),
+            None => place(self.offset),
+        }
+    }
+
+    pub fn held(&self) -> Vec<u8> {
+        let size = self.size.bytes() as usize;
+        let each = self.values.iter().map(|v| v.to_le_bytes());
+        each.flat_map(|v| v.into_iter().take(size)).collect()
+    }
+
     fn bytes(&self) -> usize {
         self.values.len() * self.size.bytes() as usize
     }
@@ -228,7 +252,8 @@ impl Block {
         }
         writeln!(
             out,
-            "theorem fixed{k}: every data{k} {whole} 0\nproof\n  unfold [data{k}_def]\n{steps}  simp [every_def]\nqed\n"
+            "theorem fixed{k}: every {0} {whole} 0\nproof\n  unfold [{0}_def]\n{steps}  simp [every_def]\nqed\n",
+            self.label
         )
         .unwrap();
         out
@@ -264,14 +289,14 @@ impl Data {
     }
 
     pub fn name(&self) -> &'static str {
-        match self.blocks.is_empty() {
-            true => "body",
-            false => "code_bytes",
+        match self.inner() {
+            false => "body",
+            true => "code_bytes",
         }
     }
 
     pub fn tail(&self) -> String {
-        if self.blocks.is_empty() {
+        if !self.inner() {
             return String::new();
         }
         let pieces = self.pieces();
@@ -322,7 +347,8 @@ impl Data {
             }
             writeln!(
                 out,
-                "theorem fixed{k}: every data{k} {} 0\nproof simp [data{k}_def, every_def, stored_def, table_digit_def, pow2_num, {}] qed\n",
+                "theorem fixed{k}: every {0} {1} 0\nproof simp [{0}_def, every_def, stored_def, table_digit_def, pow2_num, {2}] qed\n",
+                block.label,
                 block.formula(),
                 defs.join(", ")
             )
@@ -359,29 +385,48 @@ impl Data {
     pub fn views(&self, law: &crate::model::Declaration, n: usize) -> String {
         let mut steps = String::new();
         for (k, block) in self.blocks.iter().enumerate() {
-            let (at, bytes, own) = (place(block.offset), block.bytes(), block.formula());
-            writeln!(steps, "  have size{k} \"extent data{k} = {bytes}\" {{ simp [data{k}_def, extent_def] }}\n  have here{k} \"loaded data{k} h {at}\" {{ assumption }}\n  note every{k} every_byte \"data{k}\" \"{own}\" \"0\" \"h\" \"{at}\"\n  have value{k} \"!i. i < {bytes} ==> h ({at} + i) = {own} (0 + i) /\\ h ({at} + i) < 256\" {{ intro; apply every{k} >> {{ apply fixed{k} | assumption | {{ rewrite [size{k}]; assumption }} }} }}\n  have span{k} \"ordinary {at} {bytes} h\" {{ have whole \"ordinary {at} (extent data{k}) h\" {{ apply table_ordinary \"data{k}\" \"{own}\" >> {{ apply fixed{k} | assumption | {{ rewrite [size{k}]; arith }} }} }}; unfold_at whole [size{k}]; assumption }}\n  have view{k} \"permits R {at} {bytes}\" {{ apply table_permits \"R\" \"p\" \"{n}\" >> {{ assumption | arith }} }}").unwrap();
+            let (at, bytes, own) = (block.place(), block.bytes(), block.formula());
+            let own_name = &block.label;
+            let (from, to) = match block.beside {
+                Some(_) => (at.clone(), format!("{at} + {bytes}")),
+                None => ("p".into(), format!("p + {n}")),
+            };
+            if block.beside.is_some() {
+                writeln!(steps, "  have lies{k} \"constant_at {at} {own_name} R W h\" {{ assumption }}\n  unfold_at lies{k} [constant_at_def]").unwrap();
+            }
+            writeln!(steps, "  have size{k} \"extent {own_name} = {bytes}\" {{ simp [{own_name}_def, extent_def] }}\n  have here{k} \"loaded {own_name} h {at}\" {{ assumption }}\n  note every{k} every_byte \"{own_name}\" \"{own}\" \"0\" \"h\" \"{at}\"\n  have value{k} \"!i. i < {bytes} ==> h ({at} + i) = {own} (0 + i) /\\ h ({at} + i) < 256\" {{ intro; apply every{k} >> {{ apply fixed{k} | assumption | {{ rewrite [size{k}]; assumption }} }} }}\n  have span{k} \"ordinary {at} {bytes} h\" {{ have whole \"ordinary {at} (extent {own_name}) h\" {{ apply table_ordinary \"{own_name}\" \"{own}\" >> {{ apply fixed{k} | assumption | {{ rewrite [size{k}]; arith }} }} }}; unfold_at whole [size{k}]; assumption }}\n  {}", match block.beside {
+                Some(_) => format!("have view{k} \"permits R {at} {bytes}\" {{ have open{k} \"permits R {at} (extent {own_name})\" {{ assumption }}; unfold_at open{k} [size{k}]; assumption }}\n  have free{k} \"untouched W {at} ({at} + {bytes})\" {{ have dry{k} \"untouched W {at} ({at} + extent {own_name})\" {{ assumption }}; unfold_at dry{k} [size{k}]; assumption }}"),
+                None => format!("have view{k} \"permits R {at} {bytes}\" {{ apply table_permits \"R\" \"p\" \"{n}\" >> {{ assumption | arith }} }}"),
+            }).unwrap();
             if block.size != Size::Byte {
                 let (w, count, spec) = (block.size.bytes(), block.values.len(), &block.name);
                 writeln!(steps, "  have word{k} \"!i. i < {count} ==> load {w} h ({at} + i * {w}) = spec_{spec} i\" {{ intro; note turn arith_mult_comm \"i\" \"{w}\"; rewrite [turn]; apply table_word \"spec_{spec}\" \"{w}\" \"{count}\" {{ arith }} {{ have total \"{w} * {count} = {bytes}\" {{ arith }}; rewrite [total]; assumption }} {{ assumption }} }}").unwrap();
             }
             if let Some(bound) = law.signature.stack {
                 let area = format!("(DIFF (r 31) {bound})");
-                writeln!(steps, "  have under{k} \"separate {at} {bytes} {area} {bound} /\\ separate {area} {bound} {at} {bytes}\" {{ apply table_apart \"W\" \"p\" \"p + {n}\" >> {{ assumption | arith }} }}").unwrap();
+                writeln!(steps, "  have under{k} \"separate {at} {bytes} {area} {bound} /\\ separate {area} {bound} {at} {bytes}\" {{ apply table_apart \"W\" \"{from}\" \"{to}\" >> {{ assumption | arith }} }}").unwrap();
             }
             for b in &law.signature.buffers {
                 if b.access != crate::model::Access::Write {
                     continue;
                 }
                 let (r, room) = (b.region.0, law.signature.room(b.region));
-                writeln!(steps, "  have apart{k}_{r} \"separate {at} {bytes} (r {r}) ({room}) /\\ separate (r {r}) ({room}) {at} {bytes}\" {{ apply table_apart \"W\" \"p\" \"p + {n}\" >> {{ assumption | arith }} }}").unwrap();
+                writeln!(steps, "  have apart{k}_{r} \"separate {at} {bytes} (r {r}) ({room}) /\\ separate (r {r}) ({room}) {at} {bytes}\" {{ apply table_apart \"W\" \"{from}\" \"{to}\" >> {{ assumption | arith }} }}").unwrap();
             }
         }
         let placed = self.facts().join(" /\\ ");
+        let here = match law.signature.beside.all.is_empty() {
+            true => "",
+            false => "    have here \"admitted_here p R W r h\" { assumption }\n  unfold_at here [admitted_here_def, beside_def]\n",
+        };
+        let loaded = match self.inner() {
+            true => format!(
+                "  have placed \"{placed}\" {{ apply body_loaded; assumption }}\n  cases placed\n"
+            ),
+            false => String::new(),
+        };
         format!(
-            r#"  have placed "{placed}" {{ apply body_loaded; assumption }}
-  cases placed
-  have open "readable_image R p body" {{ assumption }}
+            r#"{here}{loaded}  have open "readable_image R p body" {{ assumption }}
   unfold_at open [readable_image_def, len]
   have given "admitted R W r h" {{ assumption }}
   unfold_at given [admitted_def]
@@ -392,8 +437,10 @@ impl Data {
     pub fn finish(&self, law: &crate::model::Declaration, n: usize, calm: Option<usize>) -> String {
         let steps = self.views(law, n);
         if let (Some(answers), Some(bound)) = (calm, law.signature.stack) {
-            let met = "apply implements { apply install_image >> assumption } { assumption }\n      unfold [granted_def]; conjs >> { assumption | arith | simp | { intro; close } }";
-            return super::proof::calm::exact(n, answers, bound, &steps, met);
+            let beside = !law.signature.beside.all.is_empty();
+            let paged = law.signature.beside.page.map_or("", |_| " { assumption }");
+            let met = format!("apply implements {{ apply install_image >> assumption }} {{ assumption }}{paged}\n      unfold [granted_def]; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}");
+            return super::proof::calm::exact(n, answers, bound, &steps, &met, beside);
         }
         format!(
             r#"
@@ -412,7 +459,9 @@ qed
     fn facts(&self) -> Vec<String> {
         let mut facts = vec!["loaded code_bytes h p".to_string()];
         for (k, block) in self.blocks.iter().enumerate() {
-            facts.push(format!("loaded data{k} h {}", place(block.offset)));
+            if block.beside.is_none() {
+                facts.push(format!("loaded data{k} h {}", place(block.offset)));
+            }
         }
         facts
     }

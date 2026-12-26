@@ -1,0 +1,48 @@
+fn push[T](items: &mut [T], size: usize, value: T) -> usize
+    requires size <= items.len()
+    ensures size < items.len() ==> result == size + 1,
+        size == items.len() ==> result == size,
+        size < items.len() ==> items[size] == value,
+        forall i in 0..size: items[i] == old(items[i]),
+        forall i in result..items.len(): items[i] == old(items[i])
+{
+    if size == items.len() { return size; }
+    items[size] = value;
+    return size + 1;
+}
+
+fn pop[T](items: &[T], size: usize) -> (usize, T)
+    requires size > 0, size <= items.len()
+    ensures result.0 == size - 1, result.1 == items[size - 1]
+{
+    return (size - 1, items[size - 1]);
+}
+
+fn swap_remove[T](items: &mut [T], size: usize, at: usize) -> (usize, T)
+    requires at < size, size <= items.len()
+    ensures result.0 == size - 1, result.1 == old(items[at]),
+        items[at] == old(items[size - 1]),
+        forall i in 0..at: items[i] == old(items[i]),
+        forall i in at + 1..items.len(): items[i] == old(items[i])
+{
+    let value = items[at];
+    items[at] = items[size - 1];
+    return (size - 1, value);
+}
+
+fn compact[T](room: &mut [T], from: usize, end: usize) -> usize
+    requires from <= end, end <= room.len()
+    ensures result == end - from, forall j in 0..end - from: room[j] == old(room[from + j]),
+        forall j in end - from..room.len(): room[j] == old(room[j])
+{
+    let size = end - from;
+    let mut k = 0;
+    while k < size
+        invariant k <= size, forall j in 0..k: room[j] == old(room[from + j]),
+            forall j in k..room.len(): room[j] == old(room[j])
+    {
+        room[k] = room[from + k];
+        k = k + 1;
+    }
+    return size;
+}

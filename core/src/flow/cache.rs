@@ -5,9 +5,10 @@ use pel_digest::Hash;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-const SEARCH: [(&str, &str); 26] = [
+const SEARCH: [(&str, &str); 28] = [
     ("act.rs", include_str!("act.rs")),
     ("alone.rs", include_str!("alone.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
@@ -27,19 +28,25 @@ const SEARCH: [(&str, &str); 26] = [
     ("scan.rs", include_str!("scan.rs")),
     ("signed.rs", include_str!("signed.rs")),
     ("solve.rs", include_str!("solve.rs")),
+    ("solve/joined.rs", include_str!("solve/joined.rs")),
     ("solve/lane.rs", include_str!("solve/lane.rs")),
     ("solve/sum.rs", include_str!("solve/sum.rs")),
     ("solve/zip.rs", include_str!("solve/zip.rs")),
     ("spec.rs", include_str!("spec.rs")),
     ("tell.rs", include_str!("tell.rs")),
+    ("words.rs", include_str!("words.rs")),
     ("flow.rs", include_str!("../flow.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const REST: [(&str, &str); 45] = [
+const REST: [(&str, &str); 53] = [
     ("adopt.rs", include_str!("adopt.rs")),
+    ("adopt/sure.rs", include_str!("adopt/sure.rs")),
+    ("adopt/vector.rs", include_str!("adopt/vector.rs")),
     ("blocks.rs", include_str!("blocks.rs")),
     ("blocks/records.rs", include_str!("blocks/records.rs")),
     ("build.rs", include_str!("build.rs")),
+    ("build/borrow.rs", include_str!("build/borrow.rs")),
+    ("chain.rs", include_str!("chain.rs")),
     ("checks.rs", include_str!("checks.rs")),
     ("data.rs", include_str!("data.rs")),
     ("drive.rs", include_str!("drive.rs")),
@@ -51,6 +58,7 @@ const REST: [(&str, &str); 45] = [
     ("lane.rs", include_str!("lane.rs")),
     ("left.rs", include_str!("left.rs")),
     ("merge.rs", include_str!("merge.rs")),
+    ("only.rs", include_str!("only.rs")),
     ("order.rs", include_str!("order.rs")),
     ("prefix.rs", include_str!("prefix.rs")),
     ("proof.rs", include_str!("proof.rs")),
@@ -59,6 +67,14 @@ const REST: [(&str, &str); 45] = [
     ("proof/call.rs", include_str!("proof/call.rs")),
     ("proof/crew.rs", include_str!("proof/crew.rs")),
     ("proof/foreign.rs", include_str!("proof/foreign.rs")),
+    (
+        "proof/foreign/sure.rs",
+        include_str!("proof/foreign/sure.rs"),
+    ),
+    (
+        "proof/foreign/vector.rs",
+        include_str!("proof/foreign/vector.rs"),
+    ),
     ("proof/frame.rs", include_str!("proof/frame.rs")),
     ("proof/glide.rs", include_str!("proof/glide.rs")),
     ("proof/local.rs", include_str!("proof/local.rs")),
@@ -80,6 +96,7 @@ const REST: [(&str, &str); 45] = [
     ("why.rs", include_str!("why.rs")),
     ("wipe.rs", include_str!("wipe.rs")),
     ("vectors.thy", include_str!("../../proof/vectors.thy")),
+    ("halves.thy", include_str!("../../proof/halves.thy")),
     ("wipe.thy", include_str!("../../proof/wipe.thy")),
 ];
 pub(super) const FRAMES: &str = "frames";
@@ -195,6 +212,7 @@ pub(super) type Answer = (usize, Option<String>);
 pub(super) struct Memo {
     known: Mutex<HashMap<Key, Vec<u8>>>,
     spent: Mutex<HashMap<Key, usize>>,
+    tired: AtomicBool,
 }
 
 impl Memo {
@@ -218,6 +236,14 @@ impl Memo {
     pub(super) fn poor(&self, question: &Question, purse: usize) -> bool {
         let spent = self.spent.lock().expect("goals");
         spent.get(&question.key).is_some_and(|&n| purse <= n)
+    }
+
+    pub(super) fn tire(&self) {
+        self.tired.fetch_or(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn tired(&self) -> bool {
+        self.tired.load(Ordering::Relaxed)
     }
 }
 
@@ -251,6 +277,12 @@ impl Question {
             writeln!(text, "{} {span}", region.0).expect("text");
         }
         writeln!(text, "{:?} {:?}", flow.units, flow.fixed).expect("text");
+        if !flow.known.is_empty() {
+            writeln!(text, "{:?}", flow.known).expect("text");
+        }
+        if !flow.sizes.is_empty() {
+            writeln!(text, "{:?}", flow.sizes).expect("text");
+        }
         if text.contains("clean") {
             writeln!(text, "{:?}", flow.classes).expect("text");
         }
@@ -406,7 +438,13 @@ mod tests {
     #[test]
     fn every_source_is_in_a_key() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/flow");
-        let outside = ["flow.rs", "contract.rs", "vectors.thy", "wipe.thy"];
+        let outside = [
+            "flow.rs",
+            "contract.rs",
+            "vectors.thy",
+            "halves.thy",
+            "wipe.thy",
+        ];
         let mut found = BTreeSet::from(outside.map(String::from));
         let mut folders = vec![root.clone()];
         while let Some(folder) = folders.pop() {
@@ -505,6 +543,36 @@ mod tests {
                     let named = taken && handed.contains(word);
                     assert!(!named, "{name} names {word} of {left}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn no_rule_stands_twice() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("proof");
+        let files = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|f| f.unwrap().path());
+        let files = files.filter(|f| f.extension().is_some_and(|e| e == "thy"));
+        let texts = files.map(|f| std::fs::read_to_string(f).unwrap());
+        let texts = texts.chain([
+            include_str!("signed.rs").into(),
+            include_str!("proof.rs").into(),
+        ]);
+        let mut seen = std::collections::BTreeSet::new();
+        for (k, text) in texts.enumerate() {
+            let rows = text.lines().filter_map(|l| l.strip_prefix("theorem "));
+            let names = rows
+                .filter_map(|l| l.split_once(':'))
+                .map(|l| l.0.to_string());
+            for name in names
+                .filter(|n| !n.contains('{'))
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                assert!(
+                    seen.insert(name.clone()),
+                    "{name} stands twice, also in text {k}"
+                );
             }
         }
     }

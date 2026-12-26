@@ -1,7 +1,7 @@
 use super::history::past;
 use super::record::{self, Form, Shape};
 use super::{Claim, Condition, Expr, Guard, Parser};
-use crate::model::{Access, Cmp, Signature, Unit, Width};
+use crate::model::{address, Access, Beside, Buffer, Cmp, Signature, Unit, Width};
 use std::sync::Arc;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -74,6 +74,7 @@ pub struct Lemma {
     pub steps: Vec<Step>,
     pub rule: Option<(usize, usize)>,
     pub keeps: Option<(usize, usize)>,
+    pub joins: Option<usize>,
     pub line: usize,
 }
 
@@ -90,6 +91,93 @@ impl Body {
     }
 }
 
+fn current(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Num(_) | Expr::Variant(..) | Expr::Length(_) | Expr::Old(_) => false,
+        Expr::Name(own) => own == name,
+        Expr::Predicate(c) => current(&c.0, name) || current(&c.2, name),
+        Expr::At(own, x, _) | Expr::Matches(own, x, _) => own == name || current(x, name),
+        Expr::Spec(_, all) | Expr::Record(_, all) | Expr::Lane(_, all) => {
+            all.iter().any(|x| current(x, name))
+        }
+        Expr::Slice(own, a, b) => own == name || current(a, name) || current(b, name),
+        Expr::Find(a, b)
+        | Expr::Plus(a, b)
+        | Expr::Times(a, b)
+        | Expr::Minus(a, b)
+        | Expr::Binary(_, a, b) => current(a, name) || current(b, name),
+    }
+}
+
+fn within(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::Num(_) | Expr::Variant(..) | Expr::Length(_) | Expr::Name(_) => Vec::new(),
+        Expr::Old(x) | Expr::At(_, x, _) | Expr::Matches(_, x, _) => vec![x],
+        Expr::Predicate(c) => vec![&c.0, &c.2],
+        Expr::Spec(_, list) | Expr::Record(_, list) | Expr::Lane(_, list) => list.iter().collect(),
+        Expr::Slice(_, a, b)
+        | Expr::Find(a, b)
+        | Expr::Plus(a, b)
+        | Expr::Times(a, b)
+        | Expr::Minus(a, b)
+        | Expr::Binary(_, a, b) => vec![a, b],
+    }
+}
+
+fn places<'a>(signature: &'a Signature, e: &Expr, out: &mut Vec<&'a str>) {
+    if let Expr::Name(own) = e {
+        let found = |b: &&Buffer| address(&b.name) == *own;
+        out.extend(signature.placed().find(found).map(|b| &*b.name));
+    }
+    for part in within(e) {
+        places(signature, part, out);
+    }
+}
+
+fn ordered(signature: &Signature, c: &Condition) -> Result<(), String> {
+    let mut all = Vec::new();
+    places(signature, &c.0, &mut all);
+    places(signature, &c.2, &mut all);
+    all.sort_unstable();
+    all.dedup();
+    if let ([a, b, ..], false) = (&all[..], matches!(c.1, Cmp::Eq | Cmp::Ne)) {
+        return Err(format!("C does not say which of two different places comes first, so 'address({a})' and 'address({b})' can only be equal or not"));
+    }
+    let mut rest = vec![&c.0, &c.2];
+    while let Some(e) = rest.pop() {
+        match e {
+            Expr::Predicate(own) => ordered(signature, own)?,
+            _ => rest.extend(within(e)),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn placed(signature: &Signature, ensures: &[(usize, Claim)]) -> Result<(), String> {
+    for (_, claim) in ensures {
+        for c in claim.guards.iter().chain([&claim.goal]) {
+            ordered(signature, c)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn settled(signature: &Signature, ensures: &[(usize, Claim)]) -> Result<(), String> {
+    for (_, g) in &signature.twins {
+        let name = signature.buffers.iter().find(|b| b.region.0 == *g);
+        let name = name.map_or("", |b| &b.name);
+        for (_, claim) in ensures {
+            let range = claim.range.iter().flat_map(|(_, a, b)| [a, b]);
+            let tests = claim.guards.iter().chain([&claim.goal]);
+            let mut all = range.chain(tests.flat_map(|c| [&c.0, &c.2]));
+            if all.any(|x| current(x, name)) {
+                return Err(format!("'{name}' may be the same memory as a slice that is written: say which value is meant, and write old(..) around '{name}' in 'ensures'"));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Parser<'_> {
     pub(super) fn lemma(&mut self) -> Result<Lemma, String> {
         self.ghostly(Self::proposition)
@@ -99,6 +187,7 @@ impl Parser<'_> {
         let line = self.line();
         self.expect("lemma")?;
         let name = self.ident()?;
+        self.user_definition(&name)?;
         if self.known(&name).is_some() || self.proved(&name).is_some() {
             return Err(format!("duplicate lemma '{name}'"));
         }
@@ -113,6 +202,7 @@ impl Parser<'_> {
             outside: false,
             fails: false,
             crew: None,
+            loan: None,
             access: Vec::new(),
         });
         let requires = self.claims("requires")?;
@@ -152,6 +242,7 @@ impl Parser<'_> {
             steps,
             rule: None,
             keeps: None,
+            joins: None,
             line,
         })
     }
@@ -228,6 +319,120 @@ impl Parser<'_> {
         Ok(out)
     }
 
+    pub(super) fn twins(&mut self, signature: &Signature) -> Result<Vec<(usize, usize)>, String> {
+        let mut out = Vec::new();
+        while self.eat("same") {
+            let from = self.pos;
+            self.expect("or")?;
+            self.expect("apart")?;
+            let first = self.ident()?;
+            self.expect(",")?;
+            let second = self.ident()?;
+            self.clause("same", from);
+            let slice = |name: &str| {
+                let found = signature.placed().find(|b| b.name == name);
+                found.ok_or_else(|| format!("'same or apart' names two slices, '{name}' is none"))
+            };
+            let mut pair = [slice(&first)?, slice(&second)?];
+            if pair[0].access != Access::Write {
+                pair.swap(0, 1);
+            }
+            let [h, g] = pair;
+            if h.access != Access::Write || g.access == Access::Write {
+                return Err(
+                    "'same or apart' names one slice that is written and one that is only read"
+                        .into(),
+                );
+            }
+            if h.unit != g.unit {
+                return Err(format!("'{first}' and '{second}' have elements of different types, so 'same or apart' cannot name them"));
+            }
+            if h.fixed.is_none() || h.fixed != g.fixed {
+                return Err(format!("'same or apart' needs the same length in both types, as in '&[u8; 32]', and '{first}' and '{second}' have none"));
+            }
+            if out.iter().any(|(_, x)| *x == g.region.0) || out.len() == 2 {
+                return Err(
+                    "'same or apart' stands at most twice, and names each slice that is read once"
+                        .into(),
+                );
+            }
+            out.push((h.region.0, g.region.0));
+        }
+        Ok(out)
+    }
+
+    pub(super) fn beside(&mut self) -> Result<Beside, String> {
+        let mut out = Beside::default();
+        if !self.eat("beside") {
+            return Ok(out);
+        }
+        let from = self.pos;
+        if self.eat("page") {
+            out.page = Some(self.number()?);
+        }
+        while self.eat("at") {
+            let place = self.number()?;
+            let name = self.ident()?;
+            if !self.token().starts_with("b\"") || out.all.iter().any(|x| x.1 == name) {
+                return Err(format!(
+                    "'beside' gives the bytes of each constant once, also of '{name}'"
+                ));
+            }
+            let mut bytes = Vec::new();
+            while self.token().starts_with("b\"") {
+                bytes.extend(super::literal::decode(self.token())?);
+                self.pos += 1;
+            }
+            out.all.push((place, name, bytes));
+        }
+        self.clause("beside", from);
+        Ok(out)
+    }
+
+    pub(super) fn extended(
+        &mut self,
+        signature: &Signature,
+    ) -> Result<Vec<(String, bool)>, String> {
+        let mut out = Vec::new();
+        if !self.eat("macos") {
+            return Ok(out);
+        }
+        loop {
+            let from = self.pos;
+            let name = self.ident()?;
+            self.expect(":")?;
+            let sign = match self.token() {
+                "unsigned" | "signed" => Some(self.ident()?),
+                _ => None,
+            };
+            let kind = match self.eat("bool") {
+                true => "bool".to_string(),
+                false => self.ident()?,
+            };
+            let width = match (&*kind, &sign) {
+                ("char", _) => Width::Byte,
+                ("short", _) => Width::Half,
+                ("bool", None) => Width::Bool,
+                _ => return Err("'macos' names the C type of an argument: char, short, bool, or one of the first two with 'unsigned' or 'signed'".into()),
+            };
+            let known = signature.scalars.iter().find(|s| s.name == name);
+            if !known.is_some_and(|s| s.width == width && !s.shade()) {
+                return Err(format!("'macos' names an argument of type u8, u16 or bool by its C type, '{name}: {kind}' is none"));
+            }
+            if out.iter().any(|(n, _)| *n == name) {
+                return Err(format!("'macos' names '{name}' twice"));
+            }
+            self.clause("macos", from);
+            out.push((
+                name,
+                width != Width::Bool && sign.as_deref() != Some("unsigned"),
+            ));
+            if !self.eat(",") {
+                return Ok(out);
+            }
+        }
+    }
+
     pub(super) fn releasing(&self) -> bool {
         let next = self
             .tokens
@@ -301,7 +506,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn proved(&self, name: &str) -> Option<usize> {
-        self.lemmas.iter().position(|l| l.name == name)
+        self.lemmas.position(name)
     }
 
     pub(super) fn parameters(&mut self) -> Result<(Names, Vec<Shape>), String> {
@@ -362,8 +567,9 @@ impl Parser<'_> {
         self.expect("spec")?;
         self.expect("fn")?;
         let name = self.ident()?;
-        if self.specs.iter().any(|s| s.name == name) {
-            return Err(self.taken(&name));
+        self.user_definition(&name)?;
+        if self.known(&name).is_some() {
+            return Err(format!("duplicate specification function '{name}'"));
         }
         let (mut params, shapes) = self.parameters()?;
         let wide = |p: &&(String, Kind)| matches!(p.1, Kind::Scalar(Width::Vector(_)));
@@ -390,6 +596,7 @@ impl Parser<'_> {
             outside: false,
             fails: false,
             crew: None,
+            loan: None,
             access: Vec::new(),
         });
         self.specs.push(Arc::new(Spec {
@@ -404,7 +611,9 @@ impl Parser<'_> {
         }));
         if self.ruled() {
             let rules = self.rules(self.specs.len() - 1)?;
-            self.lemmas.extend(rules.iter().cloned());
+            for rule in &rules {
+                self.lemmas.push(rule.clone());
+            }
             let spec = self.specs.pop().ok_or("missing specification")?;
             return Ok(Spec {
                 rules,
@@ -582,7 +791,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn known(&self, name: &str) -> Option<usize> {
-        self.specs.iter().position(|s| s.name == name)
+        self.specs.position(name)
     }
 }
 

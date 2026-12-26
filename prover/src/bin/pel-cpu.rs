@@ -11,11 +11,18 @@ mod cpu {
     const N: u64 = 1 << 31;
     const V: u64 = 1 << 28;
     const KINDS: u64 = 35;
-    const VECTOR_KINDS: u64 = 22;
+    const VECTOR_KINDS: u64 = 23;
     const PAGE: usize = 1 << 14;
 
     unsafe extern "C" {
-        fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            off: i64,
+        ) -> *mut c_void;
         fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
         fn pthread_jit_write_protect_np(enabled: i32);
         fn sys_icache_invalidate(start: *mut c_void, len: usize);
@@ -126,7 +133,11 @@ mod cpu {
                 1 => self.below(4),
                 _ => self.below(near),
             } as i64;
-            if self.below(2) == 0 { 4 + 8 * k } else { -8 * (k + 1) }
+            if self.below(2) == 0 {
+                4 + 8 * k
+            } else {
+                -8 * (k + 1)
+            }
         }
     }
 
@@ -166,21 +177,38 @@ mod cpu {
             27 => 0xAA1F03E0 | d,
             28 => 0xCB0003E0 | m << 16 | d,
             29 => 0xD503201F,
-            30 => 0xEB00001F | if r.below(2) == 0 { m << 16 | 31 << 5 } else { 31 << 16 | n << 5 },
+            30 => {
+                0xEB00001F
+                    | if r.below(2) == 0 {
+                        m << 16 | 31 << 5
+                    } else {
+                        31 << 16 | n << 5
+                    }
+            }
             31 => 0xB400001F | ((r.offset(1 << 17) / 4) as u32 & 0x7FFFF) << 5,
             _ => {
-                let forms = [0x8A000000, 0xAA000000, 0xCA000000, 0xCB000000, 0x8B000000, 0x9B007C00, 0x9AC00800, 0xD348FC00];
+                let forms = [
+                    0x8A000000, 0xAA000000, 0xCA000000, 0xCB000000, 0x8B000000, 0x9B007C00,
+                    0x9AC00800, 0xD348FC00,
+                ];
                 let form = r.below(8) as usize;
-                let fields = [31 | n << 5 | m << 16, d | 31 << 5 | m << 16, d | n << 5 | 31 << 16];
+                let fields = [
+                    31 | n << 5 | m << 16,
+                    d | 31 << 5 | m << 16,
+                    d | n << 5 | 31 << 16,
+                ];
                 let kept = if form == 7 { 0xFFFF } else { u32::MAX };
-                forms[form] | fields[kind as usize - 32 - usize::from(form == 7 && kind == 34)] & kept
+                forms[form]
+                    | fields[kind as usize - 32 - usize::from(form == 7 && kind == 34)] & kept
             }
         }
     }
 
     fn samples(each: u64) -> Result<String, String> {
         let code = Code::new()?;
-        let pads: Vec<u32> = (0..SIZE / 4).map(|i| if i % 2 == 0 { ADR_X17 } else { RET }).collect();
+        let pads: Vec<u32> = (0..SIZE / 4)
+            .map(|i| if i % 2 == 0 { ADR_X17 } else { RET })
+            .collect();
         code.write(0, &pads);
         let middle = SIZE / 8;
         code.write(middle + 1, &pads[..SIZE / 4 - middle - 1]);
@@ -194,7 +222,12 @@ mod cpu {
             while matches!(kind, 7 | 8) && word >> 16 & 31 == word >> 5 & 31 {
                 word = instruction(kind, &mut r);
             }
-            let mut s = State { regs: [0; 16], flags: (r.next() & 15) << 28, pc: 0, vectors: [[0; 16]; 8] };
+            let mut s = State {
+                regs: [0; 16],
+                flags: (r.next() & 15) << 28,
+                pc: 0,
+                vectors: [[0; 16]; 8],
+            };
             s.regs.iter_mut().for_each(|v| *v = r.value());
             if kind == 3 && i % 3 == 0 {
                 s.regs = [s.regs[0]; 16];
@@ -221,7 +254,9 @@ mod cpu {
             let heap = (0..8).fold("(\\n. 0)".to_string(), |t, k| {
                 format!("(UPDATE {t} {} {})", start + k as u64, old[k])
             });
-            let regs = (0..16).fold("(\\n. 0)".to_string(), |t, k| format!("(UPDATE {t} {k} {})", before.regs[k]));
+            let regs = (0..16).fold("(\\n. 0)".to_string(), |t, k| {
+                format!("(UPDATE {t} {k} {})", before.regs[k])
+            });
             let after: Vec<String> = (0..16)
                 .map(|k| format!("m {k} = {}", s.regs[k]))
                 .chain((0..8).map(|k| format!("g {} = {}", start + k as u64, data[k])))
@@ -244,6 +279,13 @@ mod cpu {
             out += &vector_sample(&code, middle, base, i, &mut r)?;
         }
         out += &stack_lemmas();
+        for i in 0..WIDE_KINDS * each {
+            out += &wide_sample(&code, middle, base, i, &mut r)?;
+        }
+        out += &many_lemmas();
+        for i in 0..MANY_KINDS * each {
+            out += &many_sample(&code, middle, base, i, &mut r)?;
+        }
         for i in 0..STACK_KINDS * each {
             out += &stack_sample(&code, middle, base, i, &mut r)?;
         }
@@ -255,7 +297,20 @@ mod cpu {
         let sign = r.below(2) << 63;
         let frac = r.next() >> 12;
         match r.below(10) {
-            0 => [0, 1 << 63, INF, INF | 1 << 63, INF | 1 << 51, INF + 1, INF + 5 | 1 << 63, INF | 1 << 51 | 7, 1, 1 << 52, (1 << 52) - 1, INF - 1][r.below(12) as usize],
+            0 => [
+                0,
+                1 << 63,
+                INF,
+                INF | 1 << 63,
+                INF | 1 << 51,
+                INF + 1,
+                INF + 5 | 1 << 63,
+                INF | 1 << 51 | 7,
+                1,
+                1 << 52,
+                (1 << 52) - 1,
+                INF - 1,
+            ][r.below(12) as usize],
             1 => sign | r.below(3) << 52 | frac,
             2 => sign | (1020 + r.below(10)) << 52 | frac,
             3 => sign | (2040 + r.below(8)) << 52 | frac,
@@ -273,7 +328,13 @@ mod cpu {
         r: &mut Rng,
     ) -> Result<String, String> {
         let kind = i % VECTOR_KINDS;
-        let (d, n, m) = (r.below(8) as usize, r.below(8) as usize, r.below(8) as usize);
+        let (d, n, m) = (
+            r.below(8) as usize,
+            r.below(8) as usize,
+            r.below(8) as usize,
+        );
+        let more = r.below(4) as usize;
+        let n = if kind == 22 { n % (8 - more) } else { n };
         let fields = (m << 16 | n << 5 | d) as u32;
         let (word, width) = match kind {
             0 => (0x3C606800 | fields, 1),
@@ -297,12 +358,18 @@ mod cpu {
             18 => (0x4E183C00 | fields & 0xFFFF, 0),
             19 => (0x4E201C00 | fields, 0),
             20 => (0x6E203400 | fields, 0),
-            _ => (0x0F0C8400 | fields & 0xFFFF, 0),
+            21 => (0x0F0C8400 | fields & 0xFFFF, 0),
+            _ => (0x4E000000 | (more as u32) << 13 | fields, 0),
         };
         if width > 0 && n == m {
             return vector_sample(code, at, base, i, r);
         }
-        let mut s = State { regs: [0; 16], flags: 0, pc: 0, vectors: [[0; 16]; 8] };
+        let mut s = State {
+            regs: [0; 16],
+            flags: 0,
+            pc: 0,
+            vectors: [[0; 16]; 8],
+        };
         s.regs.iter_mut().for_each(|v| *v = r.value());
         let few = r.below(2) == 0;
         let floor = if r.below(2) == 0 { 0 } else { 1 };
@@ -310,7 +377,15 @@ mod cpu {
             let byte = r.next() as u8;
             *lane = if few { byte & 1 } else { byte.max(floor) };
         }
-        if kind >= 20 {
+        if kind == 22 {
+            let places = 16 * more as u64 + 24;
+            for place in &mut s.vectors[m] {
+                if r.below(8) > 0 {
+                    *place = r.below(places) as u8;
+                }
+            }
+        }
+        if matches!(kind, 20 | 21) {
             for k in 0..16 {
                 let edges = [0, 1, 15, 16, 127, 128, 240, 255];
                 if r.below(2) == 0 {
@@ -353,15 +428,29 @@ mod cpu {
         let mut regs = "(\\n. 0)".to_string();
         if width > 0 {
             s.regs[n] = start.wrapping_sub(s.regs[m]);
-            regs = format!("(UPDATE (UPDATE {regs} {n} {}) {m} {})", s.regs[n], s.regs[m]);
+            regs = format!(
+                "(UPDATE (UPDATE {regs} {n} {}) {m} {})",
+                s.regs[n], s.regs[m]
+            );
         } else if kind == 10 {
             regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
         } else {
             if kind == 17 {
                 regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
             }
-            let two = kind < 6 || kind == 8 || kind == 9 || kind == 12 || kind == 13 || kind == 16 || kind == 19 || kind == 20;
-            let read = if kind == 17 {
+            let two = kind < 6
+                || kind == 8
+                || kind == 9
+                || kind == 12
+                || kind == 13
+                || kind == 16
+                || kind == 19
+                || kind == 20;
+            let read = if kind == 22 {
+                let mut all = (n..=n + more).collect::<Vec<_>>();
+                all.extend((!all.contains(&m)).then_some(m));
+                all
+            } else if kind == 17 {
                 vec![d]
             } else if kind == 15 && n != d {
                 vec![n, d]
@@ -389,13 +478,405 @@ mod cpu {
             vec![format!("m {d} = {}", s.regs[d])]
         } else {
             rest.vectors[d] = before.vectors[d];
-            (0..16).map(|k| format!("m {} = {}", 64 + 16 * d + k, s.vectors[d][k])).collect()
+            (0..16)
+                .map(|k| format!("m {} = {}", 64 + 16 * d + k, s.vectors[d][k]))
+                .collect()
         };
         if rest.regs != before.regs || rest.vectors != before.vectors || s.flags != before.flags {
             return Err(format!("{word:#x} changed another register"));
         }
         Ok(format!(
-            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def, dget_def, dput_def, fadd_def, fmul_def, fnan_def, fsnan_def, fquiet_def, fnans_def, fexp_def, ffrac_def, fsign_def, fmag_def, fman_def, fpos_def, fpk_def, fpex_def, fpq_def, frne_def, fhi_def, flo_def, fbig_def, fsmall_def, fbits_num, fbits_zero, pow2_num, vw4_def, vb4_def, hget_def, BXOR_def, BAND_def, bitw_num, xor_bit_def, and_bit_def] qed\n\n",
+            "theorem cpu_v{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof simp [decode_def, wdecode_def, wgo_def, wset_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, MINV_def, MIN_def, UPDATE_def, WADD_def, WORD_def, dget_def, dput_def, fadd_def, fmul_def, fnan_def, fsnan_def, fquiet_def, fnans_def, fexp_def, ffrac_def, fsign_def, fmag_def, fman_def, fpos_def, fpk_def, fpex_def, fpq_def, frne_def, fhi_def, flo_def, fbig_def, fsmall_def, fbits_num, fbits_zero, pow2_num, vw4_def, vb4_def, hget_def, BXOR_def, BAND_def, bitw_num, xor_bit_def, and_bit_def] qed\n\n",
+            s.pc,
+            goals.join(" /\\ "),
+        ))
+    }
+
+    const WIDE_KINDS: u64 = 13;
+
+    fn half_word(r: &mut Rng, group: u64) -> u32 {
+        let (u, size) = ((r.below(2) as u32) << 29, r.below(3) as u32);
+        let e = size << 22;
+        match group {
+            0 => {
+                let (o, u) = match r.below(9) {
+                    0 => (16, u),
+                    1 => (17, 1 << 29),
+                    2 => (6, u),
+                    3 => (7, u),
+                    4 => (18, u),
+                    5 => (19, 0),
+                    6 => (12, u),
+                    7 => (13, u),
+                    _ => (16, u),
+                };
+                0x0E20_0400 | u | e | o << 11
+            }
+            1 => 0x0E20_1C00 | u | (r.below(4) as u32) << 22,
+            2 => 0x2E20_5800,
+            3 => 0x0E20_5800,
+            4 => match r.below(3) {
+                0 => 0x0E20_0800 | e,
+                1 => 0x2E20_0800 | (r.below(2) as u32) << 22,
+                _ => 0x0E20_1800,
+            },
+            5 => 0x0E20_B800 | u | e,
+            _ => {
+                let (o, u) = [(0, u), (2, u), (8, 1 << 29), (10, u)][r.below(4) as usize];
+                0x0F00_0400 | u | (8 + r.below(56) as u32) << 16 | o << 11
+            }
+        }
+    }
+
+    fn wide_sample(
+        code: &Code,
+        at: usize,
+        base: u64,
+        i: u64,
+        r: &mut Rng,
+    ) -> Result<String, String> {
+        let kind = i % WIDE_KINDS;
+        let (d, n, m) = (
+            r.below(8) as usize,
+            r.below(8) as usize,
+            r.below(8) as usize,
+        );
+        let fields = (m << 16 | n << 5 | d) as u32;
+        let (load, before) = (r.below(2) as u32, r.below(2) as u32);
+        let word = match kind {
+            0 | 1 => half_word(r, kind) | fields,
+            2..=6 => half_word(r, kind) | fields & 0xFFFF,
+            7 | 8 => {
+                let c = [0, 2, 4, 6, 8, 10, 12, 13, 14, 15][r.below(10) as usize];
+                let op = r.below(2) as u32;
+                let q = if c == 15 && op == 1 {
+                    1
+                } else {
+                    r.below(2) as u32
+                };
+                0x0F00_0400
+                    | q << 30
+                    | op << 29
+                    | (r.below(8) as u32) << 16
+                    | c << 12
+                    | (r.below(32) as u32) << 5
+                    | d as u32
+            }
+            9 => 0x5EF1_B800 | fields & 0xFFFF,
+            10 | 11 => {
+                let size = [0, 1, 2, 3, 0x0200_0000][r.below(5) as usize];
+                let size = if size > 3 { 1 << 23 } else { size << 30 };
+                0x3C00_0400
+                    | size
+                    | load << 22
+                    | (r.below(512) as u32) << 12
+                    | before << 11
+                    | fields & 0xFFFF
+            }
+            _ => {
+                let i = (r.below(128) as u32) << 15;
+                0x2C80_0000
+                    | (r.below(3) as u32) << 30
+                    | before << 24
+                    | load << 22
+                    | i
+                    | (m as u32) << 10
+                    | fields & 0xFFFF
+            }
+        };
+        if kind == 12 && d == m {
+            return wide_sample(code, at, base, i, r);
+        }
+        let pair = kind == 12;
+        let width = match kind {
+            10 | 11 if word >> 23 & 1 == 1 => 16,
+            10 | 11 => 1 << (word >> 30),
+            12 => 4 << (word >> 30),
+            _ => 0,
+        };
+        let step = match kind {
+            10 | 11 => i64::from((word << 11) as i32 >> 23),
+            _ => i64::from((word << 10) as i32 >> 25) * width as i64,
+        };
+        let mut s = State {
+            regs: [0; 16],
+            flags: 0,
+            pc: 0,
+            vectors: [[0; 16]; 8],
+        };
+        s.regs.iter_mut().for_each(|v| *v = r.value());
+        let few = r.below(3) == 0;
+        for lane in s.vectors.iter_mut().flatten() {
+            let byte = r.next() as u8;
+            *lane = if few {
+                [0, 1, 127, 128, 255][usize::from(byte) % 5]
+            } else {
+                byte
+            };
+        }
+        if r.below(3) == 0 && n != m {
+            let k = r.below(8) as usize;
+            let part = s.vectors[n];
+            s.vectors[m][k..].copy_from_slice(&part[k..]);
+        }
+        let mut data = [0u8; 48];
+        data.iter_mut().for_each(|b| *b = r.next() as u8);
+        let mut data = std::hint::black_box(data);
+        let first = r.below(16) as usize;
+        let start = data.as_mut_ptr() as u64 + first as u64;
+        let moves = kind == 10 || kind == 11 || pair;
+        let mut regs = "(\\n. 0)".to_string();
+        let all = if pair { 2 * width } else { width };
+        if moves {
+            s.regs[n] = if before == 1 {
+                start.wrapping_sub(step as u64)
+            } else {
+                start
+            };
+            regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
+        }
+        let read: &[usize] = if kind < 2 && n != m {
+            &[n, m, d]
+        } else {
+            &[n, d]
+        };
+        let read: Vec<usize> = match kind {
+            7 | 8 => vec![],
+            10..=12 if load == 1 => vec![],
+            10 | 11 => vec![d],
+            12 => vec![d, m],
+            _ => read
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(k, v)| !read[..k].contains(&v))
+                .map(|(_, v)| v)
+                .collect(),
+        };
+        for v in read {
+            for (k, x) in s.vectors[v].iter().enumerate() {
+                regs = format!("(UPDATE {regs} {} {x})", 64 + 16 * v + k);
+            }
+        }
+        let heap = (0..all).fold("(\\n. 0)".to_string(), |t, k| {
+            format!("(UPDATE {t} {} {})", start + k as u64, data[first + k])
+        });
+        let old = s.clone();
+        code.write(at, &[word]);
+        code.call(at, &mut s);
+        let data = std::hint::black_box(&mut data);
+        let mut rest = s.clone();
+        let mut goals = Vec::new();
+        if moves {
+            rest.regs[n] = old.regs[n];
+            goals.push(format!("m {n} = {}", s.regs[n]));
+        }
+        if moves && load == 0 {
+            goals.extend((0..all).map(|k| format!("g {} = {}", start + k as u64, data[first + k])));
+        } else {
+            let both = [d, m];
+            for &v in &both[..if pair { 2 } else { 1 }] {
+                rest.vectors[v] = old.vectors[v];
+                goals.extend(
+                    (0..16).map(|k| format!("m {} = {}", 64 + 16 * v + k, s.vectors[v][k])),
+                );
+            }
+        }
+        if rest.regs != old.regs || rest.vectors != old.vectors || s.flags != old.flags {
+            return Err(format!("{word:#x} changed another register"));
+        }
+        let counts = (1..17)
+            .map(|k| format!("load_{k}, store_{k}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let first = format!("simp [decode_def, wdecode_def, wgo_def, wset_def, wconst_def, wkind_def, wgroup_def, wmoved_def, wpaired_def, wput_def, wlane_def, wbyte_def, wsize_def, wthree_def, wmask_def, wless_def, wup_def, wlogic_def, wbits_def, wrev_def, wtop_def, wsx_def, wex_def, wshift_def, wshr_def, wsign_def, aok_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, UPDATE_def, WADD_def, WORD_def, dput_def, pow2_num, load_def, store_def, {counts}]");
+        let bits = "bitw_num, xor_bit_def, and_bit_def, or_bit_def]";
+        let (inner, outer) = (
+            format!("simp [BAND_def, {bits}"),
+            format!("simp [BOR_def, BXOR_def, {bits}"),
+        );
+        let proof = match kind {
+            1 => format!(
+                "{{ {first}; {inner} }} | {{ {first}; {outer} }} | {{ {first}; {inner}; {outer} }}"
+            ),
+            6 => format!("{{ {first} }} | {{ {first}; {outer} }}"),
+            _ => first,
+        };
+        Ok(format!(
+            "theorem cpu_w{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof {proof} qed\n\n",
+            s.pc,
+            goals.join(" /\\ "),
+        ))
+    }
+
+    const BY_BYTE: &str = r#"theorem put_exists: ?g. (!(h:num -> num) (a:num) (x:num -> num) (j:num). g 0 h a x j = h) /\
+  (!n h a x j. g (SUC n) h a x j = g n (UPDATE h a (x j)) (a + 1) x (j + 1))
+proof
+  use num_rec "\(h:num -> num) (a:num) (x:num -> num) (j:num). h" "\(g:(num -> num) -> num -> (num -> num) -> num -> num -> num) (n:num) h a x j. g (UPDATE h a (x j)) (a + 1) x (j + 1)"
+  exists "g"; split >> intro >> simp
+qed
+
+specify put_each_def put_each put_exists;
+
+theorem store_each: !n (h:num -> num) a (x:num -> num) j. (!q. x q < 256) ==> store n h a (load n x j) = put_each n h a x j
+proof
+  apply num_induct
+  { intro; rewrite [store_def, put_each_def] }
+  { intro; have small "x j < 256" { apply h2 }
+    have low "MOD (x j + 256 * load n x (j + 1)) 256 = x j" { apply arith_mod "x j + 256 * load n x (j + 1)" "256" "load n x (j + 1)" "x j" >> arith }
+    have high "DIV (x j + 256 * load n x (j + 1)) 256 = load n x (j + 1)" { apply arith_div "x j + 256 * load n x (j + 1)" "256" "load n x (j + 1)" "x j" >> arith }
+    rewrite [load_def, store_def, put_each_def, low, high]; apply h1; assumption }
+qed
+
+theorem put_gather: !n h a b g k z t (r:num -> num). store n h a (load n (wgather b g k z t r) 0) = put_each n h a (wgather b g k z t r) 0
+proof intro; apply store_each; intro; unfold [wgather_def]; cases "b = 1" { simp; arith } { simp; arith } qed
+
+theorem put_blend: !n h a g k t (r:num -> num). store n h a (load n (wblend g k t r) 0) = put_each n h a (wblend g k t r) 0
+proof intro; apply store_each; intro; unfold [wblend_def]; arith qed
+
+theorem put_next: !n m h a (x:num -> num) j. m = n + 1 ==> put_each m h a x j = put_each n (UPDATE h a (x j)) (a + 1) x (j + 1)
+proof intro; have e "m = SUC n" { arith }; rewrite [e, put_each_def] qed
+
+"#;
+
+    fn many_lemmas() -> String {
+        let each = (1..65).map(|k| {
+            let less = k - 1;
+            format!("theorem put_{k}: !h a (x:num -> num) j. put_each {k} h a x j = put_each {less} (UPDATE h a (x j)) (a + 1) x (j + 1)\nproof intro; apply put_next; simp qed\n\n")
+        });
+        BY_BYTE.to_string() + &each.collect::<String>()
+    }
+
+    const MANY_KINDS: u64 = 3;
+
+    fn many_sample(
+        code: &Code,
+        at: usize,
+        base: u64,
+        i: u64,
+        r: &mut Rng,
+    ) -> Result<String, String> {
+        let kind = i % MANY_KINDS;
+        let (d, n, m) = (
+            r.below(8) as usize,
+            r.below(8) as usize,
+            r.below(8) as usize,
+        );
+        let (whole, size) = (r.below(2) as u32, r.below(4) as u32);
+        let mut s = State {
+            regs: [0; 16],
+            flags: 0,
+            pc: 0,
+            vectors: [[0; 16]; 8],
+        };
+        s.regs.iter_mut().for_each(|v| *v = r.value());
+        for lane in s.vectors.iter_mut().flatten() {
+            let byte = r.next() as u8;
+            *lane = [byte, byte, 0, 255, 127, 128][r.below(6) as usize];
+        }
+        let mut data = [0u8; 80];
+        data.iter_mut().for_each(|b| *b = r.next() as u8);
+        let mut data = std::hint::black_box(data);
+        let first = r.below(16) as usize;
+        let start = data.as_mut_ptr() as u64 + first as u64;
+        let (word, count) = if kind == 2 {
+            let op = 4 + 2 * r.below(2) as u32;
+            let turned = (r.below(2) as u32) << 29;
+            let fields = (m << 16 | n << 5 | d) as u32;
+            let size = (size % 3) << 22;
+            (
+                0x0E20_0000 | whole << 30 | turned | size | op << 12 | fields,
+                0,
+            )
+        } else {
+            let (op, count) =
+                [(0, 4), (2, 4), (4, 3), (6, 3), (7, 1), (8, 2), (10, 2)][r.below(7) as usize];
+            if d + count > 8 || size == 3 && whole == 0 && op % 4 == 0 {
+                return many_sample(code, at, base, i, r);
+            }
+            let moved = r.below(3) as u32;
+            let by = match moved {
+                0 => 0,
+                1 => 31,
+                _ if m == n => return many_sample(code, at, base, i, r),
+                _ => m as u32,
+            };
+            let load = (kind as u32) << 22;
+            let moved = moved.min(1) << 23;
+            let fields = (n << 5 | d) as u32;
+            (
+                0x0C00_0000
+                    | whole << 30
+                    | moved
+                    | load
+                    | by << 16
+                    | op << 12
+                    | size << 10
+                    | fields,
+                count,
+            )
+        };
+        let all = count * (8 << whole);
+        let mut regs = "(\\n. 0)".to_string();
+        let read = match kind {
+            0 => (d..d + count).collect(),
+            1 => vec![],
+            _ if n == m && n == d => vec![n],
+            _ if n == m => vec![n, d],
+            _ if n == d || m == d => vec![n, m],
+            _ => vec![n, m, d],
+        };
+        if kind < 2 {
+            s.regs[n] = start;
+            regs = format!("(UPDATE (UPDATE {regs} {m} {}) {n} {start})", s.regs[m]);
+        }
+        for v in read {
+            for (k, x) in s.vectors[v].iter().enumerate() {
+                regs = format!("(UPDATE {regs} {} {x})", 64 + 16 * v + k);
+            }
+        }
+        let heap = (0..all).fold("(\\n. 0)".to_string(), |t, k| {
+            format!("(UPDATE {t} {} {})", start + k as u64, data[first + k])
+        });
+        let old = s.clone();
+        code.write(at, &[word]);
+        code.call(at, &mut s);
+        let data = std::hint::black_box(&mut data);
+        let mut rest = s.clone();
+        let mut goals = Vec::new();
+        if kind < 2 {
+            rest.regs[n] = old.regs[n];
+            goals.push(format!("m {n} = {}", s.regs[n]));
+        }
+        if kind == 0 {
+            goals.extend((0..all).map(|k| format!("g {} = {}", start + k as u64, data[first + k])));
+        }
+        let made = match kind {
+            0 => d..d,
+            1 => d..d + count,
+            _ => d..d + 1,
+        };
+        for v in made {
+            rest.vectors[v] = old.vectors[v];
+            goals.extend((0..16).map(|k| format!("m {} = {}", 64 + 16 * v + k, s.vectors[v][k])));
+        }
+        if rest.regs != old.regs || rest.vectors != old.vectors || s.flags != old.flags {
+            return Err(format!("{word:#x} changed another register"));
+        }
+        let name = |k| match kind {
+            0 => format!("put_{k}"),
+            _ => format!("load_{k}, store_{k}"),
+        };
+        let most = if kind == 0 { 65 } else { 17 };
+        let counts = (1..most).map(name).collect::<Vec<_>>().join(", ");
+        let rest = format!("wfill_def, wpick_def, wblend_def, wspot_def, wdealt_def, wdeal_def, wgather_def, setv_def, lanes_def, splice_def, slice_def, UPDATE_def, {counts}, load_def, store_def, put_each_def, pow2_num]");
+        let open = "simp [decode_def, wdecode_def, wgo_def, wset_def, wmany_def, wregs_def, wmore_def, wcount_def, wmixed_def, wround_def, whalf_def, wput_def, wlane_def, wbyte_def, aok_def, reg_def, WADD_def, WORD_def";
+        let proof = match kind {
+            0 => format!("{open}, put_gather, put_blend]; simp [after_def, {rest}"),
+            _ => format!("{open}, {rest}"),
+        };
+        Ok(format!(
+            "theorem cpu_m{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs} F F {base} {heap} F F)\n  (\\m z c p g nf vf. p = {} /\\ {})\nproof {proof} qed\n\n",
             s.pc,
             goals.join(" /\\ "),
         ))
@@ -407,7 +888,7 @@ mod cpu {
 
     fn stack_lemmas() -> String {
         let mut out = "theorem store_next: !n m h a v. m = n + 1 ==>\n  store m h a v = store n (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)\nproof intro; have e \"m = SUC n\" { arith }; rewrite [e, store_def] qed\n\ntheorem load_next: !n m h a. m = n + 1 ==> load m h a = h a + 256 * load n h (a + 1)\nproof intro; have e \"m = SUC n\" { arith }; rewrite [e, load_def] qed\n\n".to_string();
-        for k in 1..9 {
+        for k in 1..65 {
             let less = k - 1;
             out += &format!(
                 "theorem store_{k}: !h a v. store {k} h a v = store {less} (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)\nproof intro; apply store_next; simp qed\n\ntheorem load_{k}: !h a. load {k} h a = h a + 256 * load {less} h (a + 1)\nproof intro; apply load_next; simp qed\n\n"
@@ -416,7 +897,13 @@ mod cpu {
         out
     }
 
-    fn stack_sample(code: &Code, at: usize, base: u64, i: u64, r: &mut Rng) -> Result<String, String> {
+    fn stack_sample(
+        code: &Code,
+        at: usize,
+        base: u64,
+        i: u64,
+        r: &mut Rng,
+    ) -> Result<String, String> {
         let kind = i % STACK_KINDS;
         let page = Fenced::new()?;
         let t = r.below(8) as u32;
@@ -473,7 +960,9 @@ mod cpu {
         code.write(target, &LEAVE);
         unsafe { pel_step(code.0.add(at), data.as_mut_ptr(), sp as *mut u8) };
         let new = page.page();
-        let changed = (0..PAGE).filter(|k| old[*k] != new[*k]).all(|k| (spot..spot + 8).contains(&k));
+        let changed = (0..PAGE)
+            .filter(|k| old[*k] != new[*k])
+            .all(|k| (spot..spot + 8).contains(&k));
         expect(changed, "a stack instruction wrote outside its slot")?;
         let numbers: Vec<u64> = (0..8).chain([30]).collect();
         let mut regs = format!("(UPDATE (\\n. 0) 31 {sp})");
@@ -507,7 +996,11 @@ mod cpu {
                 let ok = p as isize != -1
                     && mprotect(p.cast(), PAGE, 0) == 0
                     && mprotect(p.add(2 * PAGE).cast(), PAGE, 0) == 0;
-                if ok { Ok(Fenced(p.add(PAGE))) } else { Err("cannot map test memory".into()) }
+                if ok {
+                    Ok(Fenced(p.add(PAGE)))
+                } else {
+                    Err("cannot map test memory".into())
+                }
             }
         }
 
@@ -530,22 +1023,34 @@ mod cpu {
         if bytes.is_empty() || bytes.len() % 4 != 0 || bytes.len() > SIZE {
             return Err(format!("{path}: bad code size {}", bytes.len()));
         }
-        let words: Vec<u32> =
-            bytes.chunks(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let words: Vec<u32> = bytes
+            .chunks(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
         let code = Code::new()?;
         code.write(0, &words);
         Ok(code)
     }
 
     fn expect(ok: bool, what: &str) -> Result<(), String> {
-        if ok { Ok(()) } else { Err(format!("wrong result: {what}")) }
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("wrong result: {what}"))
+        }
     }
 
     fn run_add(path: &str) -> Result<u64, String> {
         let code = load(path)?;
         let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(code.0) };
-        let cases =
-            [(0, 0), (1, 2), (20, 22), (12345, 678), (u64::MAX, 0), (u64::MAX - 615, 615)];
+        let cases = [
+            (0, 0),
+            (1, 2),
+            (20, 22),
+            (12345, 678),
+            (u64::MAX, 0),
+            (u64::MAX - 615, 615),
+        ];
         for (a, b) in cases {
             expect(f(a, b) == a + b, &format!("{a} + {b}"))?;
         }
@@ -582,16 +1087,25 @@ mod cpu {
                 for k in 0..len.min(300) {
                     let mask = 1 << r.below(8);
                     unsafe { *q.add(k) ^= mask };
-                    expect(f(p, len as u64, q, len as u64) == 0, &format!("byte {k} of {len}"))?;
+                    expect(
+                        f(p, len as u64, q, len as u64) == 0,
+                        &format!("byte {k} of {len}"),
+                    )?;
                     unsafe { *q.add(k) ^= mask };
                     count += 1;
                 }
-                expect(f(p, len as u64, q, len as u64) == 1, &format!("same, length {len}"))?;
+                expect(
+                    f(p, len as u64, q, len as u64) == 1,
+                    &format!("same, length {len}"),
+                )?;
                 count += 1;
             }
             let a: Vec<u8> = (0..len).map(|_| r.next() as u8).collect();
             let p = left.place(&a, true);
-            expect(f(p, len as u64, p, len as u64) == 1, "same on one shared slice")?;
+            expect(
+                f(p, len as u64, p, len as u64) == 1,
+                "same on one shared slice",
+            )?;
             count += 1;
         }
         Ok(count)
@@ -616,8 +1130,14 @@ mod cpu {
                     let (p, q) = (left.place(&a, at_end), right.place(&b, at_end));
                     let before = (left.page(), right.page());
                     let got = f(p, n as u64, q, m as u64);
-                    expect(got == want as u64, &format!("common_prefix, lengths {n} and {m}"))?;
-                    expect(before == (left.page(), right.page()), "common_prefix changed memory")?;
+                    expect(
+                        got == want as u64,
+                        &format!("common_prefix, lengths {n} and {m}"),
+                    )?;
+                    expect(
+                        before == (left.page(), right.page()),
+                        "common_prefix changed memory",
+                    )?;
                     count += 1;
                 }
             }
@@ -646,7 +1166,10 @@ mod cpu {
                         let got = f(p, n as u64, at as u64, q, m as u64);
                         let what = format!("starts_at, lengths {n} and {m} at {at}");
                         expect(got == (a[at..at + m] == b[..]) as u64, &what)?;
-                        expect(before == (left.page(), right.page()), "starts_at changed memory")?;
+                        expect(
+                            before == (left.page(), right.page()),
+                            "starts_at changed memory",
+                        )?;
                         count += 1;
                     }
                 }
@@ -665,12 +1188,17 @@ mod cpu {
         for len in (4..40).chain([256, PAGE]) {
             for at_end in [false, true] {
                 for at in (0..=len - 4).take(40).chain([len - 4]) {
-                    let a: Vec<u8> = (0..len).map(|_| [0, 255, r.next() as u8][r.below(3) as usize]).collect();
+                    let a: Vec<u8> = (0..len)
+                        .map(|_| [0, 255, r.next() as u8][r.below(3) as usize])
+                        .collect();
                     let want = u32::from_be_bytes([a[at], a[at + 1], a[at + 2], a[at + 3]]);
                     let p = memory.place(&a, at_end);
                     let before = memory.page();
                     let got = f(p, len as u64, at as u64);
-                    expect(got == want as u64, &format!("get_u32, length {len} at {at}"))?;
+                    expect(
+                        got == want as u64,
+                        &format!("get_u32, length {len} at {at}"),
+                    )?;
                     expect(before == memory.page(), "get_u32 changed memory")?;
                     count += 1;
                 }
@@ -699,8 +1227,14 @@ mod cpu {
                     };
                     let p = memory.place(&a, at_end) as *mut u8;
                     let got = f(p, len as u64, at as u64, v as u64);
-                    expect(got == v as u64, &format!("round_trip, length {len} at {at}"))?;
-                    expect(expected == memory.page(), "round_trip wrote the wrong bytes")?;
+                    expect(
+                        got == v as u64,
+                        &format!("round_trip, length {len} at {at}"),
+                    )?;
+                    expect(
+                        expected == memory.page(),
+                        "round_trip wrote the wrong bytes",
+                    )?;
                     count += 1;
                 }
             }
@@ -867,7 +1401,10 @@ mod cpu {
                 let after: Vec<Vec<u8>> = pages.iter().map(Fenced::page).collect();
                 let same = data[0] == data[1] && data[1] == data[2];
                 let want = if same { len as u64 } else { 0 };
-                expect(regs[0] == want, &format!("common_len, length {len}, round {round}"))?;
+                expect(
+                    regs[0] == want,
+                    &format!("common_len, length {len}, round {round}"),
+                )?;
                 expect(regs[1] == top as u64, "common_len moved sp")?;
                 expect(regs[6..] == kept[6..], "common_len lost a saved register")?;
                 expect(before == after, "common_len changed memory")?;
@@ -894,8 +1431,13 @@ mod cpu {
                 }
                 let mut want = 0usize;
                 while want + 4 <= len {
-                    let n = u32::from_be_bytes([s[want], s[want + 1], s[want + 2], s[want + 3]]) as usize;
-                    want = if want + 4 + n <= len { want + 4 + n } else { len };
+                    let n = u32::from_be_bytes([s[want], s[want + 1], s[want + 2], s[want + 3]])
+                        as usize;
+                    want = if want + 4 + n <= len {
+                        want + 4 + n
+                    } else {
+                        len
+                    };
                 }
                 let mut regs = [0u64; 25];
                 regs.iter_mut().for_each(|x| *x = r.next());
@@ -905,7 +1447,10 @@ mod cpu {
                 let top = unsafe { stack.0.add(STACK) };
                 let before = page.page();
                 unsafe { pel_probe(code.0, regs.as_mut_ptr(), top) };
-                expect(regs[0] as usize == want && want <= len, &format!("skip_frames, length {len}, round {round}"))?;
+                expect(
+                    regs[0] as usize == want && want <= len,
+                    &format!("skip_frames, length {len}, round {round}"),
+                )?;
                 expect(page.page() == before, "skip_frames changed memory")?;
                 expect(regs[1] == top as u64, "skip_frames moved sp")?;
                 expect(regs[6..] == kept[6..], "skip_frames lost a saved register")?;
@@ -942,8 +1487,15 @@ mod cpu {
                 want[0..4].copy_from_slice(&v.to_be_bytes());
                 want[4..8].copy_from_slice(&w.to_be_bytes());
                 expect(regs[0] == 8, &format!("write_pair result, length {len}"))?;
-                expect(after[start..start + len] == want[..], &format!("write_pair bytes, length {len}"))?;
-                expect(after[..start] == before[..start] && after[start + len..] == before[start + len..], "write_pair wrote outside its slice")?;
+                expect(
+                    after[start..start + len] == want[..],
+                    &format!("write_pair bytes, length {len}"),
+                )?;
+                expect(
+                    after[..start] == before[..start]
+                        && after[start + len..] == before[start + len..],
+                    "write_pair wrote outside its slice",
+                )?;
                 expect(regs[1] == top as u64, "write_pair moved sp")?;
                 expect(regs[6..] == kept[6..], "write_pair lost a saved register")?;
                 count += 1;
@@ -988,7 +1540,10 @@ mod cpu {
                 expect(ok, &format!("first_diff, length {len}, round {round}"))?;
                 expect(regs[1] == top as u64, "first_diff moved sp")?;
                 expect(regs[6..] == kept[6..], "first_diff lost a saved register")?;
-                expect(before == pages.iter().map(Fenced::page).collect::<Vec<_>>(), "first_diff changed memory")?;
+                expect(
+                    before == pages.iter().map(Fenced::page).collect::<Vec<_>>(),
+                    "first_diff changed memory",
+                )?;
                 count += 1;
             }
         }

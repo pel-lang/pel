@@ -121,7 +121,10 @@ impl<E> Graph<E> {
     fn range(&self, v: View) -> String {
         let name = self.name(v.region);
         let whole = self.value(v.start) == Value::Num(0)
-            && self.value(v.length) == Value::Argument(v.region.length());
+            && match self.signature.known(v.region) {
+                Some(n) => self.value(v.length) == Value::Num(n),
+                None => self.counted(v.length, self.signature.size(v.region)),
+            };
         let text = match whole {
             true => name,
             false => {
@@ -133,6 +136,23 @@ impl<E> Graph<E> {
             }
         };
         self.dated(v.version, v.region, text)
+    }
+
+    fn counted(&self, x: Id, count: Count) -> bool {
+        let (mut x, number) = (x, |x| self.value(x));
+        if count.plus != 0 {
+            match self.value(x) {
+                Value::Plus(a, b) if number(b) == Value::Num(count.plus) => x = a,
+                _ => return false,
+            }
+        }
+        if count.times != 1 {
+            match self.value(x) {
+                Value::Times(a, b) if number(b) == Value::Num(count.times) => x = a,
+                _ => return false,
+            }
+        }
+        self.value(x) == Value::Argument(count.slot)
     }
 
     fn name(&self, region: Region) -> String {
@@ -147,9 +167,10 @@ impl<E> Graph<E> {
             return s.name.clone();
         }
         let mut all = signature.buffers.iter();
-        match all.find(|b| b.region.length() == k) {
-            Some(b) => format!("{}.len()", b.name),
-            None => format!("r{k}"),
+        if let Some(b) = all.clone().find(|b| b.length() == Some(k)) {
+            return format!("{}.len()", b.name);
         }
+        let own = all.find(|b| b.region.0 == k);
+        own.map_or_else(|| format!("r{k}"), |b| crate::model::address(&b.name))
     }
 }

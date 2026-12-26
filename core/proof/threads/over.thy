@@ -117,6 +117,63 @@ proof
     simp_at h1 [e] }
 qed
 
+theorem wmoved_over: !q x l k t n a v r z c p h1 h2 nf vf.
+  ~(wmoved l k t n a v anywhere (spare q) r z c p x nf vf = wmoved l k t n a v anywhere anywhere r z c p x nf vf) ==>
+  memory (wmoved l k t n a v anywhere anywhere r z c p h1 nf vf) q = memory (wmoved l k t n a v anywhere anywhere r z c p h2 nf vf) q
+proof
+  intro; unfold_at h1 [wmoved_def]; unfold [wmoved_def]
+  by_cases "?j. j < k /\ q = a + j"
+  { cases h2; cases "l = 1"
+    { simp_at h1 [h4] }
+    { cases "aok anywhere r n a k"
+      { have s "store k h1 a (wlane k (lanes r t) 0) (a + j) = store k h2 a (wlane k (lanes r t) 0) (a + j)" { apply store_over; assumption }
+        simp [memory_def, h2, h3, h4, h5, s] }
+      { have no "~aok (spare (a + j)) r n a k" { intro; have up "aok anywhere r n a k" { apply aok_some "a + j"; assumption }; absurd }
+        simp_at h1 [h4, h5, no] } } }
+  { have e "aok (spare q) r n a k = aok anywhere r n a k" { apply aok_same; assumption }
+    simp_at h1 [e] }
+qed
+
+theorem wmore_over: !q x l b g k y t n a v r z c p h1 h2 nf vf.
+  ~(wmore l b g k y t n a v anywhere (spare q) r z c p x nf vf = wmore l b g k y t n a v anywhere anywhere r z c p x nf vf) ==>
+  memory (wmore l b g k y t n a v anywhere anywhere r z c p h1 nf vf) q = memory (wmore l b g k y t n a v anywhere anywhere r z c p h2 nf vf) q
+proof
+  intro; unfold_at h1 [wmore_def]; unfold [wmore_def]
+  by_cases "?j. j < y * g /\ q = a + j"
+  { cases h2; cases "l = 1"
+    { simp_at h1 [h4] }
+    { cases "aok anywhere r n a (y * g)"
+      { have s "store (y * g) h1 a (load (y * g) (wgather b g k y t r) 0) (a + j) = store (y * g) h2 a (load (y * g) (wgather b g k y t r) 0) (a + j)" { apply store_over; assumption }
+        simp [memory_def, h2, h3, h4, h5, s] }
+      { have no "~aok (spare (a + j)) r n a (y * g)" { intro; have up "aok anywhere r n a (y * g)" { apply aok_some "a + j"; assumption }; absurd }
+        simp_at h1 [h4, h5, no] } } }
+  { have e "aok (spare q) r n a (y * g) = aok anywhere r n a (y * g)" { apply aok_same; assumption }
+    simp_at h1 [e] }
+qed
+
+theorem wpaired_over: !q x l k t u n a v r z c p h1 h2 nf vf.
+  ~(wpaired l k t u n a v anywhere (spare q) r z c p x nf vf = wpaired l k t u n a v anywhere anywhere r z c p x nf vf) ==>
+  memory (wpaired l k t u n a v anywhere anywhere r z c p h1 nf vf) q = memory (wpaired l k t u n a v anywhere anywhere r z c p h2 nf vf) q
+proof
+  intro; unfold_at h1 [wpaired_def]; unfold [wpaired_def]
+  by_cases "?j. j < (2 * k) /\ q = a + j"
+  { cases h2; cases "l = 1"
+    { simp_at h1 [h4] }
+    { cases "aok anywhere r n a (2 * k)"
+      { by_cases "j < k"
+        { have s "store k h1 a (wlane k (lanes r t) 0) (a + j) = store k h2 a (wlane k (lanes r t) 0) (a + j)" { apply store_over; assumption }
+          have t "store k (store k h1 a (wlane k (lanes r t) 0)) (a + k) (wlane k (lanes r u) 0) (a + j) = store k (store k h2 a (wlane k (lanes r t) 0)) (a + k) (wlane k (lanes r u) 0) (a + j)" { apply store_point; assumption }
+          simp [memory_def, h2, h3, h4, h5, t] }
+        { have up "k <= j" { arith }; note d diff_spec "j" "k"
+          have e "a + j = a + k + DIFF j k" { arith }
+          have t "store k (store k h1 a (wlane k (lanes r t) 0)) (a + k) (wlane k (lanes r u) 0) (a + k + DIFF j k) = store k (store k h2 a (wlane k (lanes r t) 0)) (a + k) (wlane k (lanes r u) 0) (a + k + DIFF j k)" { apply store_over; arith }
+          simp [memory_def, h2, h3, h4, h5, e, t] } }
+      { have no "~aok (spare (a + j)) r n a (2 * k)" { intro; have up "aok anywhere r n a (2 * k)" { apply aok_some "a + j"; assumption }; absurd }
+        simp_at h1 [h4, h5, no] } } }
+  { have e "aok (spare q) r n a (2 * k) = aok anywhere r n a (2 * k)" { apply aok_same; assumption }
+    simp_at h1 [e] }
+qed
+
 theorem wmany_over: !q x l g k t n a r z c p h1 h2 nf vf.
   ~(wmany l g k t n a anywhere (spare q) r z c p x nf vf = wmany l g k t n a anywhere anywhere r z c p x nf vf) ==>
   memory (wmany l g k t n a anywhere anywhere r z c p h1 nf vf) q = memory (wmany l g k t n a anywhere anywhere r z c p h2 nf vf) q
@@ -139,6 +196,6 @@ theorem wgo_over: !v q g r z c p h1 h2 nf vf.
   memory (wgo v anywhere anywhere r z c p h1 nf vf) q = memory (wgo v anywhere anywhere r z c p h2 nf vf) q
 proof
   apply winstr_induct
-  repeat { { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def] >> { { apply wmem_over "q" "g" >> assumption } | { apply wpair_over "q" "g" >> assumption } | { apply wmany_over "q" "g" >> assumption } } } |
+  repeat { { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def] >> { { apply wmem_over "q" "g" >> assumption } | { apply wmoved_over "q" "g" >> assumption } | { apply wmore_over "q" "g" >> assumption } | { apply wpair_over "q" "g" >> assumption } | { apply wpaired_over "q" "g" >> assumption } | { apply wmany_over "q" "g" >> assumption } } } |
     { intro; simp_at h1 [wgo_def] } | { intro; absurd } }
 qed

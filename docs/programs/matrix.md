@@ -21,7 +21,8 @@ matrix_multiply(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
   `out` cannot overlap them.
 - `matrix_plain` has the same contract and uses three plain loops. `matrix_multiply`
   copies `b` in narrow strips to the stack and computes 4 rows and 16 columns at once
-  with [vectors](../reference.md#vectors). It needs 9 KiB of stack.
+  with [vectors](../reference.md#vectors). The caller grants 18,000 bytes of stack for
+  strips of 240 rows; before it was 9,008 for strips of 56 rows.
 
 The kernel keeps its 16 sums in an [array in registers](../reference.md#arrays-in-registers) and
 needs one line of invariant for each of its two loops. The other help for the proof is ten short
@@ -30,19 +31,19 @@ lemmas about rows and columns, such as `t / s * s + t % s == t`, and the lines t
 The test also compares both with a C version for all small shapes and for sizes around the
 limits of the blocks, with guard pages around the slices.
 
-Speed in billions of multiply-adds per second on an M4 Pro shared with other work, one
-thread, minimum of many runs, Apple clang 17.0.0:
+Speed in billions of multiply-adds per second on an M4 Pro, one thread, best of three runs,
+Apple clang 17.0.0. Proofs and builds kept 7 to 9 of the 14 cores busy, the load average was 33:
 
 | Size | `matrix_multiply` | C, no vectors | C, `-O3` | C, NEON by hand |
 | --- | ---: | ---: | ---: | ---: |
-| 16 x 16 | 39 | 5.6 | 8.4 | 18 |
-| 64 x 64 | 49 | 7.7 | 14 | 49 |
-| 256 x 256 | 51 | 7.8 | 15 | 55 |
-| 512 x 512 | 51 | 7.3 | 15 | 55 |
+| 16 x 16 | 41 | 5.7 | 8.4 | 18 |
+| 64 x 64 | 54 | 7.9 | 14 | 50 |
+| 256 x 256 | 57 | 8.3 | 15 | 56 |
+| 512 x 512 | 59 | 7.6 | 16 | 57 |
 
 The columns for C without NEON show the faster of two versions, the same blocks and three plain
 loops in the order row, inner, column. The version with NEON by hand is ours, there is no library
-for integers to compare with.
+for integers to compare with. It takes blocks of 240 by 128 elements, `matrix_multiply` 240 by 512.
 
 [matrix_threads](../../core/examples/matrix_threads.pel) gives each thread a range of rows
 ([threads](../threads.md)). Each part copies its own strips of `b`. The command prints the least
@@ -56,7 +57,8 @@ pel build core/examples/matrix_threads.pel matrix_time --out matrix_time --room 
 Billions of multiply-adds per second, elapsed time, best of the runs in 8 seconds. The
 server has 64 cores (Neoverse V2) and had a load of 112 to 133 from other work, so these
 are lower limits, above all with 8 threads. C is the version with NEON by hand (gcc), with the
-same rows for each thread and `pthread_create`:
+same rows for each thread and `pthread_create`. Both tables with threads were measured with
+strips of 56 rows:
 
 | Size | Threads | Pel | C, NEON by hand |
 | --- | ---: | ---: | ---: |

@@ -42,6 +42,7 @@ impl Parser<'_> {
             let line = self.line();
             self.expect("rule")?;
             let name = self.ident()?;
+            self.user_definition(&name)?;
             let taken = self.known(&name).is_some() || self.proved(&name).is_some();
             if taken || out.iter().any(|r| r.name == name) {
                 return Err(format!("duplicate name '{name}' of a rule"));
@@ -57,6 +58,7 @@ impl Parser<'_> {
                 outside: false,
                 fails: false,
                 crew: None,
+                loan: None,
                 access: Vec::new(),
             });
             let mut requires = self.claims("requires")?;
@@ -84,6 +86,7 @@ impl Parser<'_> {
                 steps: Vec::new(),
                 rule: Some((index, out.len())),
                 keeps: None,
+                joins: None,
                 line,
             }));
         }

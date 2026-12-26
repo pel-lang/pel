@@ -73,6 +73,30 @@ proof
   { cases "aok B r n a (2 * k)" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }
 qed
 
+theorem wmoved_still: !x l k t n a v r A B z c p h nf vf. wmoved l k t n a v A B r z c p x nf vf = Mach r z c p x nf vf ==>
+  wmoved l k t n a v A B r z c p h nf vf = Mach r z c p h nf vf
+proof
+  intro; note o onward "p"; unfold_at h1 [wmoved_def]; unfold [wmoved_def]; cases "l = 1"
+  { cases "aok A r n a k" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }
+  { cases "aok B r n a k" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }
+qed
+
+theorem wmore_still: !x l b g k y t n a v r A B z c p h nf vf. wmore l b g k y t n a v A B r z c p x nf vf = Mach r z c p x nf vf ==>
+  wmore l b g k y t n a v A B r z c p h nf vf = Mach r z c p h nf vf
+proof
+  intro; note o onward "p"; unfold_at h1 [wmore_def]; unfold [wmore_def]; cases "l = 1"
+  { cases "aok A r n a (y * g)" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }
+  { cases "aok B r n a (y * g)" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }
+qed
+
+theorem wpaired_still: !x l k t u n a v r A B z c p h nf vf. wpaired l k t u n a v A B r z c p x nf vf = Mach r z c p x nf vf ==>
+  wpaired l k t u n a v A B r z c p h nf vf = Mach r z c p h nf vf
+proof
+  intro; note o onward "p"; unfold_at h1 [wpaired_def]; unfold [wpaired_def]; cases "l = 1"
+  { cases "aok A r n a (2 * k)" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }
+  { cases "aok B r n a (2 * k)" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }
+qed
+
 theorem wmany_still: !x l g k t n a r A B z c p h nf vf. wmany l g k t n a A B r z c p x nf vf = Mach r z c p x nf vf ==>
   wmany l g k t n a A B r z c p h nf vf = Mach r z c p h nf vf
 proof
@@ -85,7 +109,7 @@ theorem wgo_still: !v g A B r z c p h nf vf. wgo v A B r z c p g nf vf = Mach r 
   wgo v A B r z c p h nf vf = Mach r z c p h nf vf
 proof
   apply winstr_induct
-  repeat { { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; { apply wmem_still "g"; assumption } } | { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; apply wpair_still "g"; assumption } | { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; apply wmany_still "g"; assumption } |
+  repeat { { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; { apply wmem_still "g"; assumption } } | { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; apply wpair_still "g"; assumption } | { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; apply wmany_still "g"; assumption } | { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; apply wmoved_still "g"; assumption } | { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; apply wmore_still "g"; assumption } | { intro; unfold_at h1 [wgo_def]; rewrite [wgo_def]; apply wpaired_still "g"; assumption } |
     { intro; note o onward "p"; simp_at h1 [wgo_def, wset_def, mach_Mach_inj]; arith } |
     { intro; note o onward "p"; unfold_at h1 [wgo_def]; unfold [wgo_def]; cases "(r:num -> num) 32 = 0" { simp_at h1 [h2, wset_def, mach_Mach_inj]; arith } { simp [h2] } } }
 qed

@@ -172,6 +172,31 @@ fn the_interpreter_keeps_the_call_result_separate_from_the_return_value() {
 }
 
 #[test]
+fn caller_contracts_keep_slice_equality_and_search_bounds() {
+    use pel_core::module::{caller, contract};
+
+    let leaf = include_str!("../examples/common/interface.peli");
+    let inner = caller(1, EQUAL, leaf, "16", false).unwrap();
+    let saved = inner.saved.to_string();
+    assert_eq!(contract(1, &inner.interface, &saved).unwrap(), inner.policy);
+    let outer = include_str!("../examples/field_is/interface.peli");
+    let policy = contract(2, outer, "18").unwrap();
+    for source in [
+        include_str!("../examples/field_is/main.pel"),
+        include_str!("../examples/field_is/loop.pel"),
+    ] {
+        let layer = caller(2, source, &inner.interface, &saved, true).unwrap();
+        assert_eq!(layer.policy, policy);
+    }
+    for changed in [
+        outer.replace("find(delimiter)", "find(32)"),
+        outer.replace("== key", "!= key"),
+    ] {
+        assert_ne!(contract(2, &changed, "18").unwrap(), policy);
+    }
+}
+
+#[test]
 fn first_field_uses_the_declared_delimiter_and_window() {
     let short = include_str!("../examples/field_is/main.pel");
     let explicit = include_str!("../examples/field_is/loop.pel");
@@ -233,7 +258,10 @@ fn prefers_system_calls_to_private_names() {
     let chosen = parse::module::select(main, "run", &[system, format]).unwrap();
     assert!(chosen.contains("fn open_in_format(n: usize)"), "{chosen}");
     assert!(chosen.contains("return open_in_format(n);"), "{chosen}");
-    assert!(chosen.contains("let (b, e) = open_in_system(a);"), "{chosen}");
+    assert!(
+        chosen.contains("let (b, e) = open_in_system(a);"),
+        "{chosen}"
+    );
     let other = format.replace("fn open", "pub fn open");
     let error = parse::module::select(main, "run", &[system, &other]).unwrap_err();
     assert!(
@@ -254,4 +282,211 @@ fn a_variant_or_field_is_no_use_of_a_type() {
         assert!(chosen.contains("struct Room { size: usize }"), "{chosen}");
         assert!(!chosen.contains("Long_in"), "{chosen}");
     }
+}
+
+#[test]
+fn a_name_does_not_depend_on_the_chosen_function() {
+    let store = "fn seat(n: usize) -> usize { return n; }\npub fn place(n: usize) -> usize { return seat(n); }\n";
+    let sorts = "fn seat(n: usize) -> usize { return n; }\npub fn sorted(n: usize) -> usize { return seat(n); }\n";
+    let main = "use store;\nuse sorts;\npub fn one(n: usize) -> usize { return place(n); }\npub fn both(n: usize) -> usize { let m = place(n); return sorted(m); }\n";
+    for name in ["one", "both"] {
+        let chosen = parse::module::select(main, name, &[store, sorts]).unwrap();
+        assert!(chosen.contains("return seat_in_store(n);"), "{chosen}");
+    }
+}
+
+#[test]
+fn two_long_names_stay_apart() {
+    let first =
+        "const A: usize = 1;\npub fn low(n: usize) -> usize requires n < 9 { return n + A; }\n";
+    let second = "const A_in_b: usize = 2;\npub fn high(n: usize) -> usize requires n < 9 { return n + A_in_b; }\n";
+    let main = "use b_in_c;\nuse c;\nconst A: usize = 3;\nconst A_in_b: usize = 4;\npub fn run(n: usize) -> usize requires n < 2 { let m = low(n); let k = high(m); return k + A + A_in_b; }\n";
+    let chosen = parse::module::select(main, "run", &[first, second]).unwrap();
+    assert!(chosen.contains("const A_in_b_in_c: usize = 1;"), "{chosen}");
+    assert!(
+        chosen.contains("const A_in_b_in_c_: usize = 2;"),
+        "{chosen}"
+    );
+    parse::parse(&chosen).unwrap();
+}
+
+#[test]
+fn unused_names_still_reserve_their_spelling() {
+    let data = "const offset: usize = 7;\npub fn plus() -> usize { return offset; }\n";
+    let main = "use data;
+fn idle(offset_in_data: usize) -> usize {
+    return offset_in_data;
+}
+pub fn run(offset: usize) -> usize { let a = plus(); return a + offset; }
+";
+    let chosen = parse::module::select(main, "run", &[data]).unwrap();
+    assert_eq!(
+        chosen,
+        "//= 1 data\nconst offset_in_data_: usize = 7;\nfn plus() -> usize { return offset_in_data_; }\n\n//= 1 .\n\n\n\n\nfn run(offset: usize) -> usize { let a = plus(); return a + offset; }\n"
+    );
+    parse::parse(&chosen).unwrap();
+}
+
+#[test]
+fn shadowed_names_keep_the_first_free_suffix_across_helpers() {
+    let source = "fn first(x: usize) -> usize { let x = x; return x; }
+fn second(x: usize) -> usize { let x = x; return x; }
+fn run(x_2: usize, x_4: usize, x_2_2: usize) -> usize {
+    let x_2 = x_2;
+    return x_2;
+}";
+    let parsed = parse::parse(source).unwrap();
+    assert_eq!(parsed.helpers.len(), 2);
+    let functions = parsed.helpers.iter().chain([&parsed]);
+    for (f, expected) in functions.zip(["x_3", "x_5", "x_2_3"]) {
+        let parse::Stmt::Let(bound, ..) = &f.body[0].1 else {
+            panic!("expected a binding");
+        };
+        let parse::Stmt::Return(parse::Expr::Name(used)) = &f.body[1].1 else {
+            panic!("expected a name");
+        };
+        assert_eq!(bound, expected);
+        assert_eq!(used, expected);
+    }
+}
+
+#[test]
+fn the_other_functions_still_have_to_be_readable() {
+    let main = "pub fn run(n: usize) -> usize { return n; }\n";
+    let broken = format!("{main}fn broken() -> usize {{ return ; }}");
+    let error = parse::module::select(&broken, "run", &[]).unwrap_err();
+    assert_eq!(error, "line 2: expected a name, found ';'");
+    let indirect = format!("use middle;\n{main}fn idle() -> usize {{ return plus(); }}");
+    let used = ["use data;", "pub fn plus() -> usize { return 7; }"];
+    let message = "line 3: 'plus' is in 'data': add 'use data;'";
+    assert_eq!(
+        parse::module::select(&indirect, "run", &used).unwrap_err(),
+        message
+    );
+    assert_eq!(
+        parse::module::lemmas(&indirect, &used).unwrap_err(),
+        message
+    );
+}
+
+#[test]
+fn each_helper_keeps_the_declarations_in_scope_at_its_definition() {
+    let source = "enum Early { Small, Big }
+spec fn before(x: usize) -> usize { x }
+lemma first(x: usize) ensures before(x) == x {}
+fn one(x: usize) -> usize ensures result == before(x) { first(x); return x; }
+enum Late { Third, Fourth }
+spec fn after(x: usize) -> usize { before(x) }
+lemma second(x: usize) ensures after(x) == x { first(x); }
+fn two(x: usize) -> usize ensures result == after(x) { second(x); return one(x); }
+fn run(x: usize) -> usize { return two(x); }";
+    let parsed = parse::parse(source).unwrap();
+    let declarations = |f: &parse::Function| (f.enums.len(), f.specs.len(), f.lemmas.len());
+    assert_eq!(declarations(&parsed.helpers[0]), (1, 1, 1));
+    assert_eq!(declarations(&parsed.helpers[1]), (2, 2, 2));
+    assert_eq!(declarations(&parsed), (2, 2, 2));
+    let main = source.replace("fn run", "pub fn run");
+    let chosen = parse::module::select(&main, "run", &[]).unwrap();
+    let chosen = parse::parse(&chosen).unwrap();
+    assert_eq!(declarations(&chosen.helpers[0]), (0, 1, 1));
+    assert_eq!(declarations(&chosen.helpers[1]), (0, 2, 2));
+}
+
+#[test]
+fn a_late_helper_preserves_the_first_error() {
+    let source = "fn start(x: usize) -> usize { return x; }
+fn middle(x: usize) -> usize { return start(x); }
+fn next(x: usize, ghost k: usize) -> usize ensures k == x ==> result == k { return x; }
+fn run(x: usize) -> usize { return next(x); }";
+    let error = parse::parse(source).err().unwrap();
+    assert!(
+        error.ends_with("'next' has ghost parameters, so only C can call it yet"),
+        "{error}"
+    );
+    let duplicate = source.replace("fn run", "fn start");
+    let error = parse::parse(&duplicate).err().unwrap();
+    assert!(error.ends_with("duplicate function 'start'"), "{error}");
+}
+
+#[test]
+fn lemma_selection_checks_calls_and_follows_transitive_uses() {
+    let source = "lemma first(n: usize) ensures n == n {}
+lemma second(n: usize) ensures n == n { first(n); }
+lemma spare(n: usize) ensures n == n {}
+pub fn run(n: usize) -> usize { second(n); return n; }
+";
+    let (text, idle) = parse::module::lemmas(source, &[]).unwrap();
+    assert_eq!(idle, ["spare"]);
+    assert!(text.starts_with(source.split_once("pub fn").unwrap().0));
+    assert!(!text.contains("fn run"));
+    let broken = "fn pass[T](n: T) -> T { return n; }
+fn wrong(n: usize) -> usize { return pass[Typo](n); }";
+    let error = parse::module::lemmas(broken, &[]).unwrap_err();
+    assert_eq!(error, "line 2: unknown type argument 'Typo'");
+    let cycle = "fn a(n: usize) -> usize { return b(n); }
+fn b(n: usize) -> usize { return a(n); }";
+    let error = parse::module::lemmas(cycle, &[]).unwrap_err();
+    assert_eq!(error, "line 1: 'a' and 'b' call each other");
+}
+
+#[test]
+fn slice_equality_has_its_own_definitions() {
+    let contract = |name: &str, answer: &str| {
+        let text = format!(
+            "spec fn {name}(a: &[u8], b: &[u8]) -> bool {{ {answer} }}
+             fn read(s: &[u8]) -> usize ensures {name}(s, s) == true;"
+        );
+        pel_core::page(&text, None).map(|pair| pair.0)
+    };
+    let yes = contract("equal_parts", "true").unwrap();
+    let no = contract("equal_parts", "false").unwrap();
+    assert_ne!(yes, no);
+    for name in ["first_difference", "equal_slices", "first_difference_place"] {
+        for value in ["true", "false"] {
+            let error = contract(name, value).unwrap_err();
+            assert!(error.contains("reserved for '=='"), "{error}");
+        }
+    }
+    let text = "fn same(a: &[u8], b: &[u8]) -> bool ensures result == (a == b);";
+    assert!(pel_core::page(text, None).unwrap().0.contains("same_bytes"));
+}
+
+#[test]
+fn names_in_the_byte_comparison_proof_cannot_be_redefined() {
+    for item in [
+        "const equal_slices: [u8; 1] = [1];",
+        "lemma first_difference_place(x: usize) ensures x == x {}",
+        "spec fn holds(x: usize) -> bool {
+            rule first_difference_place(x: usize) ensures holds(x) == true;
+        }",
+        "spec fn first_difference(x: usize) -> usize { x }",
+    ] {
+        let src = format!("{item} fn read() -> usize {{ return 0; }}");
+        for parsed in [parse::plain(&src), parse::parse(&src)] {
+            let message = parsed.err().expect("accepted a reserved name");
+            assert!(message.contains("reserved for '=='"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn byte_comparison_names_are_reserved_before_module_qualification() {
+    let caller = "use one; use two; pub fn read() -> usize {
+        let a = left();
+        let b = right();
+        return a + b;
+    }";
+    let select = |name: &str| {
+        let library = |f: &str| {
+            format!(
+                "spec fn {name}(x: usize) -> bool {{ x == 0 }}
+                 fn {f}() -> usize ensures {name}(result) {{ return 0; }}"
+            )
+        };
+        parse::module::select(caller, "read", &[&library("left"), &library("right")])
+    };
+    let valid = select("is_zero").unwrap();
+    assert!(valid.contains("is_zero_in_one") && valid.contains("is_zero_in_two"));
+    let error = select("equal_slices").unwrap_err();
+    assert!(error.contains("reserved for '=='"), "{error}");
 }

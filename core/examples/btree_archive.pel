@@ -1,0 +1,145 @@
+use system;
+use files;
+use sequence: compact;
+use btree_page;
+use btree_store;
+use btree;
+use xxhash;
+
+const ARCHIVE: usize = b"PelTree1";
+const COMPLETE: usize = b"done";
+
+layout ArchiveHeader { magic: u64, count: u64 }
+layout EntrySize { key: u32, value: u32 }
+layout ArchiveEnd { mark: u32, check: u32 }
+
+fn ordered_step(state: &mut [u64], cursor: &mut [u64], area: &mut [u8], previous: &[u8], left: usize) -> error with io
+    requires state.len() >= CELLS, cursor.len() >= Cursor::SIZE, area.len() >= PAGE * FIRST_FRAME
+{
+    let code = btree_step(state, area, cursor, 0);
+    if code == ABSENT {
+        if left == 0 { return 0; }
+        return DAMAGED;
+    }
+    if code != 0 { return code; }
+    let row = Cursor::at(cursor);
+    if left == 0 || row.key_size > KEY_MOST || row.value_size > VALUE_MOST { return DAMAGED; }
+    if left < Store::at(state).keys {
+        let key = area[row.key..row.key + row.key_size];
+        if order(previous, key) != Order::Less { return DAMAGED; }
+    }
+    return 0;
+}
+
+fn dump_tree(state: &mut [u64], cursor: &mut [u64], area: &mut [u8], out: &mut [u8]) -> error with io
+    requires state.len() >= CELLS, cursor.len() >= Cursor::SIZE, area.len() >= PAGE * FIRST_FRAME, out.len() >= ArchiveHeader::SIZE
+{
+    let row = Cursor::at(cursor);
+    let n = Store::at(state).keys;
+    btree_edge(state, area, cursor, 0)?;
+    let header = ArchiveHeader::at(out);
+    header.magic = ARCHIVE;
+    header.count = n;
+    let check = xxh32(out[..ArchiveHeader::SIZE]);
+    let mut used = ArchiveHeader::SIZE;
+    let mut previous = 0;
+    let mut past = 0;
+    for i in 0..n {
+        ordered_step(state, cursor, area, out[previous..past], n - i)?;
+        let k = row.key_size;
+        let v = row.value_size;
+        let total = EntrySize::SIZE + k + v + 4;
+        if total > out.len() { return LARGE; }
+        if total > out.len() - used {
+            write_all(OUTPUT, out[..used])?;
+            used = 0;
+        }
+        let sizes = EntrySize::at(out, used);
+        sizes.key = k;
+        sizes.value = v;
+        let key = used + EntrySize::SIZE;
+        let value = key + k;
+        let end = value + v;
+        let at = row.key;
+        copy(out[key..value], area[at..at + k]);
+        btree_value(state, area, cursor, out[value..end])?;
+        let sum = xxh32(out[used..end]);
+        out.write_u32_le(end, sum);
+        previous = key;
+        past = value;
+        used = end + 4;
+    }
+    ordered_step(state, cursor, area, out[previous..past], 0)?;
+    if ArchiveEnd::SIZE > out.len() - used {
+        write_all(OUTPUT, out[..used])?;
+        used = 0;
+    }
+    let tail = ArchiveEnd::at(out, used);
+    tail.mark = COMPLETE;
+    tail.check = check;
+    return write_all(OUTPUT, out[..used + ArchiveEnd::SIZE]);
+}
+
+const INVALID_DUMP: usize = 1010;
+const OCCUPIED: usize = 1011;
+
+struct Buffered { at: usize, end: usize }
+
+fn need_bytes(room: &mut [u8], pending: Buffered, size: usize) -> (Buffered, error) with io
+    requires pending.at <= pending.end, pending.end <= room.len()
+    ensures result.0.at <= result.0.end, result.0.end <= room.len(),
+        result.1 == 0 ==> size <= result.0.end - result.0.at
+{
+    if size > room.len() { return (pending, LARGE); }
+    let mut at = pending.at;
+    let mut end = pending.end;
+    if size > room.len() - at {
+        end = compact[u8](room, at, end);
+        at = 0;
+    }
+    while end - at < size {
+        let n = read_some(INPUT, room[end..])?;
+        if n == 0 { return (pending, INVALID_DUMP); }
+        end = end + n;
+    }
+    return (Buffered { at, end }, 0);
+}
+
+fn restore_tree(state: &mut [u64], area: &mut [u8], room: &mut [u8]) -> error with io
+    requires state.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, room.len() >= ArchiveHeader::SIZE
+{
+    let mut previous: [u8; 512];
+    if Store::at(state).keys != 0 { return OCCUPIED; }
+    let start = need_bytes(room, Buffered { at: 0, end: 0 }, ArchiveHeader::SIZE)?;
+    let header = ArchiveHeader::at(room);
+    if header.magic != ARCHIVE { return INVALID_DUMP; }
+    let count = header.count;
+    let check = xxh32(room[..ArchiveHeader::SIZE]);
+    let mut pending = Buffered { at: ArchiveHeader::SIZE, end: start.end };
+    let mut last = 0;
+    for i in 0..count {
+        let before = need_bytes(room, pending, EntrySize::SIZE)?;
+        let sizes = EntrySize::at(room, before.at);
+        let k = sizes.key;
+        let v = sizes.value;
+        if k > KEY_MOST || v > VALUE_MOST { return INVALID_DUMP; }
+        let whole = need_bytes(room, before, EntrySize::SIZE + k + v + 4)?;
+        let key = whole.at + EntrySize::SIZE;
+        let value = key + k;
+        let end = value + v;
+        if room.read_u32_le(end) != xxh32(room[whole.at..end]) { return INVALID_DUMP; }
+        if i > 0 && order(previous[..last], room[key..value]) != Order::Less { return INVALID_DUMP; }
+        btree_put(state, area, room[key..value], room[value..end])?;
+        copy(previous[..k], room[key..value]);
+        last = k;
+        pending = Buffered { at: end + 4, end: whole.end };
+    }
+    let final = need_bytes(room, pending, ArchiveEnd::SIZE)?;
+    let tail = ArchiveEnd::at(room, final.at);
+    if tail.mark != COMPLETE || tail.check != check || final.at + ArchiveEnd::SIZE != final.end {
+        return INVALID_DUMP;
+    }
+    let n = read_some(INPUT, room[..1])?;
+    if n != 0 { return INVALID_DUMP; }
+    return btree_commit(state, area);
+}

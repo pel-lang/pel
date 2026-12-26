@@ -1,7 +1,7 @@
 # Install Pel
 
 Pel runs on a Mac with Apple silicon and on ARM64 Linux. There is no package yet,
-so you build it from the source. That takes about a minute.
+so you build it from the source. That takes one to five minutes.
 
 ```sh
 git clone https://github.com/pel-lang/pel
@@ -11,7 +11,7 @@ export PATH="$PWD/bin:$PATH"
 pel --version
 ```
 
-It needs Rust, Go 1.21 or later, Python 3.10 or later and a C compiler. If one is
+It needs Rust, Go 1.24 or later, Python 3.10 or later and a C compiler. If one is
 missing, the build names it and says where to get it.
 
 Everything stays in this folder, except a cache of proofs in `~/.cache/pel`. To

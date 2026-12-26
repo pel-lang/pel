@@ -17,6 +17,7 @@ pub(super) enum Clause {
 pub(super) struct Sources {
     pub part: usize,
     pub needs: BTreeMap<(usize, usize), Clause>,
+    pub inlined: BTreeMap<(usize, usize), usize>,
     pub stated: BTreeMap<(usize, usize), Clause>,
     pub globals: BTreeMap<usize, Clause>,
     pub kept: BTreeSet<(usize, usize)>,

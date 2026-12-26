@@ -1,0 +1,42 @@
+use log;
+use sequence;
+
+spec fn first_kind(s: &[u8], at: usize) -> usize {
+    if s.read_u64_le(at) == 0 { 0 } else { s[at + 24] }
+}
+
+pub fn log_index(s: &[u8], starts: &mut [u64], kinds: &mut [u8], seq: usize, prev: usize) -> (usize, usize)
+    requires s.len() < 9223372036854775808, seq < 9223372036854775808
+    ensures result.0 <= s.len(), result.1 <= starts.len(), result.1 <= kinds.len(),
+        result.0 == log_reach(s, 0, result.1),
+        log_valid(s, 0, seq, prev, result.1) == true,
+        result.1 < starts.len() && result.1 < kinds.len() ==>
+            log_good(s, result.0, seq + result.1, log_link(s, 0, prev, result.1)) == false,
+        forall i in 0..result.1: starts[i] == log_reach(s, 0, i),
+        forall i in 0..result.1: kinds[i] == first_kind(s, log_reach(s, 0, i)),
+        forall i in result.1..starts.len(): starts[i] == old(starts[i]),
+        forall i in result.1..kinds.len(): kinds[i] == old(kinds[i])
+{
+    let mut p = 0;
+    let mut n = 0;
+    let mut h = prev;
+    while n < starts.len() && n < kinds.len()
+        invariant p <= s.len(), n <= starts.len(), n <= kinds.len(),
+            p == log_reach(s, 0, n), h == log_link(s, 0, prev, n),
+            log_valid(s, 0, seq, prev, n) == true,
+            forall i in 0..n: starts[i] == log_reach(s, 0, i),
+            forall i in 0..n: kinds[i] == first_kind(s, log_reach(s, 0, i)),
+            forall i in n..starts.len(): starts[i] == old(starts[i]),
+            forall i in n..kinds.len(): kinds[i] == old(kinds[i])
+    {
+        let (q, x) = log_frame(s, p, seq + n, h);
+        if q == 0 { return (p, n); }
+        let mut kind = 0;
+        if s.read_u64_le(p) != 0 { kind = s[p + 24]; }
+        push[u64](starts, n, p);
+        n = push[u8](kinds, n, kind);
+        p = q;
+        h = x;
+    }
+    return (p, n);
+}

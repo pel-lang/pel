@@ -1,11 +1,14 @@
 mod claim;
+mod instance;
 
 use super::place::{Places, MARK};
 use super::{scan, Token};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 pub use claim::{names, told};
+pub(super) use instance::expand;
 
 struct Item<'a> {
     kind: &'a str,
@@ -14,14 +17,11 @@ struct Item<'a> {
     outside: bool,
     inline: bool,
     rules: Vec<&'a str>,
+    parameters: Vec<&'a str>,
     tokens: Range<usize>,
 }
 
 impl Item<'_> {
-    fn answers(&self, name: &str) -> bool {
-        self.name == name || self.rules.contains(&name)
-    }
-
     fn word(&self) -> usize {
         self.tokens.start
             + usize::from(self.public || self.outside || self.inline)
@@ -70,6 +70,7 @@ fn uses<'a>(tokens: &[Token<'a>]) -> Result<(Vec<Use<'a>>, usize), String> {
 
 fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
     let mut out = Vec::<Item>::new();
+    let mut declared = HashSet::new();
     let mut at = uses(tokens)?.1;
     while !tokens[at].1.is_empty() {
         let from = at;
@@ -98,6 +99,13 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
             return Err(format!("line {line}: expected a declaration"));
         }
         let name = tokens.get(at).map_or("", |t| t.1);
+        let check =
+            |name| super::equal::user_definition(name).map_err(|e| format!("line {line}: {e}"));
+        if matches!(kind, "spec" | "lemma")
+            || kind == "const" && tokens.get(at + 2).is_some_and(|t| t.1 == "[")
+        {
+            check(name)?;
+        }
         let mut depth = 0;
         let mut rules = Vec::new();
         loop {
@@ -109,7 +117,10 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
             let next = tokens.get(at).map_or("", |t| t.1);
             if kind == "spec" && depth == 1 && matches!(t, "{" | ";") && next == "rule" {
                 let rule = tokens.get(at + 1).map_or("", |t| t.1);
-                rules.extend((rule != "(").then_some(rule));
+                if rule != "(" {
+                    check(rule)?;
+                    rules.push(rule);
+                }
             }
             let last =
                 next.is_empty() || matches!(next, "pub" | "system" | "inline") || opens(next);
@@ -123,19 +134,23 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
                 break;
             }
         }
-        let mut own = rules.iter().copied().chain([name]);
-        if let Some(name) = own.find(|n| kind != "io" && out.iter().any(|i| i.answers(n))) {
+        let own = rules.iter().copied().chain([name]);
+        if let Some(name) = own.clone().find(|n| kind != "io" && declared.contains(n)) {
             return Err(format!("line {line}: duplicate name '{name}'"));
         }
-        out.push(Item {
+        declared.extend(own);
+        let mut item = Item {
             kind,
             name,
             public,
             outside,
             inline,
             rules,
+            parameters: Vec::new(),
             tokens: from..at,
-        });
+        };
+        item.parameters = instance::parameters(tokens, &item)?;
+        out.push(item);
     }
     Ok(out)
 }
@@ -151,6 +166,9 @@ fn strange(rest: &[Token<'_>]) -> bool {
         "releases",
         "decreases",
         "stack",
+        "macos",
+        "same",
+        "beside",
         "cleared",
         "else",
         "as",
@@ -166,6 +184,7 @@ pub fn exports(src: &str) -> Result<Vec<String>, String> {
 }
 
 type Place = (usize, usize);
+type Link = (usize, Place);
 
 fn titled(name: &str, e: String) -> String {
     match e.split_once(": ") {
@@ -180,12 +199,18 @@ struct Text<'a> {
     source: &'a str,
     tokens: Vec<Token<'a>>,
     items: Vec<Item<'a>>,
-    names: BTreeMap<&'a str, Vec<usize>>,
-    starts: BTreeMap<usize, usize>,
+    names: HashMap<&'a str, Vec<usize>>,
     uses: Vec<(usize, Vec<&'a str>)>,
 }
 
 impl<'a> Text<'a> {
+    fn read(name: &'a str, source: &'a str) -> Result<Self, String> {
+        let named = |e: String| titled(name, e);
+        let tokens = scan(source).map_err(named)?;
+        let items = items(&tokens).map_err(named)?;
+        Ok(Self::of(name, source, tokens, items, Vec::new()))
+    }
+
     fn of(
         name: &'a str,
         source: &'a str,
@@ -193,13 +218,11 @@ impl<'a> Text<'a> {
         items: Vec<Item<'a>>,
         uses: Vec<(usize, Vec<&'a str>)>,
     ) -> Self {
-        let mut names = BTreeMap::<_, Vec<_>>::new();
-        let mut starts = BTreeMap::new();
+        let mut names = HashMap::<_, Vec<_>>::with_capacity(items.len());
         for (k, item) in items.iter().enumerate() {
             for own in item.rules.iter().chain([&item.name]) {
                 names.entry(*own).or_default().push(k);
             }
-            starts.entry(item.word()).or_insert(k);
         }
         Self {
             name,
@@ -207,7 +230,6 @@ impl<'a> Text<'a> {
             tokens,
             items,
             names,
-            starts,
             uses,
         }
     }
@@ -235,7 +257,8 @@ impl<'a> Text<'a> {
             if kept(k) {
                 out.push_str(&self.piece(k, gone, renamed));
             } else {
-                out.extend(self.source[start..end].chars().filter(|&c| c == '\n'));
+                let lines = last.0 - self.tokens[item.tokens.start].0;
+                out.extend(std::iter::repeat_n('\n', lines));
             }
             from = end;
         }
@@ -243,11 +266,11 @@ impl<'a> Text<'a> {
         out
     }
 
-    fn piece(
+    fn piece<'b>(
         &self,
         k: usize,
         gone: &BTreeSet<usize>,
-        renamed: &dyn Fn(usize) -> Option<&'a str>,
+        renamed: &dyn Fn(usize) -> Option<&'b str>,
     ) -> String {
         let item = &self.items[k];
         let last = self.tokens[item.tokens.end - 1];
@@ -364,7 +387,7 @@ impl<'a> Text<'a> {
             let ends = matches!(
                 word,
                 "" | "{" | "=" | ";" | "requires" | "ensures" | "invariant" | "decreases" | "stack"
-            ) || word == "releases" && opens;
+            ) || matches!(word, "releases" | "macos" | "same" | "beside") && opens;
             if depth == 0 && (ends || word == ",") {
                 if start < at {
                     out.push(start..at);
@@ -384,7 +407,14 @@ impl<'a> Text<'a> {
         let found = rest.find(|&at| {
             matches!(
                 self.word(at),
-                "cleared" | "requires" | "ensures" | "releases" | "decreases"
+                "cleared"
+                    | "macos"
+                    | "same"
+                    | "beside"
+                    | "requires"
+                    | "ensures"
+                    | "releases"
+                    | "decreases"
             )
         });
         found.filter(|&at| item.kind == "fn" && self.word(at) == "cleared")
@@ -407,7 +437,12 @@ impl<'a> Text<'a> {
     }
 
     fn called(&self, at: usize) -> bool {
-        self.word(at + 1) == "(" && !self.field(at)
+        let call = match self.word(at + 1) {
+            "(" => true,
+            "[" => instance::arguments(&self.tokens, at).is_some(),
+            _ => false,
+        };
+        call && !self.field(at)
     }
 
     fn locals(&self, item: &Item) -> BTreeSet<&'a str> {
@@ -442,16 +477,14 @@ struct Loader<'a, 'b> {
 }
 
 impl<'a> Loader<'a, '_> {
-    fn load(&mut self, name: &'a str, source: &'a str) -> Result<usize, String> {
+    fn load(&mut self, mut text: Text<'a>) -> Result<usize, String> {
+        let name = text.name;
         let named = |e: String| titled(name, e);
-        let tokens = scan(source).map_err(named)?;
-        let items = items(&tokens).map_err(named)?;
-        let mut found = Vec::new();
-        for Use { name: next, pins } in uses(&tokens).map_err(named)?.0 {
+        for Use { name: next, pins } in uses(&text.tokens).map_err(named)?.0 {
             let k = match self.known.get(next) {
                 Some(Some(k)) => *k,
                 Some(None) => {
-                    let line = tokens.iter().find(|t| t.1 == next).map_or(1, |t| t.0);
+                    let line = text.tokens.iter().find(|t| t.1 == next).map_or(1, |t| t.0);
                     let text = format!("line {line}: '{name}' and '{next}' use each other");
                     return Err(named(text));
                 }
@@ -461,20 +494,19 @@ impl<'a> Loader<'a, '_> {
                         continue;
                     };
                     self.known.insert(next, None);
-                    let k = self.load(next, text)?;
+                    let k = self.load(Text::read(next, text)?)?;
                     self.known.insert(next, Some(k));
                     k
                 }
             };
-            let missing = |pin: &&Token| !self.texts[k].items.iter().any(|i| i.answers(pin.1));
+            let missing = |pin: &&Token| !self.texts[k].names.contains_key(pin.1);
             if let Some((line, pin, _)) = pins.iter().find(missing) {
                 let text = format!("line {line}: there is no '{pin}' in '{next}'");
                 return Err(named(text));
             }
-            found.push((k, pins.iter().map(|pin| pin.1).collect()));
+            text.uses.push((k, pins.iter().map(|pin| pin.1).collect()));
         }
-        self.texts
-            .push(Text::of(name, source, tokens, items, found));
+        self.texts.push(text);
         Ok(self.texts.len() - 1)
     }
 }
@@ -497,38 +529,35 @@ fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option
     if local && !called {
         return Ok(None);
     }
-    let pinned = |u: &&(usize, Vec<&str>)| u.1.contains(&word);
-    let mut from = text.uses.iter().filter(pinned).collect::<Vec<_>>();
-    if from.is_empty() {
-        from = text.uses.iter().collect();
-    }
-    let mut found = from.iter().filter_map(|u| find(u.0)).collect::<Vec<_>>();
-    if found.len() > 1 {
-        let offered = |&(t, k): &Place| {
-            let item = &texts[t].items[k];
-            item.public || item.outside
-        };
-        if found.iter().filter(|p| offered(p)).count() == 1 {
-            found.retain(offered);
-        }
-    }
-    match found[..] {
-        [] if called => match (0..texts.len()).find_map(find) {
-            Some((t, _)) if t + 1 < texts.len() => {
+    let pinned = text.uses.iter().any(|(_, pins)| pins.contains(&word));
+    let from = text
+        .uses
+        .iter()
+        .filter(|(_, pins)| !pinned || pins.contains(&word));
+    let mut found = from.filter_map(|&(t, _)| find(t));
+    let Some(a) = found.next() else {
+        if called {
+            if let Some((t, _)) = (0..texts.len() - 1).find_map(find) {
                 let file = texts[t].name;
-                Err(told(format!("'{word}' is in '{file}': add 'use {file};'")))
+                return Err(told(format!("'{word}' is in '{file}': add 'use {file};'")));
             }
-            _ => Ok(None),
-        },
-        [] => Ok(None),
-        [one] => Ok(Some(one)),
-        [a, b, ..] => {
-            let (a, b) = (texts[a.0].name, texts[b.0].name);
-            Err(told(format!(
-                "'{word}' is in both '{a}' and '{b}': say which one, as in 'use {a}: {word};'"
-            )))
         }
+        return Ok(None);
+    };
+    let Some(b) = found.next() else {
+        return Ok(Some(a));
+    };
+    let mut offered = [a, b].into_iter().chain(found).filter(|&(t, k)| {
+        let item = &texts[t].items[k];
+        item.public || item.outside
+    });
+    if let (Some(one), None) = (offered.next(), offered.next()) {
+        return Ok(Some(one));
     }
+    let (a, b) = (texts[a.0].name, texts[b.0].name);
+    Err(told(format!(
+        "'{word}' is in both '{a}' and '{b}': say which one, as in 'use {a}: {word};'"
+    )))
 }
 
 fn squeezed(text: &str, name: &str) -> String {
@@ -554,8 +583,10 @@ fn squeezed(text: &str, name: &str) -> String {
 
 struct Sorter<'a, 'b> {
     text: &'b Text<'a>,
-    needs: BTreeMap<usize, Vec<usize>>,
+    module: usize,
+    links: &'b [Vec<Link>],
     open: Vec<usize>,
+    visited: Vec<bool>,
     done: Vec<usize>,
 }
 
@@ -572,14 +603,17 @@ impl Sorter<'_, '_> {
             }
             return Ok(());
         }
-        if self.done.contains(&k) {
+        if self.visited[k] {
             return Ok(());
         }
         self.open.push(k);
-        for next in self.needs.get(&k).cloned().unwrap_or_default() {
-            self.visit(next)?;
+        for &(_, (module, next)) in &self.links[k] {
+            if module == self.module && next != k {
+                self.visit(next)?;
+            }
         }
         self.open.pop();
+        self.visited[k] = true;
         self.done.push(k);
         Ok(())
     }
@@ -587,20 +621,23 @@ impl Sorter<'_, '_> {
 
 fn sorted(
     text: &Text,
+    module: usize,
     kept: &[usize],
     root: Option<usize>,
-    needs: BTreeMap<usize, Vec<usize>>,
+    links: &[Vec<Link>],
 ) -> Result<Option<Vec<usize>>, String> {
-    let late = |(k, all): (&usize, &Vec<usize>)| all.iter().any(|n| n > k);
+    let late = |&k: &usize| links[k].iter().any(|&(_, (t, n))| t == module && n > k);
     let after = root.is_some_and(|root| kept.iter().any(|&k| k > root));
-    if !after && !needs.iter().any(late) {
+    if !after && !kept.iter().any(late) {
         return Ok(None);
     }
     let mut sorter = Sorter {
         text,
-        needs,
+        module,
+        links,
         open: Vec::new(),
-        done: Vec::new(),
+        visited: vec![false; text.items.len()],
+        done: Vec::with_capacity(kept.len()),
     };
     for &k in kept.iter().filter(|&&k| Some(k) != root) {
         sorter.visit(k)?;
@@ -617,21 +654,29 @@ fn after_lemmas(x: usize) -> usize ensures result == same_as_lemmas(x) { return 
 ";
 
 pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
-    let (text, reached) = chosen(src, name, used)?;
-    readable(src, used, reached)?;
+    let (text, reached, modules) = chosen(src, name, used)?;
+    readable(&modules, reached)?;
     Ok(text)
 }
 
-fn chosen(src: &str, name: &str, used: &[&str]) -> Result<(String, Vec<String>), String> {
+fn chosen<'a>(
+    src: &'a str,
+    name: &str,
+    used: &[&'a str],
+) -> Result<(String, Vec<String>, Modules<'a>), String> {
     let mut alone = false;
     let mut kind = "lemma";
-    let tokens = scan(src)?;
-    for item in items(&tokens)?
+    let main = Text::read("", src)?;
+    for item in main
+        .items
         .iter()
         .filter(|i| i.kind == "fn" && i.name == name)
     {
+        if !item.parameters.is_empty() {
+            return Err(instance::concrete(name));
+        }
         if item.inline || item.outside {
-            let line = tokens[item.tokens.start].0;
+            let line = main.tokens[item.tokens.start].0;
             let kind = if item.inline { "inline" } else { "system" };
             let why = format!("the {kind} function '{name}' has no proof of its own");
             return Err(format!(
@@ -642,54 +687,56 @@ fn chosen(src: &str, name: &str, used: &[&str]) -> Result<(String, Vec<String>),
         kind = "fn";
     }
     alone |= kind == "lemma";
-    let root = |items: &[Item]| {
-        let root = items.iter().position(|i| i.kind == kind && i.name == name);
-        let root = root.ok_or_else(|| format!("there is no function or lemma '{name}'"))?;
-        Ok((vec![root], (!alone).then_some(root)))
+    let modules = load(main, used)?;
+    let root = modules
+        .main()
+        .items
+        .iter()
+        .position(|i| i.kind == kind && i.name == name);
+    let root = root.ok_or_else(|| format!("there is no function or lemma '{name}'"))?;
+    let (text, reached) = collect(
+        &modules,
+        Purpose::Proof,
+        vec![root],
+        (!alone).then_some(root),
+    )?;
+    let text = match alone {
+        _ if kind == "lemma" => text + DRIVER,
+        true => driven(name, &text)?,
+        false => text,
     };
-    let (text, reached) = gather(src, used, false, &root)?;
-    match alone {
-        _ if kind == "lemma" => Ok((text + DRIVER, reached)),
-        true => Ok((driven(name, &text)?, reached)),
-        false => Ok((text, reached)),
-    }
+    Ok((text, reached, modules))
 }
 
-fn readable(src: &str, used: &[&str], reached: Vec<String>) -> Result<(), String> {
-    let tokens = scan(src)?;
+fn readable(modules: &Modules, reached: Vec<String>) -> Result<(), String> {
     let mut seen = reached.into_iter().collect::<BTreeSet<_>>();
-    let own = |i: &Item| i.kind != "io" && !i.outside;
-    let all = items(&tokens)?;
-    let rest = all.iter().filter(|i| own(i) && !seen.contains(i.name));
+    let all = &modules.main().items;
+    let rest = (0..all.len()).filter(|&k| {
+        let i = &all[k];
+        i.kind != "io" && !i.outside && i.parameters.is_empty() && !seen.contains(i.name)
+    });
     let rest = rest.collect::<Vec<_>>();
     if rest.is_empty() {
         return Ok(());
     }
-    let roots = |items: &[Item]| {
-        let left = |k: &usize| own(&items[*k]) && !seen.contains(items[*k].name);
-        Ok(((0..items.len()).filter(left).collect(), None))
-    };
-    let whole = gather(src, used, true, &roots).and_then(|(text, _)| driven("all", &text));
-    let whole = whole.and_then(|text| super::parse(&text).map(|_| ()));
+    let whole = collect(modules, Purpose::Read, rest.clone(), None)
+        .and_then(|(text, _)| driven("all", &text));
+    let whole = whole.and_then(|text| super::validate(&text));
     if whole.is_ok() {
         return Ok(());
     }
-    for item in rest.into_iter().rev() {
+    for k in rest.into_iter().rev() {
+        let item = &all[k];
         if seen.contains(item.name) {
             continue;
         }
-        let root = |items: &[Item]| {
-            let same = |i: &Item| i.kind == item.kind && i.name == item.name;
-            let root = items.iter().position(same);
-            Ok((root.into_iter().collect(), root.filter(|_| item.public)))
-        };
-        let (text, reached) = gather(src, used, true, &root)?;
+        let (text, reached) = collect(modules, Purpose::Read, vec![k], item.public.then_some(k))?;
         let whole = match (item.kind, item.public) {
             ("fn", true) => text,
             ("fn", false) => driven(item.name, &text)?,
             _ => text + DRIVER,
         };
-        super::parse(&whole).map_err(|e| Places::of(&whole).told(&e))?;
+        super::validate(&whole).map_err(|e| Places::of(&whole).told(&e))?;
         seen.extend(reached);
     }
     Ok(())
@@ -714,16 +761,16 @@ fn driven(name: &str, text: &str) -> Result<String, String> {
 }
 
 pub fn lemmas(src: &str, used: &[&str]) -> Result<(String, Vec<String>), String> {
-    let of = |items: &[Item], kind: &str| {
-        let all = 0..items.len();
-        all.filter(|&k| items[k].kind == kind).collect::<Vec<_>>()
+    let modules = load(Text::read("", src)?, used)?;
+    let items = &modules.main().items;
+    let of = |kind: &str| {
+        (0..items.len())
+            .filter(|&k| items[k].kind == kind)
+            .collect()
     };
-    let (text, all) = gather(src, used, false, &|items: &[Item]| {
-        Ok((of(items, "lemma"), None))
-    })?;
-    let (_, reached) = gather(src, used, false, &|items: &[Item]| {
-        Ok((of(items, "fn"), None))
-    })?;
+    let (text, all) = collect(&modules, Purpose::Proof, of("lemma"), None)?;
+    let (_, reached) = collect(&modules, Purpose::Reach, of("fn"), None)?;
+    let reached = reached.into_iter().collect::<HashSet<_>>();
     let idle = all.into_iter().filter(|name| !reached.contains(name));
     Ok((text + DRIVER, idle.collect()))
 }
@@ -750,27 +797,83 @@ fn silent(texts: &[Text], kept: &BTreeSet<Place>) -> Option<Place> {
 
 type Roots<'a> = &'a dyn Fn(&[Item]) -> Result<(Vec<usize>, Option<usize>), String>;
 
-fn gather(
-    src: &str,
-    used: &[&str],
-    full: bool,
-    roots: Roots,
-) -> Result<(String, Vec<String>), String> {
+const QUALIFIER: &str = "_in_";
+
+struct Modules<'a> {
+    texts: Vec<Text<'a>>,
+    declarations: HashMap<&'a str, usize>,
+    qualified: OnceCell<HashSet<&'a str>>,
+}
+
+impl<'a> Modules<'a> {
+    fn main(&self) -> &Text<'a> {
+        self.texts.last().unwrap()
+    }
+
+    fn qualified(&self) -> &HashSet<&'a str> {
+        self.qualified.get_or_init(|| {
+            let tokens = self.texts.iter().flat_map(|t| &t.tokens);
+            tokens
+                .map(|t| t.1)
+                .filter(|w| w.contains(QUALIFIER))
+                .collect()
+        })
+    }
+}
+
+fn load<'a>(main: Text<'a>, used: &[&'a str]) -> Result<Modules<'a>, String> {
     let mut loader = Loader {
         given: used.iter(),
         known: BTreeMap::new(),
         missing: Vec::new(),
         texts: Vec::new(),
     };
-    let last = loader.load("", src)?;
+    loader.load(main)?;
     if !loader.missing.is_empty() || loader.given.next().is_some() {
         let mut names = loader.known.keys().copied().collect::<Vec<_>>();
         names.extend(&loader.missing);
         return Err(format!("supply the used files: {}", names.join(", ")));
     }
-    let texts = loader.texts;
-    let main = &texts[last];
-    let (roots, root) = roots(&main.items)?;
+    let mut declarations = HashMap::new();
+    for text in &loader.texts {
+        for &name in text.names.keys() {
+            *declarations.entry(name).or_default() += 1;
+        }
+    }
+    Ok(Modules {
+        texts: loader.texts,
+        declarations,
+        qualified: OnceCell::new(),
+    })
+}
+
+fn gather(
+    src: &str,
+    used: &[&str],
+    full: bool,
+    roots: Roots,
+) -> Result<(String, Vec<String>), String> {
+    let modules = load(Text::read("", src)?, used)?;
+    let (roots, root) = roots(&modules.main().items)?;
+    let purpose = if full { Purpose::Read } else { Purpose::Proof };
+    collect(&modules, purpose, roots, root)
+}
+
+enum Purpose {
+    Proof,
+    Read,
+    Reach,
+}
+
+fn collect(
+    modules: &Modules,
+    purpose: Purpose,
+    roots: Vec<usize>,
+    root: Option<usize>,
+) -> Result<(String, Vec<String>), String> {
+    let texts = &modules.texts;
+    let last = texts.len() - 1;
+    let main = modules.main();
     let mut marks = BTreeSet::new();
     for (t, text) in texts.iter().enumerate() {
         for (k, item) in text.items.iter().enumerate() {
@@ -795,13 +898,14 @@ fn gather(
         let blocks = text.items.iter().filter(|i| i.kind == "io").skip(1);
         blocks.map(|item| text.fields(item))
     });
-    let lost = more.filter(|all| !full && !all.iter().any(|f| asked.contains(f)));
+    let lost = more
+        .filter(|all| !matches!(purpose, Purpose::Read) && !all.iter().any(|f| asked.contains(f)));
     let lost = lost.flatten().collect::<BTreeSet<_>>();
     let mut gone = Vec::new();
     let mut refused = BTreeMap::<Place, usize>::new();
     for (t, text) in texts.iter().enumerate() {
         let proves = |at: usize| {
-            let found = resolve(&texts, t, at, false).ok().flatten();
+            let found = resolve(texts, t, at, false).ok().flatten();
             found.is_some_and(|(u, k)| texts[u].items[k].kind == "lemma")
         };
         let mut all = BTreeSet::new();
@@ -814,11 +918,15 @@ fn gather(
     }
     let mut open = roots.into_iter().map(|k| (last, k)).collect::<Vec<_>>();
     let mut kept = open.iter().copied().collect::<BTreeSet<_>>();
-    let mut links = BTreeMap::<Place, Place>::new();
-    let mut loose = BTreeMap::<&str, bool>::new();
+    let mut links = texts
+        .iter()
+        .map(|t| vec![Vec::new(); t.items.len()])
+        .collect::<Vec<_>>();
+    let mut loose = HashMap::<&str, bool>::new();
+    let mut history = BTreeSet::new();
     loop {
         let Some((t, k)) = open.pop() else {
-            let Some(next) = silent(&texts, &kept) else {
+            let Some(next) = silent(texts, &kept) else {
                 break;
             };
             kept.insert(next);
@@ -838,12 +946,15 @@ fn gather(
         let said = |at: &usize| !text.label(item, *at) && !gone[t].contains(at);
         for at in item.tokens.clone().filter(said) {
             let word = text.word(at);
-            let found = resolve(&texts, t, at, locals.contains(word))?;
+            if !modules.declarations.contains_key(word) || item.parameters.contains(&word) {
+                continue;
+            }
+            let found = resolve(texts, t, at, locals.contains(word))?;
             match found {
                 Some(next) => {
-                    links.insert((t, at), next);
+                    links[t][k].push((at, next));
                     let near = &texts[next.0];
-                    if near.items[next.1].kind == "io" {
+                    if near.items[next.1].kind == "io" && history.insert(next.0) {
                         for (k, item) in near.items.iter().enumerate() {
                             if item.kind == "io"
                                 && near.fields(item).iter().all(|f| !lost.contains(f))
@@ -861,20 +972,23 @@ fn gather(
             }
         }
     }
-    let every = texts.iter().flat_map(|t| t.tokens.iter().map(|t| t.1));
-    let every = every.collect::<BTreeSet<_>>();
-    let mut fresh = BTreeMap::new();
-    for &(t, k) in kept.iter().filter(|p| p.0 < last) {
+    let generic = kept
+        .iter()
+        .any(|&(t, k)| !texts[t].items[k].parameters.is_empty());
+    let render = generic || !matches!(purpose, Purpose::Reach);
+    let mut fresh = BTreeMap::<_, String>::new();
+    for &(t, k) in kept.iter().filter(|p| render && p.0 < last) {
         let item = &texts[t].items[k];
         if item.kind == "io" {
             continue;
         }
         for &own in item.rules.iter().chain([&item.name]) {
-            let twin = |&&(u, j): &&Place| u != t && texts[u].items[j].answers(own);
             let taken = loose.get(own).is_some_and(|&c| c || shared(item.kind));
-            if taken || kept.iter().any(|p| twin(&p)) {
-                let mut name = format!("{own}_in_{}", texts[t].name);
-                while every.contains(name.as_str()) {
+            if taken || modules.declarations[own] > 1 {
+                let mut name = format!("{own}{QUALIFIER}{}", texts[t].name);
+                while modules.qualified().contains(name.as_str())
+                    || fresh.values().any(|n| *n == name)
+                {
                     name.push('_');
                 }
                 fresh.insert(((t, k), own), name);
@@ -883,27 +997,35 @@ fn gather(
     }
     let mut out = String::new();
     for (t, text) in texts.iter().enumerate() {
-        let renamed = |at: usize| {
-            let own = || text.starts.get(&at).map(|&item| (t, item));
-            if marks.contains(&(t, at)) {
-                return Some("");
-            }
-            let place = links.get(&(t, at)).copied().or_else(own)?;
-            fresh.get(&(place, text.word(at))).map(String::as_str)
-        };
-        let own = kept.iter().filter(|p| p.0 == t).map(|p| p.1);
+        let own = kept.range((t, 0)..=(t, usize::MAX)).map(|p| p.1);
         let own = own.collect::<Vec<_>>();
-        let needs = own.iter().map(|&k| {
-            let at = text.items[k].tokens.clone().map(|at| (t, at));
-            let all = at.filter_map(|at| links.get(&at)).filter(|n| n.0 == t);
-            (k, all.map(|n| n.1).filter(|&n| n != k).collect())
-        });
+        let order = sorted(text, t, &own, root.filter(|_| t == last), &links[t]);
+        let order = order.map_err(|e| titled(text.name, e))?;
+        if !render {
+            continue;
+        }
+        let mut changes = BTreeMap::new();
+        if !fresh.is_empty() {
+            for &k in &own {
+                let word = text.items[k].word();
+                let uses = &links[t][k];
+                let declared = (!uses.iter().any(|&(at, _)| at == word)).then_some((word, (t, k)));
+                for (at, place) in uses.iter().copied().chain(declared) {
+                    if let Some(name) = fresh.get(&(place, text.word(at))) {
+                        changes.insert(at, name.as_str());
+                    }
+                }
+            }
+        }
+        for &(_, at) in marks.range((t, 0)..=(t, usize::MAX)) {
+            changes.insert(at, "");
+        }
+        let renamed = |at: usize| changes.get(&at).copied();
         let name = match text.name {
             "" => ".",
             name => name,
         };
-        let sorted = sorted(text, &own, root.filter(|_| t == last), needs.collect());
-        if let Some(order) = sorted.map_err(|e| titled(text.name, e))? {
+        if let Some(order) = order {
             for k in order {
                 let line = text.tokens[text.items[k].tokens.start].0;
                 out.push_str(&format!("{MARK}{line} {name}\n"));
@@ -921,6 +1043,9 @@ fn gather(
             out.push_str(&format!("{MARK}1 .\n"));
         }
         out.push_str(&part);
+    }
+    if generic {
+        out = instance::expand(&out, scan(&out)?)?;
     }
     let own = main.items.iter().enumerate();
     let own = own.filter(|(k, i)| i.kind == "lemma" && kept.contains(&(last, *k)));

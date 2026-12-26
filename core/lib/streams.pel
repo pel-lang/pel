@@ -1,0 +1,44 @@
+use system;
+use files;
+
+struct InputFile { number: usize }
+
+fn input_file(path: &[u8]) -> (own InputFile, error) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.0.number < 4294967296,
+        io.got == old(io.got), io.sent == old(io.sent),
+        result.1 == 0 ==> io.faults == old(io.faults)
+{
+    let file = open_input(path)?;
+    return (InputFile { number: file }, 0);
+}
+
+fn close_input(file: consume InputFile) -> error with io
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent),
+        result == 0 ==> io.faults == old(io.faults)
+{
+    let (_, code) = close(file.number);
+    return code;
+}
+
+fn read_block(file: borrow InputFile, room: &mut [u8]) -> (usize, error) with io
+    requires room.len() > 0
+    ensures result.0 <= room.len(), io.got == old(io.got) + result.0,
+        result.0 > 0 ==> io.got <= io.input.len(),
+        forall j in 0..result.0: room[j] == io.input[old(io.got) + j],
+        result.1 == 0 && result.0 < room.len() ==> io.ended == 1,
+        io.sent == old(io.sent), result.1 == 0 ==> io.faults == old(io.faults)
+{
+    let mut used = 0;
+    loop
+        invariant used < room.len(), io.got == old(io.got) + used,
+            used > 0 ==> io.got <= io.input.len(),
+            forall j in 0..used: room[j] == io.input[old(io.got) + j],
+            io.sent == old(io.sent), io.faults == old(io.faults)
+    {
+        let (n, code) = read_some(file.number, room[used..]);
+        if code != 0 || n == 0 { return (used, code); }
+        used = used + n;
+        if used == room.len() { return (used, 0); }
+    }
+}

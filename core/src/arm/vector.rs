@@ -25,9 +25,167 @@ pub enum Trio {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Double {
+    Sum,
+    Onto,
+    Product,
+    Gather,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Single {
+    Long(Double, Size, bool, [Reg; 3]),
+    Narrow(bool, Size, bool, [Reg; 3]),
+    Not(bool, Reg, Reg),
+    Halves(Reg, Reg),
+    Fixed(Size, bool, Reg, u64),
+    Grow(Size, bool, Reg, Reg),
+    Out(Reg, Reg),
+    In(Reg, Reg),
+    Set(Reg, Reg),
+}
+
+fn fixed(turned: bool, kind: u64, bits: u64) -> (Size, u64) {
+    let by = 8 * (kind % 8 / 2);
+    let (size, x) = match kind {
+        0..=7 => (Size::Word, bits << by),
+        8..=11 => (Size::Half, bits << by),
+        12 => (Size::Word, bits << 8 | 0xff),
+        13 => (Size::Word, bits << 16 | 0xffff),
+        14 if turned => {
+            let all = (0..8).filter(|k| bits >> k & 1 == 1);
+            return (Size::Double, all.map(|k| 0xff << (8 * k)).sum());
+        }
+        14 => return (Size::Byte, bits),
+        _ => {
+            let (sign, high, low) = (bits >> 7, bits >> 6 & 1, bits & 63);
+            return match turned {
+                true => (
+                    Size::Double,
+                    sign << 63 | (1 ^ high) << 62 | (high * 255) << 54 | low << 48,
+                ),
+                false => (
+                    Size::Word,
+                    sign << 31 | (1 ^ high) << 30 | (high * 31) << 25 | low << 19,
+                ),
+            };
+        }
+    };
+    let ones = u64::MAX >> (64 - 8 * size.bytes());
+    (size, if turned { x ^ ones } else { x })
+}
+
+fn shortest((size, x): (Size, u64)) -> (Size, u64) {
+    let step = 8 * size.bytes() as usize;
+    let whole = (0..64).step_by(step).fold(0, |all, by| all | x << by);
+    let sizes = [Size::Byte, Size::Half, Size::Word, Size::Double];
+    let fits = sizes.into_iter().map(|size| {
+        let bits = 8 * size.bytes();
+        (size, whole & u64::MAX >> (64 - bits), bits)
+    });
+    let mut fits = fits.filter(|&(_, own, bits)| {
+        (0..64)
+            .step_by(bits as usize)
+            .fold(0, |all, by| all | own << by)
+            == whole
+    });
+    fits.next().map_or((size, x), |(size, own, _)| (size, own))
+}
+
+impl Single {
+    pub(crate) fn read(name: &str, all: &[u64]) -> Option<Self> {
+        let r = |i: usize| all[i] as Reg;
+        let v = |i: usize| SLOT + r(i);
+        let found = match (name, all) {
+            ("Wnot", [..]) => Self::Not(true, v(0), v(1)),
+            ("Wlow", &[2, ..]) => Self::Not(false, v(4), v(5)),
+            ("Whalves", [..]) => Self::Halves(v(0), v(1)),
+            ("Wconst", &[whole, op, kind, bits, _]) => {
+                let (size, x) = shortest(fixed(op == 1, kind, bits));
+                return Some(Self::Fixed(size, whole == 1, v(4), x));
+            }
+            ("Wlong", &[high, 1, op, size, ..]) => {
+                let op = match op {
+                    0 => Double::Sum,
+                    1 => Double::Onto,
+                    8 => Double::Gather,
+                    12 => Double::Product,
+                    _ => return None,
+                };
+                let size = [Size::Byte, Size::Half, Size::Word]
+                    .get(size as usize)
+                    .copied()?;
+                Self::Long(op, size, high == 1, [v(4), v(5), v(6)])
+            }
+            ("Wnarrow", &[high, turned, 4, size, ..]) => {
+                let size = [Size::Byte, Size::Half, Size::Word]
+                    .get(size as usize)
+                    .copied()?;
+                Self::Narrow(turned == 1, size, high == 1, [v(4), v(5), v(6)])
+            }
+            ("Wgrow", &[high, 1, by, ..]) => {
+                let sizes = [Size::Byte, Size::Half, Size::Word];
+                let size = sizes.into_iter().find(|s| 8 * s.bytes() == by)?;
+                Self::Grow(size, high == 1, v(3), v(4))
+            }
+            ("Vfmovx", [..]) => Self::Out(r(0), v(1)),
+            ("Vfmovd", [..]) => Self::In(v(0), r(1)),
+            ("Wput", &[8, ..]) => Self::Set(v(1), r(2)),
+            _ => return None,
+        };
+        let plain = [Some(found.written()), found.used().first().copied()];
+        (!plain.contains(&Some(31))).then_some(found)
+    }
+
+    pub(crate) fn written(self) -> Reg {
+        match self {
+            Self::Not(_, d, _) | Self::Grow(_, _, d, _) | Self::Out(d, _) => d,
+            Self::In(d, _) | Self::Set(d, _) | Self::Halves(d, _) => d,
+            Self::Fixed(_, _, d, _) | Self::Long(.., [d, ..]) => d,
+            Self::Narrow(.., [d, ..]) => d,
+        }
+    }
+
+    pub(crate) fn used(self) -> Vec<Reg> {
+        match self {
+            Self::Not(.., n) | Self::Grow(.., n) | Self::Out(_, n) | Self::In(_, n) => vec![n],
+            Self::Halves(_, n) => vec![n],
+            Self::Fixed(..) => Vec::new(),
+            Self::Long(Double::Gather, .., all) => vec![all[1], all[2], all[0]],
+            Self::Narrow(_, _, true, all) => vec![all[1], all[2], all[0]],
+            Self::Long(.., [_, n, m]) | Self::Narrow(.., [_, n, m]) => vec![n, m],
+            Self::Set(d, n) => vec![n, d],
+        }
+    }
+}
+
+const TRIOS: [Trio; 19] = [
+    Trio::Add,
+    Trio::Sub,
+    Trio::Mul,
+    Trio::AddMul,
+    Trio::SubMul,
+    Trio::Equal,
+    Trio::Above,
+    Trio::Least,
+    Trio::Max,
+    Trio::Min,
+    Trio::And,
+    Trio::Or,
+    Trio::Xor,
+    Trio::Pick,
+    Trio::Even,
+    Trio::Odd,
+    Trio::ZipLow,
+    Trio::ZipHigh,
+    Trio::Look,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vector {
     Three(Trio, Size, Reg, Reg, Reg),
     By(Trio, Reg, Reg, Reg, u8),
+    Table(u8, Reg, Reg, Reg),
     Spread(Size, Reg, Reg),
     Take(Size, Reg, Reg, u8),
     Set(Reg, Reg),
@@ -72,7 +230,7 @@ impl Trio {
             Self::Odd => return format!("Wide (Wmix 5 {} {d} {n} {m})", size as u8),
             Self::ZipLow => return format!("Wide (Wmix 3 {} {d} {n} {m})", size as u8),
             Self::ZipHigh => return format!("Wide (Wmix 7 {} {d} {n} {m})", size as u8),
-            Self::Look => return format!("Wide (Wtable {d} {n} {m})"),
+            Self::Look => return format!("Wide (Wtable 0 {d} {n} {m})"),
             _ => return format!("Wide (Wlogic 0 2 {d} {n} {m})"),
         };
         format!("Wide (Wthree {form} {} {d} {n} {m})", size as u8)
@@ -109,6 +267,41 @@ impl Trio {
 }
 
 impl Vector {
+    pub(crate) fn read(word: u32) -> Option<Self> {
+        use Vector::*;
+        let reg = |at: u32| (word >> at & 31) as Reg;
+        let v = |at: u32| SLOT + reg(at);
+        let (d, n, m) = (v(0), v(5), v(16));
+        let sizes = [Size::Byte, Size::Half, Size::Word, Size::Double];
+        let threes = TRIOS.iter().flat_map(|&op| {
+            let made = move |size| Three(op, size, d, n, m);
+            sizes.into_iter().map(made)
+        });
+        let turns = sizes.into_iter().flat_map(|size| {
+            let bits = 8 * size.bytes() as u8;
+            let left = (0..bits).map(move |k| Left(size, d, n, k));
+            let right = (1..=bits).map(move |k| Right(size, d, n, k));
+            let takes = (0..16 / size.bytes() as u8).map(move |i| Take(size, reg(0), n, i));
+            let spread = Spread(size, d, reg(5));
+            left.chain(right).chain(takes).chain([spread])
+        });
+        let found = threes.chain(turns).find(|op| op.encode() == word)?;
+        let same = super::table::meaning(word).is_some_and(|x| x.text() == found.term());
+        let plain = [found.written(), found.used().first().copied()];
+        (same && !plain.contains(&Some(31))).then_some(found)
+    }
+
+    pub(crate) fn used(self) -> Vec<Reg> {
+        use Vector::*;
+        match self {
+            Three(op, _, d, n, m) if op.tied() => vec![d, n, m],
+            Three(_, _, _, n, m) => vec![n, m],
+            Spread(_, _, n) | Take(_, _, n, _) => vec![n],
+            Left(_, _, n, _) | Right(_, _, n, _) => vec![n],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn copy(d: Reg, n: Reg) -> Self {
         Self::Three(Trio::Or, Size::Byte, d, n, n)
     }
@@ -120,9 +313,8 @@ impl Vector {
     pub fn written(self) -> Option<Reg> {
         use Vector::*;
         match self {
-            Three(_, _, d, ..) | By(_, d, ..) | Spread(_, d, _) | Take(_, d, ..) | Set(d, _) => {
-                Some(d)
-            }
+            Three(_, _, d, ..) | By(_, d, ..) | Table(_, d, ..) => Some(d),
+            Spread(_, d, _) | Take(_, d, ..) | Set(d, _) => Some(d),
             Sum(_, d, _)
             | SumSigned(_, d, _)
             | Largest(_, d, _)
@@ -150,6 +342,9 @@ impl Vector {
                 };
                 let i = u32::from(i);
                 form | (i & 1) << 21 | (i >> 1) << 11 | v(m) << 16 | two(v(d), v(n))
+            }
+            Table(count, d, n, m) => {
+                0x4e000000 | (u32::from(count) - 1) << 13 | v(m) << 16 | two(v(d), v(n))
             }
             Spread(size, d, n) => 0x4e000c00 | lane(size, 0) | two(v(d), x(n)),
             Set(d, n) => 0x4e081c00 | two(v(d), x(n)),
@@ -185,6 +380,9 @@ impl Vector {
                 let (low, high) = (i & 1, i >> 1);
                 let [d, n, m] = [d, n, m].map(v);
                 wide(format!("Wpart {form} {low} {high} {d} {n} {m}"))
+            }
+            Table(count, d, n, m) => {
+                wide(format!("Wtable {} {} {} {}", count - 1, v(d), v(n), v(m)))
             }
             Spread(size, d, n) => wide(format!("Wdup {} {} {n}", size.bytes(), v(d))),
             Take(Size::Byte, d, n, 0) => format!("Vector (Vmov {d} {})", v(n)),
@@ -351,6 +549,15 @@ mod tests {
         let made = Vector::Three(Trio::Look, Size::Byte, v(d), v(n), v(m));
         let text = format!("tbl v{d}.16b, {{v{n}.16b}}, v{m}.16b");
         out.push((made.encode(), text));
+        for count in 1..=4u8 {
+            let table = (0..u16::from(count)).map(|k| format!("v{}.16b", (n + k) % 32));
+            let table = table.collect::<Vec<_>>().join(", ");
+            let made = Vector::Table(count, v(d), v(n), v(m));
+            out.push((
+                made.encode(),
+                format!("tbl v{d}.16b, {{{table}}}, v{m}.16b"),
+            ));
+        }
         let made = Lanes::Narrow(v(d), v(n));
         out.push((made.encode(), format!("shrn v{d}.8b, v{n}.8h, #4")));
         let (x, y) = (n.min(28), m.min(28));

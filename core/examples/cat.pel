@@ -4,18 +4,17 @@ use named;
 
 fn pass_on(file: usize, room: &mut [u8]) -> error with io
     requires 0 < room.len(), file < 4294967296, io.sent == io.got, io.got <= io.input.len(), io.sent <= io.output.len(), forall j in 0..io.got: io.output[j] == io.input[j]
-    ensures io.named == old(io.named), result == 0 && old(io.reader) == file + 1 ==> io.reader == file + 1 + READER_DONE,
+    ensures io.named == old(io.named), result == 0 && old(io.reader) == file + 1 ==> io.reader == 0,
         result == 0 ==> io.sent == io.got && io.got <= io.input.len() && io.sent <= io.output.len(), forall j in 0..io.got: result == 0 ==> io.output[j] == io.input[j]
 {
+    defer close_wanted(file)?;
     loop
         invariant io.named == old(io.named), old(io.reader) == file + 1 ==> io.reader == file + 1,
             io.sent == io.got, io.got <= io.input.len(), io.sent <= io.output.len(), forall j in 0..io.got: io.output[j] == io.input[j]
     {
-        let (size, error) = read_some(file, room);
-        if error != 0 { return error; }
+        let size = read_some(file, room)?;
         if size == 0 { return 0; }
-        let failed = write_all(OUTPUT, room[0..size]);
-        if failed != 0 { return failed; }
+        write_all(OUTPUT, room[0..size])?;
     }
 }
 
@@ -39,7 +38,6 @@ pub fn cat(args: &[u8], room: &mut [u8]) -> usize with io
         let (file, missing) = open_wanted(args[from..end + 1]);
         if missing != 0 { return 1; }
         if pass_on(file, room) != 0 { return 1; }
-        if close_wanted(file) != 0 { return 1; }
         from = end + 1;
     }
     return 0;

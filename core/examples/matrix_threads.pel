@@ -46,7 +46,7 @@ pub fn matrix_threads(out: &mut [u32], a: &[u32], b: &[u32], v: &[View], parts: 
         let to = (i + 1) * groups / count * 4;
         let end = choose(to * row < out.len(), to * row, out.len());
         matrix_multiply(out[from * row..end], a[from * left..a.len()], b, parts[3 * i..3 * i + 3]);
-    } stack 16384;
+    } stack 32768;
     return Answer::Ok;
 }
 

@@ -42,7 +42,7 @@ impl Flow {
                 }
             }
             Node::Scan(memory, region, at, ..) if memory == after => {
-                let length = self.term(Node::Arg(region.length()));
+                let length = self.length(region);
                 out.push(Spoken::Range(region, at, length));
             }
             _ => {}

@@ -17,6 +17,7 @@ pub(super) struct Segment {
     pub offset: usize,
     pub jumped: Option<usize>,
     pub passed: BTreeSet<usize>,
+    pub hops: BTreeSet<usize>,
     pub wraps: BTreeSet<usize>,
     pub spared: BTreeMap<usize, Term>,
     pub twins: BTreeMap<usize, (Term, Term)>,
@@ -79,6 +80,8 @@ impl Code {
     }
 }
 
+const STEP: u64 = 4080;
+const ROOM: u64 = 36864;
 const ZR: Reg = 31;
 const VECTOR: Reg = SLOT + 24;
 const CONSTANT: Reg = VECTOR + 3;
@@ -100,7 +103,7 @@ pub(super) struct Mode {
 }
 
 impl Code {
-    fn again(callees: &[&Self]) -> Self {
+    pub(super) fn again(callees: &[&Self]) -> Self {
         let mut touched = (0..15).collect::<BTreeSet<_>>();
         let far = (DIRECT..INPUTS).map(input);
         touched.extend(far.flat_map(|r| [Some(r), lost(r)]).flatten());
@@ -283,6 +286,7 @@ struct Machine<'a> {
     keep: BTreeSet<Term>,
     avoid: BTreeMap<Term, BTreeSet<Reg>>,
     wide: &'a BTreeSet<Term>,
+    seats: &'a BTreeMap<Term, Reg>,
     code: Vec<Insn>,
     wraps: BTreeSet<usize>,
     spared: BTreeMap<usize, Term>,
@@ -355,6 +359,11 @@ impl Machine<'_> {
     }
 
     fn avoids(&self, x: Term, r: Reg) -> bool {
+        match self.seats.get(&x) {
+            Some(&seat) if seat != r => return true,
+            None if self.seats.values().any(|&seat| seat == r) => return true,
+            _ => {}
+        }
         let far = self.other(x, r);
         let shut = |a: &BTreeSet<Reg>| a.contains(&r) || far.is_some_and(|h| a.contains(&h));
         self.avoid.get(&x).is_some_and(shut)
@@ -1417,6 +1426,7 @@ impl Flow {
     pub(super) fn emit(&mut self, callees: &[&Code], mode: Mode) -> Result<Code, String> {
         if self.laned() {
             self.settle_places();
+            self.settle_tables();
         }
         let mut again = Code::again(callees);
         if !self.glides.is_empty() {
@@ -1971,6 +1981,7 @@ impl Flow {
                 },
                 avoid: avoid.clone(),
                 wide: &self.wide,
+                seats: &self.seats,
                 code: Vec::new(),
                 wraps: BTreeSet::new(),
                 spared: BTreeMap::new(),
@@ -2169,6 +2180,7 @@ impl Flow {
                     offset: 0,
                     jumped,
                     passed: BTreeSet::new(),
+                    hops: BTreeSet::new(),
                     wraps: m.wraps,
                     spared: m.spared,
                     twins: m.twins,
@@ -2207,7 +2219,7 @@ impl Flow {
         let mut spots = BTreeMap::new();
         let (frame, cells) = self.lower(&mut segments, &mut spots)?;
         rooms::furnish(&order, &mut segments).map_err(Stop::Wide)?;
-        left.retain(|j, r| *r < FRAME && !self.fixed.contains_key(j));
+        left.retain(|j, r| *r < FRAME && (!self.fixed.contains_key(j) || self.known.contains(j)));
         let traps = placed.iter().flat_map(|k| &segments[k].code);
         let traps = traps.filter_map(checks::trapped).collect::<BTreeSet<_>>();
         if let Some(last) = placed.last().and_then(|k| segments.get_mut(k)) {
@@ -2285,12 +2297,7 @@ impl Flow {
                 touched.extend(&callees[index].touched);
             }
         }
-        touched.extend(
-            self.fixed
-                .keys()
-                .filter(|&&j| j < TABLES)
-                .map(|&slot| input(slot)),
-        );
+        touched.extend(self.arrays().map(|(slot, _)| input(slot)));
         if !self.glides.is_empty() {
             touched.extend(VECTOR..HIGH);
             touched.extend((VECTOR..HIGH).filter_map(lost));
@@ -2328,23 +2335,38 @@ impl Flow {
         let own = size;
         let segment = segments.get_mut(&self.order[0]).unwrap();
         let mut open = Vec::new();
-        for (&slot, &count) in self.fixed.iter().filter(|x| *x.0 < TABLES) {
+        let bytes = |slot: usize, count: u64| {
+            let bytes = count * self.unit(crate::model::Region(slot)).stride;
+            bytes.next_multiple_of(16)
+        };
+        let mut arrays = self
+            .arrays()
+            .map(|(k, n)| (bytes(k, n), k))
+            .collect::<Vec<_>>();
+        if arrays.iter().map(|x| x.0).sum::<u64>() + size > STEP {
+            arrays.sort_unstable();
+        }
+        for (bytes, slot) in arrays {
+            if size > STEP {
+                return Err("the arrays before the largest one hold more than 4080 bytes".into());
+            }
             spots.insert(slot, size as u16);
             let base = self.ids.get(&Node::Arg(slot));
             if base.is_some_and(|x| segment.entry.contains_key(x)) {
                 open.push(Insn::Near(input(slot), size as u16));
             }
-            let bytes = count * self.unit(crate::model::Region(slot)).stride;
-            size += bytes.next_multiple_of(16);
+            size += bytes;
         }
         if size == 0 {
             return Ok((0, 0));
         }
-        if size > 4080 {
-            return Err(format!("a frame of {size} bytes exceeds 4080"));
+        if size > ROOM {
+            return Err(format!("a frame of {size} bytes exceeds {ROOM}"));
         }
         let frame = size as u16;
-        open.insert(0, Insn::Lower(frame));
+        let steps = (0..size.div_ceil(STEP)).map(|i| (size - i * STEP).min(STEP) as u16);
+        let steps = steps.collect::<Vec<_>>();
+        open.splice(0..0, steps.iter().map(|&n| Insn::Lower(n)));
         let shift = open.len();
         segment.wraps = segment.wraps.iter().map(|i| i + shift).collect();
         let spared = std::mem::take(&mut segment.spared).into_iter();
@@ -2359,7 +2381,8 @@ impl Flow {
         for segment in segments.values_mut() {
             if segment.code.last() == Some(&Insn::Ret) {
                 let end = segment.code.len() - 1;
-                segment.code.insert(end, Insn::Raise(frame));
+                let up = steps.iter().rev().map(|&n| Insn::Raise(n));
+                segment.code.splice(end..end, up);
             }
         }
         Ok((frame, own as u16))

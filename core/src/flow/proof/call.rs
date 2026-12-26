@@ -4,7 +4,7 @@ use crate::arm::{input, word, Reg, FRAME, FUEL};
 use crate::flow::solve::{Known, Solver};
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Claim, End, Fact, Item, Names, Node, Slot, Term};
-use crate::model::{Cmp, Reason, Region, Size, GHOST};
+use crate::model::{Cmp, Count, Reason, Region, Size, GHOST};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -658,7 +658,7 @@ impl Writer<'_> {
         };
         let mut views = Vec::<(usize, String, String, String, bool)>::new();
         for buffer in callee.law.signature.placed() {
-            let (at, size) = (buffer.region.0, buffer.region.length());
+            let (at, size) = (buffer.region.0, buffer.count().slot);
             let rat = word(at);
             let rsize = word(size);
             if buffer.ghost {
@@ -689,10 +689,22 @@ impl Writer<'_> {
             };
             let rfrom = word(from);
             let len = self.law.signature.room(Region(from));
-            let count = match (words[size].parse::<u64>(), buffer.unit.stride) {
-                (_, 1) => words[size].clone(),
+            let count = match buffer.fixed.filter(|_| buffer.known) {
+                Some(n) => n.to_string(),
+                None => {
+                    let known = words[size].parse().ok();
+                    let known = known.and_then(|n| buffer.count().value(n));
+                    let text = |count: Count| match count.plain() {
+                        Some(_) => words[size].clone(),
+                        None => format!("({})", count.text(&words[size])),
+                    };
+                    known.map_or_else(|| text(buffer.count()), |n| n.to_string())
+                }
+            };
+            let count = match (count.parse::<u64>(), buffer.unit.stride) {
+                (_, 1) => count,
                 (Ok(n), stride) if n <= u64::MAX / stride => (n * stride).to_string(),
-                (_, stride) => format!("({} * {stride})", words[size]),
+                (_, stride) => format!("({count} * {stride})"),
             };
             let (start, count) = (&words[at], &count);
             let first = match self.flow.node(args[at]) {

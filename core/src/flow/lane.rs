@@ -2,7 +2,7 @@ use super::act::{missing, Act};
 use super::build::{Builder, Cursor};
 use super::spec::Tag;
 use super::{Fact, Flow, Item, Node, Region, Term};
-use crate::arm::{Trio, Vector};
+use crate::arm::{Trio, Vector, SLOT};
 use crate::model::{Cmp, Reason, Size, Width};
 use crate::parse::{Expr, Function, Lane, Op};
 
@@ -10,6 +10,7 @@ use crate::parse::{Expr, Function, Lane, Op};
 pub(super) enum Make {
     Read(Step),
     Three(Trio, Size),
+    Table(u8),
     By(Trio, u8),
     Plain(Act, Size),
     Take(u8, Size),
@@ -19,6 +20,9 @@ pub(super) struct Form {
     pub reads: Vec<Term>,
     pub make: Make,
 }
+
+const SEATS: u16 = 8;
+const FIRST_SEAT: u16 = SLOT + 16;
 
 const UNKNOWN: &str = "the index of a lane must be known when compiling; to choose a lane at run time, read the element from the slice instead";
 
@@ -71,6 +75,7 @@ impl Make {
             Self::Read(Step::Fixed(off)) => Vector::Read(d, reads[0], off),
             Self::Read(Step::Far(_)) => Vector::Reach(d, reads[0], reads[1]),
             Self::Three(op, size) => Vector::Three(op, size, d, reads[last - 1], reads[last]),
+            Self::Table(count) => Vector::Table(count, d, reads[0], reads[last]),
             Self::By(op, i) => Vector::By(op, d, reads[last - 1], reads[last], i),
             Self::Take(k, size) => Vector::Take(size, d, reads[0], k),
             Self::Plain(act, size) => match act {
@@ -112,6 +117,10 @@ impl Flow {
             }
             _ => return None,
         };
+        if let Some((tables, index)) = self.lookups.get(&x) {
+            let reads = tables.iter().chain([index]).copied().collect();
+            return form(reads, Make::Table(tables.len() as u8));
+        }
         let [a, b, _] = all;
         let product = |x: Term| match self.node(x) {
             Node::Lane(Act::Mul, own, [a, b, _]) if own == size => Some((a, b)),
@@ -197,6 +206,63 @@ impl Flow {
                 self.mask_of(a) && self.mask_of(b)
             }
             _ => false,
+        }
+    }
+
+    fn table_part(&self, x: Term) -> Option<(u64, Term, Term)> {
+        let Node::Lane(Act::Look, Size::Byte, [table, index, _]) = self.node(x) else {
+            return None;
+        };
+        let past = match self.node(index) {
+            Node::Lane(Act::Sub, Size::Byte, [own, from, _]) => match self.node(from) {
+                Node::Lane(Act::Spread, Size::Byte, [n, ..]) => {
+                    self.number(n).filter(|n| *n > 0).map(|n| (n, own))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let (from, own) = past.unwrap_or((0, index));
+        Some((from, table, own))
+    }
+
+    fn table_parts(&self, x: Term) -> Option<(Vec<Term>, Term)> {
+        if let Node::Lane(Act::Or, Size::Byte, [before, part, _]) = self.node(x) {
+            let (mut tables, index) = self.table_parts(before)?;
+            let (from, table, own) = self.table_part(part)?;
+            tables.push(table);
+            return (own == index && from == 16 * (tables.len() as u64 - 1))
+                .then_some((tables, index));
+        }
+        let (from, table, index) = self.table_part(x)?;
+        (from == 0).then_some((vec![table], index))
+    }
+
+    pub(super) fn settle_tables(&mut self) {
+        let all = (0..self.nodes.len()).map(Term);
+        let mut found = all
+            .filter_map(|x| Some((x, self.table_parts(x)?)))
+            .filter(|(_, (tables, _))| matches!(tables.len(), 2 | 4))
+            .collect::<Vec<_>>();
+        found.sort_by_key(|(x, (tables, _))| (std::cmp::Reverse(tables.len()), *x));
+        let mut free = SEATS;
+        for (x, (tables, index)) in found {
+            let seats = tables.iter().map(|t| self.seats.get(t).copied());
+            let seats = seats.collect::<Vec<_>>();
+            let first = match seats[0] {
+                Some(first) => first,
+                None if free >= tables.len() as u16 && seats.iter().all(Option::is_none) => {
+                    free -= tables.len() as u16;
+                    FIRST_SEAT + free
+                }
+                None => continue,
+            };
+            let row = (first..).zip(&tables);
+            if seats[0].is_some() && row.clone().any(|(r, t)| self.seats.get(t) != Some(&r)) {
+                continue;
+            }
+            self.seats.extend(row.map(|(r, &t)| (t, r)));
+            self.lookups.insert(x, (tables, index));
         }
     }
 

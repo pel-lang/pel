@@ -213,6 +213,7 @@ impl Parser<'_> {
             args = self.all_held(mark, args)?;
             args.push(next);
         }
+        self.argument_modes(name, &args)?;
         self.given(form(&self.functions, name), args)
     }
 

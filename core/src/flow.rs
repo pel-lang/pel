@@ -6,6 +6,7 @@ mod build;
 mod bytes;
 pub mod cache;
 mod carry;
+mod chain;
 mod checks;
 mod climb;
 mod closed;
@@ -23,6 +24,7 @@ mod least;
 mod left;
 mod linear;
 mod merge;
+pub mod only;
 mod order;
 mod parts;
 mod prefix;
@@ -43,6 +45,7 @@ mod together;
 mod turn;
 mod why;
 mod wipe;
+mod words;
 
 use crate::arm::{cell, input};
 use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value, Version};
@@ -53,7 +56,7 @@ use std::sync::Arc;
 
 use build::build;
 use drive::Part;
-pub use drive::{compile, fits, sizes, Goal};
+pub use drive::{compile, constants, fits, sizes, Goal};
 pub(crate) use drive::{library, scans};
 pub use proof::workers;
 pub(crate) use proof::{File, SPILL};
@@ -318,10 +321,18 @@ pub struct Flow {
     typed: Vec<(usize, Fact)>,
     units: BTreeMap<usize, crate::model::Unit>,
     fixed: BTreeMap<usize, u64>,
+    tabled: BTreeMap<Region, usize>,
+    known: BTreeSet<usize>,
+    sizes: BTreeMap<usize, crate::model::Count>,
     specs: Vec<Arc<Definition>>,
     lemmas: Vec<Arc<Proved>>,
     keeping: bool,
+    quiet: usize,
+    apart: Vec<(usize, usize)>,
     climbing: bool,
+    bare: bool,
+    others: bool,
+    twins: Vec<(usize, usize)>,
     share: usize,
     awake: bool,
     brisk: bool,
@@ -351,6 +362,8 @@ pub struct Flow {
     titles: tell::Titles,
     wide: BTreeSet<Term>,
     places: BTreeMap<Term, lane::Place>,
+    lookups: BTreeMap<Term, (Vec<Term>, Term)>,
+    seats: BTreeMap<Term, u16>,
     spots: BTreeMap<Term, (Term, Term, u8)>,
     joints: BTreeMap<Term, merge::Joint>,
     shaded: bool,
@@ -435,7 +448,7 @@ pub struct Unit {
     pub(crate) failed: Vec<String>,
     pub(crate) unsolved: usize,
     pub(crate) partial: bool,
-    pub(crate) lacking: Vec<(usize, String)>,
+    pub lacking: Vec<(usize, String)>,
     pub(crate) finer: bool,
     pub found: String,
     pub checks: String,
@@ -444,6 +457,10 @@ pub struct Unit {
 }
 
 impl Unit {
+    pub fn whole(&self) -> bool {
+        self.unsolved == 0 && self.lacking.is_empty()
+    }
+
     pub fn eased(mut self: Box<Self>) -> Box<Self> {
         if passing(&self.image) {
             for text in [&mut self.reference, &mut self.demands, &mut self.candidate] {
@@ -486,6 +503,16 @@ impl Flow {
         self.lists.truncate(mark.lists);
         self.memory.replace(mark.memory);
         self.work.set(mark.work);
+    }
+
+    fn once(&self, value: Term) -> Term {
+        let Node::Mod(a, size) = self.node(value) else {
+            return value;
+        };
+        match self.node(a) {
+            Node::Mod(_, own) if own == size => self.once(a),
+            _ => value,
+        }
     }
 
     fn term(&mut self, node: Node) -> Term {
@@ -847,6 +874,30 @@ impl Flow {
         out
     }
 
+    fn ceiling(&self, x: Term) -> u64 {
+        match self.node(x) {
+            Node::Num(n) => n,
+            Node::Load(_, _, _, size) if size.bytes() < 8 => u64::MAX >> (64 - 8 * size.bytes()),
+            Node::Mod(a, m) => match self.number(m) {
+                Some(m) if m > 0 => self.ceiling(a).min(m - 1),
+                _ => u64::MAX,
+            },
+            Node::Div(a, d) => match self.number(d) {
+                Some(d) if d > 0 => self.ceiling(a) / d,
+                _ => self.ceiling(a),
+            },
+            Node::Add(a, b) => self.ceiling(a).saturating_add(self.ceiling(b)),
+            Node::Mul(a, b) => self.ceiling(a).saturating_mul(self.ceiling(b)),
+            Node::Sub(a, _) => self.ceiling(a),
+            Node::Bits(Logic::And, a, b) => self.ceiling(a).min(self.ceiling(b)),
+            Node::Bits(Logic::Or | Logic::Xor, a, b) => {
+                let most = self.ceiling(a).max(self.ceiling(b));
+                u64::MAX.checked_shr(most.leading_zeros()).unwrap_or(0)
+            }
+            _ => u64::MAX,
+        }
+    }
+
     fn facts_before(&self, block: usize) -> Vec<Fact> {
         let mut chain = Vec::new();
         let mut at = Some(block);
@@ -1039,6 +1090,12 @@ impl Flow {
     fn axioms(&mut self, x: Term, told: bool) -> Vec<Axiom> {
         let mut all = self.signed(x).unwrap_or_else(|| self.unsigned(x, told));
         all.extend(self.tail(x));
+        if self.bare {
+            all.extend(self.word_row(x));
+            all.extend(self.word_part(x));
+            all.extend(self.borrow(x));
+            all.extend(self.member(x));
+        }
         all
     }
 
@@ -1183,6 +1240,18 @@ impl Flow {
                     }
                 }
             }
+            Node::Bits(Logic::Or, a, b) if self.bare && self.number(b).is_some() => {
+                let size = self.number(b).unwrap_or(0);
+                if size.is_power_of_two() && self.ceiling(a) < size.saturating_mul(2) {
+                    let bits = size.trailing_zeros();
+                    let rest = self.term(Node::Mod(a, b));
+                    let sum = self.term(Node::Add(b, rest));
+                    let proof = format!(
+                        "apply or_over \"{bits}\" {{ simp [pow2_num] }} {{ simp }} {{ {CLOSE} }}"
+                    );
+                    add(None, Fact(x, Cmp::Eq, sum), proof);
+                }
+            }
             Node::Bits(Logic::Minus, a, b) => {
                 let (left, right) = (show(self, a), show(self, b));
                 let proof = |rule: &str, first: &str, second: &str| {
@@ -1228,8 +1297,16 @@ impl Flow {
                 );
             }
             Node::Bits(op, a, b) => {
+                if let Some((fact, proof)) = self.join_sum(x, told).filter(|_| self.bare) {
+                    add(None, fact, proof);
+                }
+                if let Some((most, proof)) = self.sized(x).filter(|_| self.bare) {
+                    let most = self.constant(most);
+                    add(None, Fact(x, Cmp::Le, most), format!("{proof}; arith"));
+                }
                 let mask = self.number(b).filter(|&n| op == Logic::And && wide(n));
-                if let Some(mask) = mask.filter(|_| self.tree(a, &mut None).is_none()) {
+                let bare = self.bare || self.tree(a, &mut None).is_none();
+                if let Some(mask) = mask.filter(|_| bare) {
                     let mut steps = Vec::new();
                     let sum = self.fields(a, mask, told, &mut steps);
                     add(None, Fact(x, Cmp::Eq, sum), steps.join("; ") + "; arith");
@@ -1256,12 +1333,29 @@ impl Flow {
                         add(guard, Fact(x, Cmp::Le, sum), proof);
                         let proof = format!("have small \"{right} < WORD\" {{ arith }}; note bounds or_bounds \"{right}\" \"{left}\"; note swap bor_comm \"{left}\" \"{right}\"; arith");
                         add(Some(Fact(b, Cmp::Le, max)), Fact(b, Cmp::Le, x), proof);
+                        if self.bare && self.utmost(a) < u64::MAX && self.utmost(b) < u64::MAX {
+                            let none = Some(Fact(x, Cmp::Eq, zero));
+                            let first = format!("have small \"{left} < WORD\" {{ {} }}; note bounds or_bounds \"{left}\" \"{right}\"; arith", self.in_word(a));
+                            let last = format!("have small \"{right} < WORD\" {{ {} }}; note bounds or_bounds \"{right}\" \"{left}\"; note swap bor_comm \"{left}\" \"{right}\"; arith", self.in_word(b));
+                            add(none, Fact(a, Cmp::Eq, zero), first);
+                            add(none, Fact(b, Cmp::Eq, zero), last);
+                        }
                     }
-                    _ => add(
-                        None,
-                        Fact(x, Cmp::Le, sum),
-                        format!("note bounds xor_bounds \"{left}\" \"{right}\"; arith"),
-                    ),
+                    _ => {
+                        add(
+                            None,
+                            Fact(x, Cmp::Le, sum),
+                            format!("note bounds xor_bounds \"{left}\" \"{right}\"; arith"),
+                        );
+                        if self.bare && self.utmost(a) < u64::MAX && self.utmost(b) < u64::MAX {
+                            let proof = format!(
+                                "apply xor_equal {{ {} }} {{ {} }} {{ {CLOSE} }}",
+                                self.in_word(a),
+                                self.in_word(b)
+                            );
+                            add(Some(Fact(x, Cmp::Eq, zero)), Fact(a, Cmp::Eq, b), proof);
+                        }
+                    }
                 }
             }
             Node::Wrap(a) => {

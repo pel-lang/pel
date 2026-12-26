@@ -400,6 +400,59 @@ proof
     { simp; assumption } }
 qed
 
+theorem wmoved_fine: !l k t n a v R W r z c p h nf vf. v < WORD ==> fine r h ==> fines (wmoved l k t n a v R W r z c p h nf vf)
+proof
+  intro; have b "!q. h q < 256" { unfold_at h2 [fine_def]; assumption }
+  unfold [wmoved_def]; cases "l = 1"
+  { simp; cases "aok R r n a k"
+    { simp [fines_def]; apply fine_update { apply fine_setv { assumption } { intro; apply wbyte_word; assumption } } { assumption } }
+    { simp; assumption } }
+  { simp; cases "aok W r n a k"
+    { simp [fines_def]; apply fine_update { apply fine_store; assumption } { assumption } }
+    { simp; assumption } }
+qed
+
+theorem wdealt_fine: !b g k y j (x:num -> num) i. (!i. x i < WORD) ==> wdealt b g k y j x i < WORD
+proof
+  intro; have all "!i. x i < WORD" { assumption }
+  unfold [wdealt_def]; cases "i < (y:num)" { simp; apply all } { simp; arith [WORD_def] }
+qed
+
+theorem wdeal_fine: !b g k y t (x:num -> num) r h. (!i. x i < WORD) ==> fine r h ==> fine (wdeal b g k y t x r) h
+proof
+  intro; unfold [wdeal_def]
+  cases "g = 1" { simp; apply fine_setv { assumption } { intro; apply wdealt_fine; assumption } } { simp
+  cases "g = 2" { simp; apply fine_setv { apply fine_setv { assumption } { intro; apply wdealt_fine; assumption } } { intro; apply wdealt_fine; assumption } } { simp
+  cases "g = 3" { simp; apply fine_setv { apply fine_setv { apply fine_setv { assumption } { intro; apply wdealt_fine; assumption } } { intro; apply wdealt_fine; assumption } } { intro; apply wdealt_fine; assumption } }
+  { simp; apply fine_setv { apply fine_setv { apply fine_setv { apply fine_setv { assumption } { intro; apply wdealt_fine; assumption } } { intro; apply wdealt_fine; assumption } } { intro; apply wdealt_fine; assumption } } { intro; apply wdealt_fine; assumption } } } }
+qed
+
+theorem wmore_fine: !l b g k y t n a v R W r z c p h nf vf. v < WORD ==> fine r h ==> fines (wmore l b g k y t n a v R W r z c p h nf vf)
+proof
+  intro; have b "!q. h q < 256" { unfold_at h2 [fine_def]; assumption }
+  unfold [wmore_def]; cases "l = 1"
+  { simp; cases "aok R r n a (y * g)"
+    { simp [fines_def]; apply fine_update { apply wdeal_fine { intro; cases "i < y * g" { simp; note t b "a + i"; arith [WORD_def] } { simp; arith [WORD_def] } } { assumption } } { assumption } }
+    { simp; assumption } }
+  { simp; cases "aok W r n a (y * g)"
+    { simp [fines_def]; apply fine_update { apply fine_store; assumption } { assumption } }
+    { simp; assumption } }
+qed
+
+theorem wpaired_fine: !l k t u n a v R W r z c p h nf vf. v < WORD ==> fine r h ==> fines (wpaired l k t u n a v R W r z c p h nf vf)
+proof
+  intro; have b "!q. h q < 256" { unfold_at h2 [fine_def]; assumption }
+  unfold [wpaired_def]; cases "l = 1"
+  { simp; cases "aok R r n a (2 * k)"
+    { simp [fines_def]; apply fine_update { apply fine_setv
+      { apply fine_setv { assumption } { intro; apply wbyte_word; assumption } }
+      { intro; cases "i < (k:num)" { simp; note t b "a + (k + i)"; arith [WORD_def] } { simp; arith [WORD_def] } } } { assumption } }
+    { simp; assumption } }
+  { simp; cases "aok W r n a (2 * k)"
+    { simp [fines_def]; apply fine_update { apply fine_store; apply fine_store; assumption } { assumption } }
+    { simp; assumption } }
+qed
+
 theorem wpick_small: !g k h a j i. (!q. h q < 256) ==> wpick g k h a j i < WORD
 proof intro; unfold [wpick_def]; note t h1 "a + ((DIV i k * g + j) * k + MOD i k)"; arith [WORD_def] qed
 
@@ -466,6 +519,13 @@ proof
   { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
   { intro; rewrite [wgo_def]; apply wpair_fine; assumption }
   { intro; rewrite [wgo_def]; apply wmany_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wmoved_fine { unfold [WADD_def]; apply mod_less } { assumption } }
+  { intro; rewrite [wgo_def]; apply wpaired_fine { unfold [WADD_def]; apply mod_less } { assumption } }
+  { intro; rewrite [wgo_def]; apply wmore_fine { unfold [WADD_def]; apply mod_less } { assumption } }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
 qed
 
 theorem go_fine: !i R W r z c p h nf vf. tame i /\ fine r h ==> fines (go i R W r z c p h nf vf)
