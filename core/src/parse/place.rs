@@ -35,12 +35,16 @@ impl<'a> Places<'a> {
         Self(marks.collect())
     }
 
-    pub fn line(&self, at: usize) -> String {
+    pub(super) fn origin(&self, at: usize) -> (usize, &'a str) {
         let after = self.0.partition_point(|mark| mark.0 <= at);
         let Some(&(from, own, name)) = after.checked_sub(1).map(|k| &self.0[k]) else {
-            return at.to_string();
+            return (at, ".");
         };
-        match (own + at - from, name) {
+        (own + at - from, name)
+    }
+
+    pub fn line(&self, at: usize) -> String {
+        match self.origin(at) {
             (line, ".") => line.to_string(),
             (line, name) => format!("{line} of {name}.pel"),
         }

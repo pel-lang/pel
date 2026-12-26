@@ -1,0 +1,55 @@
+use system;
+use files;
+use sequence: compact;
+use btree_page;
+use btree_store;
+use btree;
+use server: parse, item, word;
+
+const INVALID_BATCH: usize = 1012;
+
+fn apply_batch(state: &mut [u64], area: &mut [u8], room: &mut [u8]) -> error with io
+    requires state.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, room.len() >= 16
+{
+    let mut have = 0;
+    let mut started = false;
+    loop {
+        if have == room.len() { return LARGE; }
+        let n = read_some(INPUT, room[have..])?;
+        if n == 0 { return INVALID_BATCH; }
+        have = have + n;
+        let mut at = 0;
+        while at < have {
+            let input = room[at..have];
+            if input[0] != b'*' { return INVALID_BATCH; }
+            let (code, used, count, a, b, first, last, third) = parse(input);
+            if code == 0 {
+                if used > room.len() { return LARGE; }
+                break;
+            }
+            if code != 1 || count == 0 { return INVALID_BATCH; }
+            let op = word(input, a, b);
+            if !started {
+                if count != 1 || op != b"multi" { return INVALID_BATCH; }
+                started = true;
+            } else if count == 1 && op == b"exec" {
+                if used != input.len() { return INVALID_BATCH; }
+                let extra = read_some(INPUT, room[..1])?;
+                if extra != 0 { return INVALID_BATCH; }
+                return btree_commit(state, area);
+            } else if count == 3 && op == b"set" {
+                let (end, x, y) = item(input, third);
+                if end != used { return INVALID_BATCH; }
+                btree_put(state, area, input[first..last], input[x..y])?;
+            } else if count == 2 && op == b"del" {
+                if last - first > KEY_MOST { return LARGE; }
+                let result = btree_delete(state, area, input[first..last]);
+                if result != 0 && result != ABSENT { return result; }
+            } else { return INVALID_BATCH; }
+            at = at + used;
+        }
+        if at != 0 {
+            have = compact[u8](room, at, have);
+        }
+    }
+}

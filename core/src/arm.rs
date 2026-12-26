@@ -13,6 +13,7 @@ mod traverse;
 mod vector;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
+pub(crate) use vector::{Double, Single};
 pub use vector::{Trio, Vector};
 
 pub type Reg = u16;
@@ -26,6 +27,16 @@ pub const TOP: Reg = FUEL + (GHOSTS - GHOST) as Reg;
 
 pub const PLACED: Reg = TOP + 1;
 pub const SHADED: Reg = PLACED + (SHADES - TABLES) as Reg;
+
+pub const HALVES: Reg = 40000;
+
+pub fn seat(r: Reg) -> Option<(u64, u64)> {
+    match r {
+        FRAME..FUEL => Some((8 * u64::from(r - FRAME), 8)),
+        HALVES.. => Some((4 * u64::from(r - HALVES), 4)),
+        _ => None,
+    }
+}
 
 pub fn input(slot: usize) -> Reg {
     if slot >= TABLES {

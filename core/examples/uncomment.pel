@@ -1,0 +1,65 @@
+use files;
+use system;
+
+spec fn within(start: bool, s: &[u8], n: usize) -> bool {
+    if n == 0 { start } else if s[n - 1] == b'\n' { false } else if s[n - 1] == b'#' { true } else { within(start, s, n - 1) }
+}
+
+spec fn kept(start: bool, s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { kept(start, s, n - 1) + if within(start, s, n) { 0 } else { 1 } }
+}
+
+spec fn placed(start: bool, s: &[u8], j: usize, out: &[u8], size: usize) -> bool {
+    within(start, s, j + 1) == false ==> kept(start, s, j) < size && out[kept(start, s, j)] == s[j]
+}
+
+lemma written(all: &[u8], from: usize, part: &[u8], out: &[u8], text: &[u8], size: usize, j: usize)
+    requires from <= j, j < from + part.len(), forall i in 0..part.len(): part[i] == all[from + i],
+        forall i in 0..part.len(): placed(within(false, all, from), part, i, text, size) == true,
+        forall i in 0..size: out[kept(false, all, from) + i] == text[i]
+    ensures placed(false, all, j, out, kept(false, all, from) + size) == true
+{
+    assert placed(within(false, all, from), part, j - from, text, size) == true;
+}
+
+fn strip(out: &mut [u8], s: &[u8], start: bool) -> (usize, bool)
+    requires s.len() <= out.len()
+    ensures result.0 <= s.len(), result.0 == kept(start, s, s.len()), result.1 == within(start, s, s.len()),
+        forall j in 0..s.len(): placed(start, s, j, out, result.0) == true
+{
+    let mut inside = start;
+    let mut n = 0;
+    for i in 0..s.len()
+        invariant n <= i, n == kept(start, s, i), inside == within(start, s, i),
+            forall j in 0..i: placed(start, s, j, out, n) == true
+    {
+        if s[i] == b'#' { inside = true; }
+        if s[i] == b'\n' { inside = false; }
+        if !inside {
+            out[n] = s[i];
+            n = n + 1;
+        }
+    }
+    return (n, inside);
+}
+
+pub fn uncomment(args: &[u8], room: &mut [u8], text: &mut [u8]) -> usize with io
+    requires room.len() == 65536, text.len() == 65536, io.got == 0, io.sent == 0
+    ensures result <= 2, result == 0 ==> io.ended == 1 && io.sent == kept(false, io.input, io.got),
+        forall j in 0..io.got: result == 0 ==> placed(false, io.input, j, io.output, io.sent) == true
+{
+    let mut inside = false;
+    loop
+        invariant inside == within(false, io.input, io.got), io.sent == kept(false, io.input, io.got),
+            io.got > 0 ==> io.got <= io.input.len(),
+            forall j in 0..io.got: placed(false, io.input, j, io.output, io.sent) == true
+    {
+        let (n, error) = read_some(INPUT, room);
+        if error != 0 { return 1; }
+        if n == 0 { return 0; }
+        let (size, after) = strip(text, room[0..n], inside);
+        if write_all(OUTPUT, text[0..size]) != 0 { return 2; }
+        forall j in io.got - n..io.got: written(io.input, io.got - n, room[0..n], io.output, text, size, j);
+        inside = after;
+    }
+}

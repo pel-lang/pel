@@ -1,9 +1,8 @@
 use super::act::Act;
 use super::carry::Carry;
 use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
-use crate::arm::word;
 use crate::contract::comparison;
-use crate::model::{Cmp, Part, Region, Size, Unit, Width, LIT};
+use crate::model::{Cmp, Count, Part, Region, Size, Unit, Width, LIT};
 use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec, Step};
 use crate::shade;
 use std::collections::{BTreeMap, BTreeSet};
@@ -409,6 +408,7 @@ pub struct Proved {
     pub(super) steps: Vec<Reasoning>,
     pub(super) rule: Option<(usize, usize)>,
     pub(super) keeps: Option<(usize, usize)>,
+    pub(super) joins: Option<usize>,
     pub(super) line: usize,
     pub(super) titles: Vec<String>,
 }
@@ -559,6 +559,7 @@ impl Flow {
             steps: Vec::new(),
             rule: lemma.rule,
             keeps: lemma.keeps,
+            joins: lemma.joins,
             line: lemma.line,
             titles,
         };
@@ -566,12 +567,16 @@ impl Flow {
     }
 
     pub(super) fn prove(&mut self, lemma: &parse::Lemma, brief: bool) -> Result<(), String> {
+        let first = self.nodes.len();
         let (found, env) = self.proposed(lemma)?;
         let own = self.lemmas.len();
         self.lemmas.push(Arc::new(found));
         if !brief {
             let steps = self.reasoning(&env, &lemma.steps)?;
             Arc::make_mut(&mut self.lemmas[own]).steps = steps;
+        }
+        if lemma.joins.is_some() {
+            self.apart.push((first, self.nodes.len()));
         }
         Ok(())
     }
@@ -1433,11 +1438,38 @@ impl Flow {
         self.units.get(&region.0).copied().unwrap_or(Unit::BYTE)
     }
 
+    pub(super) fn arrays(&self) -> impl Iterator<Item = (usize, u64)> + '_ {
+        let own = self.fixed.iter().map(|(&slot, &count)| (slot, count));
+        own.filter(|(slot, _)| *slot < crate::model::TABLES && !self.known.contains(slot))
+    }
+
     pub(super) fn length(&mut self, region: Region) -> Term {
         match self.fixed.get(&region.0) {
             Some(&n) => self.constant(n),
-            None => self.term(Node::Arg(region.length())),
+            None => {
+                let count = self.size(region);
+                let own = self.term(Node::Arg(count.slot));
+                self.counted(own, count)
+            }
         }
+    }
+
+    pub(super) fn counted(&mut self, own: Term, count: Count) -> Term {
+        let mut own = own;
+        if count.times != 1 {
+            let times = self.constant(count.times);
+            own = self.term(Node::Mul(own, times));
+        }
+        if count.plus != 0 {
+            let plus = self.constant(count.plus);
+            own = self.term(Node::Add(own, plus));
+        }
+        own
+    }
+
+    pub(super) fn size(&self, region: Region) -> Count {
+        let own = self.sizes.get(&region.0).copied();
+        own.unwrap_or(Count::of(region.length()))
     }
 
     pub(super) fn extent(&mut self, region: Region) -> Term {
@@ -1450,10 +1482,7 @@ impl Flow {
         if let Some(count) = self.fixed.get(&region.0) {
             return (count * stride).to_string();
         }
-        match stride {
-            1 => word(region.length()),
-            stride => format!("{} * {stride}", word(region.length())),
-        }
+        self.size(region).room(stride)
     }
 
     fn earlier(&mut self, env: &Env) -> Env {
@@ -1877,6 +1906,28 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
         )
     }
 
+    pub(super) fn top(&self, k: usize) -> Option<u64> {
+        let def = &self.specs[k];
+        let flat = def.descent.is_none() && !def.least() && !def.locates();
+        let few = 2..=super::closed::LARGE;
+        if !flat || def.words == 0 || !few.contains(&def.step.count()) {
+            return None;
+        }
+        let all = def.step.paths().into_iter().map(|p| self.number(p.1));
+        all.collect::<Option<Vec<_>>>()?.into_iter().max()
+    }
+
+    fn under_top(&self, tree: &Tree) -> String {
+        match tree {
+            Tree::Leaf(_) => "arith".into(),
+            Tree::Test(_, yes, no) => format!(
+                "apply most_if {{ intro; {} }} {{ intro; {} }}",
+                self.under_top(yes),
+                self.under_top(no)
+            ),
+        }
+    }
+
     pub(super) fn rules(&self, laned: bool) -> String {
         let mut out = String::new();
         for (k, def) in self.specs.iter().enumerate() {
@@ -1968,6 +2019,14 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                 }
             }
             spare(&mut out, &format!("{name}_code"), &self.code(k));
+            if let Some(top) = self.top(k) {
+                let name = format!("{name}_top");
+                let bound = self.under_top(&def.step);
+                spare(&mut out, &name, &format!(
+                    "theorem {name}: !{}. {} {formals} <= {top}\nproof intro; unfold [{}]; {bound} qed\n",
+                    def.binders(), def.name, def.opened()
+                ));
+            }
             let carry = &def.carry;
             let same = carry.same.clone().or_else(|| self.extension(k));
             let near = carry.near.clone().unwrap_or_default();

@@ -1,0 +1,76 @@
+use slab;
+
+pub fn issue(state: &mut [u64]) -> (usize, usize)
+    ensures result.0 <= state.len(),
+        result.0 < state.len() ==> old(state[result.0]) < RETIRED,
+        result.0 < state.len() ==> result.1 == old(state[result.0]) + ISSUED,
+        result.0 < state.len() ==> state[result.0] == result.1,
+        result.0 == state.len() ==> result.1 == 0,
+        forall i in 0..result.0: old(state[i]) >= RETIRED,
+        forall i in 0..state.len(): i != result.0 ==> state[i] == old(state[i])
+{
+    let (ticket, code) = acquire(state);
+    if code != 0 { return (state.len(), 0); }
+    return publish(ticket);
+}
+
+pub fn give_back(state: &mut [u64], ticket: own Ticket) -> error
+    ensures result == 0 || result == 1,
+        result == 0 ==> ticket.slot < state.len(),
+        result == 0 ==> ticket.stamp >= ISSUED,
+        result == 0 ==> ticket.stamp <= LAST,
+        result == 0 ==> old(state[ticket.slot]) == ticket.stamp,
+        ticket.slot < state.len() && ticket.stamp >= ISSUED && ticket.stamp <= LAST &&
+            old(state[ticket.slot]) == ticket.stamp ==> result == 0,
+        result == 0 ==> state[ticket.slot] == ticket.stamp - RETIRED,
+        forall i in 0..state.len(): i != ticket.slot ==> state[i] == old(state[i]),
+        forall i in 0..state.len(): result != 0 ==> state[i] == old(state[i])
+{
+    return release(state, ticket);
+}
+
+pub fn set_first(space: &mut [u32], state: &[u64], width: usize, ticket: borrow Ticket, value: u32) -> error
+    requires width > 0, state.len() * width <= space.len()
+    ensures result == 0 || result == 1,
+        result == 0 ==> ticket.slot < state.len(),
+        result == 0 ==> ticket.stamp >= ISSUED,
+        result == 0 ==> ticket.stamp <= LAST,
+        result == 0 ==> state[ticket.slot] == ticket.stamp,
+        ticket.slot < state.len() && ticket.stamp >= ISSUED && ticket.stamp <= LAST && state[ticket.slot] == ticket.stamp ==> result == 0,
+        result == 0 ==> space[ticket.slot * width] == value,
+        forall i in 0..space.len(): result == 0 && i != ticket.slot * width ==> space[i] == old(space[i]),
+        forall i in 0..space.len(): result != 0 ==> space[i] == old(space[i])
+{
+    let mut block = loan[u32](space, state, width, ticket)?;
+    block[0] = value;
+    return 0;
+}
+
+pub fn use_pair(state: &mut [u64], code: usize) -> (usize, error)
+    requires state.len() >= 2, state[0] < RETIRED, state[1] < RETIRED
+    ensures state[0] == old(state[0]) + 1,
+        state[1] == old(state[1]) + 1,
+        forall i in 2..state.len(): state[i] == old(state[i]),
+        result.1 == code,
+        code == 0 ==> result.0 == 17,
+        code != 0 ==> result.0 == 0
+{
+    let first = acquire(state)?;
+    defer release(state, first)?;
+    let second = acquire(state)?;
+    defer release(state, second)?;
+    if code != 0 { return (0, code); }
+    return (17, 0);
+}
+
+pub fn use_last(state: &mut [u64]) -> (usize, error)
+    requires state.len() == 1, state[0] < RETIRED
+    ensures state[0] == old(state[0]) + 1,
+        result.1 == 1, result.0 == 0
+{
+    let first = acquire(state)?;
+    defer release(state, first)?;
+    let second = acquire(state)?;
+    defer release(state, second)?;
+    return (second.slot, 0);
+}

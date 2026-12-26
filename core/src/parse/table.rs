@@ -60,7 +60,7 @@ fn visit(e: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
-fn tests(guard: &Guard, forms: &[Form], out: &mut BTreeSet<String>) {
+fn tests(guard: &Guard, forms: &super::Definitions<Form>, out: &mut BTreeSet<String>) {
     match guard {
         Guard::Test(_, c) => {
             visit(&c.0, out);
@@ -78,7 +78,7 @@ fn tests(guard: &Guard, forms: &[Form], out: &mut BTreeSet<String>) {
     }
 }
 
-fn names(lines: &[Line], forms: &[Form], out: &mut BTreeSet<String>) {
+fn names(lines: &[Line], forms: &super::Definitions<Form>, out: &mut BTreeSet<String>) {
     for Line(_, stmt) in lines {
         match stmt {
             Stmt::Let(_, x, ..) | Stmt::Set(_, x) | Stmt::Return(x) => visit(x, out),
@@ -111,8 +111,14 @@ fn names(lines: &[Line], forms: &[Form], out: &mut BTreeSet<String>) {
                 names(yes, forms, out);
                 names(no, forms, out);
             }
+            Stmt::Inline(inline) => {
+                names(&inline.head, forms, out);
+                for window in &inline.windows {
+                    visit(&window.part, out);
+                }
+                names(&inline.body, forms, out);
+            }
             Stmt::Snapshot(..)
-            | Stmt::Inline(_)
             | Stmt::Assert(_)
             | Stmt::State(_)
             | Stmt::Invariant(_)
@@ -123,6 +129,11 @@ fn names(lines: &[Line], forms: &[Form], out: &mut BTreeSet<String>) {
             | Stmt::Break => {}
         }
     }
+}
+
+pub(crate) fn used_slices(line: &Line, out: &mut BTreeSet<String>) {
+    let empty = super::Definitions::new(|f: &Form| &f.name);
+    names(std::slice::from_ref(line), &empty, out);
 }
 
 impl Function {
@@ -158,6 +169,7 @@ impl Function {
             helpers: self.outside(),
             tables: Vec::new(),
             fields: self.fields.clone(),
+            cells: self.cells.clone(),
             interface: self.interface.clone(),
             reduction: self.reduction.clone(),
         }
@@ -168,9 +180,10 @@ impl Function {
         self.tables.iter().find(|t| t.name == buffer.name)
     }
 
-    pub(super) fn furnish(&mut self, all: &[Table], forms: &[Form]) {
+    pub(super) fn furnish(&mut self, all: &[Table], forms: &super::Definitions<Form>) {
         let mut found = BTreeSet::new();
         names(&self.body, forms, &mut found);
+        found.extend(self.signature.beside.all.iter().map(|x| x.1.clone()));
         self.tables = all
             .iter()
             .filter(|t| found.contains(&t.name))
@@ -253,6 +266,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn constant_table(&mut self, name: String) -> Result<(), String> {
+        self.user_definition(&name)?;
         let line = self.line();
         self.expect("[")?;
         let size = self.scalar()?.size().ok_or("a table holds numbers")?;
@@ -287,7 +301,7 @@ impl Parser<'_> {
             ("i".to_string(), tree(&values, 0, line))
         };
         self.expect(";")?;
-        if self.constants.iter().any(|c| c.0 == name)
+        if self.constants.named(&name).is_some()
             || self.known(&name).is_some()
             || self.known_table(&name).is_some()
         {

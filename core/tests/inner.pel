@@ -1,0 +1,59 @@
+struct Siren { on: bool, row: usize }
+
+spec fn next(t: Siren, c: usize) -> Siren {
+    if t.on { Siren { on: c >= 150, row: 0 } }
+    else { if c < 200 { Siren { on: false, row: 0 } }
+    else { if t.row >= 2 { Siren { on: true, row: 0 } } else { Siren { on: false, row: t.row + 1 } } } }
+}
+
+spec fn after(start: Siren, s: &[u8], n: usize) -> Siren {
+    if n == 0 { start } else { next(after(start, s, n - 1), s[n - 1]) }
+}
+
+spec fn letter(on: bool) -> usize { if on { b'1' } else { b'0' } }
+
+fn step(t: Siren, c: usize) -> Siren
+    requires t.row < 3
+    ensures result == next(t, c), result.row < 3
+{
+    if t.on { return Siren { on: c >= 150, row: 0 }; }
+    if c < 200 { return Siren { on: false, row: 0 }; }
+    if t.row >= 2 { return Siren { on: true, row: 0 }; }
+    return Siren { on: false, row: t.row + 1 };
+}
+
+pub fn sound(out: &mut [u8], s: &[u8], start: Siren) -> Siren
+    requires s.len() <= out.len(), start.row < 3
+    ensures result == after(start, s, s.len()), result.row < 3,
+        forall j in 0..s.len(): out[j] == letter(after(start, s, j + 1).on)
+{
+    let mut t = start;
+    for i in 0..s.len()
+        invariant t == after(start, s, i), t.row < 3,
+            forall j in 0..i: out[j] == letter(after(start, s, j + 1).on)
+    {
+        t = step(t, s[i]);
+        if t.on { out[i] = b'1'; } else { out[i] = b'0'; }
+    }
+    return t;
+}
+
+spec fn depth(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if s[n - 1] == b'(' { depth(s, n - 1) + 1 } else if s[n - 1] == b')' && depth(s, n - 1) > 0 { depth(s, n - 1) - 1 } else { depth(s, n - 1) }
+}
+
+spec fn mark(deep: usize) -> usize { if deep == 0 { b'.' } else if deep == 1 { b'o' } else { b'O' } }
+
+pub fn outline(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() <= out.len()
+    ensures result == depth(s, s.len()), forall j in 0..s.len(): out[j] == mark(depth(s, j + 1))
+{
+    let mut deep = 0;
+    for i in 0..s.len()
+        invariant deep <= i, deep == depth(s, i), forall j in 0..i: out[j] == mark(depth(s, j + 1))
+    {
+        if s[i] == b'(' { deep = deep + 1; } else { if s[i] == b')' && deep > 0 { deep = deep - 1; } }
+        if deep == 0 { out[i] = b'.'; } else { if deep == 1 { out[i] = b'o'; } else { out[i] = b'O'; } }
+    }
+    return deep;
+}

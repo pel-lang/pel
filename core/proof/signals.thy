@@ -130,6 +130,51 @@ proof
     { intro; apply twin_mach; assumption } }
 qed
 
+theorem wmoved_alike: !l k t n a v (R:num -> bool) (W:num -> bool) (U:num -> bool) r z c p (h:num -> num) (g:num -> num) nf vf.
+  (!q. R q ==> U q) ==> (!q. U q ==> g q = h q) ==> same_on U (wmoved l k t n a v R W r z c p h nf vf) (wmoved l k t n a v R W r z c p g nf vf)
+proof
+  intro; unfold [wmoved_def]; apply twin_if
+  { intro; apply twin_if
+    { intro; unfold_at h4 [aok_def]
+      have same "(\i. if i < k then g (a + i) else 0) = (\i. if i < k then h (a + i) else 0)" { apply twin_bytes "k" "R" "U" >> assumption }
+      rewrite [same]; apply twin_mach; assumption }
+    { intro; apply twin_mach; assumption } }
+  { intro; apply twin_if
+    { intro; apply twin_mach; apply twin_store; assumption }
+    { intro; apply twin_mach; assumption } }
+qed
+
+theorem wmore_alike: !l b g k y t n a v (R:num -> bool) (W:num -> bool) (U:num -> bool) r z c p (h:num -> num) (m:num -> num) nf vf.
+  (!q. R q ==> U q) ==> (!q. U q ==> m q = h q) ==> same_on U (wmore l b g k y t n a v R W r z c p h nf vf) (wmore l b g k y t n a v R W r z c p m nf vf)
+proof
+  intro; unfold [wmore_def]; apply twin_if
+  { intro; apply twin_if
+    { intro; unfold_at h4 [aok_def]
+      have same "(\i. if i < y * g then m (a + i) else 0) = (\i. if i < y * g then h (a + i) else 0)" { apply twin_bytes "y * g" "R" "U" >> assumption }
+      rewrite [same]; apply twin_mach; assumption }
+    { intro; apply twin_mach; assumption } }
+  { intro; apply twin_if
+    { intro; apply twin_mach; apply twin_store; assumption }
+    { intro; apply twin_mach; assumption } }
+qed
+
+theorem wpaired_alike: !l k t u n a v (R:num -> bool) (W:num -> bool) (U:num -> bool) r z c p (h:num -> num) (g:num -> num) nf vf.
+  (!q. R q ==> U q) ==> (!q. U q ==> g q = h q) ==> same_on U (wpaired l k t u n a v R W r z c p h nf vf) (wpaired l k t u n a v R W r z c p g nf vf)
+proof
+  intro; unfold [wpaired_def]; apply twin_if
+  { intro; apply twin_if
+    { intro; unfold_at h4 [aok_def]
+      have all "!j. j < 2 * k ==> (R:num -> bool) (a + j)" { assumption }
+      have same "(\i. if i < k then g (a + i) else 0) = (\i. if i < k then h (a + i) else 0)" { apply twin_bytes "k" "R" "U" { assumption } { assumption } { intro; apply all; arith } }
+      have next "(\i. if i < k then g (a + (k + i)) else 0) = (\i. if i < k then h (a + (k + i)) else 0)"
+      { ext; cases "x < (k:num)" { simp; apply h2; apply h1; apply all; arith } { simp } }
+      rewrite [same, next]; apply twin_mach; assumption }
+    { intro; apply twin_mach; assumption } }
+  { intro; apply twin_if
+    { intro; apply twin_mach; apply twin_store; apply twin_store; assumption }
+    { intro; apply twin_mach; assumption } }
+qed
+
 theorem pick_inside: !k g i j. (k = 1 \/ k = 2 \/ k = 4 \/ k = 8) ==> (g = 2 \/ g = 3 \/ g = 4) ==> i < 16 ==> j < g ==> (DIV i k * g + j) * k + MOD i k < 16 * g
 proof
   intro
@@ -192,7 +237,7 @@ proof intro; unfold [wregs_def]; cases "o = 8" { simp } { cases "o = 4" { simp }
 theorem wgo_alike: !x (R:num -> bool) (W:num -> bool) (U:num -> bool) r z c p (h:num -> num) (g:num -> num) nf vf.
   (!q. R q ==> U q) ==> (!q. U q ==> g q = h q) ==> same_on U (wgo x R W r z c p h nf vf) (wgo x R W r z c p g nf vf)
 proof
-  apply winstr_induct >> { intro; rewrite [wgo_def]; { apply wmem_alike >> assumption } | { apply wpair_alike >> assumption }
+  apply winstr_induct >> { intro; rewrite [wgo_def]; { apply wmem_alike >> assumption } | { apply wpair_alike >> assumption } | { apply wmoved_alike >> assumption } | { apply wmore_alike >> assumption } | { apply wpaired_alike >> assumption }
     | { apply wmany_alike >> { apply width_four | apply count_four | assumption } }
     | { unfold [wset_def]; apply twin_mach; assumption } | { apply twin_mach; assumption }
     | { apply twin_if >> { intro; { apply twin_mach; assumption } | { unfold [wset_def]; apply twin_mach; assumption } } } }
@@ -276,6 +321,52 @@ primrec akeeps_sp:
   (!x0 x1 x2 x3. akeeps_sp (Ldlit x0 x1 x2 x3) <=> T) /\
   (!x0 x1 x2 x3 x4 x5 x6. akeeps_sp (Ldp x0 x1 x2 x3 x4 x5 x6) <=> (x5 = 0 \/ ~(x4 = 31)));
 
+primrec wkeeps_sp:
+  (!x0 x1 x2 x3 x4 x5. wkeeps_sp (Wthree x0 x1 x2 x3 x4 x5) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wlogic x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wlong x0 x1 x2 x3 x4 x5 x6) <=> T) /\
+  (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wpart x0 x1 x2 x3 x4 x5 x6) <=> T) /\
+  (!x0 x1 x2 x3 x4 x5 x6 x7. wkeeps_sp (Wpartl x0 x1 x2 x3 x4 x5 x6 x7) <=> T) /\
+  (!x0 x1. wkeeps_sp (Wnot x0 x1) <=> T) /\
+  (!x0 x1. wkeeps_sp (Wcnt x0 x1) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wrev x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wsign x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wpairs x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wcut x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wsum x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2. wkeeps_sp (Wadds x0 x1 x2) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wmost x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wmix x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wtable x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wshift x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wtake x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wgrow x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2. wkeeps_sp (Wcopy x0 x1 x2) <=> T) /\
+  (!x0 x1 x2. wkeeps_sp (Wdup x0 x1 x2) <=> T) /\
+  (!x0 x1 x2. wkeeps_sp (Wput x0 x1 x2) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wget x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wtwo x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2. wkeeps_sp (Wone x0 x1 x2) <=> T) /\
+  (!x0 x1 x2 x3 x4 x5. wkeeps_sp (Wfuse x0 x1 x2 x3 x4 x5) <=> T) /\
+  (!x0 x1. wkeeps_sp (Wtest x0 x1) <=> T) /\
+  (!x0 x1 x2. wkeeps_sp (Wreal x0 x1 x2) <=> T) /\
+  (!x0 x1 x2. wkeeps_sp (Wwhole x0 x1 x2) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wq x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Ws x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wqnear x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wsnear x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wqfar x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3 x4 x5. wkeeps_sp (Wsfar x0 x1 x2 x3 x4 x5) <=> T) /\
+  (!x0 x1 x2 x3 x4 x5. wkeeps_sp (Wtwin x0 x1 x2 x3 x4 x5) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wmany x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3 x4. wkeeps_sp (Wconst x0 x1 x2 x3 x4) <=> T) /\
+  (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wlow x0 x1 x2 x3 x4 x5 x6) <=> T) /\
+  (!x0 x1. wkeeps_sp (Whalves x0 x1) <=> T) /\
+  (!x0 x1 x2 x3 x4 x5. wkeeps_sp (Wmove x0 x1 x2 x3 x4 x5) <=> ~(x4 = 31)) /\
+  (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wtwins x0 x1 x2 x3 x4 x5 x6) <=> ~(x5 = 31)) /\
+  (!x0 x1 x2 x3 x4 x5 x6 x7. wkeeps_sp (Wmore x0 x1 x2 x3 x4 x5 x6 x7) <=> ~(x7 = 31)) /\
+  (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wnarrow x0 x1 x2 x3 x4 x5 x6) <=> T);
+
 primrec keeps_sp:
   (!x0 x1. keeps_sp (Movz x0 x1) <=> ~(x0 = 31)) /\
   (!x0 x1. keeps_sp (Mov x0 x1) <=> ~(x0 = 31)) /\
@@ -312,7 +403,7 @@ primrec keeps_sp:
   (!x0 x1 x2. keeps_sp (Strq x0 x1 x2) <=> T) /\
   (!x0. keeps_sp (Bhs x0) <=> T) /\
   (!x0. keeps_sp (Ext x0) <=> akeeps_sp x0) /\
-  (!x0. keeps_sp (Wide x0) <=> T);
+  (!x0. keeps_sp (Wide x0) <=> wkeeps_sp x0);
 
 theorem top_if: !(b:bool) s t n. (b ==> stack_top s = n) ==> (~b ==> stack_top t = n) ==> stack_top (if b then s else t) = n
 proof intro; cases "b:bool" { simp; apply h1; assumption } { simp; apply h2; assumption } qed
@@ -342,13 +433,21 @@ proof
   intro; unfold [wfill_def]; cases "g = 2" { simp [top_setv] } { cases "g = 3" { simp [top_setv] } { simp [top_setv] } }
 qed
 
-theorem wgo_rests: !x (R:num -> bool) (W:num -> bool) (r:num -> num) z c p (h:num -> num) nf vf. stack_top (wgo x R W r z c p h nf vf) = r 31
+theorem top_deal: !b g k y t (x:num -> num) (r:num -> num). wdeal b g k y t x r 31 = r 31
+proof
+  intro; unfold [wdeal_def]; cases "g = 1" { simp [top_setv] } { cases "g = 2" { simp [top_setv] } { cases "g = 3" { simp [top_setv] } { simp [top_setv] } } }
+qed
+
+theorem wgo_rests: !x (R:num -> bool) (W:num -> bool) (r:num -> num) z c p (h:num -> num) nf vf. wkeeps_sp x ==> stack_top (wgo x R W r z c p h nf vf) = r 31
 proof
   apply winstr_induct >> { intro; rewrite [wgo_def]
     { unfold [wset_def]; apply top_mach; apply top_setv }
     | { apply top_mach; apply top_put }
     | { unfold [wmem_def, wload_def, wstore_def]; apply top_if >> { intro; apply top_if >> { intro; apply top_mach; { apply top_setv } | { simp } } } }
     | { unfold [wpair_def]; apply top_if >> { intro; apply top_if >> { intro; apply top_mach; simp [top_setv] } } }
+    | { unfold_at h1 [wkeeps_sp_def]; unfold [wmoved_def]; apply top_if >> { intro; apply top_if >> { intro; apply top_mach; { simp [] } | { simp [top_beside, top_setv, h1] } } } }
+    | { unfold_at h1 [wkeeps_sp_def]; unfold [wmore_def]; apply top_if >> { intro; apply top_if >> { intro; apply top_mach; { simp [] } | { simp [top_beside, top_deal, h1] } } } }
+    | { unfold_at h1 [wkeeps_sp_def]; unfold [wpaired_def]; apply top_if >> { intro; apply top_if >> { intro; apply top_mach; { simp [] } | { simp [top_beside, top_setv, h1] } } } }
     | { unfold [wmany_def]; apply top_if >> { intro; apply top_if >> { intro; apply top_mach; { apply top_fill } | { simp } } } }
     | { apply top_if >> { intro; { unfold [wset_def]; apply top_mach; apply top_setv } | { apply top_mach; { apply top_put } | { simp } } } } }
 qed
@@ -410,7 +509,7 @@ theorem go_rests: !x (R:num -> bool) (W:num -> bool) (r:num -> num) z c p (h:num
 proof
   apply instr_induct >> { intro; unfold_at h1 [keeps_sp_def]; rewrite [go_def]
     { apply top_mach; apply top_beside; assumption }
-    | { apply ago_rests; assumption } | { apply wgo_rests } | { apply vgo_rests; assumption }
+    | { apply ago_rests; assumption } | { apply wgo_rests; assumption } | { apply vgo_rests; assumption }
     | { apply top_mach; simp [UPDATE_def] }
     | { apply top_if >> { intro; apply top_mach; { apply top_beside; assumption } | { simp [] } } }
     | { apply top_mach; rewrite [] } }
@@ -470,7 +569,10 @@ define moves_sp w =
     \/ MOD (DIV w 8388608) 64 = 36 /\ ~(MOD (DIV w 536870912) 4 = 3)
     \/ MOD (DIV w 16777216) 32 = 11 /\ MOD (DIV w 2097152) 8 = 1 /\ MOD (DIV w 536870912) 2 = 0))
   \/ (MOD (DIV w 32) 32 = 31 /\ (MOD (DIV w 16777216) 64 = 56 /\ MOD (DIV w 2097152) 2 = 0 /\ ~(MOD (DIV w 1024) 4 = 0)
-    \/ MOD (DIV w 67108864) 16 = 10 /\ 1 <= MOD (DIV w 8388608) 8 /\ MOD (DIV w 8388608) 8 <= 3 /\ ~(MOD (DIV w 8388608) 8 = 2))));
+    \/ MOD (DIV w 67108864) 16 = 10 /\ 1 <= MOD (DIV w 8388608) 8 /\ MOD (DIV w 8388608) 8 <= 3 /\ ~(MOD (DIV w 8388608) 8 = 2)
+    \/ MOD (DIV w 16777216) 64 = 60 /\ MOD (DIV w 2097152) 2 = 0 /\ MOD (DIV w 1024) 2 = 1
+    \/ (MOD (DIV w 8388608) 128 = 89 \/ MOD (DIV w 8388608) 128 = 91)
+    \/ MOD (DIV w 16777216) 64 = 12)));
 
 theorem rests_if: !(b:bool) i j. (b ==> keeps_sp i) ==> (~b ==> keeps_sp j) ==> keeps_sp (if b then i else j)
 proof intro; cases "b:bool" { simp; apply h1; assumption } { simp; apply h2; assumption } qed
@@ -478,14 +580,35 @@ proof intro; cases "b:bool" { simp; apply h1; assumption } { simp; apply h2; ass
 theorem rests_reg: !n i. (~(n = 31) ==> keeps_sp i) ==> keeps_sp (reg n i)
 proof intro; unfold [reg_def]; apply rests_if { intro; rewrite [keeps_sp_def] } { assumption } qed
 
-theorem rests_wide: !x. keeps_sp (Wide x)
-proof intro; rewrite [keeps_sp_def] qed
+theorem rests_wide: !x. wkeeps_sp x ==> keeps_sp (Wide x)
+proof intro; rewrite [keeps_sp_def]; assumption qed
 
 theorem rests_none: keeps_sp Undefined
 proof rewrite [keeps_sp_def] qed
 
-theorem wide_rests: !w. keeps_sp (wdecode w)
-proof intro; unfold [wdecode_def]; repeat { apply rests_if { intro; { apply rests_wide } | { apply rests_reg; intro; apply rests_wide } }; intro }; apply rests_none qed
+theorem rests_moved: !w k l a t i. ~moves_sp w ==> MOD (DIV w 16777216) 64 = 60 ==> MOD (DIV w 2097152) 2 = 0 ==> MOD (DIV w 1024) 2 = 1 ==>
+  keeps_sp (Wide (Wmove k l a t (MOD (DIV w 32) 32) i))
+proof
+  intro; apply rests_wide; rewrite [wkeeps_sp_def]; intro
+  have no "moves_sp w" { unfold [moves_sp_def]; right; split { assumption } { right; right; left; conjs >> assumption } }; absurd
+qed
+
+theorem rests_twins: !w s l a t u i. ~moves_sp w ==> (MOD (DIV w 8388608) 128 = 89 \/ MOD (DIV w 8388608) 128 = 91) ==>
+  keeps_sp (Wide (Wtwins s l a t u (MOD (DIV w 32) 32) i))
+proof
+  intro; apply rests_wide; rewrite [wkeeps_sp_def]; intro
+  have no "moves_sp w" { unfold [moves_sp_def]; right; split { assumption } { right; right; right; left; assumption } }; absurd
+qed
+
+theorem rests_more: !w q a l m o e t. ~moves_sp w ==> MOD (DIV w 16777216) 64 = 12 ==>
+  keeps_sp (Wide (Wmore q a l m o e t (MOD (DIV w 32) 32)))
+proof
+  intro; apply rests_wide; rewrite [wkeeps_sp_def]; intro
+  have no "moves_sp w" { unfold [moves_sp_def]; right; split { assumption } { right; right; right; right; assumption } }; absurd
+qed
+
+theorem wide_rests: !w. ~moves_sp w ==> keeps_sp (wdecode w)
+proof intro; unfold [wdecode_def]; repeat { apply rests_if { intro; { apply rests_wide; rewrite [wkeeps_sp_def] } | { apply rests_moved >> assumption } | { apply rests_twins >> assumption } | { apply rests_more >> assumption } | { apply rests_reg; intro; apply rests_wide; rewrite [wkeeps_sp_def] } }; intro }; apply rests_none qed
 
 theorem rests_seven: !o l t u n am off. (am = 2 \/ ~(n = 31)) ==> keeps_sp (Ext (Ldp o l t u n (if am = 2 then 0 else if am = 3 then 1 else 2) off))
 proof
@@ -556,14 +679,14 @@ theorem rests_pair: !w o l t u off. ~moves_sp w ==> MOD (DIV w 67108864) 16 = 10
   keeps_sp (Ext (Ldp o l t u (MOD (DIV w 32) 32) (if MOD (DIV w 8388608) 8 = 2 then 0 else if MOD (DIV w 8388608) 8 = 3 then 1 else 2) off))
 proof
   intro; apply rests_seven; cases "MOD (DIV w 8388608) 8 = 2" { left; assumption }
-  { right; intro; have no "moves_sp w" { unfold [moves_sp_def]; right; split { assumption } { right; conjs >> assumption } }; absurd }
+  { right; intro; have no "moves_sp w" { unfold [moves_sp_def]; right; split { assumption } { right; left; conjs >> assumption } }; absurd }
 qed
 
 theorem decode_rests: !w. ~moves_sp w ==> keeps_sp (decode w)
 proof
   intro; rewrite [decode_def]
   repeat { apply rests_if { intro
-      { apply wide_rests }
+      { apply wide_rests; assumption }
       | { apply rests_reg; intro; apply rests_reg; intro; apply rests_reg; intro; { rewrite [keeps_sp_def]; assumption } | { rewrite [keeps_sp_def, vkeeps_sp_def] } }
       | { apply rests_reg; intro; apply rests_reg; intro; { rewrite [keeps_sp_def]; assumption } | { rewrite [keeps_sp_def, vkeeps_sp_def] } }
       | { apply rests_reg; intro; { rewrite [keeps_sp_def]; assumption } | { rewrite [keeps_sp_def, vkeeps_sp_def] } | { rewrite [keeps_sp_def, vkeeps_sp_def]; assumption } }

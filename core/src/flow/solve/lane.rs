@@ -392,14 +392,22 @@ impl Solver<'_> {
         [d, zero]: [Term; 2],
     ) -> bool {
         let (k, n) = (size.bytes(), own.bytes());
-        let Some((from, at)) = self.flow.number(q).zip(self.flow.number(d)) else {
+        let fixed = self.flow.others || self.flow.number(d).is_some();
+        let Some(from) = self.flow.number(q).filter(|_| k < n && fixed) else {
             return false;
         };
-        if at * k + k > n || from * n + n > 16 {
+        let end = self.flow.constant(n / k);
+        let inside = self.exact(s, d) && self.flow.entails(&s.facts, Fact(d, Cmp::Lt, end));
+        if !inside || from * n + n > 16 {
             return false;
         }
         s.opened.insert(x);
-        let e = self.flow.constant(from * (n / k) + at);
+        let first = self.flow.constant(from * (n / k));
+        let e = match self.flow.number(d) {
+            Some(at) => self.flow.constant(from * (n / k) + at),
+            None if from == 0 => d,
+            None => self.flow.term(Node::Add(d, first)),
+        };
         let y = self.flow.term(Node::Lane(Act::At, size, [v, e, zero]));
         self.inherit(s, x, y);
         let proof = format!("apply lane_within \"{}\" \"{}\" \"{k}\" \"{n}\" {{ simp [pow2_num] }} {{ simp [pow2_num] }} {ARITH} {ARITH}", size as u8, own as u8);
@@ -438,10 +446,21 @@ impl Solver<'_> {
         [size, own]: [Size; 2],
         [v, d, zero]: [Term; 3],
     ) -> bool {
-        let half = match self.flow.node(d) {
-            Node::Mul(e, by) if self.flow.number(by) == Some(2) => Some(e),
-            Node::Num(n) if n.is_multiple_of(2) => Some(self.flow.constant(n / 2)),
+        let two = |flow: &Flow, d: Term| match flow.node(d) {
+            Node::Mul(e, by) if flow.number(by) == Some(2) => Some(e),
             _ => None,
+        };
+        let mut odd = false;
+        let half = match self.flow.node(d) {
+            Node::Num(n) if n % 2 == 0 || self.flow.others => {
+                odd = n % 2 == 1;
+                Some(self.flow.constant(n / 2))
+            }
+            Node::Add(a, one) if self.flow.others && self.flow.number(one) == Some(1) => {
+                odd = true;
+                two(self.flow, a)
+            }
+            _ => two(self.flow, d),
         };
         let Some(e) = half else {
             return false;
@@ -452,12 +471,16 @@ impl Solver<'_> {
         s.opened.insert(x);
         let wide = self.flow.term(Node::Lane(Act::At, own, [v, e, zero]));
         let end = self.flow.constant(limit);
-        let y = self.flow.term(Node::Mod(wide, end));
+        let y = match odd {
+            true => self.flow.term(Node::Div(wide, end)),
+            false => self.flow.term(Node::Mod(wide, end)),
+        };
         self.inherit(s, x, y);
         let k = size.bytes();
+        let rule = if odd { "lane_high" } else { "lane_low" };
         let ready = "{ simp [pow2_num] }";
         let [v, d, e] = [v, d, e].map(|x| self.flow.show(x, &plain));
-        let proof = format!("apply lane_low \"{}\" \"{}\" \"{k}\" \"{}\" \"{limit}\" \"{v}\" \"{e}\" \"{d}\" {ready} {ready} {{ arith }} {ready} {ARITH}", size as u8, own as u8, 2 * k);
+        let proof = format!("apply {rule} \"{}\" \"{}\" \"{k}\" \"{}\" \"{limit}\" \"{v}\" \"{e}\" \"{d}\" {ready} {ready} {{ arith }} {ready} {ARITH}", size as u8, own as u8, 2 * k);
         self.learn(s, Fact(x, Cmp::Eq, y), &proof);
         true
     }
@@ -575,6 +598,96 @@ impl Solver<'_> {
         true
     }
 
+    fn side_by_side(&mut self, s: &mut State, x: Term, [a, b, d]: [Term; 3]) -> bool {
+        let (y, side) = match self.flow.number(d) {
+            Some(0) => (a, "low"),
+            Some(1) => (b, "high"),
+            _ => return false,
+        };
+        let most = self.flow.constant(u64::MAX);
+        if !self.flow.entails(&s.facts, Fact(y, Cmp::Le, most)) {
+            return false;
+        }
+        s.opened.insert(x);
+        self.inherit(s, x, y);
+        let proof = format!("apply at_join_{side}; {{ assumption | {{ unfold [WORD_def]; {{ assumption | arith }} }} }}");
+        self.learn(s, Fact(x, Cmp::Eq, y), &proof);
+        true
+    }
+
+    fn regrouped(
+        &mut self,
+        s: &mut State,
+        x: Term,
+        [size, own]: [Size; 2],
+        (value, d): (Term, Term),
+    ) -> bool {
+        let Node::Lane(act, _, all) = self.flow.node(value) else {
+            return false;
+        };
+        let (k, n) = (size.bytes(), own.bytes());
+        let end = self.flow.constant(16 / k);
+        if !self.exact(s, d) || !self.flow.entails(&s.facts, Fact(d, Cmp::Lt, end)) {
+            return false;
+        }
+        s.opened.insert(x);
+        let zero = self.flow.constant(0);
+        let value = self.flow.term(Node::Lane(act, size, all));
+        let y = self.flow.term(Node::Lane(Act::At, size, [value, d, zero]));
+        self.inherit(s, x, y);
+        let name = act.name();
+        let name = name.trim_start_matches("lane_");
+        let ready = "{ simp [pow2_num] }";
+        let any = "{ arith }";
+        let proof = format!("apply other_{name} \"{}\" \"{}\" \"{k}\" \"{n}\" \"{}\" \"{}\" {ready} {ready} {any} {any} {any} {any} {ARITH}", size as u8, own as u8, 16 / k, 16 / n);
+        self.learn(s, Fact(x, Cmp::Eq, y), &proof);
+        true
+    }
+
+    fn repeated(
+        &mut self,
+        s: &mut State,
+        x: Term,
+        [size, own]: [Size; 2],
+        [v, d]: [Term; 2],
+    ) -> bool {
+        let (k, n) = (size.bytes(), own.bytes());
+        let end = self.flow.constant(16 / k);
+        let Some(value) = self.flow.number(v) else {
+            return false;
+        };
+        if !self.exact(s, d) || !self.flow.entails(&s.facts, Fact(d, Cmp::Lt, end)) {
+            return false;
+        }
+        let byte = |j: u64| value >> (8 * (j % n)) & 0xff;
+        let read = |d: u64| (0..k).fold(0, |all, j| all | byte(d * k + j) << (8 * j));
+        let known = self.flow.number(d);
+        let y = match known {
+            Some(d) => read(d),
+            None if (1..16 / k).all(|d| read(d) == read(0)) => read(0),
+            None => return false,
+        };
+        s.opened.insert(x);
+        let to = self.flow.constant(y);
+        let d = self.flow.show(d, &plain);
+        let ready = "{ simp [pow2_num] }";
+        let digit = |j: &str| {
+            format!("MOD (DIV {value} (octet_limit (MOD ({d} * {k} + {j}) {n}))) 256 = MOD (DIV {y} (octet_limit {j})) 256")
+        };
+        let digit_at = |j: u64| known.map_or(j % n, |d| (d * k + j) % n);
+        let parts = (0..k).map(|j| {
+            format!(" {{ have at \"MOD ({d} * {k} + {j}) {n} = {}\" {{ arith }}; rewrite [at]; simp [octet_pow, pow2_num] }}", digit_at(j))
+        });
+        let parts = parts.collect::<String>();
+        let each = format!(
+            "{{ intro; apply each_{k} \"\\spot. {}\" \"spot\"{parts} {{ assumption }} }}",
+            digit("spot")
+        );
+        let proof = format!("apply spread_lane \"{}\" \"{}\" \"{k}\" \"{n}\" \"{value}\" \"{y}\" {ready} {ready} {{ arith }} {ready} {ARITH} {{ intro; arith }} {each}", size as u8, own as u8);
+        self.learn(s, Fact(x, Cmp::Eq, to), &proof);
+        true
+    }
+
     fn made(&mut self, s: &mut State, x: Term, size: Size, [value, d, zero]: [Term; 3]) -> bool {
         if self.flow.number(value) == Some(0) {
             s.opened.insert(x);
@@ -590,10 +703,25 @@ impl Solver<'_> {
         if self.zipped(s, x, size, [value, d, zero]) {
             return true;
         }
+        let halves = (act, own, size) == (Act::Join, Size::Double, Size::Double);
+        if halves && self.flow.others {
+            return self.side_by_side(s, x, [a, b, d]);
+        }
         if act == Act::At && own != size {
             return self.nested(s, x, size, (a, b, own), [d, zero]);
         }
+        if self.flow.others
+            && act == Act::Spread
+            && own != size
+            && self.repeated(s, x, [size, own], [a, d])
+        {
+            return true;
+        }
         let k = size.bytes();
+        let bits = matches!(act, Act::And | Act::Or | Act::Xor);
+        if self.flow.others && bits && own.bytes() > k {
+            return self.regrouped(s, x, [size, own], (value, d));
+        }
         if own.bytes() == 2 * k && act != Act::Join {
             return self.lowered(s, x, [size, own], [value, d, zero]);
         }

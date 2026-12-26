@@ -1,0 +1,118 @@
+pub fn turned_round(out: &mut [u8], s: &[u8]) -> usize
+    stack 8192
+    requires s.len() <= 6000, out.len() == s.len()
+    ensures forall k in 0..out.len(): out[k] == s[s.len() - 1 - k]
+{
+    let mut a: [u8; 6000];
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall k in 0..i: a[k] == s[k]
+    {
+        a[i] = s[i];
+        i = i + 1;
+    }
+    i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall k in 0..s.len(): a[k] == s[k], forall k in 0..i: out[k] == s[s.len() - 1 - k]
+    {
+        out[i] = a[s.len() - 1 - i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn picked(s: &[u32], k: usize) -> usize
+    stack 32768
+    requires s.len() == 5000, k < 5000
+    ensures result == s[k]
+{
+    let mut few: [u32; 8];
+    let mut a: [u32; 5000];
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall c in 0..i: a[c] == s[c]
+    {
+        a[i] = s[i];
+        i = i + 1;
+    }
+    few[k % 8] = a[k];
+    return few[k % 8];
+}
+
+fn copied(t: &mut [u32], s: &[u32]) -> usize
+    stack 5008
+    requires t.len() == s.len(), s.len() <= 1250
+    ensures forall k in 0..t.len(): t[k] == s[k]
+{
+    let mut a: [u32; 1250];
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall k in 0..i: a[k] == s[k]
+    {
+        a[i] = s[i];
+        i = i + 1;
+    }
+    i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall k in 0..s.len(): a[k] == s[k], forall k in 0..i: t[k] == s[k]
+    {
+        t[i] = a[i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn nested(s: &[u32], k: usize) -> usize
+    stack 13120
+    requires s.len() == 1250, k < 1250
+    ensures result == s[k]
+{
+    let mut a: [u32; 2000];
+    copied(a[0..1250], s);
+    return a[k];
+}
+
+pub fn wiped(s: &[u8], k: usize) -> usize
+    stack 8192 cleared
+    requires s.len() == 5000, k < 5000
+    ensures result == s[k]
+{
+    let mut a: [u8; 5000];
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall c in 0..i: a[c] == s[c]
+    { a[i] = s[i]; i = i + 1; }
+    return a[k];
+}
+
+fn down(s: &[u8], left: usize) -> usize
+    decreases left
+    ensures result <= 255
+{
+    let mut a: [u8; 5000];
+    if left == 0 || left >= s.len() { return 0; }
+    a[left % 5000] = s[left];
+    let x = down(s, left - 1);
+    if x > a[left % 5000] { return x; }
+    return a[left % 5000];
+}
+
+pub fn descending(s: &[u8]) -> usize
+    stack 65536
+    ensures result <= 255
+{ return down(s, 10); }
+
+pub fn beside(t: &[u8; 5000], k: usize) -> usize
+    stack 8192
+    requires k < 5000
+    ensures result == t[k]
+{
+    let mut few: [u8; 16];
+    let mut a: [u8; 5000];
+    let mut i = 0;
+    while i < 5000
+        invariant i <= 5000, forall c in 0..i: a[c] == t[c]
+    { a[i] = t[i]; i = i + 1; }
+    few[k % 16] = a[k];
+    return few[k % 16];
+}

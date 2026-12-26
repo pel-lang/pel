@@ -90,6 +90,9 @@ impl Parser<'_> {
             }
         }
         self.expect("]")?;
+        for value in &all {
+            self.plain_value(value)?;
+        }
         let count = all.len() as u64;
         let own = self.array(shape, count)?;
         let widths = self.widths(&[Shape::Record(own)]);

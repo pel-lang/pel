@@ -4,11 +4,22 @@ use btree_page;
 use btree_store;
 use btree;
 use btree_check;
+use btree_archive;
+use btree_batch;
+use sequence: compact;
 
+const BAD_BATCH: [u8; 26] = b"invalid transaction batch\n";
 const GONE: usize = 1;
 const FAILED: usize = 2;
 const ROOMY: usize = 67108864;
-const WORDS: [u8; 212] = b"usage: btree FILE get K | put K V | del K | scan [K] | back [K] | load [N] | check\ndamaged file\nno such key\ncannot open, read or write\nthe last commit is not complete, using the one before\ntoo long or not a line\n";
+const USAGE: [u8; 108] = b"usage: btree FILE get K | put K V | del K | scan [K] | back [K] | load [N] | check | batch | dump | restore\n";
+const BAD_FILE: [u8; 13] = b"damaged file\n";
+const NO_KEY: [u8; 12] = b"no such key\n";
+const OP_FAILED: [u8; 27] = b"cannot open, read or write\n";
+const FELL_BACK: [u8; 54] = b"the last commit is not complete, using the one before\n";
+const TOO_LONG: [u8; 28] = b"key, value or line too long\n";
+const BAD_ARCHIVE: [u8; 30] = b"invalid or incomplete archive\n";
+const NOT_EMPTY: [u8; 28] = b"restore needs an empty tree\n";
 
 const GET: usize = b"get";
 const PUT: usize = b"put";
@@ -17,24 +28,27 @@ const SCAN: usize = b"scan";
 const BACK: usize = b"back";
 const LOAD: usize = b"load";
 const EXAM: usize = b"check";
+const BATCH: usize = b"batch";
+const DUMP: usize = b"dump";
+const RESTORE: usize = b"restore";
 
 const BOOK: usize = 64;
 const FILLED: usize = 0;
 
-fn tell(from: usize, to: usize, status: usize) -> usize with io
-    requires from <= to, to <= WORDS.len()
-{
-    let lost = write_all(ERRORS, WORDS[from..to]);
-    if lost != 0 { return FAILED; }
+fn tell(text: &[u8], status: usize) -> usize with io {
+    if write_all(ERRORS, text) != 0 { return FAILED; }
     return status;
 }
 
 fn verdict(error: usize) -> usize with io {
     if error == 0 { return 0; }
-    if error == ABSENT { return tell(96, 108, GONE); }
-    if error == DAMAGED { return tell(83, 96, FAILED); }
-    if error == LARGE { return tell(189, 212, FAILED); }
-    return tell(108, 135, FAILED);
+    if error == ABSENT { return tell(NO_KEY, GONE); }
+    if error == DAMAGED { return tell(BAD_FILE, FAILED); }
+    if error == LARGE || error == SMALL { return tell(TOO_LONG, FAILED); }
+    if error == INVALID_BATCH { return tell(BAD_BATCH, FAILED); }
+    if error == INVALID_DUMP { return tell(BAD_ARCHIVE, FAILED); }
+    if error == OCCUPIED { return tell(NOT_EMPTY, FAILED); }
+    return tell(OP_FAILED, FAILED);
 }
 
 fn word_of(args: &[u8], from: usize, end: usize) -> usize
@@ -61,20 +75,19 @@ fn number_of(args: &[u8], from: usize, end: usize) -> usize
     return x;
 }
 
-fn list(t: &mut [u64], area: &mut [u8], out: &mut [u8], key: &[u8], back: usize) -> usize with io
-    requires t.len() >= CELLS + Cursor::SIZE, area.len() >= PAGE * FIRST_FRAME, out.len() >= ROOMY
+fn list(t: &mut [u64], cursor: &mut [u64], area: &mut [u8], out: &mut [u8], key: &[u8], back: usize) -> usize with io
+    requires t.len() >= CELLS, cursor.len() >= Cursor::SIZE, area.len() >= PAGE * FIRST_FRAME, out.len() >= ROOMY
 {
-    let cells = t.len() - Cursor::SIZE;
-    let row = Cursor::at(t, cells);
+    let row = Cursor::at(cursor);
     let mut error = 0;
     if back == 1 && key.len() == 0 {
-        error = btree_edge(t[0..cells], area, t[cells..t.len()], 1);
-    } else { error = btree_seek(t[0..cells], area, t[cells..t.len()], key); }
+        error = btree_edge(t, area, cursor, 1);
+    } else { error = btree_seek(t, area, cursor, key); }
     let mut used = 0;
     let mut fuel = Store::at(t).keys + 1;
     while fuel > 0 {
         fuel = fuel - 1;
-        if error == 0 { error = btree_step(t[0..cells], area, t[cells..t.len()], back); }
+        if error == 0 { error = btree_step(t, area, cursor, back); }
         let size = row.key_size;
         let value = row.value_size;
         if error != 0 || out.len() - used < size + value + 2 {
@@ -88,7 +101,7 @@ fn list(t: &mut [u64], area: &mut [u8], out: &mut [u8], key: &[u8], back: usize)
         copy(out[used..used + size], area[at..at + size]);
         out[used + size] = b'\t';
         used = used + size + 1;
-        error = btree_value(t[0..cells], area, t[cells..t.len()], out[used..used + value]);
+        error = btree_value(t, area, cursor, out[used..used + value]);
         if error != 0 { continue; }
         out[used + value] = b'\n';
         used = used + value + 1;
@@ -142,22 +155,6 @@ fn take_lines(t: &mut [u64], area: &mut [u8], text: &[u8], every: usize, before:
     return (from, count, 0);
 }
 
-fn slide(room: &mut [u8], from: usize, end: usize) -> usize
-    requires from <= end, end <= room.len()
-    ensures result == end - from, forall j in 0..end - from: room[j] == old(room[from + j])
-{
-    let size = end - from;
-    let mut k = 0;
-    while k < size
-        invariant k <= size, forall j in 0..k: room[j] == old(room[from + j]),
-            forall j in k..room.len(): room[j] == old(room[j])
-    {
-        room[k] = room[from + k];
-        k = k + 1;
-    }
-    return size;
-}
-
 fn fill(t: &mut [u64], area: &mut [u8], room: &mut [u8], every: usize) -> usize with io
     requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, room.len() >= ROOMY, every > 0
 {
@@ -167,7 +164,7 @@ fn fill(t: &mut [u64], area: &mut [u8], room: &mut [u8], every: usize) -> usize 
     let mut count = 0;
     loop {
         if from > 0 {
-            have = slide(room, from, have);
+            have = compact[u8](room, from, have);
             from = 0;
         }
         if have == half { return verdict(LARGE); }
@@ -199,49 +196,68 @@ fn fill(t: &mut [u64], area: &mut [u8], room: &mut [u8], every: usize) -> usize 
     }
 }
 
-pub fn btree(args: &[u8], state: &mut [u64], area: &mut [u8], room: &mut [u8]) -> usize with io
-    stack 16384
-    requires state.len() >= 10000, area.len() >= 2 * PAGE * FIRST_FRAME, room.len() >= ROOMY
+fn run_tree(args: &[u8], state: &mut [u64], cursor: &mut [u64], area: &mut [u8], room: &mut [u8]) -> (usize, error) with io
+    requires state.len() >= CELLS, cursor.len() >= Cursor::SIZE, area.len() >= 2 * PAGE * FIRST_FRAME, room.len() >= ROOMY
 {
     let (file, file_end) = argument(args, 1);
     let (verb, verb_end) = argument(args, 2);
     let (key, key_end) = argument(args, 3);
     let (value, value_end) = argument(args, 4);
-    if file == file_end || verb_end >= args.len() { return tell(0, 83, FAILED); }
+    if file == file_end || verb_end >= args.len() { return (tell(USAGE, FAILED), 0); }
     let what = word_of(args, verb, verb_end);
     let mut mode = READS;
-    if what == PUT || what == DEL || what == LOAD { mode = EDITS; } else {
-        if what != GET && what != SCAN && what != BACK && what != EXAM { return tell(0, 83, FAILED); }
+    if what == PUT || what == DEL || what == LOAD || what == BATCH || what == RESTORE { mode = EDITS; } else {
+        if what != GET && what != SCAN && what != BACK && what != EXAM && what != DUMP { return (tell(USAGE, FAILED), 0); }
     }
-    if key_end >= args.len() && (what == GET || what == PUT || what == DEL) { return tell(0, 83, FAILED); }
-    if value_end >= args.len() && what == PUT { return tell(0, 83, FAILED); }
-    let cells = state.len() - Cursor::SIZE;
-    let mut error = btree_open(state[0..cells], area, args[file..file_end + 1], mode);
-    if error != 0 { return verdict(error); }
-    let mut status = 0;
-    if Store::at(state).fell != 0 { status = tell(135, 189, 0); }
+    if key_end >= args.len() && (what == GET || what == PUT || what == DEL) { return (tell(USAGE, FAILED), 0); }
+    if value_end >= args.len() && what == PUT { return (tell(USAGE, FAILED), 0); }
+    if key_end < args.len() && (what == BATCH || what == DUMP || what == RESTORE) { return (tell(USAGE, FAILED), 0); }
+    btree_open(state, area, args[file..file_end + 1], mode)?;
+    defer btree_close(state, area)?;
+    if Store::at(state).fell != 0 {
+        if what == RESTORE || what == BATCH { return (0, DAMAGED); }
+        write_all(ERRORS, FELL_BACK)?;
+    }
     if what == GET {
-        let found = btree_get(state[0..cells], area, args[key..key_end], room);
-        if found.status != 0 { return verdict(found.status); }
-        room[found.size] = b'\n';
-        if write_all(OUTPUT, room[0..found.size + 1]) != 0 { return FAILED; }
+        let found = btree_get(state, area, args[key..key_end], room);
+        if found.status != 0 { return (0, found.status); }
+        if found.size == room.len() {
+            write_all(OUTPUT, room)?;
+            room[0] = b'\n';
+            write_all(OUTPUT, room[..1])?;
+        } else {
+            room[found.size] = b'\n';
+            write_all(OUTPUT, room[..found.size + 1])?;
+        }
     }
-    if what == PUT { error = btree_put(state[0..cells], area, args[key..key_end], args[value..value_end]); }
-    if what == DEL { error = btree_delete(state[0..cells], area, args[key..key_end]); }
-    if error == 0 && (what == PUT || what == DEL) { error = btree_commit(state[0..cells], area); }
-    if error != 0 { return verdict(error); }
-    if what == SCAN { status = list(state, area, room, args[key..key_end], 0); }
-    if what == BACK { status = list(state, area, room, args[key..key_end], 1); }
+    if what == PUT {
+        btree_put(state, area, args[key..key_end], args[value..value_end])?;
+        btree_commit(state, area)?;
+    }
+    if what == DEL {
+        btree_delete(state, area, args[key..key_end])?;
+        btree_commit(state, area)?;
+    }
+    if what == SCAN { return (list(state, cursor, area, room, args[key..key_end], 0), 0); }
+    if what == BACK { return (list(state, cursor, area, room, args[key..key_end], 1), 0); }
     if what == LOAD {
         let mut every = number_of(args, key, key_end);
         if every == 0 { every = 100000; }
-        status = fill(state[0..cells], area, room, every);
+        return (fill(state, area, room, every), 0);
     }
-    if what == EXAM {
-        error = btree_check(state[0..cells], area, room);
-        if error != 0 { return verdict(error); }
-    }
-    error = btree_close(state[0..cells], area);
-    if error != 0 { return verdict(error); }
+    if what == EXAM { btree_check(state, area, room)?; }
+    if what == BATCH { apply_batch(state, area, room)?; }
+    if what == DUMP { dump_tree(state, cursor, area, room)?; }
+    if what == RESTORE { restore_tree(state, area, room)?; }
+    return (0, 0);
+}
+
+pub fn btree(args: &[u8], state: &mut [u64], area: &mut [u8], room: &mut [u8]) -> usize with io
+    stack 16384
+    requires state.len() >= 10000, area.len() >= 2 * PAGE * FIRST_FRAME, room.len() >= ROOMY
+{
+    let cells = state.len() - Cursor::SIZE;
+    let (status, code) = run_tree(args, state[..cells], state[cells..], area, room);
+    if code != 0 { return verdict(code); }
     return status;
 }

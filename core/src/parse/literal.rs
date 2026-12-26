@@ -44,6 +44,16 @@ pub(super) fn decode(token: &str) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
+pub(super) fn number(token: &str) -> Option<u64> {
+    let (digits, base) = match token.strip_prefix("0x") {
+        Some(rest) => (rest, 16),
+        None => (token, 10),
+    };
+    let whole = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_digit(base));
+    digits.split('_').all(whole).then_some(())?;
+    u64::from_str_radix(&digits.replace('_', ""), base).ok()
+}
+
 pub(super) fn word(bytes: &[u8]) -> u64 {
     let digits = bytes.iter().rev();
     digits.fold(0, |n, b| n << 8 | u64::from(*b))

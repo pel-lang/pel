@@ -1,0 +1,149 @@
+use system;
+use files;
+use btree_page;
+use btree_store;
+use btree;
+use btree_archive: ordered_step;
+use server: bulk, digits, LONG;
+
+const SIDE_CELLS: usize = Cursor::SIZE + CELLS + 7 * 128;
+const SIDE_BYTES: usize = PAGE * (FIRST_FRAME + 128);
+const PREFIX: usize = 13;
+const BULK_SPACE: usize = 32;
+
+fn read_entry(state: &mut [u64], pages: &mut [u8], cursor: &mut [u64], row: &mut [u8], left: usize) -> error with io
+    requires state.len() >= CELLS, pages.len() >= PAGE * FIRST_FRAME, cursor.len() >= Cursor::SIZE
+{
+    let entry = Cursor::at(cursor);
+    ordered_step(state, cursor, pages, row[..entry.key_size], left)?;
+    if left == 0 { return 0; }
+    let k = entry.key_size;
+    let v = entry.value_size;
+    if k + v > row.len() { return SMALL; }
+    let at = entry.key;
+    copy(row[..k], pages[at..at + k]);
+    return btree_value(state, pages, cursor, row[k..k + v]);
+}
+
+fn begin_scan(state: &mut [u64], pages: &mut [u8], cursor: &mut [u64], row: &mut [u8]) -> (usize, error) with io
+    requires state.len() >= CELLS, pages.len() >= PAGE * FIRST_FRAME, cursor.len() >= Cursor::SIZE
+{
+    let store = Store::at(state);
+    let count = store.keys;
+    if store.fell != 0 || count > store.pages * (PAGE / Slot::SIZE) { return (0, DAMAGED); }
+    let entry = Cursor::at(cursor);
+    entry.kept = 0;
+    entry.key_size = 0;
+    btree_edge(state, pages, cursor, 0)?;
+    read_entry(state, pages, cursor, row, count)?;
+    return (count, 0);
+}
+
+fn emit_change(out: &mut [u8], used: usize, key: &[u8], value: &[u8], remove: bool) -> (usize, error) with io
+    requires out.len() >= 1024, used <= out.len(), key.len() <= KEY_MOST, value.len() <= VALUE_MOST
+{
+    if value.len() > LONG { return (0, LARGE); }
+    let mut at = used;
+    if out.len() - at < PREFIX + key.len() + value.len() + 2 * BULK_SPACE {
+        write_all(OUTPUT, out[..at])?;
+        at = 0;
+    }
+    if remove { out.write(at, b"*2\r\n$3\r\nDEL\r\n"); }
+    else { out.write(at, b"*3\r\n$3\r\nSET\r\n"); }
+    let end = bulk(out, at + PREFIX, key);
+    if end == 0 { return (0, LARGE); }
+    if remove { return (end, 0); }
+    if out.len() - end >= value.len() + BULK_SPACE {
+        let next = bulk(out, end, value);
+        if next == 0 { return (0, LARGE); }
+        return (next, 0);
+    }
+    out[end] = b'$';
+    let size = digits(out, end + 1, value.len());
+    out.write(size, b"\r\n");
+    write_all(OUTPUT, out[..size + 2])?;
+    write_all(OUTPUT, value)?;
+    write_all(OUTPUT, b"\r\n")?;
+    return (0, 0);
+}
+
+fn compare_trees(old_path: &[u8], new_path: &[u8], state: &mut [u64], area: &mut [u8],
+    room: &mut [u8], out: &mut [u8]) -> error with io
+    requires state.len() >= 2 * SIDE_CELLS, area.len() >= 2 * SIDE_BYTES, out.len() >= 1024
+{
+    let cells = state.len() / 2;
+    let pages = area.len() / 2;
+    let half = room.len() / 2;
+    let mut old_cursor = state[..Cursor::SIZE];
+    let mut old_state = state[Cursor::SIZE..cells];
+    let mut new_cursor = state[cells..cells + Cursor::SIZE];
+    let mut new_state = state[cells + Cursor::SIZE..];
+    let mut old_pages = area[..pages];
+    let mut new_pages = area[pages..];
+    let mut before = room[..half];
+    let mut after = room[half..2 * half];
+    btree_open(old_state, old_pages, old_path, READS)?;
+    defer btree_close(old_state, old_pages)?;
+    btree_open(new_state, new_pages, new_path, READS)?;
+    defer btree_close(new_state, new_pages)?;
+    let mut left = begin_scan(old_state, old_pages, old_cursor, before)?;
+    let mut right = begin_scan(new_state, new_pages, new_cursor, after)?;
+    let old_row = Cursor::at(old_cursor);
+    let new_row = Cursor::at(new_cursor);
+    write_all(OUTPUT, b"*1\r\n$5\r\nMULTI\r\n")?;
+    let mut used = 0;
+    let total = left + right;
+    for i in 0..total {
+        if left == 0 && right == 0 { break; }
+        let k = old_row.key_size;
+        let n = new_row.key_size;
+        let mut pick = Order::Less;
+        if left == 0 { pick = Order::More; }
+        else if right != 0 { pick = order(before[..k], after[..n]); }
+        if pick == Order::Less {
+            let next = emit_change(out, used, before[..k], before[..0], true)?;
+            used = next;
+        } else {
+            let len = new_row.value_size;
+            let value = after[n..n + len];
+            if pick == Order::More || old_row.value_size != len || common(before[k..k + len], value) != len {
+                let next = emit_change(out, used, after[..n], value, false)?;
+                used = next;
+            }
+        }
+        if pick != Order::More {
+            left = left - 1;
+            read_entry(old_state, old_pages, old_cursor, before, left)?;
+        }
+        if pick != Order::Less {
+            right = right - 1;
+            read_entry(new_state, new_pages, new_cursor, after, right)?;
+        }
+    }
+    if left != 0 || right != 0 { return DAMAGED; }
+    return write_all(OUTPUT, out[..used]);
+}
+
+fn fail(message: &[u8]) -> usize with io {
+    if write_all(ERRORS, message) != 0 { return 2; }
+    return 2;
+}
+
+pub fn tree_diff(args: &[u8], state: &mut [u64], area: &mut [u8], room: &mut [u8], out: &mut [u8]) -> usize with io
+    stack 16384
+    requires state.len() >= 2 * SIDE_CELLS, area.len() >= 2 * SIDE_BYTES,
+        room.len() >= 2 * KEY_MOST, out.len() >= 1024
+{
+    let (from, mid) = argument(args, 1);
+    let (to, end) = argument(args, 2);
+    if from == mid || to == end || end + 1 != args.len() { return fail(b"usage: tree_diff OLD NEW\n"); }
+    let code = compare_trees(args[from..mid + 1], args[to..end + 1], state, area, room, out);
+    if code == DAMAGED { return fail(b"damaged or incomplete tree\n"); }
+    if code == SMALL { return fail(b"key and value exceed half of room\n"); }
+    if code == LARGE { return fail(b"path or RESP value too long\n"); }
+    if code == MISSING { return fail(b"input tree not found\n"); }
+    if code == AGAIN { return fail(b"tree locked or I/O would block\n"); }
+    if code != 0 { return fail(b"cannot open, read, close or write\n"); }
+    if write_all(OUTPUT, b"*1\r\n$4\r\nEXEC\r\n") != 0 { return fail(b"cannot write transaction\n"); }
+    return 0;
+}

@@ -3170,13 +3170,13 @@ qed
 define lane_look s t x c = vnum (\i. if vbyte x i < 16 then vbyte t (vbyte x i) else 0);
 
 theorem step_look: !d n m a b q f R W r z c p h nf vf P.
-  f p = Wide (Wtable d n m) ==> WADD p 4 = q ==> vget r n = vall a ==> vget r m = vall b ==>
+  f p = Wide (Wtable 0 d n m) ==> WADD p 4 = q ==> n < 32 ==> vget r n = vall a ==> vget r m = vall b ==>
   returns f R W (Mach (setv r d (vall (lane_look 0 a b 0))) z c q h nf vf) P ==>
   returns f R W (Mach r z c p h nf vf) P
 proof
   intro
   have pc "WADD p 4 = q" { assumption }
-  have same "setv r d (\i. MOD (if MOD (lanes r m i) 256 < 16 then MOD (lanes r n (MOD (lanes r m i) 256)) 256 else 0) 256) = setv r d (vall (lane_look 0 a b 0))"
+  have same "setv r d (\i. MOD (if MOD (lanes r m i) 256 < 16 then MOD (lanes r (MOD (n + DIV (MOD (lanes r m i) 256) 16) 32) (MOD (MOD (lanes r m i) 256) 16)) 256 else 0) 256) = setv r d (vall (lane_look 0 a b 0))"
   { apply setv_same; intro
     have y "lanes r m i = vbyte b i" { apply vget_byte >> assumption }
     have small "MOD (vbyte b i) 256 = vbyte b i" { unfold [vbyte_def]; arith }
@@ -3184,12 +3184,14 @@ proof
     unfold [vall_def, lane_look_def]
     cases "vbyte b i < 16"
     { have low "vbyte b i < 16" { assumption }
+      have none "MOD (n + DIV (vbyte b i) 16) 32 = n" { arith }
+      have rest "MOD (vbyte b i) 16 = vbyte b i" { arith }
       have x "lanes r n (vbyte b i) = vbyte a (vbyte b i)" { apply vget_byte >> assumption }
       have twice "MOD (vbyte a (vbyte b i)) 256 = vbyte a (vbyte b i)" { unfold [vbyte_def]; arith }
-      simp [h1, y, small, go, low, x, twice] }
+      simp [h1, y, small, none, rest, go, low, x, twice] }
     { have high "~(vbyte b i < 16)" { assumption }
       simp [h1, y, small, go, high] } }
-  apply enter "Wide (Wtable d n m)" { assumption }
+  apply enter "Wide (Wtable 0 d n m)" { assumption }
   rewrite [go_def, wgo_def, wset_def, same, pc]; assumption
 qed
 
@@ -3231,4 +3233,146 @@ proof
   cases "lane_at 0 x d 0 < 16"
   { have low "lane_at 0 x d 0 < 16" { assumption }; simp [low]; arith }
   { have high "~(lane_at 0 x d 0 < 16)" { assumption }; simp [high]; arith }
+qed
+
+theorem look_byte: !v j. lane_at 0 v j 0 = vbyte v j
+proof
+  intro
+  have unit "pow2 0 = 1" { rewrite [pow2_zero] }
+  have turn "1 * j = j" { arith }
+  unfold [lane_at_def, vlane_def]; rewrite [unit, turn, load_one]
+qed
+
+theorem look_or: !a b i. i < 16 ==> vbyte (lane_or 0 a b 0) i = BOR (vbyte a i) (vbyte b i)
+proof
+  intro
+  have go "lane_at 0 (lane_or 0 a b 0) i 0 = BOR (lane_at 0 a i 0) (lane_at 0 b i 0)" { apply at_or "0" "1" "256" { simp [pow2_num] } { simp [pow2_num] } { arith } { arith } }
+  unfold_at go [look_byte]; assumption
+qed
+
+theorem look_past: !x c i. i < 16 ==> 0 < c ==> c < 256 ==> vbyte (lane_sub 0 x (lane_spread 0 c 0 0) 0) i = MOD (vbyte x i + DIFF 256 c) 256
+proof
+  intro
+  have go "lane_at 0 (lane_sub 0 x (lane_spread 0 c 0 0) 0) i 0 = MOD (lane_at 0 x i 0 + DIFF 256 (lane_at 0 (lane_spread 0 c 0 0) i 0)) 256" { apply at_sub "0" "1" "256" { simp [pow2_num] } { simp [pow2_num] } { arith } }
+  have own "lane_at 0 (lane_spread 0 c 0 0) i 0 = MOD c 256" { apply at_spread "0" "1" "256" { simp [pow2_num] } { simp [pow2_num] } { arith } }
+  have small "MOD c 256 = c" { arith }
+  unfold_at go [own, small, look_byte]; assumption
+qed
+
+theorem look_piece: !t x c i. i < 16 ==> 0 < c ==> c <= 240 ==>
+  vbyte (lane_look 0 t (lane_sub 0 x (lane_spread 0 c 0 0) 0) 0) i = (if c <= vbyte x i /\ vbyte x i < c + 16 then vbyte t (DIFF (vbyte x i) c) else 0)
+proof
+  intro
+  have go "lane_at 0 (lane_look 0 t (lane_sub 0 x (lane_spread 0 c 0 0) 0) 0) i 0 = (if lane_at 0 (lane_sub 0 x (lane_spread 0 c 0 0) 0) i 0 < 16 then lane_at 0 t (lane_at 0 (lane_sub 0 x (lane_spread 0 c 0 0) 0) i 0) 0 else 0)" { apply at_look; assumption }
+  have own "vbyte (lane_sub 0 x (lane_spread 0 c 0 0) 0) i = MOD (vbyte x i + DIFF 256 c) 256" { apply look_past >> arith }
+  have small "vbyte x i < 256" { unfold [vbyte_def]; arith }
+  have now "vbyte (lane_look 0 t (lane_sub 0 x (lane_spread 0 c 0 0) 0) 0) i = (if MOD (vbyte x i + DIFF 256 c) 256 < 16 then vbyte t (MOD (vbyte x i + DIFF 256 c) 256) else 0)" { unfold_at go [look_byte, own]; assumption }
+  rewrite [now]
+  cases "c <= vbyte x i"
+  { have low "c <= vbyte x i" { assumption }
+    have at "MOD (vbyte x i + DIFF 256 c) 256 = DIFF (vbyte x i) c" { diffs; arith }
+    rewrite [at]
+    cases "vbyte x i < c + 16"
+    { have most "vbyte x i < c + 16" { assumption }
+      have in "DIFF (vbyte x i) c < 16" { diffs; arith }
+      simp [low, most, in] }
+    { have most "~(vbyte x i < c + 16)" { assumption }
+      have in "~(DIFF (vbyte x i) c < 16)" { diffs; arith }
+      simp [low, most, in] } }
+  { have low "~(c <= vbyte x i)" { assumption }
+    have in "~(MOD (vbyte x i + DIFF 256 c) 256 < 16)" { diffs; arith }
+    simp [low, in] }
+qed
+
+theorem look_first: !t x i. i < 16 ==> vbyte (lane_look 0 t x 0) i = (if vbyte x i < 16 then vbyte t (vbyte x i) else 0)
+proof
+  intro
+  have go "lane_at 0 (lane_look 0 t x 0) i 0 = (if lane_at 0 x i 0 < 16 then lane_at 0 t (lane_at 0 x i 0) 0 else 0)" { apply at_look; assumption }
+  unfold_at go [look_byte]; assumption
+qed
+
+theorem look_rest: !v j. BOR 0 (vbyte v j) = vbyte v j
+proof
+  intro
+  have small "vbyte v j < 256" { unfold [vbyte_def]; arith }
+  apply or_nothing; unfold [WORD_def]; arith
+qed
+
+theorem look_none: !v j. BOR (vbyte v j) 0 = vbyte v j
+proof
+  intro
+  have turn "BOR (vbyte v j) 0 = BOR 0 (vbyte v j)" { apply bor_comm }
+  rewrite [turn]; apply look_rest
+qed
+
+theorem step_look_2: !d n m t0 t1 x q f R W r z c p h nf vf P.
+  f p = Wide (Wtable 1 d n m) ==> WADD p 4 = q ==> n + 1 < 32 ==> vget r n = vall t0 ==> vget r (n + 1) = vall t1 ==> vget r m = vall x ==>
+  returns f R W (Mach (setv r d (vall (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  have same "setv r d (\i. MOD (if MOD (lanes r m i) 256 < 32 then MOD (lanes r (MOD (n + DIV (MOD (lanes r m i) 256) 16) 32) (MOD (MOD (lanes r m i) 256) 16)) 256 else 0) 256) = setv r d (vall (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0))"
+  { apply setv_same; intro
+    have y "lanes r m i = vbyte x i" { apply vget_byte >> assumption }
+    have most "vbyte x i < 256" { unfold [vbyte_def]; arith }
+    have small "MOD (vbyte x i) 256 = vbyte x i" { arith }
+    have byte "!v j. MOD (vbyte v j) 256 = vbyte v j" { intro; unfold [vbyte_def]; arith }
+    have none "!v j. BOR (vbyte v j) 0 = vbyte v j" { intro; apply look_none }
+    have rest "!v j. BOR 0 (vbyte v j) = vbyte v j" { intro; apply look_rest }
+    have zero "BOR 0 0 = 0" { apply or_nothing; unfold [WORD_def]; arith }
+    have p0 "vbyte (lane_look 0 t0 x 0) i = (if vbyte x i < 16 then vbyte t0 (vbyte x i) else 0)" { apply look_first; assumption }
+    have p1 "vbyte (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) i = (if 16 <= vbyte x i /\ vbyte x i < 16 + 16 then vbyte t1 (DIFF (vbyte x i) 16) else 0)" { apply look_piece >> { assumption | arith } }
+    have o1 "vbyte (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) i = BOR (vbyte (lane_look 0 t0 x 0) i) (vbyte (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) i)" { apply look_or; assumption }
+    unfold [vall_def]
+    rewrite [y, small, o1, p0, p1]
+    cases "vbyte x i < 16" { have low "vbyte x i < 32" { arith }; have first "(vbyte x i < 16)" { arith }; have c1 "~(16 <= vbyte x i)" { arith }; have at "MOD (n + DIV (vbyte x i) 16) 32 = n" { arith }; have spot "MOD (vbyte x i) 16 = vbyte x i" { arith }; have in "vbyte x i < 16" { arith }; have v "lanes r n (vbyte x i) = vbyte t0 (vbyte x i)" { apply vget_byte >> assumption }; simp [h1, low, first, c1, at, spot, v, byte, none, rest, zero] } { cases "vbyte x i < 32" { have low "vbyte x i < 32" { arith }; have first "~(vbyte x i < 16)" { arith }; have c1 "16 <= vbyte x i" { arith }; have e1 "vbyte x i < 32" { arith }; have at "MOD (n + DIV (vbyte x i) 16) 32 = (n + 1)" { arith }; have spot "MOD (vbyte x i) 16 = DIFF (vbyte x i) 16" { diffs; arith }; have in "DIFF (vbyte x i) 16 < 16" { diffs; arith }; have v "lanes r (n + 1) (DIFF (vbyte x i) 16) = vbyte t1 (DIFF (vbyte x i) 16)" { apply vget_byte >> assumption }; simp [h1, e1, low, first, c1, at, spot, v, byte, none, rest, zero] } { have low "~(vbyte x i < 32)" { arith }; have first "~(vbyte x i < 16)" { arith }; have c1 "~(vbyte x i < 32)" { arith }; simp [h1, low, first, c1, zero] } } }
+  apply enter "Wide (Wtable 1 d n m)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, same, pc]; assumption
+qed
+
+theorem step_look_4: !d n m t0 t1 t2 t3 x q f R W r z c p h nf vf P.
+  f p = Wide (Wtable 3 d n m) ==> WADD p 4 = q ==> n + 3 < 32 ==> vget r n = vall t0 ==> vget r (n + 1) = vall t1 ==> vget r (n + 2) = vall t2 ==> vget r (n + 3) = vall t3 ==> vget r m = vall x ==>
+  returns f R W (Mach (setv r d (vall (lane_or 0 (lane_or 0 (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) (lane_look 0 t2 (lane_sub 0 x (lane_spread 0 32 0 0) 0) 0) 0) (lane_look 0 t3 (lane_sub 0 x (lane_spread 0 48 0 0) 0) 0) 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  have same "setv r d (\i. MOD (if MOD (lanes r m i) 256 < 64 then MOD (lanes r (MOD (n + DIV (MOD (lanes r m i) 256) 16) 32) (MOD (MOD (lanes r m i) 256) 16)) 256 else 0) 256) = setv r d (vall (lane_or 0 (lane_or 0 (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) (lane_look 0 t2 (lane_sub 0 x (lane_spread 0 32 0 0) 0) 0) 0) (lane_look 0 t3 (lane_sub 0 x (lane_spread 0 48 0 0) 0) 0) 0))"
+  { apply setv_same; intro
+    have y "lanes r m i = vbyte x i" { apply vget_byte >> assumption }
+    have most "vbyte x i < 256" { unfold [vbyte_def]; arith }
+    have small "MOD (vbyte x i) 256 = vbyte x i" { arith }
+    have byte "!v j. MOD (vbyte v j) 256 = vbyte v j" { intro; unfold [vbyte_def]; arith }
+    have none "!v j. BOR (vbyte v j) 0 = vbyte v j" { intro; apply look_none }
+    have rest "!v j. BOR 0 (vbyte v j) = vbyte v j" { intro; apply look_rest }
+    have zero "BOR 0 0 = 0" { apply or_nothing; unfold [WORD_def]; arith }
+    have p0 "vbyte (lane_look 0 t0 x 0) i = (if vbyte x i < 16 then vbyte t0 (vbyte x i) else 0)" { apply look_first; assumption }
+    have p1 "vbyte (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) i = (if 16 <= vbyte x i /\ vbyte x i < 16 + 16 then vbyte t1 (DIFF (vbyte x i) 16) else 0)" { apply look_piece >> { assumption | arith } }
+    have p2 "vbyte (lane_look 0 t2 (lane_sub 0 x (lane_spread 0 32 0 0) 0) 0) i = (if 32 <= vbyte x i /\ vbyte x i < 32 + 16 then vbyte t2 (DIFF (vbyte x i) 32) else 0)" { apply look_piece >> { assumption | arith } }
+    have p3 "vbyte (lane_look 0 t3 (lane_sub 0 x (lane_spread 0 48 0 0) 0) 0) i = (if 48 <= vbyte x i /\ vbyte x i < 48 + 16 then vbyte t3 (DIFF (vbyte x i) 48) else 0)" { apply look_piece >> { assumption | arith } }
+    have o1 "vbyte (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) i = BOR (vbyte (lane_look 0 t0 x 0) i) (vbyte (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) i)" { apply look_or; assumption }
+    have o2 "vbyte (lane_or 0 (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) (lane_look 0 t2 (lane_sub 0 x (lane_spread 0 32 0 0) 0) 0) 0) i = BOR (vbyte (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) i) (vbyte (lane_look 0 t2 (lane_sub 0 x (lane_spread 0 32 0 0) 0) 0) i)" { apply look_or; assumption }
+    have o3 "vbyte (lane_or 0 (lane_or 0 (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) (lane_look 0 t2 (lane_sub 0 x (lane_spread 0 32 0 0) 0) 0) 0) (lane_look 0 t3 (lane_sub 0 x (lane_spread 0 48 0 0) 0) 0) 0) i = BOR (vbyte (lane_or 0 (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) (lane_look 0 t2 (lane_sub 0 x (lane_spread 0 32 0 0) 0) 0) 0) i) (vbyte (lane_look 0 t3 (lane_sub 0 x (lane_spread 0 48 0 0) 0) 0) i)" { apply look_or; assumption }
+    unfold [vall_def]
+    rewrite [y, small, o3, o2, o1, p0, p1, p2, p3]
+    cases "vbyte x i < 16" { have low "vbyte x i < 64" { arith }; have first "(vbyte x i < 16)" { arith }; have c1 "~(16 <= vbyte x i)" { arith }; have c2 "~(32 <= vbyte x i)" { arith }; have c3 "~(48 <= vbyte x i)" { arith }; have at "MOD (n + DIV (vbyte x i) 16) 32 = n" { arith }; have spot "MOD (vbyte x i) 16 = vbyte x i" { arith }; have in "vbyte x i < 16" { arith }; have v "lanes r n (vbyte x i) = vbyte t0 (vbyte x i)" { apply vget_byte >> assumption }; simp [h1, low, first, c1, c2, c3, at, spot, v, byte, none, rest, zero] } { cases "vbyte x i < 32" { have low "vbyte x i < 64" { arith }; have first "~(vbyte x i < 16)" { arith }; have c1 "16 <= vbyte x i" { arith }; have e1 "vbyte x i < 32" { arith }; have c2 "~(32 <= vbyte x i)" { arith }; have c3 "~(48 <= vbyte x i)" { arith }; have at "MOD (n + DIV (vbyte x i) 16) 32 = (n + 1)" { arith }; have spot "MOD (vbyte x i) 16 = DIFF (vbyte x i) 16" { diffs; arith }; have in "DIFF (vbyte x i) 16 < 16" { diffs; arith }; have v "lanes r (n + 1) (DIFF (vbyte x i) 16) = vbyte t1 (DIFF (vbyte x i) 16)" { apply vget_byte >> assumption }; simp [h1, e1, low, first, c1, c2, c3, at, spot, v, byte, none, rest, zero] } { cases "vbyte x i < 48" { have low "vbyte x i < 64" { arith }; have first "~(vbyte x i < 16)" { arith }; have c1 "~(vbyte x i < 32)" { arith }; have c2 "32 <= vbyte x i" { arith }; have e2 "vbyte x i < 48" { arith }; have c3 "~(48 <= vbyte x i)" { arith }; have at "MOD (n + DIV (vbyte x i) 16) 32 = (n + 2)" { arith }; have spot "MOD (vbyte x i) 16 = DIFF (vbyte x i) 32" { diffs; arith }; have in "DIFF (vbyte x i) 32 < 16" { diffs; arith }; have v "lanes r (n + 2) (DIFF (vbyte x i) 32) = vbyte t2 (DIFF (vbyte x i) 32)" { apply vget_byte >> assumption }; simp [h1, e2, low, first, c1, c2, c3, at, spot, v, byte, none, rest, zero] } { cases "vbyte x i < 64" { have low "vbyte x i < 64" { arith }; have first "~(vbyte x i < 16)" { arith }; have c1 "~(vbyte x i < 32)" { arith }; have c2 "~(vbyte x i < 48)" { arith }; have c3 "48 <= vbyte x i" { arith }; have e3 "vbyte x i < 64" { arith }; have at "MOD (n + DIV (vbyte x i) 16) 32 = (n + 3)" { arith }; have spot "MOD (vbyte x i) 16 = DIFF (vbyte x i) 48" { diffs; arith }; have in "DIFF (vbyte x i) 48 < 16" { diffs; arith }; have v "lanes r (n + 3) (DIFF (vbyte x i) 48) = vbyte t3 (DIFF (vbyte x i) 48)" { apply vget_byte >> assumption }; simp [h1, e3, low, first, c1, c2, c3, at, spot, v, byte, none, rest, zero] } { have low "~(vbyte x i < 64)" { arith }; have first "~(vbyte x i < 16)" { arith }; have c1 "~(vbyte x i < 32)" { arith }; have c2 "~(vbyte x i < 48)" { arith }; have c3 "~(vbyte x i < 64)" { arith }; simp [h1, low, first, c1, c2, c3, zero] } } } } }
+  apply enter "Wide (Wtable 3 d n m)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, same, pc]; assumption
+qed
+
+theorem step_table_2: !d n m u1 t0 t1 x q f R W r z c p h nf vf P.
+  f p = Wide (Wtable 1 d n m) ==> WADD p 4 = q ==> n + 1 < 32 ==> u1 = n + 1 ==> vget r n = vall t0 ==> vget r u1 = vall t1 ==> vget r m = vall x ==>
+  returns f R W (Mach (setv r d (vall (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro; apply step_look_2 "d" "n" "m" "t0" "t1" "x" "q" { assumption } { assumption } { assumption } { assumption } { have turn "n + 1 = u1" { arith }; rewrite [turn]; assumption } { assumption } { assumption }
+qed
+
+theorem step_table_4: !d n m u1 u2 u3 t0 t1 t2 t3 x q f R W r z c p h nf vf P.
+  f p = Wide (Wtable 3 d n m) ==> WADD p 4 = q ==> n + 3 < 32 ==> u1 = n + 1 ==> u2 = n + 2 ==> u3 = n + 3 ==> vget r n = vall t0 ==> vget r u1 = vall t1 ==> vget r u2 = vall t2 ==> vget r u3 = vall t3 ==> vget r m = vall x ==>
+  returns f R W (Mach (setv r d (vall (lane_or 0 (lane_or 0 (lane_or 0 (lane_look 0 t0 x 0) (lane_look 0 t1 (lane_sub 0 x (lane_spread 0 16 0 0) 0) 0) 0) (lane_look 0 t2 (lane_sub 0 x (lane_spread 0 32 0 0) 0) 0) 0) (lane_look 0 t3 (lane_sub 0 x (lane_spread 0 48 0 0) 0) 0) 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro; apply step_look_4 "d" "n" "m" "t0" "t1" "t2" "t3" "x" "q" { assumption } { assumption } { assumption } { assumption } { have turn "n + 1 = u1" { arith }; rewrite [turn]; assumption } { have turn "n + 2 = u2" { arith }; rewrite [turn]; assumption } { have turn "n + 3 = u3" { arith }; rewrite [turn]; assumption } { assumption } { assumption }
 qed

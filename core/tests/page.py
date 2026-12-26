@@ -35,12 +35,19 @@ def page(system="macos", code=b""):
     return text if system == "macos" else text + b"\n" + before(code)
 
 
+def bound_names(text, system, source=None):
+    for name, module in IN_IMAGE[system].items():
+        bound = f"{name}_in_{module}".encode()
+        if source is not None and not re.search(rb"\bspec\s+fn\s+" + bound + rb"\s*\(", source):
+            continue
+        old = rf"\bspec_{name}(?=\b|_def\b)".encode()
+        text = re.sub(old, b"spec_" + bound, text)
+    return text
+
+
 def proof(system="macos", code=b""):
     """The proof of the page from the contract of the image, for the names of the image."""
-    text = theories(name for name in PROVABLE if name not in READ)
-    for name, module in IN_IMAGE[system].items():
-        old = rf"\bspec_{name}(?=\b|_def\b)".encode()
-        text = re.sub(old, f"spec_{name}_in_{module}".encode(), text)
+    text = bound_names(theories(name for name in PROVABLE if name not in READ), system)
     if system == "macos":
         return apart(b"\n".join((text, (CHECKER / "process/names.thy").read_bytes(), (CHECKER / "process/hash.thy").read_bytes(), (CHECKER / "join.thy").read_bytes())), page(system))
     names, hash, arrive, start, end = ((CHECKER / f"process/{name}.thy").read_bytes() for name in ("names", "hash", "arrive", "start", "end"))

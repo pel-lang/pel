@@ -1,0 +1,70 @@
+use system;
+use files;
+use byte_pool;
+
+fn status_code(status: Allocation) -> usize
+{
+    if status == Allocation::Ok { return 0; }
+    if status == Allocation::Empty { return 1; }
+    if status == Allocation::NoBytes { return 2; }
+    if status == Allocation::Fragmented { return 3; }
+    if status == Allocation::NoSlots { return 4; }
+    return 5;
+}
+
+pub fn check_pool(args: &[u8], meta: &mut [u64], data: &mut [u8]) -> usize with io
+    stack 16384
+    requires meta.len() == 50, data.len() == 97
+{
+    let mut request: [u8; 32];
+    let mut reply: [u8; 432];
+    for i in 0..meta.len() { meta[i] = 999; }
+    if pool_init(meta, data, 1) != 8 { return 1; }
+    loop {
+        let (n, error) = read_some(INPUT, request);
+        if error != 0 { return 2; }
+        if n == 0 { return 0; }
+        let (more, lost) = read_all(INPUT, request[n..]);
+        if lost != 0 || n + more != 32 { return 3; }
+        let op = request.read_u64_le(0);
+        let param = request.read_u64_le(8);
+        let mut code = 0;
+        let mut b = Block { pool: 0, slot: 0, stamp: 0 };
+        if op == 0 {
+            let (item, status) = block_alloc(meta, param);
+            b = item;
+            code = status_code(status);
+            if status == Allocation::Ok {
+                let (mut short, wrong) = block_view(meta, data[..data.len() - 1], b);
+                if wrong == 0 || short.len() != 0 { return 13; }
+                let (mut part, bad) = block_view(meta, data, b);
+                if bad != 0 || part.len() != param { return 4; }
+                for i in 0..part.len() { part[i] = (b.stamp & 255) + i & 255; }
+            } else if block_live(meta, b) { return 5; }
+        } else if op == 1 {
+            b = Block { pool: param, slot: request.read_u64_le(16), stamp: request.read_u64_le(24) };
+            let live = block_live(meta, b);
+            let (mut part, bad) = block_view(meta, data, b);
+            if (bad == 0) != live || (part.len() > 0) != live { return 6; }
+            let gone = block_release(meta, b);
+            if (gone == 0) != live || block_live(meta, b) { return 7; }
+            if gone != 0 { code = 6; }
+        } else if op == 2 {
+            let free = block_compact(meta, data);
+            if free != data.len() - meta[HELD] { return 8; }
+        } else if op == 3 {
+            if param == 0 { return 9; }
+            pool_init(meta, data, param);
+            meta[SERIAL] = request.read_u64_le(16);
+        } else {
+            return 10;
+        }
+        reply.write_u64_le(0, code);
+        reply.write_u64_le(8, b.pool);
+        reply.write_u64_le(16, b.slot);
+        reply.write_u64_le(24, b.stamp);
+        for i in 0..meta.len() { reply.write_u64_le(32 + 8 * i, meta[i]); }
+        if write_all(OUTPUT, reply) != 0 { return 11; }
+        if write_all(OUTPUT, data) != 0 { return 12; }
+    }
+}

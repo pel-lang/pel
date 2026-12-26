@@ -781,9 +781,10 @@ impl Parser<'_> {
     pub(super) fn recruit(&mut self, helpers: &mut Vec<Function>) {
         for mut made in std::mem::take(&mut self.teams) {
             made.enums.clone_from(&self.enums);
-            made.specs.clone_from(&self.specs);
-            made.lemmas.clone_from(&self.lemmas);
+            made.specs = self.specs.to_vec();
+            made.lemmas = self.lemmas.to_vec();
             made.fields = self.fields.clone().into();
+            made.cells = self.cells();
             made.furnish(&self.tables, &self.functions);
             let at = self.functions.len() - 1;
             self.functions.insert(
@@ -798,6 +799,7 @@ impl Parser<'_> {
                     outside: false,
                     fails: false,
                     crew: Some(0),
+                    loan: None,
                     access: Vec::new(),
                 },
             );
@@ -832,6 +834,7 @@ fn function(name: String, signature: Signature, result: Width, body: Vec<Line>) 
         decreases: None,
         locals: Vec::new(),
         fields: Arc::default(),
+        cells: Arc::default(),
         requires: Vec::new(),
         example: Vec::new(),
         ensures: Vec::new(),

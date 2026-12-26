@@ -1,0 +1,53 @@
+use bytes;
+
+enum Lookup { Found, Different, Truncated, Short }
+
+spec fn note_start(s: &[u8]) -> usize { 17 + s.read_u32_le(1) }
+spec fn note_end(s: &[u8]) -> usize { note_start(s) + s.read_u32_le(5) }
+
+fn note_key(s: &[u8]) -> &[u8]
+    requires 17 <= s.len(), note_start(s) <= s.len()
+    ensures result is s[17..note_start(s)]
+{
+    let n = s.read_u32_le(1);
+    return s[17..17 + n];
+}
+
+fn note_value(s: &[u8]) -> &[u8]
+    requires 17 <= s.len(), note_end(s) <= s.len()
+    ensures result is s[note_start(s)..note_end(s)]
+{
+    let at = 17 + s.read_u32_le(1);
+    let n = s.read_u32_le(5);
+    return s[at..at + n];
+}
+
+spec fn lookup(s: &[u8], key: &[u8], capacity: usize) -> Lookup {
+    if s.len() < 17 { Lookup::Truncated } else {
+        if note_end(s) > s.len() { Lookup::Truncated } else {
+            if s[17..note_start(s)] == key {
+                if s.read_u32_le(5) > capacity { Lookup::Short } else { Lookup::Found }
+            } else { Lookup::Different }
+        }
+    }
+}
+
+pub fn read_note(s: &[u8], key: &[u8], out: &mut [u8]) -> (Lookup, usize)
+    ensures result.0 == lookup(s, key, out.len()),
+        result.0 == Lookup::Found ==> result.1 == s.read_u32_le(5),
+        result.0 != Lookup::Found ==> result.1 == 0,
+        result.1 <= out.len(),
+        forall i in 0..result.1: out[i] == s[note_start(s) + i],
+        forall i in result.1..out.len(): out[i] == old(out[i])
+{
+    if s.len() < 17 { return (Lookup::Truncated, 0); }
+    if 17 + s.read_u32_le(1) + s.read_u32_le(5) > s.len() {
+        return (Lookup::Truncated, 0);
+    }
+    let name = note_key(s);
+    if !same(name, key) { return (Lookup::Different, 0); }
+    let value = note_value(s);
+    if value.len() > out.len() { return (Lookup::Short, 0); }
+    let written = copy(out, value);
+    return (Lookup::Found, written);
+}

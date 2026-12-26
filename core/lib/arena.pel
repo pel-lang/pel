@@ -1,0 +1,25 @@
+fn reserve[T](s: &mut [T], used: usize, count: usize) -> (&mut [T], usize, error)
+    requires used <= s.len()
+    ensures count <= s.len() - used ==> result.2 == 0,
+        count > s.len() - used ==> result.2 == 1,
+        result.2 == 0 ==> result.0 is s[used..used + count],
+        result.2 == 0 ==> result.0.len() == count,
+        result.2 == 0 ==> result.1 == used + count,
+        result.2 != 0 ==> result.0 is s[used..used],
+        result.2 != 0 ==> result.1 == used,
+        forall i in 0..s.len(): s[i] == old(s[i])
+{
+    if count > s.len() - used { return (s[used..used], used, 1); }
+    return (s[used..used + count], used + count, 0);
+}
+
+fn take[T](space: &mut [T], n: usize) -> (&mut [T], error)
+    ensures n <= space.len() ==> result.1 == 0,
+        n > space.len() ==> result.1 == 1,
+        result.1 == 0 ==> result.0 is space[..n],
+        result.1 != 0 ==> result.0 is space[..0],
+        forall i in 0..space.len(): space[i] == old(space[i])
+{
+    let (mut first, next) = reserve[T](space, 0, n)?;
+    return (first, 0);
+}

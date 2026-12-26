@@ -227,7 +227,7 @@ impl Flow {
             bound = Some(high);
         }
         let (memory, region) = found?;
-        let length = self.term(Node::Arg(region.length()));
+        let length = self.length(region);
         let (high, low) = self.blocks[header].rank?;
         let ranked = low == own && bound == Some(high) && self.lasting(header, high);
         let known = self.known_at(header);
@@ -440,7 +440,7 @@ impl Flow {
         let params = self.blocks[h].params.clone();
         let own = self.term(Node::Param(params[glide.index]));
         let (high, _) = self.blocks[h].rank.expect("ranked");
-        let length = self.term(Node::Arg(glide.region.length()));
+        let length = self.length(glide.region);
         let known = self.known_at(h);
         self.told_of(h, Licence::Readable, Fact(high, Cmp::Le, length));
         let order = Fact(own, Cmp::Le, high);

@@ -1,11 +1,70 @@
 use super::table::{meaning, Value};
-use super::Reg;
+use super::{Reg, Single, Vector, SLOT};
+use crate::model::Size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Second {
     Const(u64),
     Reg(Reg, u8, u8),
     Wide(Reg, u8, u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Group {
+    pub(crate) size: Size,
+    pub(crate) whole: bool,
+    pub(crate) mixed: bool,
+    pub(crate) count: u8,
+    pub(crate) first: u8,
+}
+
+impl Group {
+    pub(crate) fn regs(self) -> impl Iterator<Item = Reg> {
+        (0..self.count).map(move |i| SLOT + Reg::from((self.first + i) % 32))
+    }
+
+    pub(crate) fn width(self) -> u64 {
+        if self.whole {
+            16
+        } else {
+            8
+        }
+    }
+
+    pub(crate) fn bytes(self) -> u64 {
+        self.width() * u64::from(self.count)
+    }
+
+    fn read(name: &str, all: &[u64]) -> Option<(Self, Reg, At)> {
+        let (front, own) = match name {
+            "Wmany" => ([1, 0, all[0], 0], &all[1..]),
+            _ => ([all[0], all[1], all[2], all[3]], &all[4..]),
+        };
+        let ([whole, moved, 1, by], &[op, size, first, base]) = (front, own) else {
+            return None;
+        };
+        let count = match op {
+            7 => 1,
+            8 | 10 => 2,
+            6 => 3,
+            0 | 2 => 4,
+            _ => return None,
+        };
+        let sizes = [Size::Byte, Size::Half, Size::Word, Size::Double];
+        let group = Self {
+            size: sizes[size as usize % 4],
+            whole: whole == 1,
+            mixed: matches!(op, 0 | 8),
+            count,
+            first: first as u8,
+        };
+        let at = match (moved, by) {
+            (0, _) => At::Near(0, 0),
+            (_, 31) => At::Near(2, group.bytes()),
+            _ => return None,
+        };
+        Some((group, base as Reg, at))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +76,7 @@ pub(crate) enum At {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scalar {
     Const(Reg, u64),
+    Place(bool, Reg, i64),
     Insert(bool, Reg, u8, u64),
     Sum(bool, bool, bool, Reg, Reg, Second),
     Logic(bool, u8, bool, Reg, Reg, Second),
@@ -25,10 +85,19 @@ pub(crate) enum Scalar {
     Two(bool, u8, Reg, Reg, Reg),
     Product(bool, u8, bool, Reg, Reg, Reg, Reg),
     Choice(bool, bool, bool, Reg, [Reg; 2], u8),
+    Also(bool, Reg, Second, u8, u8),
     Memory(u8, u8, Reg, Reg, At),
+    Pair(u8, bool, [Reg; 2], Reg, At),
+    Frame(bool, u64),
+    Quads(Size, bool, [Option<Reg>; 2], Reg, At),
+    Group(Group, Reg, At),
+    Lanes(Vector),
+    Low(Vector),
+    Single(Single),
     Zero(bool, bool, Reg, i64),
     Bit(bool, Reg, u8, i64),
     Test(u8, i64),
+    Sure(i64),
     Jump(i64),
     Ret,
 }
@@ -69,7 +138,13 @@ pub(crate) fn scalar(word: u32) -> Option<Scalar> {
             }
             _ => return None,
         },
-        "Wide" | "Vector" => return None,
+        "Wide" | "Vector" => {
+            let lanes = Vector::read(word).map(Scalar::Lanes);
+            let half = matches!(&all[0], Value::Form("Wlow", _));
+            let half = half.then(|| Vector::read(word | 1 << 30)).flatten();
+            let lanes = lanes.or_else(|| half.map(Scalar::Low));
+            return lanes.or_else(|| vector(all.remove(0)));
+        }
         name => name,
     };
     let all = all.into_iter().map(|x| match x {
@@ -86,6 +161,8 @@ pub(crate) fn scalar(word: u32) -> Option<Scalar> {
     use Scalar::*;
     Some(match name {
         "Movz" => Const(reg(0), at(1)),
+        "Adr" => Place(false, reg(0), far(1)),
+        "Pcrel" if reg(1) < 31 => Place(on(0), reg(1), far(2)),
         "Mov" => Logic(true, 1, false, reg(0), 31, plain(1)),
         "Add" | "Sub" => Sum(true, name == "Sub", false, reg(0), reg(1), plain(2)),
         "Addi" | "Subi" => {
@@ -105,6 +182,9 @@ pub(crate) fn scalar(word: u32) -> Option<Scalar> {
         "Strb" => Memory(0, 0, reg(0), reg(1), At::Far(reg(2), 3, 0)),
         "Ldrq" => Memory(3, 1, reg(0), reg(1), At::Far(reg(2), 3, 1)),
         "Strq" => Memory(3, 0, reg(0), reg(1), At::Far(reg(2), 3, 1)),
+        "Subsp" | "Addsp" => Frame(name == "Subsp", at(0)),
+        "Strx" => Memory(3, 0, reg(0), 31, At::Near(0, at(1))),
+        "Ldrx" => Memory(3, 1, reg(0), 31, At::Near(0, at(1))),
         "Cbz" => Zero(true, false, reg(0), far(1)),
         "Bne" => Test(1, far(0)),
         "Bhs" => Test(2, far(0)),
@@ -143,6 +223,13 @@ pub(crate) fn scalar(word: u32) -> Option<Scalar> {
         "Dp2" => Two(on(0), small(1), reg(2), reg(3), reg(4)),
         "Dp3" => Product(on(0), small(1), on(2), reg(3), reg(4), reg(5), reg(6)),
         "Csel" => Choice(on(0), on(1), on(2), reg(3), [reg(4), reg(5)], small(6)),
+        "Ccmp" if on(1) => {
+            let second = match on(2) {
+                true => Second::Const(at(4)),
+                false => plain(4),
+            };
+            Also(on(0), reg(3), second, small(5), small(6))
+        }
         "Ldst" => Memory(
             small(0),
             small(1),
@@ -150,6 +237,10 @@ pub(crate) fn scalar(word: u32) -> Option<Scalar> {
             reg(3),
             At::Near(small(4), at(5)),
         ),
+        "Ldp" => {
+            let pair = [reg(2), reg(3)];
+            Pair(small(0), on(1), pair, reg(4), At::Near(small(5), at(6)))
+        }
         "Ldsr" => {
             let place = At::Far(reg(4), small(5), small(6));
             Memory(small(0), small(1), reg(2), reg(3), place)
@@ -157,6 +248,68 @@ pub(crate) fn scalar(word: u32) -> Option<Scalar> {
         "Bcond" => Test(small(0), far(1)),
         "Cbr" => Zero(on(0), on(1), reg(2), far(3)),
         "Tbr" => Bit(on(0), reg(1), small(2), far(3)),
+        _ => return None,
+    })
+}
+
+fn vector(form: Value) -> Option<Scalar> {
+    let Value::Form(name, all) = form else {
+        return None;
+    };
+    let all = all.into_iter().map(|x| match x {
+        Value::Num(n) => Some(n),
+        _ => None,
+    });
+    let all = all.collect::<Option<Vec<_>>>()?;
+    if let Some(op) = Single::read(name, &all) {
+        return Some(Scalar::Single(op));
+    }
+    let seat = |i: usize| Some(SLOT + all[i] as Reg);
+    let by = |i: usize, bits: u32| {
+        let by = all[i].cast_signed();
+        if by >> (bits - 1) == 1 {
+            by - (1 << bits)
+        } else {
+            by
+        }
+    };
+    let near = |i: usize| At::Near(0, by(i, 9).cast_unsigned());
+    let way = |before: u64| if before == 1 { 1 } else { 2 };
+    let one = |size, load: u64, t: usize, at| {
+        Scalar::Quads(size, load == 1, [seat(t), None], all[t + 1] as Reg, at)
+    };
+    let far = |i: usize, by: u8| At::Far(all[i] as Reg, 3, by * all[i + 1] as u8);
+    let (quad, half) = (Size::Quad, Size::Double);
+    Some(match (name, all[0]) {
+        ("Wq", load) => one(quad, load, 1, At::Near(0, 16 * all[3])),
+        ("Wqnear", load) => one(quad, load, 1, near(3)),
+        ("Wqfar", load) => one(quad, load, 1, far(3, 4)),
+        ("Ws", 3) => one(half, all[1], 2, At::Near(0, 8 * all[4])),
+        ("Wsnear", 3) => one(half, all[1], 2, near(4)),
+        ("Wsfar", 3) => one(half, all[1], 2, far(4, 3)),
+        ("Vldr", 16) => one(quad, 1, 1, At::Far(all[3] as Reg, 3, 0)),
+        ("Vldr", 8) => one(half, 1, 1, At::Far(all[3] as Reg, 3, 0)),
+        ("Wmany" | "Wmore", _) => {
+            let (group, base, at) = Group::read(name, &all)?;
+            Scalar::Group(group, base, at)
+        }
+        ("Wmove", 3 | 4) => {
+            let size = if all[0] == 4 { quad } else { half };
+            let at = At::Near(way(all[2]), by(5, 9).cast_unsigned());
+            one(size, all[1], 3, at)
+        }
+        ("Wtwin" | "Wtwins", 1 | 2) => {
+            let size = if all[0] == 2 { quad } else { half };
+            let (way, own) = if name == "Wtwin" {
+                (0, 2)
+            } else {
+                (way(all[2]), 3)
+            };
+            let by = by(own + 3, 7) * size.bytes().cast_signed();
+            let regs = [seat(own), seat(own + 1)];
+            let at = At::Near(way, by.cast_unsigned());
+            Scalar::Quads(size, all[1] == 1, regs, all[own + 2] as Reg, at)
+        }
         _ => return None,
     })
 }
@@ -181,13 +334,33 @@ impl Scalar {
     pub(crate) fn written(self) -> Vec<Reg> {
         use Scalar::*;
         let mut out = match self {
-            Const(d, _) | Insert(_, d, ..) | Sum(_, _, _, d, ..) | Logic(_, _, _, d, ..) => vec![d],
+            Const(d, _)
+            | Place(_, d, _)
+            | Insert(_, d, ..)
+            | Sum(_, _, _, d, ..)
+            | Logic(_, _, _, d, ..) => vec![d],
             Field(_, _, d, ..) | One(_, _, d, _) | Two(_, _, d, ..) => vec![d],
             Product(_, _, _, d, ..) | Choice(_, _, _, d, ..) => vec![d],
+            Quads(_, load, regs, n, at) => {
+                let moved = !matches!(at, At::Near(0, _) | At::Far(..));
+                let own = regs.into_iter().flatten().filter(|_| load);
+                own.chain(moved.then_some(n)).collect()
+            }
+            Group(group, n, at) => {
+                let moved = matches!(at, At::Near(2, _)).then_some(n);
+                group.regs().chain(moved).collect()
+            }
+            Lanes(op) | Low(op) => op.written().into_iter().collect(),
+            Single(op) => vec![op.written()],
             Memory(_, kind, t, n, at) => {
                 let moved = !matches!(at, At::Near(0, _) | At::Far(..));
                 let moved = moved.then_some(n);
                 (kind != 0).then_some(t).into_iter().chain(moved).collect()
+            }
+            Pair(_, load, pair, n, at) => {
+                let moved = !matches!(at, At::Near(0, _));
+                let own = pair.into_iter().filter(|_| load);
+                own.chain(moved.then_some(n)).collect()
             }
             _ => Vec::new(),
         };
@@ -204,6 +377,7 @@ impl Scalar {
         let mut out = match self {
             Insert(_, d, ..) => vec![d],
             Sum(.., n, s) | Logic(.., n, s) => [n].into_iter().chain(second(s)).collect(),
+            Also(_, n, s, ..) => [n].into_iter().chain(second(s)).collect(),
             Field(_, 1, d, n, ..) => vec![d, n],
             Field(_, _, _, n, ..) | One(.., n) => vec![n],
             Two(.., n, m) => vec![n, m],
@@ -217,6 +391,21 @@ impl Scalar {
                 let own = (kind == 0).then_some(t);
                 [n].into_iter().chain(own).chain(far).collect()
             }
+            Pair(_, load, pair, n, _) => {
+                let own = pair.into_iter().filter(|_| !load);
+                [n].into_iter().chain(own).collect()
+            }
+            Quads(_, load, regs, n, at) => {
+                let far = match at {
+                    At::Far(m, ..) => Some(m),
+                    At::Near(..) => None,
+                };
+                let own = regs.into_iter().flatten().filter(|_| !load);
+                own.chain([n]).chain(far).collect()
+            }
+            Group(_, n, _) => vec![n],
+            Lanes(op) | Low(op) => op.used(),
+            Single(op) => op.used(),
             Zero(_, _, t, _) | Bit(_, t, ..) => vec![t],
             _ => Vec::new(),
         };
@@ -230,7 +419,9 @@ impl Scalar {
                 let k = k.cast_signed();
                 Some((d, if minus { -k } else { k }))
             }
-            Scalar::Memory(.., n, At::Near(1 | 2, k)) => Some((n, k.cast_signed())),
+            Scalar::Memory(.., n, At::Near(1 | 2, k))
+            | Scalar::Group(_, n, At::Near(1 | 2, k))
+            | Scalar::Quads(.., n, At::Near(1 | 2, k)) => Some((n, k.cast_signed())),
             _ => None,
         }
     }
@@ -238,6 +429,7 @@ impl Scalar {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Single as Own, Trio};
     use super::*;
 
     #[test]
@@ -256,7 +448,52 @@ mod tests {
             (0x385ff409, Memory(0, 1, 9, 0, At::Near(2, u64::MAX))),
             (0xb8636800, Memory(2, 1, 0, 0, At::Far(3, 3, 0))),
             (0x54ffff61, Test(1, -20)),
+            (0x7a491804, Also(false, 0, Second::Const(9), 1, 4)),
+            (0xa9007c1f, Pair(2, false, [31, 31], 0, At::Near(0, 0))),
+            (0x29419807, Pair(0, true, [7, 6], 0, At::Near(0, 12))),
             (0xd503201f, Jump(4)),
+            (
+                0x3dc00820,
+                Quads(Size::Quad, true, [Some(32), None], 1, At::Near(0, 32)),
+            ),
+            (
+                0xad3f8520,
+                Quads(
+                    Size::Quad,
+                    false,
+                    [Some(32), Some(33)],
+                    9,
+                    At::Near(0, -16i64 as u64),
+                ),
+            ),
+            (
+                0x6d400420,
+                Quads(Size::Double, true, [Some(32), Some(33)], 1, At::Near(0, 0)),
+            ),
+            (
+                0x3ce86820,
+                Quads(Size::Quad, true, [Some(32), None], 1, At::Far(8, 3, 0)),
+            ),
+            (
+                0x4e211c41,
+                Lanes(Vector::Three(Trio::And, Size::Byte, 33, 34, 33)),
+            ),
+            (0x6e205841, Single(Own::Not(true, 33, 34))),
+            (0x2e205841, Single(Own::Not(false, 33, 34))),
+            (
+                0x0e221ce7,
+                Low(Vector::Three(Trio::And, Size::Byte, 39, 39, 34)),
+            ),
+            (0x5ef1b800, Single(Own::Halves(32, 32))),
+            (0x6f00e400, Single(Own::Fixed(Size::Byte, true, 32, 0))),
+            (0x4f000420, Single(Own::Fixed(Size::Word, true, 32, 1))),
+            (0x6f000400, Single(Own::Fixed(Size::Byte, true, 32, 0xff))),
+            (0x0f00e420, Single(Own::Fixed(Size::Byte, false, 32, 1))),
+            (0x2f08a441, Single(Own::Grow(Size::Byte, false, 33, 34))),
+            (0x6f20a441, Single(Own::Grow(Size::Word, true, 33, 34))),
+            (0x9e660083, Single(Own::Out(3, 36))),
+            (0x9e670064, Single(Own::In(36, 3))),
+            (0x4e081cc5, Single(Own::Set(37, 6))),
         ] {
             assert_eq!(scalar(word), Some(step), "{word:08x}");
         }

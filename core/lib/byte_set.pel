@@ -1,0 +1,117 @@
+use store;
+
+struct ByteSet { capacity: usize, count: usize }
+enum Insertion { Added, Present, NoSlots, NoBytes }
+
+spec fn record_at(keys: &[u8], n: usize) -> usize {
+    if n == 0 { 8 } else {
+        record_at(keys, n - 1) + 8 + size(keys, record_at(keys, n - 1))
+    }
+}
+
+spec fn indexed(slots: &[u64], at: usize, n: usize) -> bool {
+    if n == 0 { false } else { slots[n - 1] == at || indexed(slots, at, n - 1) }
+}
+
+spec fn records_indexed(slots: &[u64], keys: &[u8], n: usize) -> bool {
+    if n == 0 { true } else {
+        records_indexed(slots, keys, n - 1) && room(keys, record_at(keys, n - 1)) == 0 &&
+            indexed(slots, record_at(keys, n - 1), slots.len())
+    }
+}
+
+spec fn occupied(slots: &[u64], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if slots[n - 1] == 0 { occupied(slots, n - 1) } else { occupied(slots, n - 1) + 1 }
+    }
+}
+
+spec fn reachable(slots: &[u64], keys: &[u8], n: usize) -> bool {
+    if n == 0 { true } else {
+        reachable(slots, keys, n - 1) && sound(slots, keys, n - 1)
+    }
+}
+
+spec fn set_valid(slots: &[u64], keys: &[u8], s: ByteSet) -> bool {
+    8 <= s.capacity && s.capacity <= slots.len() && s.capacity < 4294967296 &&
+        (s.capacity & (s.capacity - 1)) == 0 && s.count <= s.capacity &&
+        8 <= keys.len() && used(keys) <= keys.len() && record_at(keys, s.count) == used(keys) &&
+        occupied(slots, s.capacity) == s.count && records_indexed(slots[..s.capacity], keys, s.count) &&
+        reachable(slots[..s.capacity], keys, s.capacity)
+}
+
+spec fn member(keys: &[u8], key: &[u8], n: usize) -> bool {
+    if n == 0 { false } else {
+        holds(keys, record_at(keys, n - 1), key) || member(keys, key, n - 1)
+    }
+}
+
+fn set_init(slots: &mut [u64], keys: &mut [u8]) -> ByteSet
+    requires slots.len() >= 8, keys.len() >= 8
+    ensures result.capacity == 8, result.count == 0, set_valid(slots, keys, result) == true,
+        forall i in 8..slots.len(): slots[i] == old(slots[i]),
+        forall i in 8..keys.len(): keys[i] == old(keys[i])
+{
+    for i in 0..8 { slots[i] = 0; }
+    keys.write_u64_le(0, 0);
+    return ByteSet { capacity: 8, count: 0 };
+}
+
+fn set_contains(slots: &[u64], keys: &[u8], s: ByteSet, key: &[u8]) -> bool
+    requires set_valid(slots, keys, s) == true, key.len() < 4294967296
+    ensures result == member(keys, key, s.count)
+{
+    return store_get(slots[..s.capacity], keys, key) != 0;
+}
+
+fn set_grow(slots: &mut [u64], keys: &[u8], s: ByteSet) -> ByteSet
+    requires set_valid(slots, keys, s) == true, s.capacity * 2 <= slots.len(), s.capacity * 2 < 4294967296
+    ensures result.capacity == s.capacity * 2, result.count == s.count,
+        set_valid(slots, keys, result) == true,
+        forall i in result.capacity..slots.len(): slots[i] == old(slots[i])
+{
+    let capacity = s.capacity * 2;
+    for i in 0..capacity { slots[i] = 0; }
+    let mut at = 8;
+    for j in 0..s.count
+        invariant at == record_at(keys, j), at <= used(keys)
+    {
+        let end = at + 8 + keys.read_u32_le(at);
+        let i = seek(slots[..capacity], keys, keys[at + 8..end]);
+        slots[i] = at;
+        at = end;
+    }
+    return ByteSet { capacity, count: s.count };
+}
+
+fn set_insert(slots: &mut [u64], keys: &mut [u8], s: ByteSet, key: &[u8]) -> (ByteSet, Insertion)
+    requires set_valid(slots, keys, s) == true, key.len() < 4294967296
+    ensures set_valid(slots, keys, result.0) == true,
+        result.1 == Insertion::Present ==> old(member(keys, key, s.count)) == true,
+        result.1 != Insertion::Present ==> old(member(keys, key, s.count)) == false,
+        result.1 == Insertion::Added ==> member(keys, key, result.0.count) == true,
+        result.1 == Insertion::Added ==> result.0.count == s.count + 1,
+        result.1 == Insertion::Added ==> used(keys) == old(used(keys)) + 8 + key.len(),
+        result.1 == Insertion::NoBytes ==> old(used(keys)) + 8 + key.len() > keys.len(),
+        result.1 == Insertion::NoSlots ==> s.count == s.capacity,
+        result.1 != Insertion::Added ==> result.0 == s,
+        result.0.capacity == s.capacity || result.0.capacity == s.capacity * 2,
+        forall i in result.0.capacity..slots.len(): slots[i] == old(slots[i]),
+        forall i in 8..old(used(keys)): keys[i] == old(keys[i]),
+        forall i in 0..keys.len(): result.1 != Insertion::Added ==> keys[i] == old(keys[i]),
+        forall i in 0..slots.len(): result.1 != Insertion::Added ==> slots[i] == old(slots[i])
+{
+    let mut i = seek(slots[..s.capacity], keys, key);
+    if i < s.capacity && slots[i] != 0 { return (s, Insertion::Present); }
+    let can_grow = s.capacity * 2 <= slots.len() && s.capacity * 2 < 4294967296;
+    if i == s.capacity && !can_grow { return (s, Insertion::NoSlots); }
+    let end = keys.read_u64_le(0) + 8;
+    if keys.len() - end < 8 + key.len() { return (s, Insertion::NoBytes); }
+    let mut next = s;
+    if can_grow && s.count >= s.capacity - s.capacity / 4 {
+        next = set_grow(slots, keys, s);
+        i = seek(slots[..next.capacity], keys, key);
+    }
+    slots[i] = append(keys, key, key[..0]);
+    return (ByteSet { capacity: next.capacity, count: s.count + 1 }, Insertion::Added);
+}

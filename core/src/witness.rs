@@ -18,7 +18,7 @@ enum Slot {
 const SEAT: usize = 32;
 
 #[derive(Default)]
-struct Point(BTreeMap<Slot, u64>, Option<Zeros>);
+struct Point(BTreeMap<Slot, u64>, Option<Zeros>, Option<(Region, Region)>);
 
 struct Zeros {
     fixed: bool,
@@ -33,6 +33,12 @@ enum Probe {
 }
 
 impl Point {
+    fn seen(&self, region: Region) -> Region {
+        match self.2 {
+            Some((h, g)) if g == region => h,
+            _ => region,
+        }
+    }
     fn lookup(&self, slot: Slot) -> Result<u64, Probe> {
         self.0.get(&slot).copied().ok_or(Probe::Missing(slot))
     }
@@ -49,8 +55,8 @@ impl Point {
     fn read(&self, gap: &Gap) -> Option<u64> {
         let slot = match *gap {
             Gap::Argument(r) => Slot::Register(r),
-            Gap::Byte(region, i) => Slot::Memory(region, i),
-            Gap::Cell(region, i, size) => return self.zero(region, i, size),
+            Gap::Byte(region, i) => Slot::Memory(self.seen(region), i),
+            Gap::Cell(region, i, size) => return self.zero(self.seen(region), i, size),
             Gap::Invalid | Gap::Long(_) => return None,
         };
         self.0.get(&slot).copied()
@@ -62,11 +68,19 @@ impl Point {
             Value::Read(Version::Entry, region, index, size) => {
                 let i = self.value(m, index)?;
                 let unit = m.signature.unit(region).stride;
-                let count = self.lookup(Slot::Register(region.length()))?;
+                let count = match m.signature.known(region) {
+                    Some(n) => n,
+                    None => {
+                        let count = m.signature.size(region);
+                        let n = self.lookup(Slot::Register(count.slot))?;
+                        count.value(n).ok_or(Probe::Invalid)?
+                    }
+                };
                 let length = count.checked_mul(unit).ok_or(Probe::Invalid)?;
                 if i > length || size.bytes() > length - i {
                     return Err(Probe::Invalid);
                 }
+                let region = self.seen(region);
                 let known = |k| self.0.contains_key(&Slot::Memory(region, i + k));
                 if !(0..size.bytes()).any(known) {
                     let zero = self.zero(region, i, size.bytes());
@@ -128,8 +142,8 @@ impl Point {
             };
             return found.map_err(|gap| match gap {
                 Gap::Argument(r) => Probe::Missing(Slot::Register(r)),
-                Gap::Byte(region, i) => Probe::Missing(Slot::Memory(region, i)),
-                Gap::Cell(region, i, size) => Probe::Unread(region, i, size),
+                Gap::Byte(region, i) => Probe::Missing(Slot::Memory(self.seen(region), i)),
+                Gap::Cell(region, i, size) => Probe::Unread(self.seen(region), i, size),
                 Gap::Invalid | Gap::Long(_) => Probe::Invalid,
             });
         }
@@ -205,7 +219,15 @@ impl Point {
     }
     fn allocate<E>(&mut self, m: &Graph<E>) -> bool {
         let size = |b: &Buffer| {
-            let count = self.0.get(&Slot::Register(b.region.length()));
+            let known = b.fixed.filter(|_| b.known);
+            let found = || self.0.get(&Slot::Register(b.count().slot)).copied();
+            let count = match known.or_else(found) {
+                Some(n) if known.is_none() => match b.count().value(n) {
+                    Some(n) => Some(n),
+                    None => return None,
+                },
+                found => found,
+            };
             count.map_or(Some(0), |n| n.checked_mul(b.unit.stride))
         };
         let mut all = m.signature.buffers.iter();
@@ -215,11 +237,10 @@ impl Point {
         let mut base = 0u64;
         let far = |b: &Buffer| b.region.0 >= DIRECT && b.region.0 < INPUTS;
         for b in m.signature.placed() {
-            let n = self
-                .0
-                .get(&Slot::Register(b.region.length()))
-                .copied()
-                .unwrap_or(0);
+            let known = b.fixed.filter(|_| b.known);
+            let found = || self.0.get(&Slot::Register(b.count().slot)).copied();
+            let found = || b.count().value(found().unwrap_or(0));
+            let n = known.or_else(found).unwrap_or(0);
             let own = if far(b) && n == 0 { 0 } else { base };
             self.0.insert(Slot::Register(b.region.0), own);
             let size = n.checked_mul(b.unit.stride);
@@ -227,6 +248,10 @@ impl Point {
                 return false;
             };
             base = next;
+        }
+        if let Some((h, g)) = self.2 {
+            let own = self.0[&Slot::Register(h.0)];
+            self.0.insert(Slot::Register(g.0), own);
         }
         if let Some(n) = m.signature.stack {
             let top = base.checked_add(n);
@@ -286,7 +311,7 @@ impl Point {
 
 impl Point {
     fn given<E>(m: &Graph<E>) -> Self {
-        let buffers = m.signature.buffers.iter().map(|b| b.region.length());
+        let buffers = m.signature.buffers.iter().filter_map(Buffer::length);
         let scalars = m.signature.scalars.iter().map(|s| s.slot);
         let slots = buffers.chain(scalars).map(|k| (Slot::Register(k), 0));
         let mut out = slots.collect::<BTreeMap<_, _>>();
@@ -305,7 +330,7 @@ impl Point {
             seen: RefCell::default(),
             work: Cell::new(1 << 25),
         };
-        Self(out, Some(zeros))
+        Self(out, Some(zeros), None)
     }
     fn ghosts(&self, signature: &Signature) -> Vec<String> {
         let mut all = BTreeMap::new();
@@ -339,6 +364,16 @@ impl<E> Graph<E> {
         inputs: &str,
         words: usize,
     ) -> Result<String, String> {
+        self.witness_with(None, [label, premise, inputs], words)
+    }
+
+    pub(crate) fn witness_with(
+        &self,
+        pair: Option<(usize, usize)>,
+        [label, premise, inputs]: [&str; 3],
+        words: usize,
+    ) -> Result<String, String> {
+        let pair = pair.map(|(h, g)| (Region(h), Region(g)));
         let mut choices = BTreeSet::from([0, 1, 255, u64::MAX]);
         let near = |most| {
             let all = self.library.demand.iter().flat_map(|d| d.numbers(most));
@@ -386,7 +421,7 @@ impl<E> Graph<E> {
                 Value::Plus(a, b) | Value::Minus(a, b) | Value::Times(a, b) => stack.extend([a, b]),
             }
         }
-        let mut point = Point::default();
+        let mut point = Point(BTreeMap::new(), None, pair);
         for &Test(left, op, right) in &self.requires {
             if op != Cmp::Eq {
                 continue;
@@ -396,10 +431,11 @@ impl<E> Graph<E> {
                     (self.value(a), self.value(b))
                 {
                     if let Value::Num(i) = self.value(index) {
+                        let own = point.seen(region);
                         for k in 0..size.bytes() {
                             point
                                 .0
-                                .insert(Slot::Memory(region, i + k), (n >> (k * 8)) & 255);
+                                .insert(Slot::Memory(own, i + k), (n >> (k * 8)) & 255);
                         }
                     }
                 }
@@ -407,7 +443,7 @@ impl<E> Graph<E> {
         }
         let start = point.0.clone();
         let example = &self.library.example;
-        let mut found = if example.is_empty() {
+        let mut found = if example.is_empty() || pair.is_some() {
             point.explore(self, &choices, &mut 8192)
         } else {
             point = Point::given(self);
@@ -429,13 +465,25 @@ impl<E> Graph<E> {
                     seen: RefCell::default(),
                     work: Cell::new(1 << 25),
                 };
-                point = Point(start.clone(), Some(zeros));
+                point = Point(start.clone(), Some(zeros), pair);
                 choices.extend(near(usize::MAX));
                 found = point.explore(self, &choices, &mut fuel.clone());
             }
         }
         if !found {
-            return Err("no entry witness found for the preconditions".into());
+            return Err(match pair {
+                None => "no entry witness found for the preconditions".into(),
+                Some((h, g)) => {
+                    let name = |r: Region| {
+                        self.signature
+                            .buffers
+                            .iter()
+                            .find(|b| b.region == r)
+                            .map_or("", |b| &b.name)
+                    };
+                    format!("no inputs found that meet the preconditions when '{}' and '{}' are the same memory: leave out 'same or apart' if they cannot be", name(h), name(g))
+                }
+            });
         }
         let far = self.signature.slots() > DIRECT;
         let seated = match words {

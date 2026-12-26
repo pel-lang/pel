@@ -1,5 +1,6 @@
 use super::search::LoopFacts;
 use super::{Consequences, Write as _};
+use crate::arm::word;
 use crate::flow::signed;
 use crate::model::Declaration;
 use crate::narrow::Narrow;
@@ -16,6 +17,7 @@ pub struct Made {
     stack: Option<u64>,
     signed: bool,
     cleared: bool,
+    whole: bool,
 }
 
 impl Made {
@@ -27,6 +29,7 @@ impl Made {
             stack: law.signature.stack,
             signed: law.signed(),
             cleared: law.signature.cleared,
+            whole: Narrow::arguments(&law.signature, false).is_none(),
         })
     }
 }
@@ -51,6 +54,12 @@ impl Declaration {
 
 impl Page {
     pub fn of(function: &Function) -> Result<Self, String> {
+        let bare = function.bare();
+        let function = if function.tables.is_empty() {
+            function
+        } else {
+            &bare
+        };
         let mut law = crate::model::declare(function)?;
         if law.signature.crew().is_some() {
             return Err("a function with threads cannot be handed on by its declaration".into());
@@ -72,7 +81,10 @@ impl Page {
             false => ("(\\r h t. T)", "wanted"),
         };
         let room = self.law.signature.stack.unwrap_or(0);
-        format!("viable asked /\\ covered 18 asked {shown} {wanted} {room} image")
+        match self.law.signature.beside.all.is_empty() {
+            true => format!("viable asked /\\ covered 18 asked {shown} {wanted} {room} image"),
+            false => format!("viable asked /\\ (!p. covered_at p 18 (asked_here p) {shown} {wanted} {room} image)"),
+        }
     }
 
     fn second(&self) -> &'static str {
@@ -112,6 +124,17 @@ define available = ?r h. asked (\\i. T) (\\i. T) r h;",
             terms.push(format!("obligation_{name}"));
             known.push(format!("fact_{name}"));
         }
+        for (i, (h, g)) in law.signature.twins.iter().enumerate() {
+            writeln!(
+                policy,
+                "define met{i} = ?r h. asked (\\i. T) (\\i. T) r h /\\ ({}) = ({});",
+                word(*g),
+                word(*h)
+            )
+            .unwrap();
+            terms.push(format!("met{i}"));
+            known.push(format!("witness_met{i}"));
+        }
         writeln!(policy, "define callable = {};", terms.join(" /\\ ")).unwrap();
         let narrow = Narrow::arguments(&law.signature, false);
         if let Some(narrow) = &narrow {
@@ -127,6 +150,9 @@ define shown (r:num -> num) (h:num -> num) t = ?v w m. observed t 18 r v m /\\ p
             Some(_) => "available /\\ callable",
             None => "callable",
         };
+        if !law.signature.beside.all.is_empty() {
+            policy.push_str(&law.signature.beside.defined("policy_", "asked"));
+        }
         writeln!(
             policy,
             "define policy image = {callable} /\\ {};",
@@ -146,6 +172,10 @@ define shown (r:num -> num) (h:num -> num) t = ?v w m. observed t 18 r v m /\\ p
             ));
         }
         proof.push_str(&law.own(&law.witness("witness_request", "available", "asked", 0)?));
+        for (i, &pair) in law.signature.twins.iter().enumerate() {
+            let names = [&*format!("witness_met{i}"), &format!("met{i}"), "asked"];
+            proof.push_str(&law.own(&law.witness_with(Some(pair), names, 0)?));
+        }
         if narrow.is_some() {
             proof = Narrow::outside(&proof);
         }
@@ -155,6 +185,9 @@ define shown (r:num -> num) (h:num -> num) t = ?v w m. observed t 18 r v m /\\ p
 
     fn join(&self, made: &Made, narrow: Option<&Narrow>, known: &str) -> String {
         let law = &self.law;
+        let page = narrow;
+        let narrow = narrow.filter(|_| !made.whole);
+        let whole = page.is_some() && made.whole;
         let room = law.signature.stack.unwrap_or(0);
         let ordered = if made.signed { ", up_def" } else { "" };
         let all = crate::module::declared(&law.library.definitions)
@@ -172,8 +205,18 @@ define shown (r:num -> num) (h:num -> num) t = ?v w m. observed t 18 r v m /\\ p
             false => format!("rewrite [{}]; ", same.join(", ")),
         };
         same.insert(0, "asked_def".into());
-        let given = same.join(", ");
-        let settle = "assumption | arith | simp";
+        let mut given = same.join(", ");
+        if whole {
+            given.push_str(&format!(
+                ", policy_bounded_def, asked_low_def, {}",
+                Narrow::seats()
+            ));
+        }
+        let lowers = match whole {
+            true => format!(", wanted_low_def, {}", Narrow::seats()),
+            false => String::new(),
+        };
+        let settle = "assumption | arith | simp | { intro; { arith | close } }";
         let used = made.stack.unwrap_or(0);
         let deeper = match used == room {
             true => "{ apply permits_level; assumption } | ".to_string(),
@@ -217,6 +260,10 @@ define shown (r:num -> num) (h:num -> num) t = ?v w m. observed t 18 r v m /\\ p
         };
         let given = given.replace("asked_def", &format!("asked{low}_def"));
         let words = "(R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num)";
+        if let Some(narrow) = page.filter(|_| whole) {
+            out.push('\n');
+            out.push_str(&narrow.raised());
+        }
         let wanted = match self.pair {
             true => "r h x z y",
             false => "r h x y",
@@ -232,7 +279,7 @@ proof intro; unfold_at h1 [{given}{ordered}]; split {{ assumption | arith }} {{ 
 
 theorem page_out: !{words} (x:num) {second}(y:num -> num). asked{low} R W r h ==> {title} ==> wanted{low} {wanted}
 proof
-  intro; unfold_at h1 [{given}{ordered}]; unfold_at h2 [{law_def}{ordered}]; unfold [wanted{low}_def]; {framed}{expand}conjs >> {{ {settle}{} }}
+  intro; unfold_at h1 [{given}{ordered}]; unfold_at h2 [{law_def}{ordered}]; unfold [wanted{low}_def{lowers}]; {framed}{expand}conjs >> {{ {settle}{} }}
 qed"#,
             law.exhibit()
         )
@@ -310,7 +357,7 @@ qed"#,
         if self.pair {
             out.push_str("\ntheorem same_second: !t w. policy_second t w = second t w\nproof apply mach_induct; intro; simp [policy_second_def, second_def] qed\n");
         }
-        let (callable, live) = match narrow {
+        let (callable, live) = match page {
             Some(_) => (
                 format!("split {{ apply witness_all }}; split {{ simp [{known}] }}"),
                 "witness_all",
@@ -327,18 +374,44 @@ qed"#,
             (_, false) => ("", "unfold_at h1 [request_def]; assumption }", "agreed", ""),
             (_, true) => ("", "unfold_at h1 [request_def]; assumption }", "(\\r h answer after. T)", ""),
         };
+        let beside = &law.signature.beside;
+        let held = (0..beside.all.len()).map(|k| format!(", same_held{k}"));
+        let held = held.collect::<String>();
+        let far = !beside.all.is_empty();
+        let base = match far {
+            true => "unfold_at h1 [request_def]; apply h1 }".to_string(),
+            false => base.to_string(),
+        };
+        let (at, place, inner, given) = match far {
+            true => ("_at", "p ", "(admitted_here p)", "\"p\" "),
+            false => ("", "", "admitted", ""),
+        };
+        let enter = if far { "intro; " } else { "" };
+        let within = match far {
+            true => format!("have whole \"asked_here p R W r h\" {{ assumption }}; clear h2; unfold_at whole [asked_here_def, policy_beside_def{held}]; have h2 \"asked R W r h\" {{ assumption }}; "),
+            false => String::new(),
+        };
+        let reach = match far {
+            true => format!("have in_here \"admitted {inside} {outside} r h\" {{ {reach} }}; unfold [admitted_here_def, beside_def]; conjs >> {{ assumption | {{ apply beside_off {{ assumption }} {{ assumption }} {{ arith }} {{ assumption }} }} }}"),
+            false => reach,
+        };
+        let same = match far {
+            true => (0..beside.all.len()).map(|k| format!("theorem same_held{k}: policy_held{k} = held{k}\nproof simp [held{k}_def, policy_held{k}_def] qed\n")).collect::<String>(),
+            false => String::new(),
+        };
         writeln!(
             out,
             r#"
+{same}
 theorem instance: !image. guaranteed image ==> {demand}policy image
 proof
   intro; unfold_at h1 [guaranteed_def]; unfold [policy_def]; {callable}
-  have base "covered 16 admitted expected {laws} {used} image" {{ {base}
   split {{ unfold [viable_def]; note live {live}; unfold_at live [available_def]; exists "r"; exists "h"; assumption }}
-  apply covered_deeper "16" "admitted" "expected" "{laws}" "{used}" {{ assumption }} {{ arith }}
-  {{ intro; have small "{room} <= r 31 /\ permits W (DIFF (r 31) {room}) {room}" {{ apply page_room "R" "W" "r" "h"; assumption }}; cases small; split {{ assumption }}; split {{ assumption }}; {reach} }}
+  {enter}have base "covered{at} {place}16 {inner} expected {laws} {used} image" {{ {base}
+  apply covered_deeper{at} {given}"16" "{inner}" "expected" "{laws}" "{used}" {{ assumption }} {{ arith }}
+  {{ intro; {within}have small "{room} <= r 31 /\ permits W (DIFF (r 31) {room}) {room}" {{ apply page_room "R" "W" "r" "h"; assumption }}; cases small; split {{ assumption }}; split {{ assumption }}; {reach} }}
   {{ intro
-    {tail} }}
+    {within}{tail} }}
 qed
 
 theorem applies: policy body

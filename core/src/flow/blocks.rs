@@ -84,7 +84,31 @@ impl Value {
         let known = |x: &Value| matches!(x, Value::Number(_) | Value::Load(_));
         match self {
             Value::Pick(test, a, b) => matches!(**test, Test::Compare(..)) && known(a) && known(b),
+            Value::Make(Work::Add, a, b, _) => a.reckons() && b.reckons(),
             x => matches!(x, Value::Load(_)),
+        }
+    }
+
+    fn even(&self) -> bool {
+        match self {
+            Value::Make(_, a, b, _) => a.even() && b.even(),
+            Value::Pick(test, a, b) => matches!(**test, Test::Compare(..)) && a.even() && b.even(),
+            _ => true,
+        }
+    }
+
+    fn adds(&self) -> bool {
+        matches!(self, Value::Make(Work::Add, a, b, _) if a.counts() || b.counts() || a.adds())
+    }
+
+    fn roof(&self, size: Size) -> u128 {
+        let most = size.limit() - 1;
+        match self {
+            Value::Number(n) => u128::from(*n),
+            Value::Pick(_, a, b) => a.roof(size).max(b.roof(size)),
+            Value::Make(Work::Add, a, b, _) => a.roof(size) + b.roof(size),
+            Value::Make(Work::And, a, b, _) => a.roof(size).min(b.roof(size)),
+            _ => most,
         }
     }
 
@@ -191,6 +215,22 @@ impl Seen {
             }
         }
     }
+}
+
+fn joined(sums: Vec<(usize, Rc<Value>)>, size: Size) -> Vec<(usize, Rc<Value>)> {
+    let mut out = Vec::<(usize, Rc<Value>)>::new();
+    for (k, x) in sums {
+        let fits = |y: &Value| y.roof(size) + x.roof(size) < size.limit();
+        match out.iter_mut().find(|(j, y)| *j == k && fits(y)) {
+            Some((_, y)) => *y = Value::Make(Work::Add, y.clone(), x, size).into(),
+            None => out.push((k, x)),
+        }
+    }
+    out
+}
+
+fn fills(size: Size, mask: &Value) -> bool {
+    matches!(mask, Value::Number(n) if u128::from(*n) + 1 == size.limit())
 }
 
 fn unproved(search: &Search) -> Option<&'static str> {
@@ -313,6 +353,7 @@ impl Flow {
             opened,
             count: 0,
             why: None,
+            within: None,
             until: None,
         };
         let Some(path) = self.walk(&mut walk, header, &State::default()) else {
@@ -336,7 +377,7 @@ impl Flow {
             let Some(result) = path.result(i, p).filter(|x| **x != Value::Carried(p)) else {
                 continue;
             };
-            let Some(gain) = result.gain(p).filter(|_| !stop.carries()) else {
+            let Some(gains) = result.gains(p).filter(|_| !stop.carries()) else {
                 let own = self.term(Node::Param(p));
                 let text = self.spelled(own);
                 return Err(format!("'{text}' is carried from turn to turn"));
@@ -348,22 +389,27 @@ impl Flow {
             if rounds {
                 rounded.push(i);
             }
-            if gain.has_sign() && !(rounds && gain.all_signed()) {
+            if gains
+                .iter()
+                .any(|x| x.has_sign() && !(rounds && x.all_signed()))
+            {
                 return Err("a sum has signed and other parts".into());
             }
             let named = |f: Fact| {
                 let spec = |x: Term| matches!(self.node(x), Node::Spec(..));
                 f.1 == Cmp::Eq && (f.0 == own && spec(f.2) || f.2 == own && spec(f.0))
             };
-            let bound = |f: Fact| bound(f) || gain.counts() && named(f);
+            let counts = gains.iter().all(|x| x.counts());
+            let bound = |f: Fact| bound(f) || counts && named(f);
             let told = stated.any(|(_, c)| c.is_plain() && bound(c.goal));
-            if !rounds && !trial() && !told && !(gain.counts() && self.promises()) {
+            let open = gains.iter().all(|x| x.even()) && self.promises();
+            if !rounds && !trial() && !told && !open {
                 let text = self.spelled(own);
                 return Err(format!(
                     "no invariant bounds the sum '{text}', such as '{text} <= i'"
                 ));
             }
-            sums.push((i, gain));
+            sums.extend(gains.into_iter().map(|gain| (i, gain)));
         }
         let Some(writes) = path.stored() else {
             return Err("only some turns write".into());
@@ -402,6 +448,7 @@ impl Flow {
             }
         })?;
         let Shape { size, cell, fields } = shape;
+        let sums = joined(sums, size);
         let same = seen.loads.iter().all(|&x| x == seen.loads[0]);
         if size == Size::Byte && writes.is_empty() && sums.is_empty() && same {
             let on = (0..256).filter(|&n| stop.read_as(size, n) == Some(false));
@@ -660,11 +707,7 @@ impl Flow {
     }
 
     pub(super) fn room_of(&mut self, region: Region) -> Term {
-        let count = self.fixed.get(&region.length()).copied();
-        let length = match count {
-            Some(n) => self.constant(n),
-            None => self.length(region),
-        };
+        let length = self.length(region);
         self.scaled(length, self.unit(region))
     }
 
@@ -878,6 +921,7 @@ impl Flow {
                     _ => unreachable!("a constant shift"),
                 }
             }
+            Value::Make(Work::And, a, b, _) if fills(size, b) => self.lifted(turn, a),
             Value::Make(op, a, b, _) => {
                 let act = match op {
                     Work::And => Act::And,
@@ -1277,8 +1321,9 @@ impl Flow {
     fn sums_of(&mut self, turn: &Turn, held: &[Term]) -> Vec<(usize, Term)> {
         let size = turn.search.size;
         let zero = self.constant(0);
-        let mut out = Vec::new();
+        let mut out = Vec::<(usize, Term)>::new();
         for (k, gain) in &turn.search.sums {
+            let past = out.iter().rfind(|(j, _)| j == k).map_or(held[*k], |x| x.1);
             let lanes = self.lifted(turn, gain);
             let part = matches!(turn.place, Place::Part(..));
             let empty = gain.read_as(size, 0);
@@ -1298,7 +1343,7 @@ impl Flow {
             };
             let act = [Act::Sum, Act::SumSigned][usize::from(gain.has_sign())];
             let sum = self.lane_of(turn.block, act, size, [lanes, zero, zero]);
-            let made = self.term(Node::Add(held[*k], sum));
+            let made = self.term(Node::Add(past, sum));
             if turn.search.rounded.contains(k) {
                 out.push((*k, self.term(Node::Wrap(made))));
                 continue;
@@ -1339,6 +1384,10 @@ impl Flow {
                 };
                 self.term(Node::Bits(logic, a, b))
             }
+            Value::Make(Work::Add, a, b, _) if signed.is_none() => {
+                let (a, b) = (self.alone(a, None)?, self.alone(b, None)?);
+                self.term(Node::Add(a, b))
+            }
             _ => return None,
         };
         Some(match signed {
@@ -1365,25 +1414,41 @@ impl Flow {
 
     fn turn_by_turn(&mut self, turn: &Turn, held: &[Term], (k, made): (usize, Term), step: u64) {
         let search = turn.search;
-        let ([(_, gain)], [_, _]) = (&search.sums[..], held) else {
+        let gains = search
+            .sums
+            .iter()
+            .map(|(_, x)| x.clone())
+            .collect::<Vec<_>>();
+        if held.len() != 2 || search.sums.iter().any(|x| x.0 != k) {
             return;
-        };
+        }
         let (whole, wraps) = match self.node(made) {
             Node::Wrap(whole) => (whole, true),
             _ => (made, false),
         };
-        let Node::Add(_, sum) = self.node(whole) else {
+        let mut lanes = Vec::new();
+        let mut past = whole;
+        while let Node::Add(more, sum) = self.node(past) {
+            let Node::Lane(act, _, [x, ..]) = self.node(sum) else {
+                break;
+            };
+            lanes.insert(0, (act, x));
+            past = more;
+        }
+        let signed = lanes.iter().any(|x| x.0 == Act::SumSigned);
+        if lanes.len() != gains.len() || (signed || wraps) && gains.len() > 1 {
             return;
+        }
+        let open = match &gains[..] {
+            [gain] => gain.masks() || gain.adds() || matches!(**gain, Value::Pick(..)),
+            all => all.iter().any(|x| x.counts()),
         };
-        let Node::Lane(act, _, [lanes, ..]) = self.node(sum) else {
-            return;
-        };
-        let signed = act == Act::SumSigned;
-        if !signed && (search.records() || !gain.masks()) {
+        if !signed && (search.records() || !open) {
             return;
         }
         let bits = self.constant(8 * search.size.bytes());
-        let Some(gain) = self.alone(&gain.clone(), signed.then_some(bits)) else {
+        let gains = gains.iter().map(|x| self.alone(x, signed.then_some(bits)));
+        let Some(gains) = gains.collect::<Option<Vec<_>>>() else {
             return;
         };
         self.turning = true;
@@ -1398,19 +1463,26 @@ impl Flow {
             let place = self.constant(j);
             all[search.index] = self.term(Node::Add(held[search.index], place));
             let map = params.iter().copied().zip(all.iter().copied());
-            let part = self.replace(gain, &map.chain(memory).collect());
-            let lane = self.term(Node::Lane(Act::At, search.size, [lanes, place, zero]));
-            let lane = match signed {
-                true => self.term(Node::Bits(Logic::Extend, lane, bits)),
-                false => lane,
-            };
-            lanes_are.push((1, Fact(lane, Cmp::Eq, part).into()));
-            sum = self.term(Node::Add(sum, part));
+            let map = map.chain(memory).collect();
+            let mut parts = None;
+            for (&gain, &(_, lanes)) in gains.iter().zip(&lanes) {
+                let part = self.replace(gain, &map);
+                let lane = self.term(Node::Lane(Act::At, search.size, [lanes, place, zero]));
+                let lane = match signed {
+                    true => self.term(Node::Bits(Logic::Extend, lane, bits)),
+                    false => lane,
+                };
+                lanes_are.push((1, Fact(lane, Cmp::Eq, part).into()));
+                parts = Some(parts.map_or(part, |past| self.term(Node::Add(past, part))));
+            }
+            sum = self.term(Node::Add(sum, parts.expect("a sum adds something")));
             if wraps {
                 sum = self.term(Node::Wrap(sum));
             }
-            let most = self.constant(u64::MAX);
-            needs.push((1, Fact(sum, Cmp::Le, most).into()));
+            if signed || wraps {
+                let most = self.constant(u64::MAX);
+                needs.push((1, Fact(sum, Cmp::Le, most).into()));
+            }
             let count = self.constant(j + 1);
             all[search.index] = self.term(Node::Add(held[search.index], count));
             all[k] = sum;
@@ -1422,11 +1494,20 @@ impl Flow {
             }
         }
         needs.extend(lanes_are);
+        if !signed && !wraps {
+            let most = self.constant(u64::MAX);
+            needs.push((1, Fact(sum, Cmp::Le, most).into()));
+        }
         needs.push((1, Fact(made, Cmp::Eq, sum).into()));
         let needs = needs
             .into_iter()
             .map(|(line, claim)| Item::Need(line, Reason::Assertion, claim));
-        self.blocks[block].items.extend(needs);
+        let items = &mut self.blocks[block].items;
+        let whole = |i: &Item| matches!(i, Item::Need(_, Reason::Addition, c) if c.goal.0 == made);
+        let late = items.iter().rposition(whole).filter(|_| !signed);
+        let late = late.map(|i| items.remove(i));
+        items.extend(needs);
+        items.extend(late);
     }
 
     fn parts_down(

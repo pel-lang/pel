@@ -5,6 +5,7 @@ if sys.version_info < (3, 10):
 
 import argparse
 import contextlib
+import io
 import itertools
 import json
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import tempfile
 import threading
@@ -19,17 +21,19 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fastest
+import lines
 import objects
 import program
 import switches
 import unneeded as needless
-from contract import STACK, Unsaid, functions, listed
+from contract import NUMBERS, STACK, Unsaid, declarations, functions
 from check import still
-from verify import ROOT, SYSTEM, Rejected, Session, compiled, declare, digest, imports, proved_native, shared_cache, used_files
+from verify import ROOT, SYSTEM, Rejected, Session, compiled, declare, digest, imports, proved_native, shared_cache, sources, used_files
 from workplace import workplace
 
 BIN = ROOT / "target/release"
 TOOLS = ("pel-core", "pel-prover", "pel-receive")
+BESIDE = "beside.json"
 BREAKS = "a signal or the system can break such code"
 ABOUT = """Pel compiles programs to ARM64 machine code and proves what the code does.
 
@@ -45,7 +49,11 @@ WITHOUT = "do not use these facts to make loops faster: readable, writable, orde
 
 
 class Told(Exception):
-    pass
+    """Nothing could be checked: the command ends with 2."""
+
+
+class Refused(Told):
+    """It was checked and does not hold, or nobody knows: the command ends with 1."""
 
 
 def version():
@@ -79,7 +87,7 @@ def text_of(path):
 
 
 def told_by(path):
-    return functions(text_of(path), *(file.read_text() for file in used_files(path)))
+    return contracts_of(sources(path, read=read))
 
 
 def public(path):
@@ -118,19 +126,15 @@ def shorten(error, everything):
     return (error.whole if everything else str(error)).rstrip()
 
 
-def lemmas(text):
-    return [row["name"] for row in listed(text, "lemma")]
-
-
-def holder(path, text, name):
+def holder(path, source, text, name):
     found = re.match(r"line (\d+): ", text)
     if not found:
         return ""
-    above = "\n".join(text_of(path).split("\n")[: int(found[1])])
+    above = "\n".join(source.split("\n")[: int(found[1])])
     inside = re.findall(r"^(pub )?(inline )?(?:(spec )?fn|lemma) (\w+)", above, re.M)
     public, inline, spec, own = inside[-1] if inside else ("", "", "", name)
     try:
-        private = own in functions(text_of(path), private=True) or own in lemmas(text_of(path))
+        private = own in functions(source, private=True) or own in declarations(source).lemmas
     except Unsaid:
         private = False
     if own == name or public or inline or spec or not private:
@@ -163,7 +167,7 @@ def unneeded(args):
     if failed:
         why = made.why.get(failed)
         reason = f"'{failed}' is not proved. First: pel check {args.file}" if why else f"no proof within {args.seconds} s, give it more with --seconds"
-        raise Told(reason)
+        raise Refused(reason)
     gone = {p.key for p in made.gone}
     alone = {p.key: p for p in made.alone if p.key not in gone}.values()
     alone = sorted(alone, key=lambda p: p.start)
@@ -202,9 +206,6 @@ def unneeded(args):
     return 0
 
 
-VALID = "A slice is valid if the caller gives a pointer and the number of elements behind it that may be read, for &mut also written. It has less than 2^63 bytes."
-
-
 def sort_of(text):
     first = text.split(" ", 1)[0]
     return first if first in ("lemma", "induction") else "invariant"
@@ -240,17 +241,19 @@ def check(args):
         failed = proofs(args, session, word, *asked)
     if args.out and not failed and not args.json:
         contract = args.contract or args.write_contract
-        own = "" if contract or len(public(args.file)) < 2 else f" {asked[3][0]}"
+        own = "" if contract or sum(c.public for c in asked[1].values()) < 2 else f" {asked[3][0]}"
         print(f"wrote {args.out}, check it with: pel verify {args.out} {contract or args.file}{own}")
     return 1 if failed else 0
 
 
 def contents(args):
-    files = [args.file, *([args.contract] if args.contract else [])]
-    try:
-        return [Path(f).read_bytes() for f in [*files, *used_files(args.file, SYSTEM)]]
-    except (OSError, UnicodeDecodeError):
-        return None
+    program = sources(args.file, read=read)
+    contract = sources(args.contract, read=read) if args.contract else None
+    return program, contract
+
+
+def contracts_of(files, *, private=False, declared=None):
+    return functions(files.source.decode(), *(text.decode() for _, text in files.modules), private=private, declared=declared)
 
 
 class Late(KeyboardInterrupt):
@@ -296,66 +299,326 @@ def limited(seconds, file):
         yield word
     except Late:
         text = f"{word.label}: not decided within {seconds} s, --seconds N gives it more"
-        raise Told(text) from None
+        raise Refused(text) from None
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         word.over.set()
 
 
 def watch(args, session):
+    def current():
+        try:
+            return contents(args)
+        except (OSError, Told, UnicodeDecodeError) as error:
+            return str(error)
+
     seen = before = None
-    if contents(args) is None:
-        wanted(args)
     while True:
-        now = contents(args)
-        if now is None or now == seen or now != before:
+        now = current()
+        if isinstance(now, str):
+            if seen is None:
+                raise Told(now)
+            if seen != now:
+                print(f"cannot read the current inputs: {now}", file=sys.stderr, flush=True)
+            seen = now
+        if now == seen or now != before:
             before = now
             time.sleep(0.05)
+            continue
+        report = io.StringIO()
+        pending = []
+        with contextlib.redirect_stdout(report):
+            try:
+                with limited(0, args.file) as word:
+                    proofs(args, session, word, *wanted(args, now), save=pending.append)
+            except (Told, Unsaid) as e:
+                print(e)
+            except Rejected as e:
+                print(shorten(e, args.verbose))
+        if current() != now:
+            print("inputs changed during the check, checking again", file=sys.stderr, flush=True)
+            seen = object()
+            before = None
             continue
         if seen is not None:
             print(f"\n{time.strftime('%H:%M:%S')} changed", flush=True)
         seen = now
         try:
-            with limited(0, args.file) as word:
-                proofs(args, session, word, *wanted(args))
-        except (Told, Unsaid) as e:
-            print(e, flush=True)
-        except Rejected as e:
-            print(shorten(e, args.verbose), flush=True)
+            for page in pending:
+                save_contract(args.write_contract, page)
+        except Told as error:
+            print(error, flush=True)
+        else:
+            print(report.getvalue(), end="", flush=True)
         print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
 
 
-def image_of(path, name):
-    read(path)
+def images(args, names):
+    """The code of each function. If only one is asked for, a file without it is a wrong call."""
+    read(args.code)
+    found = {}
+    for name in names:
+        try:
+            found[name] = objects.code(args.code, name)
+        except objects.Unread as e:
+            found[name] = Told(f"{args.code}: {e}")
+    if all(isinstance(each, Told) for each in found.values()) or args.function and any(isinstance(each, Told) for each in found.values()):
+        raise next(each for each in found.values() if isinstance(each, Told))
+    return found
+
+
+def span(text, name, clause=False):
+    first = at = re.search(rf"\bfn\s+{re.escape(name)}\s*\(", text).end()
+    depth = 1
+    while depth:
+        depth += {"(": 1, ")": -1}.get(text[at], 0)
+        at += 1
+    words = "requires|ensures|example|decreases|releases" if clause else "macos|same|requires|ensures|example|decreases|releases"
+    end = at + re.search(rf"\b(?:{words})\b|[{{;]", text[at:]).start()
+    return first, end, end + re.search(r"[{;]", text[end:]).start()
+
+
+def roomy(source, name):
+    text = source.decode()
+    head = text[: span(text, name)[1]].rstrip()
+    return f"{head} stack {STACK}{text[len(head):]}".encode()
+
+
+def whole(source, name, row, extended):
+    small = [(own, kind) for own, kind in row.parameters if kind in ("u8", "u16", "u32", "bool")]
+    text = source.decode()
+    first, end, close = span(text, name)
+    head = text[first:end]
+    rest = text[end:close]
+    if row.macos:
+        clause = r"\s*,\s*".join(re.escape(each) for each in row.macos)
+        rest = re.sub(rf"macos\s+{clause}", "", rest, count=1)
+    given, duties = [], []
+    for own, kind in small:
+        each = f"({own}_word as u8 == 1)" if kind == "bool" else f"({own}_word as {kind})"
+        head = re.sub(rf"\b{own}\s*:\s*{kind}\b", f"{own}_word: usize", head, count=1)
+        rest = re.sub(rf"(?<![\w.]){own}\b(?!\s*:)", each, rest)
+        given.append(f"let {own} = {each[1:-1]};")
+        if kind == "bool":
+            duties.append(f"{own}_word as u8 <= 1")
+        if own in extended:
+            size = 1 << (16 if kind == "u16" else 8)
+            sign = f" || {own}_word % {1 << 32} >= {(1 << 32) - size // 2}"
+            alone = extended[own] == "bool" or extended[own].startswith("unsigned")
+            duties.append(f"{own}_word % {1 << 32} < {size}{'' if alone else sign}")
+    if duties:
+        first_of = re.search(r"\brequires\b", rest)
+        after = re.search(r"\b(?:example|ensures|releases)\b|$", rest).start()
+        at = first_of.end() if first_of else after
+        rest = f"{rest[:at]}{'' if first_of else 'requires'} {', '.join(duties)}{',' if first_of else ' '}{rest[at:]}"
+    return f"{text[:first]}{head}{rest}{{ {' '.join(given)}{text[close + 1:]}".encode()
+
+
+def everywhere(row):
+    return functions(row.page({}))[row.name] if row.macos else row
+
+
+def fitting(page, path):
+    """Refuses what C passes in another way than Pel: structs of several numbers, and the upper half of small signed ones."""
+    for what, kinds in page.foreign():
+        if "vector" in kinds:
+            raise Refused(f"C passes a vector in v0 to v7, and a contract cannot name them yet: {what} of {page.name} in {path}")
+        raise Refused(f"C passes {what} of {page.name} in {path} in another way: write its registers as u64, or a slice for a struct of more than 16 bytes")
+    for own, kind in page.filled.items():
+        raise Refused(f"{own} is an {kind} in {path}, and that claim asks the caller for all 64 bits. A caller in C fills 32 at most: write '{own}: u32' and '({own} as {kind})' in the contract. If the C function takes an int64_t, write '{own}: i64' and give its range with requires")
+
+
+def beside(source, name, found):
+    """The source with the clause for the constants of the given code, and those that it does not define."""
+    page, held = found
+    text = source.decode()
+    more = [f"const {own}: [u{8 * unit}; {len(value) // unit}] = [{', '.join(str(int.from_bytes(value[k : k + unit], 'little')) for k in range(0, len(value), unit))}];" for _, own, unit, value in held if unit]
+    head = text[: span(text, name, True)[1]].rstrip()
+    def parts(value):
+        return "".join(' b"' + "".join(f"\\x{b:02x}" for b in value[k : k + 32]) + '"' for k in range(0, max(len(value), 1), 32))
+    said = "".join(f" at {far} {own}{parts(value)}" for far, own, _, value in held)
+    first = f"beside{f' page {page}' if page is not None else ''}{said}"
+    return f"{' '.join(more)} {head} {first} {text[len(head):]}".encode()
+
+
+def surrounded(found):
+    each = [f"{own} ({size(len(value))})" for _, own, _, value in found[1]]
+    return f"The code uses constants outside of itself: {', '.join(each)}. The claim holds only where they keep their place beside the code and nothing writes them"
+
+
+def bare(found):
+    return found[0], [(far, own, None, value) for far, own, _, value in found[1]]
+
+
+def constants(source, name):
+    names = dict.fromkeys(re.findall(r"\bconst\s+(\w+)\s*:\s*\[", source.decode()))
+    if not names:
+        return {}
+    with tempfile.TemporaryDirectory() as folder:
+        text = Path(folder) / "text.pel"
+        text.write_bytes(beside(source, name, (None, [(0, own, None, b"") for own in names])))
+        done = subprocess.run([BIN / "pel-core", "constants", text, "beside"], capture_output=True, text=True)
+    return {own: bytes.fromhex(held) for own, held in (line.split() for line in done.stdout.splitlines())}
+
+
+def adopted(args, session, source, name, row, image, client=None):
+    if args.contract and client is None:
+        client = sources(args.contract, read=read)
+    page = next(iter(contracts_of(client).values())) if client else row
+    fitting(page, args.contract or args.file)
     try:
-        return objects.code(path, name)
+        found = objects.beside(args.code, name, image, constants(source, name))
     except objects.Unread as e:
-        raise Told(f"{path}: {e}") from None
+        raise Told(f"{args.code}: {e}") from None
+    if (lowers(image) or found[1]) and not row.stack:
+        source = roomy(source, name)
+
+    def prove(extended, out):
+        text = page.page(extended) if page.macos or extended else client.source.decode() if client else page.page()
+        made = whole(source, name, row, extended)
+        if found[1]:
+            made, held = beside(made, name, found), beside(text.encode(), page.name, bare(found))
+            receipt = session.check(made, image, out, interface=held, compact=bool(out))
+            args.beside = found
+            if out:
+                (Path(out) / BESIDE).write_text(json.dumps({"page": found[0], "constants": [[far, own, value.hex()] for far, own, _, value in found[1]]}))
+            return receipt, text.encode(), functions(text)[page.name]
+        receipt = session.check(made, image, out, interface=text.encode(), compact=bool(out))
+        return receipt, text.encode(), functions(text)[page.name]
+
+    try:
+        return prove({}, args.out)
+    except Rejected as e:
+        guesses = page.guesses if objects.macos(args.code, name) and page.extended else []
+        if not guesses:
+            raise
+        told = (args.contract or args.pages) and not page.macos
+        for extended in guesses:
+            try:
+                made = prove(extended, None if told else args.out)
+                break
+            except Rejected as other:
+                failed = other
+        else:
+            raise (failed if page.macos else e) from None
+        if told:
+            said = ", ".join(f"{own}: {kind}" for own, kind in extended.items())
+            raise Refused(f"{args.code} needs an argument that the caller has extended to 32 bits, as compilers for macOS do. Write 'macos {said}' after the result in {args.contract or args.file}") from None
+        return made
 
 
-def differing(path, text):
+def lowers(image):
+    return int.from_bytes(image[:4], "little") & 0xFFC003FF == 0xD10003FF
+
+
+def differing(path, name, text, page=False):
+    """What stops the proof of foreign code, with the line of the C source in front as compilers write it."""
     found = re.match(r"line \d+: (?:the image differs from the compiled control graph: |the image )(.*)", text, re.S)
     if found:
-        return f"{path} cannot be followed along the source: {found[1]}"
-    return re.sub(r"^line \d+: the given machine code ", f"{path} ", text)
+        text = f"{path} cannot be followed along the source: {found[1]}"
+    else:
+        text = re.sub(r"^line \d+: the given machine code ", f"{path} ", text)
+    if page:
+        text = text.replace("the code repeats itself", "the code has a loop whose number of turns is not fixed, and that still needs the function written in Pel, in a .pel file")
+        first, *rest = text.split("\n", 1)
+        text = "\n".join([first.replace("along the source", "from the contract alone").replace("the source", "the contract"), *rest])
+    byte = re.search(r"\bat byte (\d+)", text)
+    place = lines.place(lines.lines(path, name), int(byte[1])) if byte else None
+    if not place:
+        return text, {}
+    file, line = place
+    with contextlib.suppress(ValueError):
+        file = str(Path(file).relative_to(Path.cwd()))
+    return f"{file}:{line}: error: {text}", {"file": file, "line": line, "byte": int(byte[1])}
 
 
-def wanted(args):
-    source = read(args.file)
-    known = functions(text_of(args.file), *(file.read_text() for file in used_files(args.file)), private=True)
-    used = imports(args.file)
+def declared(text):
+    spots, depth, begin, first = [], 0, 0, ""
+    for found in re.finditer(r"""//[^\n]*|b"(?:\\.|[^"\\])*"|b'(?:\\.|[^'\\])*'|\w+|\S""", text):
+        token = found[0]
+        if token.startswith("//"):
+            continue
+        if not first:
+            begin, first = found.start(), token
+        elif first == "pub":
+            first = token
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(token, 0)
+        if depth == 0 and token in (";", "}"):
+            if first == "fn":
+                spots.append((begin, found.end()))
+            first = ""
+    return spots
+
+
+def pages(path, files):
+    text, more = files.source.decode(), [part.decode() for _, part in files.modules]
+    rows, sources, spots = {}, {}, declared(text)
+    for own in spots:
+        alone = text
+        for begin, end in reversed(spots):
+            if (begin, end) != own:
+                alone = alone[:begin] + "\n" * alone.count("\n", begin, end) + alone[end:]
+        name, row = next(iter(functions(alone, *more).items()))
+        if name in rows:
+            raise Told(f"{path} has two contracts for '{name}'")
+        rows[name], sources[name] = row, alone
+    return rows or functions(text, *more), sources
+
+
+def hollow(row, text):
+    values = []
+    for kind in row.row["results"]:
+        plain = {"bool": "false"}.get(kind, "0" if kind in NUMBERS else None)
+        value = f"{kind}::{row.enums[kind][0]}" if kind in row.enums else plain
+        if value is None:
+            raise Rejected(f"'{row.name}' returns {kind}: its code cannot be proved from the contract alone, only with a Pel source")
+        values.append(value)
+    body = values[0] if len(values) == 1 else f"({', '.join(values)})"
+    [(begin, end)] = declared(text)
+    head = text[begin:end].rstrip().removesuffix(";")
+    head = head if head.startswith("pub") else f"pub {head}"
+    return f"{text[:begin]}{head} {{ return {body}; }}{text[end:]}".encode()
+
+
+def wanted(args, inputs=None):
+    files, client = inputs if inputs is not None else contents(args)
+    source = files.source
+    args.pages = {}
+    page = args.file.suffix == ".peli"
+    if page and not args.code:
+        raise Told(f"{args.file} is a contract without code: name the code with --code, or prove a .pel file")
+    if page and (args.contract or args.write_contract):
+        raise Told(f"{args.file} is the contract already, leave out --contract and --write-contract")
+    if page:
+        known, args.pages = pages(args.file, files)
+        if not args.pages:
+            args.declared = declarations(source.decode())
+    else:
+        args.declared = declarations(source.decode())
+        known = contracts_of(files, private=True, declared=args.declared)
+    used = files.imports()
+    if re.search(rb"\bbeside\b", source):
+        for contract in known.values():
+            contract.sure()
+    if not args.code and any(each.may_alias and not each.problem and each.twins for each in known.values()):
+        raise Told("'same or apart' is for code of another compiler, given with --code: the slices of Pel's own code never overlap")
+    if not args.code and re.search(rb"\baddress\s*\(", source) and any(not each.problem and "address(" in " ".join(each.ensures) for each in known.values()):
+        raise Told("'address(..)' is for code of another compiler, given with --code: Pel's own code never hands out a place")
     alone = [None] if len(known) < 2 and not used else list(known)
-    names = args.function or list(public(args.file)) or alone
+    exposed = list(args.pages) if page else [name for name, row in known.items() if row.public]
+    names = args.function or exposed or alone
     if not names:
         raise Told(f"{args.file} has no function that can be proved alone")
     for name in args.function:
-        lemma = name in lemmas(source.decode())
+        lemma = not page and name in args.declared.lemmas
         if name not in known and not lemma:
             raise Told(f"{args.file} has no function or lemma '{name}'")
         if lemma and (args.out or args.contract or args.write_contract):
             raise Told(f"'{name}' is a lemma: it has no code, so there is no claim to hand on")
-        if not lemma and not known[name].public and (args.out or args.contract):
+        if not lemma and not page and not known[name].public and (args.out or args.contract):
             raise Told(f"'{name}' is private, so no claim can name it: write 'pub fn' to hand its proof on")
+    if args.out and page and len(known) > 1:
+        raise Told(f"--out takes a contract file with one function, and {args.file} has {', '.join(known)}")
     if args.out and len(names) != 1:
         raise Told(f"--out takes one function, choose: {', '.join(names)}")
     if args.write_contract:
@@ -368,17 +631,12 @@ def wanted(args):
     if args.contract and len(names) != 1:
         raise Told(f"--contract takes one function, choose: {', '.join(names)}")
     if args.code:
-        if len(names) != 1:
-            raise Told(f"--code takes one function, choose: {', '.join(names)}")
         if args.watch or args.unneeded or args.lemmas:
             raise Told("--code goes without --watch, --unneeded and --lemmas")
-        args.image = image_of(args.code, names[0] or next(iter(known)))
-    contract = declare([], read(args.contract)) if args.contract else None
-    if args.code and not contract and not args.write_contract:
-        if args.out:
-            raise Told("--code with --out takes --contract or --write-contract: the claim for a recipient is a page")
-        contract = declare([], known[names[0] or next(iter(known))].page().encode())
-    return source, known, used, names, contract
+        args.images = images(args, [name or next(iter(known)) for name in names])
+    if args.code and args.out and not page and not (client and client.source) and not args.write_contract:
+        raise Told("--code with --out takes --contract or --write-contract: the claim for a recipient is a page")
+    return source, known, used, names, client
 
 
 def together(helpers, whole):
@@ -388,9 +646,18 @@ def together(helpers, whole):
         print(f"  checked with it: {', '.join(few)}{more}", flush=True)
 
 
-def within(text, own):
-    made = {row["name"] for row in listed(text) if not row["inline"] or row["said"] > 1}
+def within(declared, own):
+    made = {row["name"] for row in declared.functions if not row["inline"] or row["said"] > 1}
     return [name for name in own if name in made]
+
+
+def save_contract(path, page):
+    try:
+        with path.open("xb") as out:
+            out.write(page)
+    except FileExistsError:
+        if path.read_text() != page.decode():
+            raise Told(f"{path} exists and says something else: prove it with --contract, or remove it to write a new one") from None
 
 
 def written(args, source, name):
@@ -401,11 +668,13 @@ def written(args, source, name):
     return declare([], text.encode())
 
 
-def proofs(args, session, word, source, known, used, names, contract):
+def proofs(args, session, word, source, known, used, names, client, *, save=None):
     reports, failed = [], 0
-    own = [row["name"] for row in listed(source.decode())]
+    own = [] if args.pages else [row["name"] for row in args.declared.functions]
     reached = set()
-    contracts = told_by(args.file)
+    contracts = known
+    contract = client.source if client else None
+    law = next(iter(contracts_of(client).values()), None) if client and not args.code else None
     session.weakened, session.chosen, session.stored = [], False, [0, 0]
     watched = sys.stderr.isatty() and not args.json
 
@@ -425,39 +694,54 @@ def proofs(args, session, word, source, known, used, names, contract):
     session.compiler.early = suspected
     session.heard = heard
     session.without = args.without
-    extra, idle = session.lemmas(source, used)
-    alone = set(lemmas(source.decode()))
-    for name in names:
+    extra, idle = (b"", []) if args.pages else session.lemmas(source, used)
+    alone = set() if args.pages else set(args.declared.lemmas)
+    only = bool(idle) and names == [None] and not own
+    for name in [] if only else names:
         label = name or next(iter(contracts), args.file.stem)
         word.start_of(label)
         show(f"{label} ...")
         try:
-            chosen = session.choose(source, name, used) if name else source
-            helpers = within(chosen.decode(), own)
+            chosen = session.choose(hollow(known[label], args.pages[label]), label, used) if args.pages else session.choose(source, name, used) if name else source
+            declared = args.declared if not args.pages and chosen == source else declarations(chosen.decode())
+            helpers = within(declared, own)
             reached.update(helpers)
             if name in alone:
-                helpers = lemmas(chosen.decode())
+                helpers = declared.lemmas
             helpers = [each for each in helpers if each != label]
+            image = args.images.get(label)
+            if isinstance(image, Told):
+                raise Rejected(str(image))
             if args.write_contract:
                 contract = written(args, chosen, label)
-            receipt = session.check(chosen, args.image, args.out, interface=contract, compact=bool(contract and args.out))
+            args.beside = None
+            if args.code:
+                receipt, contract, given = adopted(args, session, chosen, label, known[label], image, client)
+            else:
+                if contract and law and law.macos:
+                    contract = law.page({}).encode()
+                receipt = session.check(chosen, image, args.out, interface=contract, compact=bool(contract and args.out))
             if args.write_contract:
-                args.write_contract.write_bytes(contract)
+                if save is None:
+                    save_contract(args.write_contract, contract)
+                else:
+                    save(contract)
             show()
         except Rejected as e:
             show()
             failed += 1
-            reports.append({"function": label, "proved": False, "reason": str(e)})
+            text, where = shorten(e, args.verbose), {}
+            if args.code:
+                text, where = differing(args.code, label, text, bool(args.pages))
+            reports.append({"function": label, "proved": False, "reason": str(e)} | where)
             if not args.json:
                 print(f"{label}: not proved", flush=True)
-                text = shorten(e, args.verbose)
-                text = differing(args.code, text) if args.code else text
-                print(indent(text if e.internal else text + holder(args.file, text, name)), flush=True)
+                print(indent(text if e.internal or args.pages else text + holder(args.file, source.decode(), text, name)), flush=True)
             continue
         rows = session.found if args.found else []
         kinds = (sort_of(text) for _, _, text in rows)
         more = {"found": [{"line": row[0], "function": row[1], kind: row[2]} for kind, row in zip(kinds, rows)]} if args.found else {}
-        if name in alone or name and not known[name].public:
+        if name in alone or name and not args.pages and not known[name].public:
             kind = {"lemma": True} if name in alone else {"private": True}
             reports.append({"function": name, "proved": True} | kind | {"with": helpers} | more)
             if not args.json:
@@ -476,14 +760,22 @@ def proofs(args, session, word, source, known, used, names, contract):
             if args.python:
                 print("  both checkers accepted the proof, the one in Go and the one in Python", flush=True)
             page = args.contract or args.write_contract
-            told = next(iter(told_by(page).values()), None) if page else contracts.get(label)
+            told = given if args.code else law if client else contracts.get(label)
+            if args.write_contract and not args.code:
+                told = next(iter(functions(contract.decode()).values()), None)
+            if told and not args.code:
+                told = everywhere(told)
             if told:
-                print(indent(told.told(args.verbose, STACK if page or args.code else None)), flush=True)
+                print(indent(told.told(args.verbose, STACK if page or args.code else None, beside=args.code and args.beside)), flush=True)
+            if args.code and args.beside:
+                print(indent(surrounded(args.beside)), flush=True)
     if not args.json and any("private" in r for r in reports):
         print("A private function keeps its contract, but no claim names it: write 'pub fn' to hand its proof on.")
-    if not args.json and any("receipt" in r and contracts[r["function"]].slices for r in reports if r["function"] in contracts):
-        print(VALID)
-    if idle and args.lemmas:
+    if not args.json:
+        told = [contracts[r["function"]] for r in reports if "receipt" in r and r["function"] in contracts]
+        for text in dict.fromkeys(each.valid for each in told if each.slices):
+            print(text)
+    if idle and (args.lemmas or only):
         try:
             session.check(extra)
             print(f"lemmas: proved ({', '.join(idle)})", file=sys.stderr)
@@ -495,6 +787,9 @@ def proofs(args, session, word, source, known, used, names, contract):
     missed = [name for name in own if name not in reached]
     if missed and not args.function:
         print(f"note: not checked, because no public function calls them: {', '.join(missed)}", file=sys.stderr)
+    for name in args.pages:
+        for h, g in contracts[name].near if name in names and not failed else ():
+            print(f"note: the contract of '{name}' asks that {h} and {g} do not overlap. C allows more unless its documents forbid it: write 'same or apart {h}, {g}' if the caller may pass the same memory", file=sys.stderr)
     for note in session.weakened:
         print(f"note: {note}; this is a gap in the prover", file=sys.stderr)
     if session.chosen:
@@ -573,7 +868,7 @@ def library(args):
         program.told(found)
     print(f"wrote the object file {out}")
     try:
-        head.write_text(contracts[name].header())
+        head.write_text(everywhere(contracts[name]).header())
         print(f"wrote the C header {head}")
     except KeyError as e:
         print(f"wrote no C header: the type {e.args[0]} has no form in C")
@@ -642,12 +937,12 @@ def quickest(args):
             shutil.rmtree(bundle)
             print(f"  the proved code is not the measured one: {variant['name']}")
         else:
-            raise Told(f"none of these codes of {name} has a proof" + (f", remove {note} to measure again" if tried == [before] else ""))
+            raise Refused(f"none of these codes of {name} has a proof" + (f", remove {note} to measure again" if tried == [before] else ""))
         page.write_bytes(contract)
         note.write_text(json.dumps(variant | {"key": key}, indent=2) + "\n")
         command = [BIN / "pel-receive", "--object", SYSTEM, name]
         out.write_bytes(subprocess.run(command, input=(bundle / "body.bin").read_bytes(), check=True, capture_output=True).stdout)
-        out.with_suffix(".h").write_text(contracts[name].header())
+        out.with_suffix(".h").write_text(everywhere(contracts[name]).header())
     print(f"chosen and proved: {variant['name']}")
     print(f"wrote {out}, {out.with_suffix('.h')}, {page} and {bundle}, check them with: pel verify {bundle} {page}")
     return 0
@@ -706,8 +1001,48 @@ def placed(path, sha, bundle, image):
     whole = read(path)
     found = whole.count(code)
     if found != 1:
-        raise Told(f"{path} {'does not contain the proved code' if not found else 'contains the proved code more than once'}")
+        raise Refused(f"{path} {'does not contain the proved code' if not found else 'contains the proved code more than once'}")
     return {"path": str(path), "at": whole.index(code)}
+
+
+def linked(args):
+    """The constants that a claim names, compared with those of the program."""
+    file = args.bundle / BESIDE
+    for contract in told_by(args.file).values():
+        contract.sure()
+    if not file.is_file():
+        return None
+    try:
+        said = json.loads(read(file))
+        page, held = said["page"], [(int(far), str(own), None, bytes.fromhex(value)) for far, own, value in said["constants"]]
+        good = (page is None or type(page) is int and 0 <= page < 4096) and held and all(0 <= far < 1 << 64 and own.isidentifier() and value for far, own, _, value in held)
+    except (ValueError, KeyError, TypeError):
+        good = False
+    if not good:
+        raise Told(f"{file} is damaged")
+    if not args.program:
+        raise Told(f"the proved code uses constants outside of itself ({', '.join(own for _, own, _, _ in held)}), so the claim holds only in a file that has them: give it with --program")
+    data, code = read(args.program), read(args.image or args.bundle / "body.bin")
+    try:
+        data = objects.native(data)
+    except objects.Unread as e:
+        raise Refused(f"{args.program}: {e}") from None
+    if data.count(code) != 1:
+        raise Refused(f"{args.program} {'contains the proved code more than once' if code in data else 'does not contain the proved code'}")
+    try:
+        if not objects.linked(data):
+            raise Told(f"{args.program} is not linked yet, so the constants of the proved code have no place: give the library or the program")
+        at = objects.address(data, data.index(code))
+        if page is not None and at % 4096 != page:
+            raise Refused(f"in {args.program} the proved code lies at another place of its page than in the claim ({at % 4096} for {page}): prove the code of this file with --code {args.program}")
+        for far, own, _, value in held:
+            if objects.held(data, (at + far) % (1 << 64), len(value)) != value:
+                raise Refused(f"in {args.program} the constant '{own}' of the proved code has another place or other bytes than in the claim: prove the code of this file with --code {args.program}")
+    except objects.Unread as e:
+        raise Refused(f"{args.program}: {e}") from None
+    except (struct.error, IndexError):
+        raise Refused(f"{args.program}: the file is damaged") from None
+    return page, held
 
 
 def longer(args, name):
@@ -718,12 +1053,29 @@ def longer(args, name):
     return 0
 
 
+@contextlib.contextmanager
+def single(path):
+    """The program itself, or its part for ARM64 if it is made for several processors."""
+    data = read(path)
+    if not data.startswith(objects.FAT):
+        yield path
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        part = Path(folder) / path.name
+        try:
+            part.write_bytes(objects.native(data))
+        except objects.Unread as e:
+            raise Refused(f"{path}: {e}") from None
+        yield part
+
+
 def called(session, args, name, given):
     try:
-        if (args.bundle / "000.holproof").is_file():
-            submitted(args, name)
-        else:
-            session.receive(linked=(args.program, name), **given)
+        with single(args.program) as program:
+            if (args.bundle / "000.holproof").is_file():
+                submitted(args, name, program)
+            else:
+                session.receive(linked=(program, name), **given)
         return True
     except Rejected as e:
         named = re.search(rb"\0_?" + name.encode() + rb"\0", read(args.program))
@@ -734,12 +1086,12 @@ def called(session, args, name, given):
         if re.search("linked bytes differ|expected an ELF function", e.whole):
             if longer(args, name):
                 return True
-            raise Told(f"a function '{name}' in {args.program} is other code than the proved one") from None
+            raise Refused(f"a function '{name}' in {args.program} is other code than the proved one") from None
         reason = e.whole.strip().splitlines()[-1]
-        raise Told(f"cannot tell that '{name}' in {args.program} is the proved code: {reason}") from None
+        raise Refused(f"cannot tell that '{name}' in {args.program} is the proved code: {reason}") from None
 
 
-def submitted(args, name=None):
+def submitted(args, name=None, program=None):
     if args.file.suffix != ".peli" or args.image or args.records:
         raise Told(f"{args.bundle} was not made by 'pel check': it takes a contract file (.peli) and neither --image nor --records")
     if any(contract.stack != "0" for contract in told_by(args.file).values()):
@@ -753,7 +1105,7 @@ def submitted(args, name=None):
         pin = json.loads(subprocess.run([accept, "--identify", claim], capture_output=True, check=True).stdout)["Claim"]
         tools = [[accept]] + [[sys.executable, "-IB", ROOT / "core/check/submission.py"]] * args.python
         for tool in tools:
-            linked = ["--linked", args.program, name] if name else []
+            linked = ["--linked", program, name] if name else []
             done = subprocess.run([*tool, "--still", "--verify", claim, pin, args.bundle, *linked], capture_output=True, text=True)
             said = json.loads(done.stdout) if done.returncode == 0 else {}
             if not said.get("Accepted"):
@@ -762,6 +1114,17 @@ def submitted(args, name=None):
                 reason = f"{found[0]}: {BREAKS}" if found else "the proof does not prove this contract, or it is damaged"
                 raise Rejected(reason, told)
     return said
+
+
+def either(session, given, chosen, found):
+    texts = [chosen.page({}), *map(chosen.page, chosen.guesses)]
+    for text in texts:
+        try:
+            given["interface"] = beside(text.encode(), chosen.name, found) if found else text.encode()
+            return session.receive(**given), functions(text)[chosen.name]
+        except Rejected:
+            if text == texts[-1]:
+                raise
 
 
 def verify(args):
@@ -779,9 +1142,11 @@ def verify(args):
             names = list(public(args.file))
             name = picked(args, names, "verify BUNDLE")
             source = session.choose(source, name, imports(args.file))
-        given = {"source": source, "bundle": args.bundle, "image": image, "interface": interface}
         known = told_by(args.file)
         own = name or next(iter(known), None)
+        outside = linked(args) if contract else None
+        interface = beside(interface, own, outside) if outside else interface
+        given = {"source": source, "bundle": args.bundle, "image": image, "interface": interface}
         chosen = known.get(own)
         if chosen and not args.json:
             chosen.sure()
@@ -791,7 +1156,12 @@ def verify(args):
         try:
             if contract and chosen and chosen.stack == "0" and moved:
                 raise Rejected(f"{moved}: {BREAKS}")
-            receipt = submitted(args) if (args.bundle / "000.holproof").is_file() else session.receive(**given)
+            if (args.bundle / "000.holproof").is_file():
+                receipt = submitted(args)
+            elif contract and chosen and chosen.macos:
+                receipt, chosen = either(session, given, chosen, outside)
+            else:
+                receipt = session.receive(**given)
         except Rejected as e:
             if not args.json:
                 print(f"refused: {args.bundle} does not prove {args.file}")
@@ -803,13 +1173,16 @@ def verify(args):
         if digest(data) != receipt["Image"]:
             raise Told(f"{code} changed while it was read")
         if args.program:
+            if chosen and chosen.macos and not objects.macos(args.program):
+                raise Refused(f"the claim holds for macOS only, and {args.program} is no program for macOS")
             built = placed(args.program, receipt["Image"], args.bundle, args.image)
             found = called(session, args, own, given) if own else False
             built["name"] = own if found else None
             if more := found and longer(args, own):
                 built["behind"] = more
     if args.json:
-        print(json.dumps({"accepted": True, "receipt": receipt} | ({"program": built} if built else {}), indent=2))
+        more = {"constants": [{"name": own, "distance": far, "bytes": value.hex()} for far, own, _, value in outside[1]]} | ({"page": outside[0]} if outside[0] is not None else {}) if outside else {}
+        print(json.dumps({"accepted": True} | more | ({"macos": chosen.macos} if chosen and chosen.macos else {}) | {"receipt": receipt} | ({"program": built} if built else {}), indent=2))
         return 0
     print(f"accepted: {code}, {size(receipt['Bytes'])}, SHA-256 {receipt['Image']}")
     if args.python:
@@ -817,9 +1190,12 @@ def verify(args):
     if args.records:
         print("  the checker written in Pel accepted it too")
     if chosen:
-        print(indent(chosen.told(args.verbose, STACK if contract else None, moved)))
+        print(indent(chosen.told(args.verbose, STACK if contract else None, moved, outside)))
+        print("".join(f"  For a caller in C: {text}\n" for text in chosen.places()), end="")
         if chosen.slices:
-            print(VALID)
+            print(chosen.valid)
+    if outside:
+        print(indent(surrounded(outside)))
     if built:
         if "behind" in built:
             print(f"the function '{own}' in {args.program} begins with this code, at byte {built['at']}")
@@ -867,12 +1243,12 @@ def parser():
     p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
     p.set_defaults(args=[])
 
-    p = command("check", check, "Compile the public functions of a file and prove that the machine code keeps their contracts.", ["pel check core/examples/find_from.pel"])
+    p = command("check", check, "Compile the public functions of a file and prove that the machine code keeps their contracts.", ["pel check core/examples/find_from.pel", "pel check most.peli --code search.o"])
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="*", help="only these functions")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
     p.add_argument("--code", type=Path, metavar="FILE.o", help="prove the function of this name in an object file or program from another compiler, not our own code for it")
-    p.set_defaults(image=None)
+    p.set_defaults(images={})
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="prove this contract too, so that a recipient needs no source")
     p.add_argument("--write-contract", type=Path, metavar="FILE.peli", help="write the contract of the function to this file and prove it")
     p.add_argument("--python", action="store_true", help="also check the proof with the second checker, written in Python")
@@ -930,8 +1306,11 @@ if __name__ == "__main__":
         finally:
             sys.stdout.flush()
         sys.exit(code)
-    except (Told, Unsaid, fastest.Unfit, switches.Unknown) as e:
+    except Refused as e:
         sys.exit(f"pel: {e}")
+    except (Told, Unsaid, fastest.Unfit, switches.Unknown) as e:
+        print(f"pel: {e}", file=sys.stderr)
+        sys.exit(2)
     except Rejected as e:
         sys.exit("pel: " + shorten(e, False))
     except subprocess.CalledProcessError as e:
@@ -946,6 +1325,7 @@ if __name__ == "__main__":
         except BrokenPipeError:
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             sys.exit(141)
-        sys.exit(f"pel: {e}")
+        print(f"pel: {e}", file=sys.stderr)
+        sys.exit(2)
     except KeyboardInterrupt:
         sys.exit(130)

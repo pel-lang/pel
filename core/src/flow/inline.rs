@@ -1,5 +1,5 @@
 use super::even;
-use crate::model::{Access, Signature, Unit, Width};
+use crate::model::{Buffer, Signature, Width};
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,27 +16,18 @@ pub struct Inline {
 #[derive(Clone, Debug)]
 pub struct Window {
     pub part: Expr,
-    pub name: String,
-    pub unit: Unit,
-    pub writes: bool,
-}
-
-#[derive(Clone)]
-struct View {
-    name: String,
-    part: Option<[String; 3]>,
+    pub buffer: Buffer,
+    pub binding: String,
+    pub count: Option<String>,
+    pub snapshot: Option<String>,
 }
 
 struct Scope {
     prefix: String,
-    slices: BTreeMap<String, View>,
+    slices: BTreeMap<String, String>,
     before: BTreeMap<String, String>,
     results: Vec<String>,
     kinds: usize,
-}
-
-fn name(text: &str) -> Box<Expr> {
-    Box::new(Expr::Name(text.into()))
 }
 
 impl Scope {
@@ -50,15 +41,16 @@ impl Scope {
         result.map_or_else(|| format!("{}.{text}", self.prefix), Clone::clone)
     }
 
-    fn view(&self, text: &str) -> Option<&View> {
-        self.slices.get(text)
+    fn resolve(&self, text: &str) -> String {
+        self.slices
+            .get(text)
+            .cloned()
+            .unwrap_or_else(|| self.own(text))
     }
 
     fn earlier(&self, e: &Expr) -> Option<Expr> {
         let mut slices = self.slices.clone();
-        for (text, saved) in &self.before {
-            slices.get_mut(text)?.name.clone_from(saved);
-        }
+        slices.extend(self.before.clone());
         let scope = Scope {
             prefix: self.prefix.clone(),
             slices,
@@ -69,21 +61,6 @@ impl Scope {
         scope.expr(e)
     }
 
-    fn saves(&mut self, lines: &[Line]) {
-        for Line(_, stmt) in lines {
-            if let Stmt::Snapshot(text, from) = stmt {
-                if let Some(view) = self.view(from) {
-                    let part = view.part.clone();
-                    let name = self.own(text);
-                    self.slices.insert(text.clone(), View { name, part });
-                }
-            }
-            for inner in nested(stmt) {
-                self.saves(inner);
-            }
-        }
-    }
-
     fn all(&self, list: &[Expr]) -> Option<Vec<Expr>> {
         list.iter().map(|e| self.expr(e)).collect()
     }
@@ -92,48 +69,24 @@ impl Scope {
         Some([Box::new(self.expr(a)?), Box::new(self.expr(b)?)])
     }
 
-    fn shifted(&self, view: &View, e: &Expr) -> Option<Box<Expr>> {
-        let e = Box::new(self.expr(e)?);
-        Some(match (&view.part, e.as_ref()) {
-            (None, _) => e,
-            (Some([low, ..]), Expr::Num(0)) => name(low),
-            (Some([low, ..]), _) => Box::new(Expr::Plus(name(low), e)),
-        })
-    }
-
     fn expr(&self, e: &Expr) -> Option<Expr> {
         Some(match e {
             Expr::Num(_) | Expr::Variant(..) => e.clone(),
-            Expr::Name(text) => match self.view(text) {
-                Some(view) => match &view.part {
-                    None => Expr::Name(view.name.clone()),
-                    Some([low, high, _]) => Expr::Slice(view.name.clone(), name(low), name(high)),
-                },
-                None => Expr::Name(self.own(text)),
-            },
-            Expr::Length(text) => {
-                let view = self.view(text)?;
-                match &view.part {
-                    None => Expr::Length(view.name.clone()),
-                    Some([_, _, size]) => *name(size),
-                }
-            }
+            Expr::Name(text) => Expr::Name(self.resolve(text)),
+            Expr::Length(text) => Expr::Length(self.resolve(text)),
             Expr::Find(a, b) => {
                 let [a, b] = self.pair(a, b)?;
                 Expr::Find(a, b)
             }
-            Expr::At(text, at, part) => match self.view(text) {
-                Some(view) => Expr::At(view.name.clone(), self.shifted(view, at)?, *part),
-                None => Expr::At(self.own(text), Box::new(self.expr(at)?), *part),
-            },
+            Expr::At(text, at, part) => {
+                Expr::At(self.resolve(text), Box::new(self.expr(at)?), *part)
+            }
             Expr::Matches(text, at, bytes) => {
-                let view = self.view(text).filter(|v| v.part.is_none())?;
-                Expr::Matches(view.name.clone(), Box::new(self.expr(at)?), bytes.clone())
+                Expr::Matches(self.resolve(text), Box::new(self.expr(at)?), bytes.clone())
             }
             Expr::Slice(text, low, high) => {
-                let view = self.view(text)?;
-                let (low, high) = (self.shifted(view, low)?, self.shifted(view, high)?);
-                Expr::Slice(view.name.clone(), low, high)
+                let [low, high] = self.pair(low, high)?;
+                Expr::Slice(self.resolve(text), low, high)
             }
             Expr::Old(e) => self.earlier(e)?,
             Expr::Record(k, list) => Expr::Record(*k, self.all(list)?),
@@ -209,7 +162,13 @@ impl Scope {
         let results = inline.results.iter();
         let windows = inline.windows.iter().map(|w| {
             let part = self.expr(&w.part)?;
-            Some(Window { part, ..w.clone() })
+            Some(Window {
+                part,
+                buffer: w.buffer.clone(),
+                binding: self.own(&w.binding),
+                count: w.count.as_ref().map(|n| self.own(n)),
+                snapshot: w.snapshot.as_ref().map(|n| self.own(n)),
+            })
         });
         Some(Inline {
             head: self.lines(&inline.head)?,
@@ -269,13 +228,9 @@ impl Scope {
                     Stmt::Unpack(names.collect(), f.clone(), self.all(args)?)
                 }
                 Stmt::Inline(inline) => Stmt::Inline(Box::new(self.inner(inline)?)),
-                Stmt::Snapshot(text, from) => {
-                    Stmt::Snapshot(self.own(text), self.view(from)?.name.clone())
-                }
+                Stmt::Snapshot(text, from) => Stmt::Snapshot(self.own(text), self.resolve(from)),
                 Stmt::Write(text, at, value, part) => {
-                    let view = self.view(text)?;
-                    let at = *self.shifted(view, at)?;
-                    Stmt::Write(view.name.clone(), at, self.expr(value)?, *part)
+                    Stmt::Write(self.resolve(text), self.expr(at)?, self.expr(value)?, *part)
                 }
             };
             out.push(Line(*line, stmt));
@@ -339,6 +294,7 @@ fn openable(f: &Function) -> Result<(), String> {
         f if f.effects || f.system.is_some() => "act on the system",
         f if f.decreases.is_some() => "call itself",
         f if !f.locals.is_empty() => "have a local array",
+        f if f.signature.returned.is_some() => "return a slice",
         f if !plain(&f.signature) => "change a number of the caller",
         _ => return Ok(()),
     };
@@ -386,39 +342,28 @@ fn opened(
             }
             Err(buffer) => buffer,
         };
-        let mut window = Window {
-            part: arg.clone(),
-            name: own.clone(),
-            unit: buffer.unit,
-            writes: buffer.access == Access::Write,
-        };
-        let view = match arg {
-            Expr::Name(slice) => View {
-                name: slice.clone(),
-                part: None,
-            },
-            Expr::Slice(slice, low, high) => {
-                let part = ["low", "high", "size"].map(|end| format!("{}.{end}", scope.own(own)));
-                let [first, last, size] = &part;
-                let whole = Expr::Minus(name(last), name(first));
-                window.part = Expr::Slice(slice.clone(), name(first), name(last));
-                for (n, e) in [(first, low.as_ref()), (last, high.as_ref()), (size, &whole)] {
-                    head.push(Line(line, Stmt::Let(n.clone(), e.clone(), false, None)));
-                }
-                View {
-                    name: slice.clone(),
-                    part: Some(part),
-                }
-            }
-            _ => return None,
-        };
-        windows.push(window);
-        if given.has_writes() {
-            let saved = format!("{}.old", scope.own(own));
-            head.push(Line(line, Stmt::Snapshot(saved.clone(), view.name.clone())));
-            scope.before.insert(own.clone(), saved);
+        if !matches!(arg, Expr::Name(_) | Expr::Slice(..)) {
+            return None;
         }
-        scope.slices.insert(own.clone(), view);
+        let binding = scope.own(own);
+        let snapshot = given.has_writes().then(|| format!("{binding}.old"));
+        if let Some(saved) = &snapshot {
+            scope.before.insert(own.clone(), saved.clone());
+        }
+        let count = match buffer.sized {
+            Some(size) => {
+                let scalar = given.scalars.iter().find(|v| v.slot == size.slot)?;
+                Some(scope.own(&scalar.name))
+            }
+            None => None,
+        };
+        windows.push(Window {
+            part: arg.clone(),
+            buffer: buffer.clone(),
+            binding,
+            count,
+            snapshot,
+        });
     }
     for table in given.buffers.iter().filter(|b| b.table()) {
         if given.has_writes() {
@@ -429,13 +374,8 @@ fn opened(
             ));
             scope.before.insert(table.name.clone(), saved);
         }
-        let view = View {
-            name: table.name.clone(),
-            part: None,
-        };
-        scope.slices.insert(table.name.clone(), view);
+        scope.slices.insert(table.name.clone(), table.name.clone());
     }
-    scope.saves(&callee.body);
     let results = names.into_iter().zip(kinds);
     Some(Inline {
         head,
@@ -447,13 +387,38 @@ fn opened(
     })
 }
 
+fn bind_tail(lines: &mut Vec<Line>, all: &[Function], tiny: &BTreeSet<String>) {
+    let Some(Line(line, stmt)) = lines.last_mut() else {
+        return;
+    };
+    let Stmt::Call(f, args) = stmt else { return };
+    let Some(callee) = all.iter().find(|h| h.inline && h.name == *f) else {
+        return;
+    };
+    if tiny.contains(f) {
+        return;
+    }
+    let names: Vec<_> = (0..callee.results().len())
+        .map(|k| (format!("#tail{k}"), false))
+        .collect();
+    let mut values: Vec<_> = names.iter().map(|(n, _)| Expr::Name(n.clone())).collect();
+    let exit = match values.len() {
+        1 => Stmt::Return(values.remove(0)),
+        _ => Stmt::Give(values),
+    };
+    let line = *line;
+    *stmt = bound(names, std::mem::take(f), std::mem::take(args));
+    lines.push(Line(line, exit));
+}
+
 fn replace(
-    lines: &mut [Line],
+    lines: &mut Vec<Line>,
     all: &[Function],
     tiny: &BTreeSet<String>,
     often: bool,
     told: &mut String,
 ) -> Result<(), String> {
+    bind_tail(lines, all, tiny);
     for Line(line, stmt) in lines {
         match stmt {
             Stmt::If(_, a, b) => {

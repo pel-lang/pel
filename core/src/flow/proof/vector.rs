@@ -5,6 +5,7 @@ use crate::flow::act::Act;
 use crate::flow::solve::lane::masked;
 use crate::flow::{plain, Node, Term};
 use crate::model::Size;
+use std::fmt::Write;
 
 pub(super) fn drawn(op: Option<&Insn>) -> Option<Reg> {
     match op {
@@ -53,7 +54,7 @@ impl Writer<'_> {
         }
     }
 
-    fn lookup(&self, m: &Simulation) -> String {
+    pub(super) fn lookup(&self, m: &Simulation) -> String {
         let rules = m.rules();
         let plain = format!("rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}]");
         format!("{{ assumption | {{ {plain} >> {{ assumption | arith }} }} | {{ simp [UPDATE_def{rules}] >> arith }} }}")
@@ -75,6 +76,7 @@ impl Writer<'_> {
             (Vector::Three(op, size, d, n, r), Some(x)) => {
                 self.three(m, at, x, (op, size), [d, n, r])
             }
+            (Vector::Table(_, d, n, r), Some(x)) => self.spread_table(m, at, x, [d, n, r]),
             (Vector::By(_, d, n, r, i), Some(x)) => self.parted(m, at, x, [d, n, r], i),
             (Vector::Spread(size, d, n), Some(x)) => self.splat(m, at, x, size, [d, n]),
             (Vector::Left(size, d, n, k), Some(x)) => {
@@ -124,16 +126,41 @@ impl Writer<'_> {
         let [t, n, r] = [d, n, r].map(|r| r - SLOT);
         let close = "{ assumption } { apply wadd_small >> arith }";
         self.line(match (op, size) {
-            (Trio::Equal, Size::Byte) => format!("apply step_ceq \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
-            (Trio::Above, Size::Byte) => format!("apply step_hi \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
-            (Trio::Min, Size::Byte) => format!("apply step_min8 \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
-            (Trio::Add, Size::Word) => format!("apply step_add4 \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
+            (Trio::Equal, Size::Byte) if !self.below => format!("apply step_ceq \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
+            (Trio::Above, Size::Byte) if !self.below => format!("apply step_hi \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
+            (Trio::Min, Size::Byte) if !self.below => format!("apply step_min8 \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
+            (Trio::Add, Size::Word) if !self.below => format!("apply step_add4 \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
             _ => {
                 let form = form.split(' ').map(|x| format!(" \"{x}\"")).collect::<String>();
                 let body = body.replace('K', &k.to_string());
                 format!("apply step_three{form} \"{s}\" \"{t}\" \"{n}\" \"{r}\" \"{k}\" \"{}\" \"\\x y. {body}\" \"{a}\" \"{b}\" \"{value}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ intro; {{ simp [wthree_def, wmask_def, wless_def] | {{ cases \"y <= x\" >> {{ cases \"x < y\" >> {{ simp [wthree_def, wmask_def, wless_def] | arith }} }} }} }} }} {read} {read} {{ have size \"pow2 {s} = {k}\" {{ simp [pow2_num] }}; unfold [lane_{name}_def]; rewrite [size] }}", 16 / k)
             }
         });
+        m.write(d, format!("(vall {value})"));
+        Ok(())
+    }
+
+    fn spread_table(
+        &mut self,
+        m: &mut Simulation,
+        at: usize,
+        x: Term,
+        [d, n, r]: [Reg; 3],
+    ) -> Result<(), String> {
+        let (tables, index) = self.flow.lookups.get(&x).ok_or(crate::VECTORS)?;
+        let [index, value] = [*index, x].map(|x| self.flow.show(x, &plain));
+        let read = self.lookup(m);
+        let [t, n, r] = [d, n, r].map(|r| r - SLOT);
+        let (mut names, mut seats, mut sums) = (String::new(), String::new(), String::new());
+        for (j, &table) in tables.iter().enumerate() {
+            write!(names, " \"{}\"", self.flow.show(table, &plain)).unwrap();
+            if j > 0 {
+                write!(seats, " \"{}\"", n + j as u16).unwrap();
+                sums.push_str(" { arith }");
+            }
+        }
+        let reads = format!(" {read}").repeat(tables.len() + 1);
+        self.line(format!("apply step_table_{} \"{t}\" \"{n}\" \"{r}\"{seats}{names} \"{index}\" \"{}\" {{ assumption }} {{ apply wadd_small >> arith }} {{ arith }}{sums}{reads}", tables.len(), place(at + 4)));
         m.write(d, format!("(vall {value})"));
         Ok(())
     }
@@ -151,7 +178,7 @@ impl Writer<'_> {
         let [a, b, value] = [a, b, x].map(|x| self.flow.show(x, &plain));
         let read = self.lookup(m);
         let [t, n, r] = [d, n, r].map(|r| r - SLOT);
-        self.line(format!("apply step_look \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{}\" {{ assumption }} {{ apply wadd_small >> arith }} {read} {read}", place(at + 4)));
+        self.line(format!("apply step_look \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{}\" {{ assumption }} {{ apply wadd_small >> arith }} {{ arith }} {read} {read}", place(at + 4)));
         m.write(d, format!("(vall {value})"));
         Ok(())
     }
@@ -359,7 +386,7 @@ impl Writer<'_> {
             false => ("right", 2 * bits - by),
         };
         self.line(match (left, size) {
-            (true, Size::Word) => format!("apply step_shift4 \"{t}\" \"{n}\" \"{by}\" \"{a}\" \"{next}\" {close} {read}"),
+            (true, Size::Word) if !self.below => format!("apply step_shift4 \"{t}\" \"{n}\" \"{by}\" \"{a}\" \"{next}\" {close} {read}"),
             _ => format!("apply step_{name} \"{s}\" \"{k}\" \"{}\" \"{by}\" \"{word}\" \"{t}\" \"{n}\" \"{a}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ simp [wsize_def] }} {{ diffs; arith }} {read}", 16 / k),
         });
         m.write(d, format!("(vall {value})"));
@@ -387,7 +414,11 @@ impl Writer<'_> {
             (Size::Double, _) => format!("apply step_take_high \"{d}\" \"{t}\" \"{v}\" \"{next}\" {{ assumption }} {step} {read}"),
             _ => format!("apply step_take \"{s}\" \"{k}\" \"{i}\" \"{}\" \"{d}\" \"{t}\" \"{v}\" \"{next}\" {{ assumption }} {step} {{ arith }} {{ simp [pow2_num] }} {{ simp [wunit_def] }} {{ arith }} {{ arith }} {{ arith }} {read}", (2 * i + 1) << s),
         });
-        m.write(d, self.flow.show(x, &plain));
+        let value = self.flow.show(x, &plain);
+        if !self.code.flat.is_empty() {
+            self.lane_fits(at, &value, size);
+        }
+        m.write(d, value);
         Ok(())
     }
 
@@ -438,10 +469,21 @@ impl Writer<'_> {
             Trio::Or => "or",
             _ => "xor",
         };
+        let rule = match (self.below, op) {
+            (true, Trio::And) => "land",
+            (true, Trio::Xor) => "lxor",
+            _ => name,
+        };
         let [a, b, value] = [a, b, x].map(|x| self.flow.show(x, &plain));
+        let held = [n, r].map(|r| m.read(r));
+        let turned = a != b && held == [format!("(vall {b})"), format!("(vall {a})")];
+        let (a, b) = if turned { (b, a) } else { (a, b) };
         let (s, k, read) = (size as u8, size.bytes(), self.lookup(m));
         let [t, n, r] = [d, n, r].map(|r| r - SLOT);
-        self.line(format!("apply step_{name} \"{s}\" \"{k}\" \"{}\" \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{}\" {{ assumption }} {{ apply wadd_small >> arith }} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {read} {read}", 16 / k, place(at + 4)));
+        self.line(format!("apply step_{rule} \"{s}\" \"{k}\" \"{}\" \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{}\" {{ assumption }} {{ apply wadd_small >> arith }} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {read} {read}", 16 / k, place(at + 4)));
+        if turned {
+            self.line(format!("have turn{at} \"lane_{name} {s} {a} {b} 0 = {}\" {{ apply lane_{name}_turn }}; rewrite [turn{at}]", &value[1..value.len() - 1]));
+        }
         m.write(d, format!("(vall {value})"));
         Ok(())
     }
@@ -459,7 +501,15 @@ impl Writer<'_> {
         };
         let [a, value] = [a, x].map(|x| self.flow.show(x, &plain));
         let (s, k, read) = (size as u8, size.bytes(), self.lookup(m));
-        self.line(format!("apply step_dup \"{k}\" \"{}\" \"{n}\" \"{s}\" \"{a}\" \"{}\" {{ assumption }} {{ apply wadd_small >> arith }} {{ arith }} {{ simp [wunit_def, pow2_num] }} {read} {{ assumption | arith | {{ unfold [WORD_def]; arith }} | {TRY} }}", d - SLOT, place(at + 4)));
+        let held = m.read(n);
+        let cut = !self.code.flat.is_empty() && held != a;
+        let first = if cut { &held } else { &a };
+        self.line(format!("apply step_dup \"{k}\" \"{}\" \"{n}\" \"{s}\" \"{first}\" \"{}\" {{ assumption }} {{ apply wadd_small >> arith }} {{ arith }} {{ simp [wunit_def, pow2_num] }} {read} {{ assumption | arith | {{ unfold [WORD_def]; arith }} | {TRY} }}", d - SLOT, place(at + 4)));
+        if cut {
+            let whole = format!("lane_spread {s} {held} 0 0 = lane_spread {s} {a} 0 0");
+            let limit = size.limit();
+            self.line(format!("have low{at} \"{whole}\" {{ have cut \"MOD {held} {limit} = {a}\" {{ assumption | arith | simp }}; have raw \"lane_spread {s} {held} 0 0 = lane_spread {s} (MOD {held} {limit}) 0 0\" {{ apply spread_low \"{s}\" \"{k}\" \"{}\" {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ simp [pow2_num] }} }}; unfold_at raw [cut]; assumption }}; rewrite [low{at}]", 16 / k));
+        }
         m.write(d, format!("(vall {value})"));
         Ok(())
     }
@@ -551,7 +601,13 @@ impl Writer<'_> {
         Ok(format!("have end \"{rbase} + {len} < WORD\" {{ apply span_end \"{rbase}\" \"{len}\" \"h\"; assumption }}; have near \"{index} <= {len}\" {TRY}; arith"))
     }
 
-    fn window(&mut self, i: usize, x: Term, right: &str) -> Result<String, String> {
+    pub(super) fn window(
+        &mut self,
+        i: usize,
+        x: Term,
+        right: &str,
+        width: u64,
+    ) -> Result<String, String> {
         let (region, index) = match self.flow.node(x) {
             Node::Load(_, region, index, _) | Node::Store(_, region, index, ..) => (region, index),
             _ => return Err("missing vector in memory".into()),
@@ -564,7 +620,7 @@ impl Writer<'_> {
             true => format!("; unfold_at allow{i} [add_zero]"),
             false => String::new(),
         };
-        self.line(format!("have fits{i} \"{k} + 16 <= {len}\" {TRY}\n  have end{i} \"{rbase} + {len} < WORD\" {{ apply span_end \"{rbase}\" \"{len}\" \"h\"; assumption }}\n  have edge{i} \"{first} + 16 <= WORD\" {{ arith }}\n  have allow{i} \"permits {right} ({rbase} + {k}) 16\" {{ apply access_window \"{right}\" \"{rbase}\" \"{len}\" >> {{ assumption | arith }} }}{zero}\n  have every{i} \"!j. j < 16 ==> {right} ({first} + j)\" {{ have ok \"permits {right} {first} 16\" {{ assumption }}; unfold_at ok [permits_def]; assumption }}"));
+        self.line(format!("have fits{i} \"{k} + {width} <= {len}\" {TRY}\n  have end{i} \"{rbase} + {len} < WORD\" {{ apply span_end \"{rbase}\" \"{len}\" \"h\"; assumption }}\n  have edge{i} \"{first} + {width} <= WORD\" {{ arith }}\n  have allow{i} \"permits {right} ({rbase} + {k}) {width}\" {{ apply access_window \"{right}\" \"{rbase}\" \"{len}\" >> {{ assumption | arith }} }}{zero}\n  have every{i} \"!j. j < {width} ==> {right} ({first} + j)\" {{ have ok \"permits {right} {first} {width}\" {{ assumption }}; unfold_at ok [permits_def]; assumption }}"));
         Ok(first)
     }
 
@@ -604,7 +660,7 @@ impl Writer<'_> {
         let Node::Load(_, region, index, _) = self.flow.node(x) else {
             return Err("missing read of a vector".into());
         };
-        let first = self.window(i, x, "R")?;
+        let first = self.window(i, x, "R", 16)?;
         let (base, len) = (region.0, self.law.signature.room(region));
         let rbase = crate::arm::word(base);
         let k = self.flow.show(index, &plain);
@@ -652,7 +708,7 @@ impl Writer<'_> {
         let Node::Store(_, region, index, value, _) = self.flow.node(x) else {
             return Err("missing write of a vector".into());
         };
-        let first = self.window(i, x, "W")?;
+        let first = self.window(i, x, "W", 16)?;
         let (base, len) = (region.0, self.law.signature.room(region));
         let value = self.flow.show(value, &plain);
         let mut rule = String::new();

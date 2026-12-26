@@ -291,8 +291,10 @@ impl Parser<'_> {
 
     pub(super) fn label(&self, last: &mut Function, helpers: &mut [Function]) {
         let all = std::sync::Arc::<[String]>::from(&self.fields[..]);
+        let cells = self.cells();
         for f in helpers.iter_mut().chain([last]) {
             f.fields = all.clone();
+            f.cells = cells.clone();
         }
     }
 }

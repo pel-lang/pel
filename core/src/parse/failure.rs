@@ -36,6 +36,13 @@ impl Parser<'_> {
         self.expect("?")?;
         let mut all = self.called(line, name, args, out)?;
         let error = all.pop().ok_or("expected an error")?;
+        let test = Guard::Test(line, Condition(error.clone(), Cmp::Ne, Expr::Num(0)));
+        let failure = self.failed_exit(self.cleanups.len(), line, error)?;
+        search::expand(line, Stmt::If(test, failure, Vec::new()), out)?;
+        Ok(Some(all))
+    }
+
+    pub(super) fn failure(&self, error: Expr) -> Result<Stmt, String> {
         let widths = self.answers.iter().flat_map(|&s| self.parts("", s));
         let widths = widths.map(|p| p.1).collect::<Vec<_>>();
         if widths.iter().any(|w| matches!(w, Width::Vector(_))) {
@@ -47,19 +54,17 @@ impl Parser<'_> {
         });
         let mut given = zeros.collect::<Vec<_>>();
         given.pop();
-        let test = Guard::Test(line, Condition(error.clone(), Cmp::Ne, Expr::Num(0)));
-        let leave = match given.is_empty() {
+        if let Some(loan) = self.borrowed() {
+            let zero = || Box::new(Expr::Num(0));
+            let empty = Expr::Slice(loan.source.clone(), zero(), zero());
+            given.insert(loan.slot, empty);
+        }
+        Ok(match given.is_empty() {
             true => Stmt::Return(error),
             false => {
                 given.push(error);
                 Stmt::Give(given)
             }
-        };
-        search::expand(
-            line,
-            Stmt::If(test, vec![Line(line, leave)], Vec::new()),
-            out,
-        )?;
-        Ok(Some(all))
+        })
     }
 }

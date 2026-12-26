@@ -1,0 +1,80 @@
+struct Ticket { slot: usize, stamp: usize }
+
+const ISSUED: usize = 9223372036854775808;
+const RETIRED: usize = 9223372036854775807;
+const LAST: usize = 18446744073709551614;
+
+spec fn current(state: &[u64], ticket: Ticket) -> bool {
+    ticket.slot < state.len() && ticket.stamp >= ISSUED &&
+        ticket.stamp <= LAST && state[ticket.slot] == ticket.stamp
+}
+
+inline fn live(state: &[u64], slot: usize, stamp: usize) -> bool
+    ensures result == current(state, Ticket { slot, stamp })
+{
+    return slot < state.len() && stamp >= ISSUED &&
+        stamp <= LAST && state[slot] == stamp;
+}
+
+fn acquire(state: &mut [u64]) -> (own Ticket, error)
+    ensures result.1 == 0 || result.1 == 1,
+        result.1 == 0 ==> result.0.slot < state.len(),
+        result.1 == 0 ==> old(state[result.0.slot]) < RETIRED,
+        result.1 == 0 ==> result.0.stamp == old(state[result.0.slot]) + ISSUED,
+        result.1 == 0 ==> state[result.0.slot] == result.0.stamp,
+        result.1 != 0 ==> result.0.slot == state.len(),
+        result.1 != 0 ==> result.0.stamp == 0,
+        forall i in 0..result.0.slot: old(state[i]) >= RETIRED,
+        forall i in 0..state.len(): i != result.0.slot ==> state[i] == old(state[i])
+{
+    let mut i = 0;
+    while i < state.len()
+        invariant i <= state.len(),
+            forall j in 0..i: state[j] >= RETIRED,
+            forall j in 0..state.len(): state[j] == old(state[j])
+    {
+        if state[i] < RETIRED {
+            let stamp = state[i] + ISSUED;
+            state[i] = stamp;
+            return (Ticket { slot: i, stamp }, 0);
+        }
+        i = i + 1;
+    }
+    return (Ticket { slot: i, stamp: 0 }, 1);
+}
+
+fn release(state: &mut [u64], ticket: consume Ticket) -> error
+    ensures result == 0 || result == 1,
+        result == 0 ==> old(current(state, ticket)) == true,
+        result != 0 ==> old(current(state, ticket)) == false,
+        result == 0 ==> ticket.slot < state.len(),
+        result == 0 ==> ticket.stamp >= ISSUED,
+        result == 0 ==> state[ticket.slot] == ticket.stamp - RETIRED,
+        forall i in 0..state.len(): i != ticket.slot ==> state[i] == old(state[i]),
+        forall i in 0..state.len(): result != 0 ==> state[i] == old(state[i])
+{
+    if !live(state, ticket.slot, ticket.stamp) { return 1; }
+    state[ticket.slot] = ticket.stamp - RETIRED;
+    return 0;
+}
+
+fn loan[T](space: &mut [T], state: &[u64], width: usize, ticket: borrow Ticket) -> (&mut [T], error)
+    requires width > 0, state.len() * width <= space.len()
+    ensures result.1 == 0 || result.1 == 1,
+        result.1 == 0 ==> current(state, ticket) == true,
+        result.1 != 0 ==> current(state, ticket) == false,
+        result.1 == 0 ==> result.0 is space[ticket.slot * width..ticket.slot * width + width],
+        result.1 == 0 ==> result.0.len() == width,
+        result.1 != 0 ==> result.0 is space[..0],
+        forall i in 0..space.len(): space[i] == old(space[i])
+{
+    if !live(state, ticket.slot, ticket.stamp) { return (space[..0], 1); }
+    let start = ticket.slot * width;
+    return (space[start..start + width], 0);
+}
+
+inline fn publish(ticket: consume Ticket) -> (usize, usize)
+    ensures result.0 == ticket.slot, result.1 == ticket.stamp
+{
+    return (ticket.slot, ticket.stamp);
+}

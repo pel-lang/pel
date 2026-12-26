@@ -102,6 +102,47 @@ proof
   { simp; cases "aok W r n a (2 * k)" >> simp [shed_def] }
 qed
 
+theorem wmoved_local: !l k t n a v R W r z c p g h nf vf. agree_on R g h ==>
+  shed (wmoved l k t n a v R W r z c p g nf vf) = shed (wmoved l k t n a v R W r z c p h nf vf)
+proof
+  intro; unfold [wmoved_def]; cases "l = 1"
+  { simp; cases "aok R r n a k"
+    { have room "!j. j < k ==> (R:num -> bool) (a + j)" { unfold_at h3 [aok_def]; assumption }
+      have same "setv r t (\i. if i < k then (g:num -> num) (a + i) else 0) = setv r t (\i. if i < k then h (a + i) else 0)"
+        { apply setv_same; intro; cases "i < k" { simp; unfold_at h1 [agree_on_def]; apply h1; apply room; assumption } { simp } }
+      simp [shed_def, same] }
+    { simp [shed_def] } }
+  { simp; cases "aok W r n a k" >> simp [shed_def] }
+qed
+
+theorem wmore_local: !l b g k y t n a v R W r z c p m h nf vf. agree_on R m h ==>
+  shed (wmore l b g k y t n a v R W r z c p m nf vf) = shed (wmore l b g k y t n a v R W r z c p h nf vf)
+proof
+  intro; unfold [wmore_def]; cases "l = 1"
+  { simp; cases "aok R r n a (y * g)"
+    { have room "!j. j < y * g ==> (R:num -> bool) (a + j)" { unfold_at h3 [aok_def]; assumption }
+      have same "(\i. if i < y * g then (m:num -> num) (a + i) else 0) = (\i. if i < y * g then h (a + i) else 0)"
+        { ext; cases "x < y * g" { simp; unfold_at h1 [agree_on_def]; apply h1; apply room; assumption } { simp } }
+      simp [shed_def, same] }
+    { simp [shed_def] } }
+  { simp; cases "aok W r n a (y * g)" >> simp [shed_def] }
+qed
+
+theorem wpaired_local: !l k t u n a v R W r z c p g h nf vf. agree_on R g h ==>
+  shed (wpaired l k t u n a v R W r z c p g nf vf) = shed (wpaired l k t u n a v R W r z c p h nf vf)
+proof
+  intro; unfold [wpaired_def]; cases "l = 1"
+  { simp; cases "aok R r n a (2 * k)"
+    { have room "!j. j < 2 * k ==> (R:num -> bool) (a + j)" { unfold_at h3 [aok_def]; assumption }
+      have one "setv r t (\i. if i < k then (g:num -> num) (a + i) else 0) = setv r t (\i. if i < k then h (a + i) else 0)"
+        { apply setv_same; intro; cases "i < k" { simp; unfold_at h1 [agree_on_def]; apply h1; apply room; arith } { simp } }
+      have two "!s. setv s u (\i. if i < k then (g:num -> num) (a + (k + i)) else 0) = setv s u (\i. if i < k then h (a + (k + i)) else 0)"
+        { intro; apply setv_same; intro; cases "i < k" { simp; unfold_at h1 [agree_on_def]; apply h1; apply room; arith } { simp } }
+      simp [shed_def, one, two] }
+    { simp [shed_def] } }
+  { simp; cases "aok W r n a (2 * k)" >> simp [shed_def] }
+qed
+
 theorem pick_low: !g k j i. (g = 2 \/ g = 3 \/ g = 4) ==> (k = 1 \/ k = 2 \/ k = 4 \/ k = 8) ==> j < g ==> i < 16 ==> (DIV i k * g + j) * k + MOD i k < 16 * g
 proof
   intro; have pos "0 < k" { cases h2 >> arith }
@@ -155,7 +196,7 @@ theorem wgo_local: !x R W r z c p g h nf vf. agree_on R g h ==>
   shed (wgo x R W r z c p g nf vf) = shed (wgo x R W r z c p h nf vf)
 proof
   apply winstr_induct
-  repeat { intro; rewrite [wgo_def] >> { { apply wmem_local; assumption } | { apply wpair_local; assumption } | { apply wmany_local { apply wregs_three } { apply wbyte_four } { assumption } } | { simp [wset_def, shed_def] } | { cases "(r:num -> num) 32 = 0" >> simp [wset_def, shed_def] } } }
+  repeat { intro; rewrite [wgo_def] >> { { apply wmem_local; assumption } | { apply wmoved_local; assumption } | { apply wmore_local; assumption } | { apply wpair_local; assumption } | { apply wpaired_local; assumption } | { apply wmany_local { apply wregs_three } { apply wbyte_four } { assumption } } | { simp [wset_def, shed_def] } | { cases "(r:num -> num) 32 = 0" >> simp [wset_def, shed_def] } } }
 qed
 
 theorem go_local: !i R W r z c p g h nf vf. agree_on R g h ==>
@@ -238,6 +279,34 @@ proof
     { simp [memory_def] } }
 qed
 
+theorem wmoved_point: !l k t n a v R W r z c p g h nf vf q. (g:num -> num) q = h q ==>
+  memory (wmoved l k t n a v R W r z c p g nf vf) q = memory (wmoved l k t n a v R W r z c p h nf vf) q
+proof
+  intro; unfold [wmoved_def]; cases "l = 1"
+  { simp; cases "aok R r n a k" >> simp [memory_def] }
+  { simp; cases "aok W r n a k" { have s "store k g a (wlane k (lanes r t) 0) q = store k h a (wlane k (lanes r t) 0) q" { apply store_point; assumption }; simp [memory_def, s] } { simp [memory_def] } }
+qed
+
+theorem wmore_point: !l b g k y t n a v R W r z c p m h nf vf q. (m:num -> num) q = h q ==>
+  memory (wmore l b g k y t n a v R W r z c p m nf vf) q = memory (wmore l b g k y t n a v R W r z c p h nf vf) q
+proof
+  intro; unfold [wmore_def]; cases "l = 1"
+  { simp; cases "aok R r n a (y * g)" >> simp [memory_def] }
+  { simp; cases "aok W r n a (y * g)" { have s "store (y * g) m a (load (y * g) (wgather b g k y t r) 0) q = store (y * g) h a (load (y * g) (wgather b g k y t r) 0) q" { apply store_point; assumption }; simp [memory_def, s] } { simp [memory_def] } }
+qed
+
+theorem wpaired_point: !l k t u n a v R W r z c p g h nf vf q. (g:num -> num) q = h q ==>
+  memory (wpaired l k t u n a v R W r z c p g nf vf) q = memory (wpaired l k t u n a v R W r z c p h nf vf) q
+proof
+  intro; unfold [wpaired_def]; cases "l = 1"
+  { simp; cases "aok R r n a (2 * k)" >> simp [memory_def] }
+  { simp; cases "aok W r n a (2 * k)"
+    { have one "store k g a (wlane k (lanes r t) 0) q = store k h a (wlane k (lanes r t) 0) q" { apply store_point; assumption }
+      have two "store k (store k g a (wlane k (lanes r t) 0)) (a + k) (wlane k (lanes r u) 0) q = store k (store k h a (wlane k (lanes r t) 0)) (a + k) (wlane k (lanes r u) 0) q" { apply store_point; assumption }
+      simp [memory_def, two] }
+    { simp [memory_def] } }
+qed
+
 theorem wmany_point: !l e k t n a R W r z c p g h nf vf q. (g:num -> num) q = h q ==>
   memory (wmany l e k t n a R W r z c p g nf vf) q = memory (wmany l e k t n a R W r z c p h nf vf) q
 proof
@@ -250,7 +319,7 @@ theorem wgo_point: !x R W r z c p g h nf vf q. (g:num -> num) q = h q ==>
   memory (wgo x R W r z c p g nf vf) q = memory (wgo x R W r z c p h nf vf) q
 proof
   apply winstr_induct
-  repeat { intro; rewrite [wgo_def] >> { { apply wmem_point; assumption } | { apply wpair_point; assumption } | { apply wmany_point; assumption } | { simp [wset_def, memory_def, h1] } | { cases "(r:num -> num) 32 = 0" >> simp [wset_def, memory_def, h1] } } }
+  repeat { intro; rewrite [wgo_def] >> { { apply wmem_point; assumption } | { apply wmoved_point; assumption } | { apply wmore_point; assumption } | { apply wpair_point; assumption } | { apply wpaired_point; assumption } | { apply wmany_point; assumption } | { simp [wset_def, memory_def, h1] } | { cases "(r:num -> num) 32 = 0" >> simp [wset_def, memory_def, h1] } } }
 qed
 
 theorem go_point: !i R W r z c p g h nf vf q. (g:num -> num) q = h q ==>

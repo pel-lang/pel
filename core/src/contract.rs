@@ -370,6 +370,14 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num
 }
 
 impl<E> Graph<E> {
+    pub(crate) fn ends(&self) -> String {
+        let mut out = String::new();
+        for (_, slot) in self.signature.places() {
+            let (base, len) = (word(slot), self.signature.room(Region(slot)));
+            writeln!(out, "  have end{slot} \"({base}) + ({len}) < WORD\" {{ have fits \"ordinary ({base}) ({len}) h\" {{ assumption }}; unfold_at fits [ordinary_def]; assumption }}").unwrap();
+        }
+        out
+    }
     pub(crate) fn domain(&self) -> Vec<String> {
         let mut facts = vec![];
         for (pos, b) in self.signature.buffers.iter().enumerate() {
@@ -384,11 +392,15 @@ impl<E> Graph<E> {
             for prev in &self.signature.buffers[..pos] {
                 let apart = !b.shade() && !prev.shade();
                 if apart && (b.access == Access::Write || prev.access == Access::Write) {
-                    facts.push(format!(
+                    let gap = format!(
                         "separate ({}) ({}) ({rbase}) ({len})",
                         word(prev.region.0),
                         self.signature.room(prev.region)
-                    ));
+                    );
+                    facts.push(match self.signature.twin(prev.region.0, base) {
+                        Some((h, g)) => format!("(({}) = ({}) \\/ {gap})", word(g), word(h)),
+                        None => gap,
+                    });
                 }
             }
         }
@@ -551,6 +563,7 @@ impl<E> Graph<E> {
             c.why,
             Reason::Addition | Reason::Subtraction | Reason::Multiplication
         ) || matches!(self.value(c.goal.2), Value::Num(u64::MAX))
+            || self.signature.addressed
         {
             writeln!(
                 s,
@@ -558,6 +571,7 @@ impl<E> Graph<E> {
             )
             .unwrap();
         }
+        s.push_str(&self.ends());
         if let Some(k) = law {
             writeln!(s,r#"  have history "{}" {{ apply established_{k} "r" "h" "i" "a" "m" "j" >> {{ assumption | arith }} }}"#,Terms::loop_entry(self).predicate(c.goal)).unwrap();
         }

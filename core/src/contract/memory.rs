@@ -9,13 +9,13 @@ impl<E> Graph<E> {
         };
         let index = self.formula(k);
         let base = region.0;
-        let len = region.length();
+        let len = self.signature.room(region);
         let heap = self.memory(version);
         if heap != "h" {
             let effects = self.writes(version);
             writeln!(
                 s,
-                r#"  have valid{} "ordinary (r {base}) (r {len}) {heap}" {{"#,
+                r#"  have valid{} "ordinary (r {base}) ({len}) {heap}" {{"#,
                 id.0
             )
             .unwrap();
@@ -32,7 +32,7 @@ impl<E> Graph<E> {
                 if let Some(mask) = self.signature.write_set() {
                     writeln!(
                         s,
-                        r#"    apply live_span "{mask}" "r {base}" "r {len}" "h" {{ assumption }}"#
+                        r#"    apply live_span "{mask}" "r {base}" "{len}" "h" {{ assumption }}"#
                     )
                     .unwrap();
                 }
@@ -42,23 +42,23 @@ impl<E> Graph<E> {
         if size != Size::Byte {
             let width = size.bytes();
             let limit = size.limit();
-            writeln!(s,r#"  have packed{} "load {width} {heap} (r {base} + {index}) < {limit}" {{ apply read_bound "r {base}" "r {len}" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}"#,id.0).unwrap();
+            writeln!(s,r#"  have packed{} "load {width} {heap} (r {base} + {index}) < {limit}" {{ apply read_bound "r {base}" "{len}" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}"#,id.0).unwrap();
             if index == "0" {
                 writeln!(s, "  unfold_at packed{} [add_zero]", id.0).unwrap();
             }
             return;
         }
-        writeln!(s,r#"  have byte{} "{heap} (r {base} + {index}) < 256" {{ apply typed_at "r {base}" "r {len}" >> {{ assumption | arith | close }} }}"#,id.0).unwrap();
+        writeln!(s,r#"  have byte{} "{heap} (r {base} + {index}) < 256" {{ apply typed_at "r {base}" "{len}" >> {{ assumption | arith | close }} }}"#,id.0).unwrap();
         for (position, store) in self.writes(version).iter().enumerate() {
             if store.region == region {
                 continue;
             }
             let other = store.region.0;
-            let last = store.region.length();
+            let last = self.signature.room(store.region);
             let read = address(base, &index);
             let written = address(other, &self.formula(store.index));
             let label = format!("distinct{}_{position}", id.0);
-            writeln!(s,"  have {label} \"~({read} = {written})\" {{ apply separate_points \"r {base}\" \"r {len}\" \"r {other}\" \"r {last}\" >> {{ assumption | {{ apply separate_reverse; assumption }} | {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }} }} }}").unwrap();
+            writeln!(s,"  have {label} \"~({read} = {written})\" {{ apply separate_points \"r {base}\" \"{len}\" \"r {other}\" \"{last}\" >> {{ assumption | {{ apply separate_reverse; assumption }} | {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }} }} }}").unwrap();
             write!(rewrite, ", {label}").unwrap();
         }
         if index == "0" {

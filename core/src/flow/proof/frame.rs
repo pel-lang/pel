@@ -1,12 +1,12 @@
 use super::array::Wrapper;
 use super::{address, answer, cell, place, plain, Part, Simulation, Writer, TRY};
-use crate::arm::{input, word, Insn, Reg, FRAME, FUEL};
+use crate::arm::{input, seat, word, Insn, Reg, FRAME, FUEL, HALVES};
 use crate::flow::{Claim, End, Fact, Node, Slot, Term};
 use crate::model::{Cmp, Size};
 use std::fmt::Write;
 
 fn cellspot(low: &str, r: Reg) -> String {
-    format!("({low} + {})", 8 * (r - FRAME))
+    format!("({low} + {})", seat(r).unwrap_or_default().0)
 }
 
 impl Writer<'_> {
@@ -24,7 +24,7 @@ impl Writer<'_> {
     pub(super) fn entries(&self, k: usize) -> Vec<(Term, Reg)> {
         let first = k == self.flow.order[0];
         let hidden = |x: Term| match self.flow.node(x) {
-            Node::Arg(j) => first && self.flow.fixed.contains_key(&j),
+            Node::Arg(j) => first && self.flow.arrays().any(|a| a.0 == j),
             _ => false,
         };
         let segment = &self.code.segments[&k];
@@ -59,6 +59,7 @@ impl Writer<'_> {
     pub(super) fn kept_at(&self, r: Reg, state: &str, under: &str) -> String {
         match r {
             FRAME..FUEL => format!("load 8 {under} {}", self.slot(r)),
+            HALVES.. => format!("load 4 {under} {}", self.slot(r)),
             _ => cell(state, r),
         }
     }
@@ -66,6 +67,7 @@ impl Writer<'_> {
     pub(super) fn held(&self, r: Reg) -> String {
         match r {
             FRAME..FUEL => format!("load 8 deep {}", self.slot(r)),
+            HALVES.. => format!("load 4 deep {}", self.slot(r)),
             _ => cell("u", r),
         }
     }
@@ -292,7 +294,7 @@ impl Writer<'_> {
         m.held[31] = !self.flow.glides.is_empty();
         m.deep = "deep".into();
         for (&x, &r) in &self.code.segments[&k].entry {
-            if (FRAME..FUEL).contains(&r) {
+            if seat(r).is_some() {
                 let text = self.flow.show(x, &plain);
                 self.out.push_str(&format!(
                     "  have cell{r} \"{} = {text}\" {{ assumption }}\n",
@@ -307,21 +309,29 @@ impl Writer<'_> {
         if self.quiet() {
             return self.rise(m, i, at, n);
         }
-        let base = self.base();
-        let value = match op {
-            Insn::Lower(_) => {
-                self.line(format!("have rest{i} \"WSUB (r 31) {n} = {base}\" {{ apply checked_sub >> {{ assumption | arith }} }}"));
-                base
-            }
-            _ => {
-                self.line(format!("have rest{i} \"WADD {base} {n} = (r 31)\" {{ have flat \"WADD {base} {n} = {base} + {n}\" {{ apply wadd_small >> arith }}; arith }}"));
-                "(r 31)".into()
-            }
+        let (base, frame) = (self.base(), self.frame());
+        let from = m.regs[31].clone();
+        let above = |left: u64| match left {
+            0 => base.clone(),
+            left if left == frame => "(r 31)".into(),
+            left => format!("({base} + {left})"),
         };
+        let left = (0..=frame).find(|&k| above(k) == from).unwrap_or(0);
+        let lower = matches!(op, Insn::Lower(_));
+        let value = match lower {
+            true => above(left - u64::from(n)),
+            false => above(left + u64::from(n)),
+        };
+        let whole = u64::from(n) == frame;
+        self.line(match (lower, whole) {
+            (true, true) => format!("have rest{i} \"WSUB (r 31) {n} = {base}\" {{ apply checked_sub >> {{ assumption | arith }} }}"),
+            (true, false) => format!("have rest{i} \"WSUB {from} {n} = {value}\" {{ have flat \"WSUB {from} {n} = DIFF {from} {n}\" {{ apply checked_sub >> arith }}; have part \"{from} = {n} + DIFF {from} {n}\" {{ apply diff_spec; arith }}; arith }}"),
+            (false, _) => format!("have rest{i} \"WADD {from} {n} = {value}\" {{ have flat \"WADD {from} {n} = {from} + {n}\" {{ apply wadd_small >> arith }}; arith }}"),
+        });
         self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
         self.advance(at, at + 4, &format!(", rest{i}"), m);
         m.regs[31] = value;
-        if matches!(op, Insn::Lower(_)) {
+        if lower && !m.order.contains(&31) {
             m.order.push(31);
         }
     }
@@ -352,6 +362,61 @@ impl Writer<'_> {
         let (off, reads) = (8 * (n - FRAME), self.reads(m));
         self.line(format!("apply pull_cell \"{d}\" \"{off}\" \"{base}\" \"{frame}\" \"{value}\" \"{}\" {{ assumption }} {reads} {{ assumption }} {{ assumption }} {{ arith }} {{ arith }} {{ assumption }} {{ apply wadd_small >> arith }}", place(at + 4)));
         m.write(d, value);
+    }
+
+    pub(super) fn stored(
+        &mut self,
+        m: &mut Simulation,
+        i: usize,
+        at: usize,
+        (d, t): (Reg, Reg),
+        (raw, value): (&str, &str),
+    ) {
+        let (base, frame) = (self.base(), self.cells());
+        let (off, width) = seat(d).unwrap_or_default();
+        let (reads, next, to) = (self.reads(m), format!("deep{i}"), place(at + 4));
+        let pc = "{ apply wadd_small >> arith }";
+        self.line(match width {
+            8 => format!("apply push_cell \"{t}\" \"{off}\" \"{base}\" \"{frame}\" \"{value}\" \"{to}\" {{ assumption }} {reads} {reads} {{ {TRY} | {{ unfold [WORD_def]; {TRY} }} }} {{ assumption }} {{ arith }} {{ arith }} {{ assumption }} {pc}"),
+            _ => {
+                let read = self.fetched(m, true, t, raw);
+                format!("apply push_half \"{t}\" \"{off}\" \"{base}\" \"{frame}\" \"{raw}\" \"{value}\" \"{to}\" {{ assumption }} {reads} {read} {TRY} {{ assumption }} {{ arith }} {{ arith }} {{ assumption }} {pc}")
+            }
+        });
+        let old = std::mem::replace(&mut m.deep, next.clone());
+        self.line(format!(
+            "intro_as \"{next}\"; take \"cell{i}\"; take \"near{i}\"; take \"tame{i}\""
+        ));
+        m.cells.retain(|&r, _| {
+            let (a, w) = seat(r).unwrap_or_default();
+            a + w <= off || off + width <= a
+        });
+        for (&r, text) in &m.cells {
+            let (spot, w) = (cellspot(&base, r), seat(r).unwrap_or_default().1);
+            self.out.push_str(&format!("  have cell{i} \"load {w} {next} {spot} = {text}\" {{ have moved \"load {w} {next} {spot} = load {w} {old} {spot}\" {{ apply slot_stays \"{w}\" \"{width}\" \"{old}\" \"{next}\" \"{base} + {off}\" {{ assumption }} {{ arith }} }}; have before \"load {w} {old} {spot} = {text}\" {{ assumption }}; rewrite [moved]; assumption }}\n"));
+        }
+        self.line(format!("have upper \"still H (r 31) {next} G\" {{ apply still_slot \"{width}\" \"{old}\" \"{next}\" \"G\" \"H\" \"r 31\" \"{base} + {off}\" {{ assumption }} {{ assumption }} {{ arith }} {{ assumption }} }}"));
+        m.cells.insert(d, value.to_string());
+        if d < HALVES {
+            m.write(d, value.to_string());
+        }
+    }
+
+    pub(super) fn seated(
+        &mut self,
+        m: &mut Simulation,
+        at: usize,
+        (t, d, kind): (Reg, Reg, u8),
+        (own, value): (&str, &str),
+    ) {
+        let (base, frame, to) = (self.base(), self.cells(), place(at + 4));
+        let (off, width) = seat(d).unwrap_or_default();
+        let (reads, pc) = (self.reads(m), "{ apply wadd_small >> arith }");
+        self.line(match width {
+            8 => format!("apply pull_cell \"{t}\" \"{off}\" \"{base}\" \"{frame}\" \"{value}\" \"{to}\" {{ assumption }} {reads} {{ assumption }} {{ assumption }} {{ arith }} {{ arith }} {{ assumption }} {pc}"),
+            _ => format!("apply pull_half \"{kind}\" \"{t}\" \"{off}\" \"{base}\" \"{frame}\" \"{own}\" \"{value}\" \"{to}\" {{ assumption }} {reads} {{ assumption }} {{ simp }} {{ simp }} {{ simp [aldv_def, asx_def, WORD_def, pow2_num, pow2_def]; {{ {TRY} | ifs >> {TRY} }} }} {{ {TRY} | {{ unfold [WORD_def]; {TRY} }} }} {{ assumption }} {{ arith }} {{ arith }} {{ assumption }} {pc}"),
+        });
+        m.write(t, value.to_string());
     }
 
     #[allow(clippy::too_many_arguments)]

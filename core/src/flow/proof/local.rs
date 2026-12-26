@@ -1,3 +1,4 @@
+use super::super::data::Block;
 use super::super::emit::Segment;
 use super::{crew, manner::Manner, place, system, Code, Data, Part, Writer};
 use crate::arm::Insn;
@@ -86,6 +87,23 @@ impl Segment {
         });
         all.collect()
     }
+}
+
+pub(super) fn besides(law: &Declaration) -> Vec<String> {
+    let beside = &law.signature.beside;
+    let all = tables(law).into_iter().filter_map(|k| {
+        let slot = TABLES + 2 * k;
+        let own = law.signature.placed().find(|b| b.region.0 == slot)?;
+        let far = beside.of(&own.name)?;
+        Some(format!("table{k} = WADD p {far}"))
+    });
+    let page = beside.page.map(|n| format!("MOD p 4096 = {n}"));
+    all.chain(page).collect()
+}
+
+pub(super) fn paged(law: &Declaration) -> String {
+    let page = law.signature.beside.page;
+    page.map_or(String::new(), |n| format!(" ==> MOD p 4096 = {n}"))
 }
 
 pub(super) fn spots(law: &Declaration) -> String {
@@ -282,6 +300,7 @@ qed"#,
     }
     held.extend(crew::shape(part).map(|c| format!("Q = {}", place(c.enter))));
     held.extend(aims.iter().map(Aim::fact));
+    held.extend(besides(&part.law));
     let bells = traps(&part.code);
     held.extend(bells.iter().map(|at| format!("Y {}", place(*at))));
     let lead = part.lead();
@@ -490,7 +509,7 @@ qed"#,
         }
         for aim in &aims {
             let (at, n) = (aim.offset, aim.distance);
-            let to = place(data.offset(aim.table));
+            let to = data.spot(aim.table);
             writeln!(steps, "  have aim{at} \"WADD {} {n} = {to}\" {{ have flat \"WADD {} {n} = {} + {n}\" {{ apply wadd_small >> arith }}; arith }}", moved(base, at), moved(base, at), moved(base, at)).unwrap();
         }
         let given = order.iter().map(|x| format!(" \"{}\"", x.2));
@@ -521,6 +540,17 @@ qed"#,
             let (near, far) = (moved(base, at), place(base + at));
             writeln!(steps, "  have spot{at} \"{near} = {far}\" {{ arith }}\n  have bell{at} \"Y {near}\" {{ rewrite [spot{at}]; assumption }}").unwrap();
         }
+        let paged = paged(&part.law);
+        for (i, text) in besides(&part.law).iter().enumerate() {
+            let Some((_, far)) = text.split_once(" = WADD") else {
+                continue;
+            };
+            writeln!(
+                steps,
+                "  have beside{i} \"WADD{far} = WADD{far}\" {{ rewrite [reflexive] }}"
+            )
+            .unwrap();
+        }
         let goal = format!("meets{tag} {lead}f {}", place(base));
         let close = format!(
             "apply unit{tag} {first}\"f\" \"{}\"{given} >> {{ assumption | arith }}",
@@ -528,7 +558,7 @@ qed"#,
         );
         writeln!(
             out,
-            "\ntheorem placed{tag}: !{own}f p. installed code_image f p ==> p + {size} < WORD{bells} ==> {goal}\nproof\n  intro\n  note own located{} \"f\" \"p\"\n{}{steps}  {close}\nqed",
+            "\ntheorem placed{tag}: !{own}f p. installed code_image f p ==> p + {size} < WORD{bells}{paged} ==> {goal}\nproof\n  intro\n  note own located{} \"f\" \"p\"\n{}{steps}  {close}\nqed",
             last - index + 1,
             if index == 0 { "" } else { "  cases own\n" }
         )
@@ -541,7 +571,7 @@ impl Data {
     pub(super) fn filled(&self, text: &str) -> String {
         let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
         let known = self.blocks.iter();
-        let known = known.map(|b| (format!("table{}", (b.slot - TABLES) / 2), place(b.offset)));
+        let known = known.map(|b| (format!("table{}", (b.slot - TABLES) / 2), b.place()));
         let known = known.collect::<BTreeMap<_, _>>();
         let mut out = String::new();
         let mut rest = text;
@@ -557,27 +587,27 @@ impl Data {
     }
 
     pub(crate) fn addresses(&self) -> String {
-        let all = self.blocks.iter().map(|b| place(b.offset));
+        let all = self.blocks.iter().map(Block::place);
         all.map(|x| format!(" {x}")).collect()
     }
 
-    pub(super) fn offset(&self, table: usize) -> usize {
+    pub(super) fn spot(&self, table: usize) -> String {
         let slot = TABLES + 2 * table;
         let block = self.blocks.iter().find(|b| b.slot == slot);
-        block.expect("the values of a table").offset
+        block.expect("the values of a table").place()
     }
 
     fn at(&self, part: &Part) -> String {
         let first = part.manner().lead();
         let tables = tables(&part.law).into_iter();
-        let tables = tables.map(|k| format!("{} ", place(self.offset(k))));
+        let tables = tables.map(|k| format!("{} ", self.spot(k)));
         first.to_string() + &tables.collect::<String>()
     }
 
     fn quoted(&self, part: &Part) -> String {
         let first = part.manner().first();
         let tables = tables(&part.law).into_iter();
-        let tables = tables.map(|k| format!("\"{}\" ", place(self.offset(k))));
+        let tables = tables.map(|k| format!("\"{}\" ", self.spot(k)));
         first.to_string() + &tables.collect::<String>()
     }
 }
@@ -657,6 +687,7 @@ impl Writer<'_> {
         let shape = crew::found(&self.outer.signature);
         premises.extend(shape.map(|c| format!("Q = {}", place(c))));
         premises.extend(aims.iter().map(Aim::fact));
+        premises.extend(besides(self.outer));
         let bells = traps(self.code);
         premises.extend(bells.iter().map(|at| format!("Y {}", place(*at))));
         let lead = self.lead();

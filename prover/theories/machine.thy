@@ -18,7 +18,7 @@ define wdecode w =
   if DIV w 16777216 = 78 /\ MOD (DIV w 1024) 4096 = 3182 /\ ~((MOD (DIV w 4194304) 4) = 3) then Wide (Wadds (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32)) else
   if DIV w 1073741824 = 1 /\ MOD (DIV w 16777216) 32 = 14 /\ MOD (DIV w 131072) 32 = 24 /\ MOD (DIV w 1024) 64 = 42 /\ ~((MOD (DIV w 4194304) 4) = 3) then Wide (Wmost (MOD (DIV w 536870912) 2) (MOD (DIV w 65536) 2) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32)) else
   if DIV w 16777216 = 78 /\ MOD (DIV w 2097152) 2 = 0 /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 4 = 2 /\ ~((MOD (DIV w 4096) 8) = 0) /\ ~((MOD (DIV w 4096) 8) = 4) then Wide (Wmix (MOD (DIV w 4096) 8) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
-  if DIV w 2097152 = 624 /\ MOD (DIV w 1024) 64 = 0 then Wide (Wtable (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 2097152 = 624 /\ MOD (DIV w 1024) 8 = 0 /\ MOD (DIV w 32768) 2 = 0 then Wide (Wtable (MOD (DIV w 8192) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   if DIV w 1073741824 = 1 /\ MOD (DIV w 8388608) 64 = 30 /\ MOD (DIV w 1024) 2 = 1 /\ 8 <= (MOD (DIV w 65536) 128) /\ ((MOD (DIV w 2048) 32) = 0 \/ (MOD (DIV w 2048) 32) = 2 \/ (MOD (DIV w 2048) 32) = 8 /\ (MOD (DIV w 536870912) 2) = 1 \/ (MOD (DIV w 2048) 32) = 10) then Wide (Wshift (MOD (DIV w 536870912) 2) (MOD (DIV w 2048) 32) (MOD (DIV w 65536) 128) (MOD w 32) (MOD (DIV w 32) 32)) else
   if DIV w 2147483648 = 0 /\ MOD (DIV w 8388608) 128 = 30 /\ MOD (DIV w 4096) 16 = 8 /\ MOD (DIV w 1024) 2 = 1 /\ 8 <= (MOD (DIV w 65536) 128) /\ (MOD (DIV w 65536) 128) < 64 then Wide (Wtake (MOD (DIV w 1073741824) 2) (MOD (DIV w 2048) 2) (MOD (DIV w 65536) 128) (MOD w 32) (MOD (DIV w 32) 32)) else
   if DIV w 2147483648 = 0 /\ MOD (DIV w 8388608) 64 = 30 /\ MOD (DIV w 1024) 64 = 41 /\ 8 <= (MOD (DIV w 65536) 128) /\ (MOD (DIV w 65536) 128) < 64 then Wide (Wgrow (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD (DIV w 65536) 128) (MOD w 32) (MOD (DIV w 32) 32)) else
@@ -40,6 +40,19 @@ define wdecode w =
   if MOD (DIV w 8388608) 128 = 120 /\ MOD (DIV w 2097152) 2 = 1 /\ MOD (DIV w 8192) 8 = 3 /\ MOD (DIV w 1024) 4 = 2 then Wide (Wsfar (DIV w 1073741824) (MOD (DIV w 4194304) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 2)) else
   if MOD (DIV w 8388608) 128 = 90 /\ ~((DIV w 1073741824) = 3) /\ ~((MOD (DIV w 4194304) 2) = 1 /\ (MOD w 32) = (MOD (DIV w 1024) 32)) then Wide (Wtwin (DIV w 1073741824) (MOD (DIV w 4194304) 2) (MOD w 32) (MOD (DIV w 1024) 32) (MOD (DIV w 32) 32) (MOD (DIV w 32768) 128)) else
   if DIV w 8388608 = 152 /\ MOD (DIV w 65536) 64 = 0 /\ ((MOD (DIV w 4096) 16) = 8 \/ (MOD (DIV w 4096) 16) = 4 \/ (MOD (DIV w 4096) 16) = 0) then Wide (Wmany (MOD (DIV w 4194304) 2) (MOD (DIV w 4096) 16) (MOD (DIV w 1024) 4) (MOD w 32) (MOD (DIV w 32) 32)) else
+  if DIV w 1073741824 = 0 /\ MOD (DIV w 16777216) 32 = 14 /\ MOD (DIV w 2097152) 2 = 1 /\ MOD (DIV w 1024) 2 = 1 /\ (((MOD (DIV w 2048) 32) = 16 \/ (MOD (DIV w 2048) 32) = 17 /\ (MOD (DIV w 536870912) 2) = 1 \/ (MOD (DIV w 2048) 32) = 6 \/ (MOD (DIV w 2048) 32) = 7) \/ ~((MOD (DIV w 4194304) 4) = 3) /\ ((MOD (DIV w 2048) 32) = 19 /\ (MOD (DIV w 536870912) 2) = 0 \/ (MOD (DIV w 2048) 32) = 18 \/ (MOD (DIV w 2048) 32) = 12 \/ (MOD (DIV w 2048) 32) = 13)) /\ ~((MOD (DIV w 4194304) 4) = 3) then Wide (Wlow 0 (MOD (DIV w 536870912) 2) (MOD (DIV w 2048) 32) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 1073741824 = 0 /\ MOD (DIV w 16777216) 32 = 14 /\ MOD (DIV w 2097152) 2 = 1 /\ MOD (DIV w 1024) 64 = 7 then Wide (Wlow 1 (MOD (DIV w 536870912) 2) 0 (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 1024 = 755734 then Wide (Wlow 2 0 0 0 (MOD w 32) (MOD (DIV w 32) 32) 0) else
+  if DIV w 1024 = 231446 then Wide (Wlow 3 0 0 0 (MOD w 32) (MOD (DIV w 32) 32) 0) else
+  if DIV w 1073741824 = 0 /\ MOD (DIV w 16777216) 32 = 14 /\ MOD (DIV w 8192) 512 = 256 /\ MOD (DIV w 1024) 4 = 2 /\ (MOD (DIV w 536870912) 2) + (MOD (DIV w 4096) 2) + (MOD (DIV w 4194304) 4) <= 2 /\ ((MOD (DIV w 4096) 2) = 0 \/ (MOD (DIV w 536870912) 2) = 0 /\ (MOD (DIV w 4194304) 4) = 0) then Wide (Wlow 4 (MOD (DIV w 536870912) 2) (MOD (DIV w 4096) 2) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) 0) else
+  if DIV w 1073741824 = 0 /\ MOD (DIV w 16777216) 32 = 14 /\ MOD (DIV w 1024) 4096 = 2094 /\ ~((MOD (DIV w 4194304) 4) = 3) then Wide (Wlow 5 (MOD (DIV w 536870912) 2) 0 (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) 0) else
+  if DIV w 1073741824 = 0 /\ MOD (DIV w 8388608) 64 = 30 /\ MOD (DIV w 1024) 2 = 1 /\ 8 <= (MOD (DIV w 65536) 128) /\ ((MOD (DIV w 2048) 32) = 0 \/ (MOD (DIV w 2048) 32) = 2 \/ (MOD (DIV w 2048) 32) = 8 /\ (MOD (DIV w 536870912) 2) = 1 \/ (MOD (DIV w 2048) 32) = 10) /\ (MOD (DIV w 65536) 128) < 64 then Wide (Wlow 6 (MOD (DIV w 536870912) 2) (MOD (DIV w 2048) 32) (MOD (DIV w 65536) 128) (MOD w 32) (MOD (DIV w 32) 32) 0) else
+  if DIV w 2147483648 = 0 /\ MOD (DIV w 524288) 1024 = 480 /\ MOD (DIV w 1024) 4 = 1 /\ (MOD (MOD (DIV w 4096) 16) 2 = 0 \/ 12 < (MOD (DIV w 4096) 16)) /\ ~((MOD (DIV w 4096) 16) = 15 /\ (MOD (DIV w 536870912) 2) = 1 /\ (MOD (DIV w 1073741824) 2) = 0) then Wide (Wconst (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD (DIV w 4096) 16) (32 * (MOD (DIV w 65536) 8) + (MOD (DIV w 32) 32)) (MOD w 32)) else
+  if DIV w 1024 = 1555566 then Wide (Whalves (MOD w 32) (MOD (DIV w 32) 32)) else
+  if MOD (DIV w 16777216) 64 = 60 /\ MOD (DIV w 2097152) 2 = 0 /\ MOD (DIV w 1024) 2 = 1 /\ ((MOD (DIV w 8388608) 2) = 0 \/ DIV w 1073741824 = 0) then Wide (Wmove (if (MOD (DIV w 8388608) 2) = 1 then 4 else DIV w 1073741824) (MOD (DIV w 4194304) 2) (MOD (DIV w 2048) 2) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 4096) 512)) else
+  if (MOD (DIV w 8388608) 128 = 89 \/ MOD (DIV w 8388608) 128 = 91) /\ ~(DIV w 1073741824 = 3) /\ ~((MOD (DIV w 4194304) 2) = 1 /\ (MOD w 32) = (MOD (DIV w 1024) 32)) then Wide (Wtwins (DIV w 1073741824) (MOD (DIV w 4194304) 2) (MOD (DIV w 16777216) 2) (MOD w 32) (MOD (DIV w 1024) 32) (MOD (DIV w 32) 32) (MOD (DIV w 32768) 128)) else
+  if DIV w 2147483648 = 0 /\ MOD (DIV w 16777216) 64 = 12 /\ MOD (DIV w 2097152) 2 = 0 /\ ((MOD (DIV w 8388608) 2) = 1 \/ (MOD (DIV w 65536) 32) = 0) /\ ((MOD (DIV w 4096) 16) = 0 \/ (MOD (DIV w 4096) 16) = 4 \/ (MOD (DIV w 4096) 16) = 8 \/ (MOD (DIV w 4096) 16) = 2 \/ (MOD (DIV w 4096) 16) = 6 \/ (MOD (DIV w 4096) 16) = 7 \/ (MOD (DIV w 4096) 16) = 10) /\ ~((MOD (DIV w 1024) 4) = 3 /\ (MOD (DIV w 1073741824) 2) = 0 /\ ((MOD (DIV w 4096) 16) = 0 \/ (MOD (DIV w 4096) 16) = 4 \/ (MOD (DIV w 4096) 16) = 8)) then Wide (Wmore (MOD (DIV w 1073741824) 2) (MOD (DIV w 8388608) 2) (MOD (DIV w 4194304) 2) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 16) (MOD (DIV w 1024) 4) (MOD w 32) (MOD (DIV w 32) 32)) else
+  if DIV w 2147483648 = 0 /\ MOD (DIV w 16777216) 32 = 14 /\ MOD (DIV w 2097152) 2 = 1 /\ ((MOD (DIV w 1024) 64) = 16 \/ (MOD (DIV w 1024) 64) = 24) /\ ~((MOD (DIV w 4194304) 4) = 3) then Wide (Wnarrow (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD (DIV w 4096) 16) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   Undefined;
 
 define decode w =
@@ -259,7 +272,7 @@ primrec wencode:
   (!e d n. wencode (Wadds e d n) = 1311881216 + 4194304 * e + 32 * n + d) /\
   (!u o e d n. wencode (Wmost u o e d n) = 1311811584 + 536870912 * u + 4194304 * e + 65536 * o + 32 * n + d) /\
   (!o e d n m. wencode (Wmix o e d n m) = 1308624896 + 4194304 * e + 65536 * m + 4096 * o + 32 * n + d) /\
-  (!d n m. wencode (Wtable d n m) = 1308622848 + 65536 * m + 32 * n + d) /\
+  (!k d n m. wencode (Wtable k d n m) = 1308622848 + 8192 * k + 65536 * m + 32 * n + d) /\
   (!u o v d n. wencode (Wshift u o v d n) = 1325401088 + 536870912 * u + 65536 * v + 2048 * o + 32 * n + d) /\
   (!q o v d n. wencode (Wtake q o v d n) = 251692032 + 1073741824 * q + 65536 * v + 2048 * o + 32 * n + d) /\
   (!q u v d n. wencode (Wgrow q u v d n) = 251700224 + 1073741824 * q + 536870912 * u + 65536 * v + 32 * n + d) /\
@@ -280,7 +293,21 @@ primrec wencode:
   (!l t n m o. wencode (Wqfar l t n m o) = 1017145344 + 4194304 * l + 65536 * m + 4096 * o + 32 * n + t) /\
   (!s l t n m o. wencode (Wsfar s l t n m o) = 1008756736 + 1073741824 * s + 4194304 * l + 65536 * m + 4096 * o + 32 * n + t) /\
   (!s l t u n i. wencode (Wtwin s l t u n i) = 754974720 + 1073741824 * s + 4194304 * l + 32768 * i + 1024 * u + 32 * n + t) /\
-  (!l o e t n. wencode (Wmany l o e t n) = 1275068416 + 4194304 * l + 4096 * o + 1024 * e + 32 * n + t);
+  (!l o e t n. wencode (Wmany l o e t n) = 1275068416 + 4194304 * l + 4096 * o + 1024 * e + 32 * n + t) /\
+  (!q o c v d. wencode (Wconst q o c v d) = 251659264 + 1073741824 * q + 536870912 * o + 65536 * DIV v 32 + 4096 * c + 32 * MOD v 32 + d) /\
+  (!g u o e d n m. wencode (Wlow g u o e d n m) =
+    (if g = 0 then 236979200 + 536870912 * u + 4194304 * e + 65536 * m + 2048 * o
+     else if g = 1 then 236985344 + 536870912 * u + 4194304 * e + 65536 * m
+     else if g = 2 then 773871616
+     else if g = 3 then 237000704
+     else if g = 4 then 236980224 + 536870912 * u + 4194304 * e + 4096 * o
+     else if g = 5 then 237025280 + 536870912 * u + 4194304 * e
+     else 251659264 + 536870912 * u + 65536 * e + 2048 * o) + 32 * n + d) /\
+  (!d n. wencode (Whalves d n) = 1592899584 + 32 * n + d) /\
+  (!k l a t n i. wencode (Wmove k l a t n i) = 1006633984 + (if k = 4 then 8388608 else 1073741824 * k) + 4194304 * l + 4096 * i + 2048 * a + 32 * n + t) /\
+  (!s l a t u n i. wencode (Wtwins s l a t u n i) = 746586112 + 1073741824 * s + 16777216 * a + 4194304 * l + 32768 * i + 1024 * u + 32 * n + t) /\
+  (!q a l m o e t n. wencode (Wmore q a l m o e t n) = 201326592 + 1073741824 * q + 8388608 * a + 4194304 * l + 65536 * m + 4096 * o + 1024 * e + 32 * n + t) /\
+  (!q u o e d n m. wencode (Wnarrow q u o e d n m) = 236978176 + 1073741824 * q + 536870912 * u + 4194304 * e + 65536 * m + 4096 * o + 32 * n + d);
 
 primrec encode:
   (!d n. encode (Movz d n) = 3531603968 + 32 * n + d) /\
@@ -509,6 +536,43 @@ proof
     { simp } }
 qed
 
+theorem wmoved_memory: !l k t n a v R W r z c p h q nf vf. ~W q ==> memory (wmoved l k t n a v R W r z c p h nf vf) q = h q
+proof
+  intro; unfold [wmoved_def]; cases "l = 1"
+  { simp; cases "aok R r n a k" >> simp }
+  { simp; cases "aok W r n a k"
+    { have w "!j. j < k ==> (W:num -> bool) (a + j)" { unfold_at h3 [aok_def]; assumption }
+      note s store_w "k" "h" "a" "wlane k (lanes r t) 0" "W" "q"
+      simp }
+    { simp } }
+qed
+
+theorem wmore_memory: !l b g k y t n a v R W r z c p h q nf vf. ~W q ==> memory (wmore l b g k y t n a v R W r z c p h nf vf) q = h q
+proof
+  intro; unfold [wmore_def]; cases "l = 1"
+  { simp; cases "aok R r n a (y * g)" >> simp }
+  { simp; cases "aok W r n a (y * g)"
+    { have w "!j. j < y * g ==> (W:num -> bool) (a + j)" { unfold_at h3 [aok_def]; assumption }
+      note s store_w "y * g" "h" "a" "load (y * g) (wgather b g k y t r) 0" "W" "q"
+      simp }
+    { simp } }
+qed
+
+theorem wpaired_memory: !l k t u n a v R W r z c p h q nf vf. ~W q ==> memory (wpaired l k t u n a v R W r z c p h nf vf) q = h q
+proof
+  intro; unfold [wpaired_def]; cases "l = 1"
+  { simp; cases "aok R r n a (2 * k)" >> simp }
+  { simp; cases "aok W r n a (2 * k)"
+    { have w "!j. j < 2 * k ==> (W:num -> bool) (a + j)" { unfold_at h3 [aok_def]; assumption }
+      have w1 "!j. j < k ==> (W:num -> bool) (a + j)" { intro; apply w; arith }
+      have w2 "!j. j < k ==> (W:num -> bool) (a + k + j)"
+        { intro; have e "a + k + j = a + (k + j)" { arith }; rewrite [e]; apply w; arith }
+      note s1 store_w "k" "store k h a (wlane k (lanes r t) 0)" "a + k" "wlane k (lanes r u) 0" "W" "q"
+      note s2 store_w "k" "h" "a" "wlane k (lanes r t) 0" "W" "q"
+      simp }
+    { simp } }
+qed
+
 theorem wmany_memory: !l g k t n a R W r z c p h q nf vf. ~W q ==> memory (wmany l g k t n a R W r z c p h nf vf) q = h q
 proof
   intro; unfold [wmany_def]; cases "l = 1"
@@ -560,6 +624,13 @@ proof
   { intro; rewrite [wgo_def]; apply wmem_memory; assumption }
   { intro; rewrite [wgo_def]; apply wpair_memory; assumption }
   { intro; rewrite [wgo_def]; apply wmany_memory; assumption }
+  { intro; rewrite [wgo_def, wset_def, memory_def] }
+  { intro; rewrite [wgo_def, wset_def, memory_def] }
+  { intro; rewrite [wgo_def, wset_def, memory_def] }
+  { intro; rewrite [wgo_def]; apply wmoved_memory; assumption }
+  { intro; rewrite [wgo_def]; apply wpaired_memory; assumption }
+  { intro; rewrite [wgo_def]; apply wmore_memory; assumption }
+  { intro; rewrite [wgo_def, wset_def, memory_def] }
 qed
 
 theorem go_memory: !i R W r z c p h q nf vf. ~W q ==> memory (go i R W r z c p h nf vf) q = h q

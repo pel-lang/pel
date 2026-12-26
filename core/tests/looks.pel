@@ -1,4 +1,6 @@
 const HEX: [u8; 16] = b"0123456789abcdef";
+const BITS: [u8; 16] = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
+const BACK: [u8; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
 const FIVE: [u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const LETTERS: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -59,5 +61,25 @@ pub fn digits(s: &mut [u8]) -> usize
     for i in 0..s.len()
         invariant forall j in 0..i: s[j] == HEX[old(s[j])], forall j in i..s.len(): s[j] == old(s[j])
     { s[i] = HEX[s[i]]; }
+    return 0;
+}
+
+pub fn ones(out: &mut [u8], s: &[u8]) -> usize
+    requires out.len() == s.len()
+    ensures forall j in 0..s.len(): out[j] == BITS[s[j] & 15] + BITS[s[j] >> 4]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == BITS[s[j] & 15] + BITS[s[j] >> 4]
+    { out[i] = BITS[s[i] & 15] + BITS[s[i] >> 4]; }
+    return 0;
+}
+
+pub fn turned(out: &mut [u8], s: &[u8]) -> usize
+    requires out.len() == s.len()
+    ensures forall j in 0..s.len(): out[j] == BACK[s[j] & 15] * 16 + BACK[s[j] >> 4]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: out[j] == BACK[s[j] & 15] * 16 + BACK[s[j] >> 4]
+    { out[i] = BACK[s[i] & 15] * 16 + BACK[s[i] >> 4]; }
     return 0;
 }

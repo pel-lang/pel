@@ -376,7 +376,7 @@ fn climbed(
     .ok()?;
     kept.iter().for_each(|k| out.push_str(&k.1));
     writeln!(out, "  {join}\n  }}").ok()?;
-    writeln!(out, "  have step \"!{turn}. ({turn} <= {len} ==> {now}) ==> ({turn} + 1 <= {len} ==> {nexts})\"\n  {{\n  intro1; intro1; intro1\n  have past \"{turn} <= {len} ==> {now}\" {{ assumption }}\n  have room \"{turn} <= {len}\" {{ arith }}\n  have before \"{now}\" {{ apply past >> assumption }}{}", open("before")).ok()?;
+    writeln!(out, "  have step \"!{turn}. ({turn} <= {len} ==> {now}) ==> ({turn} + 1 <= {len} ==> {nexts})\"\n  {{\n  intro1; intro1; intro1\n  have below \"{turn} <= {len} ==> {now}\" {{ assumption }}\n  have room \"{turn} <= {len}\" {{ arith }}\n  have reached \"{now}\" {{ apply below >> assumption }}{}", open("reached")).ok()?;
     out.push_str(&lines);
     writeln!(out, "  {join}\n  }}").ok()?;
     writeln!(

@@ -76,7 +76,7 @@ sum: proved, 1356 bytes of machine code (2.8 s)
     - it makes only the system calls that its files declare, each with allowed arguments
     - it never hangs between two calls
   Not said:
-    - what the result means (write 'ensures' to say it)
+    - the result: it may be any value, also data that the function has read (write 'ensures' to say which)
     - what room holds afterwards
     - what it prints or writes to files
     - that it ends whatever the system answers
@@ -188,7 +188,8 @@ pel verify found largest.peli
 
 The [contract file](reference.md#contract-files) says what a caller needs and nothing about
 the code, so the same page accepts your next, faster version. With `--program FILE`,
-`pel verify` also checks that the function with this name in the program is this code.
+`pel verify` also looks for the proved bytes. It tells you whether it could match them
+to a named function and whether any bytes of that function remain outside the proof.
 
 You can also prove code that your C compiler made: [proving your C function](c.md).
 
@@ -205,6 +206,23 @@ You can also prove code that your C compiler made: [proving your C function](c.m
    window. It checks again after every save and is faster than a new start.
 5. `pel run FILE --checks` tests the same conditions while the program runs, and
    names the line that breaks. A wrong contract shows up fast this way.
+
+Two things that a contract cannot say directly:
+
+- **"There is a place with ..."** There is `forall` and no `exists`. Return the place and say what holds there:
+
+  ```
+  fn find_zero(s: &[u8]) -> (usize, bool)
+      ensures result.1 == true ==> result.0 < s.len() && s[result.0] == 0,
+          result.1 == false ==> forall i in 0..s.len(): s[i] != 0
+  ```
+- **`p == (q || r)`** Parentheses hold one comparison. Give the condition a name and compare that:
+
+  ```
+  spec fn either(a: usize, b: usize) -> bool { a == 0 || b == 0 }
+  pub fn go(a: usize, b: usize) -> bool
+      ensures result == either(a, b)
+  ```
 
 ## Further
 

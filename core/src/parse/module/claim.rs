@@ -1,7 +1,7 @@
-use super::super::head::{self, Head};
+use super::super::head::{self, Count, Head};
 use super::super::place::Places;
 use super::{chosen, gather, items, resolve, scan, Item, Text, Token};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -96,6 +96,7 @@ fn meanings(text: Text, head: Range<usize>) -> Result<Vec<usize>, String> {
         outside: false,
         inline: false,
         rules: Vec::new(),
+        parameters: Vec::new(),
         tokens: head,
     };
     let texts = [text];
@@ -121,19 +122,31 @@ fn meanings(text: Text, head: Range<usize>) -> Result<Vec<usize>, String> {
 pub fn names(src: &str) -> Result<String, String> {
     let (src, _) = opened(src)?;
     let tokens = scan(&src)?;
+    let mut calls = BTreeMap::<_, usize>::new();
+    for pair in tokens.windows(2) {
+        if pair[1].1 == "(" {
+            *calls.entry(pair[0].1).or_default() += 1;
+        }
+    }
     let rows = items(&tokens)?.into_iter();
     let rows = rows.filter(|i| matches!(i.kind, "fn" | "lemma"));
-    let rows = rows.filter(|i| !i.outside).map(|item| {
-        let own = |w: &&[Token]| (w[0].1, w[1].1) == (item.name, "(");
-        let mut row = Json(String::new());
-        row.put("name", &Json::text(item.name));
-        row.put("kind", &Json::text(item.kind));
-        row.put("public", &item.public.to_string());
-        row.put("inline", &item.inline.to_string());
-        row.put("line", &tokens[item.tokens.start].0.to_string());
-        row.put("said", &tokens.windows(2).filter(own).count().to_string());
-        row.done()
-    });
+    let rows = rows
+        .filter(|i| !i.outside && i.parameters.is_empty())
+        .map(|item| {
+            let count = calls.get(item.name).copied().unwrap_or_default();
+            let aliasing = tokens[item.tokens.clone()]
+                .windows(3)
+                .any(|p| (p[0].1, p[1].1, p[2].1) == ("same", "or", "apart"));
+            let mut row = Json(String::new());
+            row.put("name", &Json::text(item.name));
+            row.put("kind", &Json::text(item.kind));
+            row.put("public", &item.public.to_string());
+            row.put("inline", &item.inline.to_string());
+            row.put("line", &tokens[item.tokens.start].0.to_string());
+            row.put("said", &count.to_string());
+            row.put("aliasing", &aliasing.to_string());
+            row.done()
+        });
     Ok(Json::list(rows))
 }
 
@@ -164,6 +177,9 @@ pub fn told(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
     let root = |items: &[Item]| {
         let root = items.iter().position(|i| i.kind == "fn" && i.name == name);
         let root = root.ok_or_else(|| format!("there is no function '{name}'"))?;
+        if !items[root].parameters.is_empty() {
+            return Err(super::instance::concrete(name));
+        }
         Ok((vec![root], Some(root)))
     };
     let read = |text: String| {
@@ -195,17 +211,32 @@ pub fn told(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
     let shown = |part: &Range<usize>| Json::text(&show(part));
     let mut out = Json(String::new());
     out.put("name", &Json::text(name));
-    let parameters = head.parameters.iter().map(|part| {
+    let rows = |own: &Vec<(String, &str)>| {
+        let own = own.iter();
+        Json::list(own.map(|(name, kind)| format!("[{}, \"{kind}\"]", Json::text(name))))
+    };
+    let parameters = head.parameters.iter().zip(&head.passed).map(|(part, own)| {
         let ghost = tokens[part.start].1 == "ghost" && tokens[part.start + 1].1 != ":";
         let from = part.start + usize::from(ghost);
         let mut row = Json(String::new());
         row.put("name", &Json::text(tokens[from].1));
         row.put("type", &shown(&(from + 2..part.end)));
         row.put("ghost", &ghost.to_string());
+        row.put("passed", &rows(own));
+        match head.counts.get(tokens[from].1) {
+            Some(Count::Fixed(count)) => row.put("count", &count.to_string()),
+            Some(Count::Named(..)) => {
+                let kind = show(&(from + 2..part.end));
+                let count = kind.rsplit_once("; ").map_or("", |c| c.1);
+                row.put("count", &Json::text(count.trim_end_matches(']')));
+            }
+            None => {}
+        }
         row.done()
     });
     out.put("parameters", &Json::list(parameters));
     out.put("results", &Json::list(head.results.iter().map(shown)));
+    out.put("given", &Json::list(head.given.iter().map(rows)));
     let words = tokens[head.own.clone()].windows(2);
     let mut words = words.map(|w| (w[0].1, w[1].1));
     out.put("io", &words.any(|w| w == ("with", "io")).to_string());

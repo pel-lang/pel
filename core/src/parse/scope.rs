@@ -1,5 +1,5 @@
 use super::{scan, Token};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq)]
 enum End {
@@ -15,7 +15,8 @@ struct Frame<'a> {
 
 struct Pass<'a, 'b> {
     tokens: &'b [Token<'a>],
-    words: BTreeSet<String>,
+    numbered: Option<HashSet<&'a str>>,
+    next: HashMap<&'a str, usize>,
     records: BTreeSet<&'a str>,
     frames: Vec<Frame<'a>>,
     literals: Vec<bool>,
@@ -37,9 +38,20 @@ impl<'a> Pass<'a, '_> {
         if !known && !matches!(word, "old" | "result") {
             return (word, word.into());
         }
-        let mut names = (2..).map(|n| format!("{word}_{n}"));
-        let fresh = names.find(|n| !self.words.contains(n)).expect("a name");
-        self.words.insert(fresh.clone());
+        let numbered = self.numbered.get_or_insert_with(|| {
+            let words = self.tokens.iter().map(|t| t.1);
+            words
+                .filter(|s| s.as_bytes().last().is_some_and(u8::is_ascii_digit) && s.contains('_'))
+                .collect()
+        });
+        let next = self.next.entry(word).or_insert(2);
+        let fresh = loop {
+            let candidate = format!("{word}_{next}");
+            *next += 1;
+            if !numbered.contains(candidate.as_str()) {
+                break candidate;
+            }
+        };
         self.changes.insert(at, fresh.clone());
         (word, fresh)
     }
@@ -177,10 +189,20 @@ impl<'a> Pass<'a, '_> {
 
 pub(super) fn renamed(src: &str) -> Result<Option<String>, String> {
     let tokens = scan(src)?;
+    let generic = tokens.windows(3).any(|w| w[0].1 == "fn" && w[2].1 == "[");
+    if generic && !tokens.iter().any(|t| matches!(t.1, "pub" | "use")) {
+        let text = super::module::expand(src, tokens)?;
+        return Ok(Some(locals(&text, scan(&text)?)?.unwrap_or(text)));
+    }
+    locals(src, tokens)
+}
+
+fn locals<'a>(src: &'a str, tokens: Vec<Token<'a>>) -> Result<Option<String>, String> {
     let pairs = tokens.windows(2).filter(|w| w[0].1 == "struct");
     let mut pass = Pass {
         tokens: &tokens,
-        words: tokens.iter().map(|t| t.1.to_string()).collect(),
+        numbered: None,
+        next: HashMap::new(),
         records: pairs.map(|w| w[1].1).collect(),
         frames: Vec::new(),
         literals: Vec::new(),

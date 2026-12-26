@@ -1,0 +1,60 @@
+use slab;
+use append_note;
+use read_note;
+
+pub fn insert_note(space: &mut [u8], state: &mut [u64], width: usize, key: &[u8], value: &[u8], time: usize) -> (usize, usize)
+    requires width > 0, state.len() * width <= space.len(),
+        key.len() < 4294967296, value.len() < 4294967296
+    ensures result.0 <= state.len(),
+        result.0 == state.len() ==> result.1 == 0,
+        result.0 < state.len() ==> 17 + key.len() + value.len() <= width,
+        result.0 < state.len() ==> old(state[result.0]) < RETIRED,
+        result.0 < state.len() ==> result.1 == old(state[result.0]) + ISSUED,
+        result.0 < state.len() ==> state[result.0] == result.1,
+        forall i in 0..result.0: 17 + key.len() + value.len() <= width ==> old(state[i]) >= RETIRED,
+        forall i in 0..state.len(): i != result.0 ==> state[i] == old(state[i]),
+        result.1 != 0 ==> space[result.0 * width] == 0,
+        result.1 != 0 ==> space.read_u32_le(result.0 * width + 1) == key.len(),
+        result.1 != 0 ==> space.read_u32_le(result.0 * width + 5) == value.len(),
+        result.1 != 0 ==> space.read_u64_le(result.0 * width + 9) == time,
+        forall j in 0..key.len(): result.1 != 0 ==> space[result.0 * width + 17 + j] == key[j],
+        forall j in 0..value.len(): result.1 != 0 ==> space[result.0 * width + 17 + key.len() + j] == value[j],
+        forall j in 0..result.0 * width: space[j] == old(space[j]),
+        forall j in 0..space.len(): result.1 == 0 ==> space[j] == old(space[j]),
+        forall j in 0..space.len(): j >= result.0 * width + 17 + key.len() + value.len() ==> space[j] == old(space[j])
+{
+    if 17 + key.len() + value.len() > width { return (state.len(), 0); }
+    let (ticket, error_code) = acquire(state);
+    if error_code != 0 { return (state.len(), 0); }
+    let (mut page, _) = loan[u8](space, state, width, ticket);
+    let (_, _) = append_note(page, 0, 0, key, value, time);
+    return publish(ticket);
+}
+
+pub fn find_note(space: &[u8], state: &[u64], width: usize, slot: usize, stamp: usize, key: &[u8], out: &mut [u8]) -> (Lookup, usize)
+    requires width > 0, state.len() * width <= space.len()
+    ensures current(state, Ticket { slot, stamp }) == false ==> result.0 == Lookup::Different,
+        current(state, Ticket { slot, stamp }) == true ==> result.0 == lookup(space[slot * width..slot * width + width], key, out.len()),
+        result.0 == Lookup::Found ==> result.1 == space.read_u32_le(slot * width + 5),
+        result.0 != Lookup::Found ==> result.1 == 0,
+        result.1 <= out.len(),
+        forall i in 0..result.1: out[i] == space[slot * width + 17 + space.read_u32_le(slot * width + 1) + i],
+        forall i in result.1..out.len(): out[i] == old(out[i])
+{
+    if !live(state, slot, stamp) { return (Lookup::Different, 0); }
+    let start = slot * width;
+    return read_note(space[start..start + width], key, out);
+}
+
+pub fn discard_note(state: &mut [u64], ticket: own Ticket) -> error
+    ensures result == 0 || result == 1,
+        result == 0 ==> old(current(state, ticket)) == true,
+        result != 0 ==> old(current(state, ticket)) == false,
+        result == 0 ==> ticket.slot < state.len(),
+        result == 0 ==> ticket.stamp >= ISSUED,
+        result == 0 ==> state[ticket.slot] == ticket.stamp - RETIRED,
+        forall i in 0..state.len(): i != ticket.slot ==> state[i] == old(state[i]),
+        forall i in 0..state.len(): result != 0 ==> state[i] == old(state[i])
+{
+    return release(state, ticket);
+}

@@ -12,7 +12,7 @@ impl Builder<'_> {
         let (region, version) = self.region(s, name, mode)?;
         let start = self.expr(s, offset, mode)?;
         self.number(start)?;
-        let length = self.term(Value::Argument(region.length()));
+        let length = self.count(region);
         let mut tests = if bytes.is_empty() {
             vec![Test(start, Cmp::Le, length)]
         } else if let Value::Num(at) = self.values[start.0] {

@@ -1,0 +1,276 @@
+struct Block { pool: usize, slot: usize, stamp: usize }
+enum Allocation { Ok, Empty, NoBytes, Fragmented, NoSlots, Exhausted }
+
+const PREV: usize = 0;
+const NEXT: usize = 1;
+const START: usize = 2;
+const END: usize = 3;
+const STAMP: usize = 4;
+const WIDTH: usize = 5;
+
+const LIMIT: usize = START;
+const POOL: usize = STAMP;
+const HIGH: usize = 5;
+const RECYCLED: usize = 6;
+const SERIAL: usize = 7;
+const CURSOR: usize = 8;
+const HELD: usize = 9;
+const HEADER: usize = 10;
+const MAX_STAMP: usize = 18446744073709551615;
+
+spec fn descriptor(m: &[u64], i: usize) -> bool {
+    HEADER <= i && i < m[HIGH] && i + WIDTH <= m.len() && i % WIDTH == 0
+}
+
+spec fn issued(m: &[u64], b: Block) -> bool {
+    b.pool != 0 && b.pool == m[POOL] && b.stamp != 0 &&
+        descriptor(m, b.slot) && m[b.slot + STAMP] == b.stamp
+}
+
+pub fn block_live(m: &[u64], b: Block) -> bool
+    requires m.len() >= HEADER
+    ensures result == issued(m, b)
+{
+    if b.pool == 0 || b.pool != m[POOL] || b.stamp == 0 { return false; }
+    let i = b.slot;
+    if i < HEADER || i >= m[HIGH] || i > m.len() - WIDTH || i % WIDTH != 0 { return false; }
+    return m[i + STAMP] == b.stamp;
+}
+
+spec fn accessible(m: &[u64], size: usize, b: Block) -> bool {
+    issued(m, b) && size == m[LIMIT] &&
+        m[b.slot + START] < m[b.slot + END] && m[b.slot + END] <= size
+}
+
+fn block_view(m: &[u64], data: &mut [u8], b: Block) -> (&mut [u8], error)
+    requires m.len() >= HEADER
+    ensures result.1 == 0 ==> accessible(m, data.len(), b) == true,
+        result.1 != 0 ==> accessible(m, data.len(), b) == false,
+        result.1 == 0 ==> result.0 is data[m[b.slot + START]..m[b.slot + END]],
+        result.1 == 0 ==> result.0.len() > 0,
+        result.1 != 0 ==> result.0 is data[..0],
+        forall i in 0..data.len(): data[i] == old(data[i])
+{
+    if !block_live(m, b) || data.len() != m[LIMIT] { return (data[..0], 1); }
+    let from = m[b.slot + START];
+    let to = m[b.slot + END];
+    if from >= to || to > data.len() { return (data[..0], 1); }
+    return (data[from..to], 0);
+}
+
+spec fn linked(m: &[u64], i: usize) -> bool {
+    i == 0 || descriptor(m, i) && m[i + STAMP] != 0
+}
+
+spec fn ordered(m: &[u64], i: usize) -> bool {
+    let left = m[i + PREV];
+    let right = m[i + NEXT];
+    linked(m, left) && linked(m, right) && m[left + NEXT] == i && m[right + PREV] == i &&
+        m[left + END] <= m[i + START] && m[i + END] <= m[right + START]
+}
+
+spec fn descriptors_valid(m: &[u64], n: usize) -> bool {
+    if n == 0 { true } else {
+        let i = HEADER + (n - 1) * WIDTH;
+        descriptors_valid(m, n - 1) && (m[i + STAMP] == 0 ||
+            m[i + STAMP] <= m[SERIAL] && m[i + START] < m[i + END] && ordered(m, i))
+    }
+}
+
+spec fn bytes_held(m: &[u64], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        let i = HEADER + (n - 1) * WIDTH;
+        bytes_held(m, n - 1) + if m[i + STAMP] == 0 { 0 } else { m[i + END] - m[i + START] }
+    }
+}
+
+spec fn unused(m: &[u64], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        unused(m, n - 1) + if m[HEADER + (n - 1) * WIDTH + STAMP] == 0 { 1 } else { 0 }
+    }
+}
+
+spec fn free_chain(m: &[u64], i: usize, n: usize) -> bool {
+    if n == 0 { i == 0 } else {
+        descriptor(m, i) && m[i + STAMP] == 0 && free_chain(m, m[i + NEXT], n - 1)
+    }
+}
+
+spec fn pool_contents(m: &[u64], n: usize) -> bool {
+    descriptors_valid(m, n) && bytes_held(m, n) == m[HELD] &&
+        free_chain(m, m[RECYCLED], unused(m, n))
+}
+
+spec fn pool_ends(m: &[u64]) -> bool {
+    if m[NEXT] == 0 { m[PREV] == 0 } else { ordered(m, 0) }
+}
+
+spec fn pool_valid(m: &[u64]) -> bool {
+    HEADER <= m.len() && HEADER <= m[HIGH] && m[HIGH] <= m.len() && m[HIGH] % WIDTH == 0 &&
+        m[POOL] != 0 && m[END] == 0 && m[HELD] <= m[LIMIT] && linked(m, m[CURSOR]) &&
+        pool_ends(m) && pool_contents(m, (m[HIGH] - HEADER) / WIDTH)
+}
+
+pub fn pool_init(m: &mut [u64], data: &[u8], id: usize) -> usize
+    requires m.len() >= HEADER, id != 0
+    ensures pool_valid(m) == true, m[POOL] == id, m[LIMIT] == data.len(), m[HELD] == 0,
+        m[HIGH] == HEADER, m[SERIAL] == 0, m[RECYCLED] == 0, result == (m.len() - HEADER) / WIDTH,
+        forall i in HEADER..m.len(): m[i] == old(m[i])
+{
+    m[PREV] = 0;
+    m[NEXT] = 0;
+    m[LIMIT] = data.len();
+    m[END] = 0;
+    m[POOL] = id;
+    m[HIGH] = HEADER;
+    m[RECYCLED] = 0;
+    m[SERIAL] = 0;
+    m[CURSOR] = 0;
+    m[HELD] = 0;
+    return (m.len() - HEADER) / WIDTH;
+}
+
+fn block_gap(m: &[u64], size: usize) -> usize
+    requires pool_valid(m) == true, size != 0
+    ensures result == m.len() || linked(m, result) == true,
+        result != m.len() ==> m[result + END] + size <= m[m[result + NEXT] + START]
+{
+    let mut left = m[CURSOR];
+    let mut fuel = m[HIGH] / WIDTH;
+    while fuel > 0
+        invariant linked(m, left) == true
+    {
+        let right = m[left + NEXT];
+        if size <= m[right + START] - m[left + END] { return left; }
+        left = right;
+        if left == m[CURSOR] { break; }
+        fuel = fuel - 1;
+    }
+    return m.len();
+}
+
+fn block_alloc(m: &mut [u64], size: usize) -> (Block, Allocation)
+    requires pool_valid(m) == true
+    ensures pool_valid(m) == true,
+        result.1 == Allocation::Ok ==> issued(m, result.0) == true,
+        result.1 == Allocation::Ok ==> m[result.0.slot + END] == m[result.0.slot + START] + size,
+        result.1 == Allocation::Ok ==> m[HELD] == old(m[HELD]) + size,
+        result.1 == Allocation::Ok ==> result.0.stamp == old(m[SERIAL]) + 1,
+        result.1 != Allocation::Ok ==> result.0.stamp == 0,
+        result.1 == Allocation::NoBytes ==> size > m[LIMIT] - m[HELD],
+        result.1 == Allocation::Fragmented ==> size <= m[LIMIT] - m[HELD],
+        result.1 == Allocation::Exhausted ==> m[SERIAL] == MAX_STAMP,
+        m[POOL] == old(m[POOL]), m[LIMIT] == old(m[LIMIT]), m[HIGH] >= old(m[HIGH]),
+        forall i in HEADER..old(m[HIGH]): i % WIDTH == 0 && old(m[i + STAMP]) != 0 ==>
+            m[i + STAMP] == old(m[i + STAMP]) && m[i + START] == old(m[i + START]) && m[i + END] == old(m[i + END]),
+        forall i in 0..m.len(): result.1 != Allocation::Ok ==> m[i] == old(m[i])
+{
+    let none = Block { pool: 0, slot: 0, stamp: 0 };
+    if size == 0 { return (none, Allocation::Empty); }
+    if size > m[LIMIT] - m[HELD] { return (none, Allocation::NoBytes); }
+    if m[SERIAL] == MAX_STAMP { return (none, Allocation::Exhausted); }
+    if m[RECYCLED] == 0 && m.len() - m[HIGH] < WIDTH { return (none, Allocation::NoSlots); }
+    let left = block_gap(m, size);
+    if left == m.len() { return (none, Allocation::Fragmented); }
+    let right = m[left + NEXT];
+    let start = m[left + END];
+    let mut i = m[RECYCLED];
+    if i != 0 {
+        m[RECYCLED] = m[i + NEXT];
+    } else {
+        i = m[HIGH];
+        m[HIGH] = i + WIDTH;
+    }
+    let stamp = m[SERIAL] + 1;
+    m[i + PREV] = left;
+    m[i + NEXT] = right;
+    m[i + START] = start;
+    m[i + END] = start + size;
+    m[i + STAMP] = stamp;
+    m[left + NEXT] = i;
+    m[right + PREV] = i;
+    m[SERIAL] = stamp;
+    m[CURSOR] = i;
+    m[HELD] = m[HELD] + size;
+    return (Block { pool: m[POOL], slot: i, stamp }, Allocation::Ok);
+}
+
+fn block_release(m: &mut [u64], b: Block) -> error
+    requires pool_valid(m) == true
+    ensures pool_valid(m) == true, issued(m, b) == false,
+        result == 0 ==> old(issued(m, b)) == true,
+        result == 0 ==> m[HELD] + (old(m[b.slot + END]) - old(m[b.slot + START])) == old(m[HELD]),
+        result != 0 ==> old(issued(m, b)) == false,
+        m[POOL] == old(m[POOL]), m[LIMIT] == old(m[LIMIT]), m[SERIAL] == old(m[SERIAL]), m[HIGH] == old(m[HIGH]),
+        forall i in HEADER..m[HIGH]: i % WIDTH == 0 && i != b.slot ==>
+            m[i + STAMP] == old(m[i + STAMP]) && m[i + START] == old(m[i + START]) && m[i + END] == old(m[i + END]),
+        forall i in 0..m.len(): result != 0 ==> m[i] == old(m[i])
+{
+    if !block_live(m, b) { return 1; }
+    let i = b.slot;
+    let left = m[i + PREV];
+    let right = m[i + NEXT];
+    m[left + NEXT] = right;
+    m[right + PREV] = left;
+    if m[CURSOR] == i { m[CURSOR] = left; }
+    m[HELD] = m[HELD] - (m[i + END] - m[i + START]);
+    m[i + STAMP] = 0;
+    m[i + NEXT] = m[RECYCLED];
+    m[RECYCLED] = i;
+    return 0;
+}
+
+fn slide_left(data: &mut [u8], to: usize, from: usize, n: usize) -> usize
+    requires to <= from, from <= data.len(), n <= data.len() - from
+    ensures result == to + n, forall j in 0..n: data[to + j] == old(data[from + j]),
+        forall j in 0..to: data[j] == old(data[j]),
+        forall j in result..data.len(): data[j] == old(data[j])
+{
+    let mut i = 0;
+    while n - i >= 8
+        invariant i <= n, forall j in 0..i: data[to + j] == old(data[from + j]),
+            forall j in 0..to: data[j] == old(data[j]),
+            forall j in to + i..data.len(): data[j] == old(data[j])
+    {
+        data.write_u64_le(to + i, data.read_u64_le(from + i));
+        i = i + 8;
+    }
+    while i < n
+        invariant i <= n, forall j in 0..i: data[to + j] == old(data[from + j]),
+            forall j in 0..to: data[j] == old(data[j]),
+            forall j in to + i..data.len(): data[j] == old(data[j])
+    {
+        data[to + i] = data[from + i];
+        i = i + 1;
+    }
+    return to + n;
+}
+
+fn block_compact(m: &mut [u64], data: &mut [u8]) -> usize
+    requires pool_valid(m) == true, data.len() == m[LIMIT]
+    ensures pool_valid(m) == true, m[HELD] == old(m[HELD]), result == data.len() - m[HELD],
+        m[m[PREV] + END] == m[HELD], m[POOL] == old(m[POOL]), m[LIMIT] == old(m[LIMIT]),
+        m[SERIAL] == old(m[SERIAL]), m[HIGH] == old(m[HIGH]),
+        forall i in HEADER..m[HIGH]: i % WIDTH == 0 ==> m[i + STAMP] == old(m[i + STAMP]),
+        forall i in HEADER..m[HIGH]: i % WIDTH == 0 && m[i + STAMP] != 0 ==>
+            data[m[i + START]..m[i + END]] == old(data[m[i + START]..m[i + END]])
+{
+    let mut to = 0;
+    let mut i = m[NEXT];
+    let mut fuel = m[HIGH] / WIDTH;
+    while fuel > 0 && i != 0 {
+        let from = m[i + START];
+        let end = m[i + END];
+        if to != from {
+            m[i + START] = to;
+            to = slide_left(data, to, from, end - from);
+            m[i + END] = to;
+        } else {
+            to = end;
+        }
+        i = m[i + NEXT];
+        fuel = fuel - 1;
+    }
+    m[CURSOR] = m[PREV];
+    return data.len() - to;
+}

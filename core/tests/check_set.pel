@@ -1,0 +1,41 @@
+use system;
+use files;
+use bytes;
+use byte_set;
+
+pub fn check_set(args: &[u8], input: &mut [u8], slots: &mut [u64], keys: &mut [u8]) -> usize with io
+    stack 16384
+    requires input.len() > 0, slots.len() == 64, keys.len() == 1024
+{
+    let mut report: [u8; 515];
+    for i in 0..slots.len() { slots[i] = 999; }
+    fill(keys, 165);
+    let mut s = set_init(slots, keys);
+    let (end, error) = read_all(INPUT, input);
+    if error != 0 || end == input.len() { return 1; }
+    let mut at = 0;
+    while at < end {
+        let n = input[at];
+        at = at + 1;
+        if n > end - at { return 2; }
+        let key = input[at..at + n];
+        let was = set_contains(slots, keys, s, key);
+        let (next, status) = set_insert(slots, keys, s, key);
+        if was != (status == Insertion::Present) { return 3; }
+        let found = set_contains(slots, keys, next, key);
+        let expected = was || status == Insertion::Added;
+        if found != expected { return 4; }
+        s = next;
+        report[0] = s.capacity;
+        report[1] = s.count;
+        report[2] = 0;
+        if status == Insertion::Present { report[2] = 1; }
+        if status == Insertion::NoSlots { report[2] = 2; }
+        if status == Insertion::NoBytes { report[2] = 3; }
+        for i in 0..slots.len() { report.write_u64_le(3 + 8 * i, slots[i]); }
+        if write_all(OUTPUT, report) != 0 { return 5; }
+        if write_all(OUTPUT, keys) != 0 { return 6; }
+        at = at + n;
+    }
+    return 0;
+}

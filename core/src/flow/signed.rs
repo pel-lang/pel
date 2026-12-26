@@ -382,6 +382,13 @@ impl Flow {
         .collect()
     }
 
+    fn raised(&self, v: Term, bits: u64) -> Option<Term> {
+        let id = |n: Node| self.ids.get(&n).copied();
+        let half = id(Node::Num(1 << (bits - 1)))?;
+        let size = id(Node::Num(1 << bits))?;
+        id(Node::Mod(id(Node::Add(v, half))?, size))
+    }
+
     pub(super) fn signed(&mut self, x: Term) -> Option<Vec<Axiom>> {
         let Node::Bits(op, a, b) = self.node(x) else {
             return None;
@@ -468,7 +475,14 @@ impl Flow {
                     Fact(a, Cmp::Eq, small.part),
                     proof.clone(),
                 );
-                add(vec![small.high], Fact(sum, Cmp::Eq, plus), proof);
+                add(vec![small.high], Fact(sum, Cmp::Eq, plus), proof.clone());
+                for value in [v, small.part] {
+                    if let Some(turned) = self.raised(value, bits) {
+                        let whole = self.term(Node::Add(turned, small.least));
+                        add(vec![], Fact(x, Cmp::Eq, whole), proof.clone());
+                        break;
+                    }
+                }
             }
             Node::Wrap(_) | Node::Bits(Logic::Share | Logic::Minus, ..) => {
                 self.halves(a, x, &mut out);

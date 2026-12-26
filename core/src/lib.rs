@@ -17,7 +17,7 @@ pub mod switch;
 mod witness;
 
 pub fn declaration(src: &str) -> Result<model::Declaration, String> {
-    let function = parse::declaration(src)?;
+    let function = parse::interface(src)?;
     function.signature.exported(function.effects)?;
     if !function.others.is_empty() {
         return Err("an interface returns one value".into());
@@ -133,6 +133,9 @@ pub fn reference(src: &str) -> Result<model::Model, String> {
     let signature = function.bare().signature;
     if signature.shaded() {
         return Err("ghost parameters need a control graph".into());
+    }
+    if signature.buffers.iter().any(|b| b.known) {
+        return Err("a slice with its length in the type needs a control graph".into());
     }
     signature.called(function.effects)?;
     if !function.effects && signature.stacked() > 0 {

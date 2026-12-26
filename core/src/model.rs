@@ -6,8 +6,8 @@ mod signature;
 mod view;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
 pub use signature::{
-    Buffer, Region, Scalar, Signature, DIRECT, GHOST, GHOSTS, INPUTS, LIT, LONGEST, REGISTERS,
-    SHADES, STREAMS, TABLES, WORDS,
+    address, Beside, Buffer, Count, Region, Returned, Scalar, Signature, DIRECT, GHOST, GHOSTS,
+    INPUTS, LIT, LONGEST, REGISTERS, SHADES, STREAMS, TABLES, WORDS,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -313,6 +313,7 @@ impl Outcome {
 pub enum Reason {
     Access,
     Range,
+    Length,
     Disjoint,
     Byte,
     Narrowing,
@@ -607,7 +608,7 @@ impl<'a> Builder<'a> {
             return Ok((index, size));
         }
         self.number(index)?;
-        let limit = self.term(Value::Argument(region.length()));
+        let limit = self.count(region);
         let bounds = Test(index, Cmp::Lt, limit);
         self.label(part, bounds);
         self.need(s, Reason::Access, bounds)?;
@@ -627,9 +628,26 @@ impl<'a> Builder<'a> {
         let offset = self.term(Value::Num(offset));
         Ok((self.term(Value::Plus(index, offset)), size))
     }
+    fn count(&mut self, region: Region) -> Id {
+        let known = self.function.signature.known(region);
+        let size = self.function.signature.size(region);
+        if let Some(n) = known {
+            return self.term(Value::Num(n));
+        }
+        let mut count = self.term(Value::Argument(size.slot));
+        if size.times != 1 {
+            let times = self.term(Value::Num(size.times));
+            count = self.term(Value::Times(count, times));
+        }
+        if size.plus != 0 {
+            let plus = self.term(Value::Num(size.plus));
+            count = self.term(Value::Plus(count, plus));
+        }
+        count
+    }
     fn access(&mut self, s: &State, region: Region, index: Id, size: Size) -> Result<Test, String> {
         self.number(index)?;
-        let limit = self.term(Value::Argument(region.length()));
+        let limit = self.count(region);
         let bounds = if size == Size::Byte {
             Test(index, Cmp::Lt, limit)
         } else {
@@ -753,7 +771,7 @@ impl<'a> Builder<'a> {
             }
             Expr::Length(n) => {
                 let (region, _) = self.region(s, n, mode)?;
-                Value::Argument(region.length())
+                return Ok(self.count(region));
             }
             Expr::Binary(..) => {
                 return Err("this operator needs a control graph".into());
@@ -1093,6 +1111,10 @@ impl<'a> Builder<'a> {
         for scalar in &f.signature.scalars {
             let value = self.term(Value::Argument(scalar.slot));
             self.bind(&mut s, &scalar.name, Binding::Scalar(value))?;
+        }
+        for (name, slot) in f.signature.places() {
+            let value = self.term(Value::Argument(slot));
+            self.bind(&mut s, &name, Binding::Scalar(value))?;
         }
         self.entry = s.names.clone();
         for (line, c) in &f.requires {

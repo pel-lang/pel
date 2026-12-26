@@ -540,10 +540,8 @@ impl Flow {
         for one in ones {
             let mut rest = row.clone();
             rest.atoms.retain(|a| a.0 != one);
-            if self.laned() || !rest.atoms.is_empty() || rest.constant > 0 {
-                let rest = self.divided(&rest, |c| (0, c), i128::MAX);
-                out.extend(rest.map(|(_, rest)| (one, rest)));
-            }
+            let rest = self.divided(&rest, |c| (0, c), i128::MAX);
+            out.extend(rest.map(|(_, rest)| (one, rest)));
         }
         out
     }

@@ -1,5 +1,6 @@
 target
 build
+!core/src/flow/build/
 *.holproof
 .DS_Store
 __pycache__/

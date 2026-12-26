@@ -61,7 +61,7 @@ datatype winstr =
   | Wadds num num num
   | Wmost num num num num num
   | Wmix num num num num num
-  | Wtable num num num
+  | Wtable num num num num
   | Wshift num num num num num
   | Wtake num num num num num
   | Wgrow num num num num num
@@ -82,7 +82,14 @@ datatype winstr =
   | Wqfar num num num num num
   | Wsfar num num num num num num
   | Wtwin num num num num num num
-  | Wmany num num num num num;
+  | Wmany num num num num num
+  | Wconst num num num num num
+  | Wlow num num num num num num num
+  | Whalves num num
+  | Wmove num num num num num num
+  | Wtwins num num num num num num num
+  | Wmore num num num num num num num num
+  | Wnarrow num num num num num num num;
 
 datatype instr =
     Movz num num
@@ -905,6 +912,71 @@ define wregs c = if c = 8 then 2 else if c = 4 then 3 else 4;
 
 define wset (r:num -> num) d g z c p (h:num -> num) nf vf = Mach (setv r d (\i. MOD (g i) 256)) z c (WADD p 4) h nf vf;
 
+define wkind o c v =
+  if c < 8 then 4294967297 * (v * pow2 (8 * DIV c 2))
+  else if c < 12 then 281479271743489 * (v * pow2 (8 * DIV (DIFF c 8) 2))
+  else if c = 12 then 4294967297 * (256 * v + 255)
+  else if c = 13 then 4294967297 * (65536 * v + 65535)
+  else if c = 14 then 72340172838076673 * v
+  else if o = 0 then 4294967297 * (2147483648 * DIV v 128 + (if MOD (DIV v 64) 2 = 1 then 1040187392 else 1073741824) + 524288 * MOD v 64)
+  else 9223372036854775808 * DIV v 128 + (if MOD (DIV v 64) 2 = 1 then 4593671619917905920 else 4611686018427387904) + 281474976710656 * MOD v 64;
+
+define wconst o c v i =
+  if o = 1 /\ c = 14 then 255 * MOD (DIV v (pow2 (MOD i 8))) 2
+  else if o = 1 /\ c < 14 then DIFF 255 (MOD (DIV (wkind o c v) (pow2 (8 * MOD i 8))) 256)
+  else MOD (DIV (wkind o c v) (pow2 (8 * MOD i 8))) 256;
+
+define wgroup g u o e (x:num -> num) (y:num -> num) (z:num -> num) =
+  if g = 0 then wput (wbyte e) (\i. wthree u o (8 * wbyte e) (wlane (wbyte e) x i) (wlane (wbyte e) y i) (wlane (wbyte e) z i))
+  else if g = 1 then (\i. wlogic u e (MOD (x i) 256) (MOD (y i) 256) (MOD (z i) 256))
+  else if g = 2 then (\i. DIFF 255 (MOD (y i) 256))
+  else if g = 3 then (\i. wbits (MOD (y i) 256))
+  else if g = 4 then wput (wbyte e) (\i. wlane (wbyte e) y (wrev (DIV (if o = 1 then 2 else if u = 1 then 4 else 8) (wbyte e)) i))
+  else if g = 5 then wput (wbyte e) (\i. if u = 1 \/ wtop (8 * wbyte e) (wlane (wbyte e) y i) then DIFF (pow2 (8 * wbyte e)) (wlane (wbyte e) y i) else wlane (wbyte e) y i)
+  else wput (wsize e) (\i. wshift u o (8 * wsize e) (wlane (wsize e) x i) (wlane (wsize e) y i) e);
+
+define wmoved l k t n a v R W (r:num -> num) z c p (h:num -> num) nf vf =
+  if l = 1 then
+    (if aok R r n a k then Mach (UPDATE (setv r t (\i. if i < k then h (a + i) else 0)) n v) z c (WADD p 4) h nf vf else Mach r z c p h nf vf)
+  else if aok W r n a k then Mach (UPDATE r n v) z c (WADD p 4) (store k h a (wlane k (lanes r t) 0)) nf vf
+  else Mach r z c p h nf vf;
+
+define wpaired l k t u n a v R W (r:num -> num) z c p (h:num -> num) nf vf =
+  if l = 1 then
+    (if aok R r n a (2 * k)
+     then Mach (UPDATE (setv (setv r t (\i. if i < k then h (a + i) else 0)) u (\i. if i < k then h (a + (k + i)) else 0)) n v) z c (WADD p 4) h nf vf
+     else Mach r z c p h nf vf)
+  else if aok W r n a (2 * k)
+  then Mach (UPDATE r n v) z c (WADD p 4) (store k (store k h a (wlane k (lanes r t) 0)) (a + k) (wlane k (lanes r u) 0)) nf vf
+  else Mach r z c p h nf vf;
+
+define wcount o = if o = 7 then 1 else if o = 8 \/ o = 10 then 2 else if o = 4 \/ o = 6 then 3 else 4;
+
+define wmixed o = if o = 0 \/ o = 4 \/ o = 8 then 1 else 0;
+
+define wspot b g k z j i = if b = 1 then (DIV i k * g + j) * k + MOD i k else z * j + i;
+
+define wdealt b g k z j (x:num -> num) = \i. if i < z then x (wspot b g k z j i) else 0;
+
+define wdeal b g k z t (x:num -> num) (r:num -> num) =
+  if g = 1 then setv r t (wdealt b g k z 0 x)
+  else if g = 2 then setv (setv r t (wdealt b g k z 0 x)) (MOD (t + 1) 32) (wdealt b g k z 1 x)
+  else if g = 3 then setv (setv (setv r t (wdealt b g k z 0 x)) (MOD (t + 1) 32) (wdealt b g k z 1 x)) (MOD (t + 2) 32) (wdealt b g k z 2 x)
+  else setv (setv (setv (setv r t (wdealt b g k z 0 x)) (MOD (t + 1) 32) (wdealt b g k z 1 x)) (MOD (t + 2) 32) (wdealt b g k z 2 x)) (MOD (t + 3) 32) (wdealt b g k z 3 x);
+
+define wgather b g k z t (r:num -> num) = \q.
+  if b = 1 then MOD (lanes r (MOD (t + MOD (DIV q k) g) 32) (DIV q (g * k) * k + MOD q k)) 256
+  else MOD (lanes r (MOD (t + DIV q z) 32) (MOD q z)) 256;
+
+define wmore l b g k z t n a v R W (r:num -> num) z1 c p (h:num -> num) nf vf =
+  if l = 1 then
+    (if aok R r n a (z * g) then Mach (UPDATE (wdeal b g k z t (\i. if i < z * g then h (a + i) else 0) r) n v) z1 c (WADD p 4) h nf vf else Mach r z1 c p h nf vf)
+  else if aok W r n a (z * g) then Mach (UPDATE r n v) z1 c (WADD p 4) (store (z * g) h a (load (z * g) (wgather b g k z t r) 0)) nf vf
+  else Mach r z1 c p h nf vf;
+
+define wround u o k x y =
+  DIV (MOD (x + (if o = 4 then y else DIFF (pow2 (16 * k)) y) + u * pow2 (DIFF (8 * k) 1)) (pow2 (16 * k))) (pow2 (8 * k));
+
 primrec wgo:
   (!u o e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wthree u o e d n m) R W r z c p h nf vf =
     wset r d (wput (wbyte e) (\i. wthree u o (8 * wbyte e) (wlane (wbyte e) (lanes r d) i) (wlane (wbyte e) (lanes r n) i) (wlane (wbyte e) (lanes r m) i))) z c p h nf vf) /\
@@ -936,8 +1008,8 @@ primrec wgo:
     wset r d (dput (wall (wbyte e) (\x y. wthree u (12 + o) (8 * wbyte e) 0 x y) (wlane (wbyte e) (lanes r n)))) z c p h nf vf) /\
   (!o e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wmix o e d n m) R W r z c p h nf vf =
     wset r d (wput (wbyte e) (wmix o (wbyte e) (wlane (wbyte e) (lanes r n)) (wlane (wbyte e) (lanes r m)))) z c p h nf vf) /\
-  (!d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtable d n m) R W r z c p h nf vf =
-    wset r d (\i. if MOD (lanes r m i) 256 < 16 then MOD (lanes r n (MOD (lanes r m i) 256)) 256 else 0) z c p h nf vf) /\
+  (!k d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtable k d n m) R W r z c p h nf vf =
+    wset r d (\i. if MOD (lanes r m i) 256 < 16 * (k + 1) then MOD (lanes r (MOD (n + DIV (MOD (lanes r m i) 256) 16) 32) (MOD (MOD (lanes r m i) 256) 16)) 256 else 0) z c p h nf vf) /\
   (!u o v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wshift u o v d n) R W r z c p h nf vf =
     wset r d (wput (wsize v) (\i. wshift u o (8 * wsize v) (wlane (wsize v) (lanes r d) i) (wlane (wsize v) (lanes r n) i) v)) z c p h nf vf) /\
   (!q o v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtake q o v d n) R W r z c p h nf vf =
@@ -979,7 +1051,21 @@ primrec wgo:
   (!s l t u n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtwin s l t u n i) R W r z c p h nf vf =
     wpair l (pow2 (s + 2)) t u n (WADD (r n) (MOD (wsign 7 i * pow2 (s + 2)) WORD)) R W r z c p h nf vf) /\
   (!l o e t n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wmany l o e t n) R W r z c p h nf vf =
-    wmany l (wregs o) (wbyte (MOD e 4)) t n (r n) R W r z c p h nf vf);
+    wmany l (wregs o) (wbyte (MOD e 4)) t n (r n) R W r z c p h nf vf) /\
+  (!q o k v d R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wconst q o k v d) R W r z c p h nf vf =
+    wset r d (\i. if i < 8 * (q + 1) then wconst o k v i else 0) z c p h nf vf) /\
+  (!g u o e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wlow g u o e d n m) R W r z c p h nf vf =
+    wset r d (\i. if i < 8 then wgroup g u o e (lanes r d) (lanes r n) (lanes r m) i else 0) z c p h nf vf) /\
+  (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Whalves d n) R W r z c p h nf vf =
+    wset r d (dput (MOD (wlane 8 (lanes r n) 0 + wlane 8 (lanes r n) 1) WORD)) z c p h nf vf) /\
+  (!k l a t n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wmove k l a t n i) R W r z c p h nf vf =
+    wmoved l (pow2 k) t n (if a = 1 then WADD (r n) (wsign 9 i) else r n) (WADD (r n) (wsign 9 i)) R W r z c p h nf vf) /\
+  (!s l a t u n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtwins s l a t u n i) R W r z c p h nf vf =
+    wpaired l (pow2 (s + 2)) t u n (if a = 1 then WADD (r n) (MOD (wsign 7 i * pow2 (s + 2)) WORD) else r n) (WADD (r n) (MOD (wsign 7 i * pow2 (s + 2)) WORD)) R W r z c p h nf vf) /\
+  (!q a l m o e t n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wmore q a l m o e t n) R W r z c p h nf vf =
+    wmore l (wmixed o) (wcount o) (wbyte e) (8 * (q + 1)) t n (r n) (WADD (r n) (if a = 0 then 0 else if m = 31 then 8 * (q + 1) * wcount o else r m)) R W r z c p h nf vf) /\
+  (!q u o e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wnarrow q u o e d n m) R W r z c p h nf vf =
+    wset r d (whalf q (lanes r d) (wput (wbyte e) (\i. wround u o (wbyte e) (wlane (2 * wbyte e) (lanes r n) i) (wlane (2 * wbyte e) (lanes r m) i)))) z c p h nf vf);
 
 primrec go:
   (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. go (Movz d n) R W r z c p h nf vf = 

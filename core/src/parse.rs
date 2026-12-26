@@ -1,6 +1,9 @@
 mod apart;
 mod array;
+mod borrow;
+mod cleanup;
 pub(crate) mod constant;
+mod definitions;
 mod ease;
 pub(crate) mod equal;
 mod example;
@@ -12,6 +15,7 @@ mod layout;
 pub(crate) mod literal;
 pub mod module;
 mod nest;
+mod ownership;
 pub mod place;
 mod record;
 mod rules;
@@ -27,11 +31,14 @@ mod told;
 pub(crate) mod turn;
 mod vector;
 use crate::model::{Access, Cmp, Part, Signature, Size, Unit, Width};
+use definitions::Definitions;
+use head::Count;
 pub use nest::conditional;
 use record::{Form, Record, Shape};
 pub use spec::{Body, Kind, Lemma, Spec, Step};
 use std::sync::Arc;
 pub use system::{Kernel, System, Word};
+pub(crate) use table::used_slices;
 pub use table::Table;
 pub use together::{Team, COUNT, ROOM, TARGET};
 pub use vector::Lane;
@@ -170,11 +177,30 @@ pub struct Function {
     pub helpers: Vec<Self>,
     pub tables: Vec<Table>,
     pub fields: Arc<[String]>,
+    pub cells: Arc<[Vec<(u64, String)>]>,
     pub(crate) interface: String,
     pub(crate) reduction: Option<Reduction>,
 }
 
 impl Function {
+    pub(crate) fn plain_contract(&self) -> bool {
+        self.requires.iter().all(|(_, c)| c.plain().is_some())
+            && self.ensures.iter().all(|(_, c)| !c.specified())
+            && self.helpers.iter().all(|f| f.system.is_none())
+            && self.others.is_empty()
+    }
+
+    pub fn hollow(&self) -> bool {
+        let zero = |x: &Expr| matches!(x, Expr::Num(0) | Expr::Variant(_, 0));
+        let named = |line: &Line| matches!(line.1, Stmt::Let(..));
+        match self.body.split_last() {
+            Some((_, rest)) if !rest.iter().all(named) => false,
+            Some((Line(_, Stmt::Return(x)), _)) => zero(x),
+            Some((Line(_, Stmt::Give(all)), _)) => all.iter().all(zero),
+            _ => false,
+        }
+    }
+
     pub(crate) fn results(&self) -> Vec<Width> {
         std::iter::once(self.result)
             .chain(self.others.iter().copied())
@@ -225,22 +251,25 @@ struct Parser<'a> {
     pos: usize,
     enums: Vec<Arc<Enumeration>>,
     folds: Vec<(Fold, std::ops::Range<usize>)>,
-    specs: Vec<Arc<Spec>>,
-    lemmas: Vec<Arc<Lemma>>,
-    constants: Vec<(String, Expr)>,
+    specs: Definitions<Arc<Spec>>,
+    lemmas: Definitions<Arc<Lemma>>,
+    constants: Definitions<(String, Expr)>,
     counters: array::Counters,
     records: Vec<Record>,
     layouts: Vec<layout::Layout>,
     views: Vec<layout::View>,
     fields: Vec<String>,
     types: Vec<(String, Shape)>,
-    functions: Vec<Form>,
-    ghosts: Vec<Form>,
+    functions: Definitions<Form>,
+    protocols: ownership::Protocols,
+    resources: Vec<(String, usize, ownership::Mode)>,
+    ghosts: Definitions<Form>,
     shades: Vec<String>,
     answers: Vec<Shape>,
     tables: Vec<Table>,
     texts: Option<(String, Vec<u8>)>,
     ghost: bool,
+    addressed: bool,
     acting: bool,
     outside: bool,
     failing: bool,
@@ -249,6 +278,8 @@ struct Parser<'a> {
     teams: Vec<Function>,
     history: history::History,
     pending: Vec<Line>,
+    cleanups: Vec<cleanup::Cleanup>,
+    turn: usize,
     writes: usize,
     fresh: usize,
     finish: usize,
@@ -313,6 +344,66 @@ fn scan(src: &str) -> Result<Vec<Token<'_>>, String> {
     Ok(tokens)
 }
 
+fn identifier(t: &str) -> bool {
+    t.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+        && !matches!(
+            t,
+            "fn" | "pub"
+                | "use"
+                | "enum"
+                | "spec"
+                | "invariant"
+                | "lemma"
+                | "const"
+                | "struct"
+                | "as"
+                | "usize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "bool"
+                | "true"
+                | "false"
+                | "let"
+                | "assert"
+                | "snapshot"
+                | "old"
+                | "return"
+                | "defer"
+                | "if"
+                | "else"
+                | "mut"
+                | "requires"
+                | "ensures"
+                | "for"
+                | "while"
+                | "in"
+                | "forall"
+                | "continue"
+                | "break"
+        )
+}
+
+fn builtin(t: &str) -> Option<Width> {
+    match t {
+        "usize" | "u64" => Some(Width::Word),
+        "u32" => Some(Width::Long),
+        "u16" => Some(Width::Half),
+        "u8" => Some(Width::Byte),
+        "bool" => Some(Width::Bool),
+        "i64" => Some(Width::Signed(Size::Double)),
+        "i32" => Some(Width::Signed(Size::Word)),
+        "i16" => Some(Width::Signed(Size::Half)),
+        "i8" => Some(Width::Signed(Size::Byte)),
+        name => vector::vector(name).map(Width::Vector),
+    }
+}
+
 fn tokenize(src: &str) -> Result<Parser<'_>, String> {
     let tokens = scan(src)?;
     if let Some((line, ..)) = tokens.iter().find(|t| matches!(t.1, "pub" | "use")) {
@@ -327,22 +418,25 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         pos: 0,
         enums: Vec::new(),
         folds: Vec::new(),
-        specs: Vec::new(),
-        lemmas: Vec::new(),
-        constants: Vec::new(),
+        specs: Definitions::new(|s| &s.name),
+        lemmas: Definitions::new(|l| &l.name),
+        constants: Definitions::new(|c| &c.0),
         counters: array::Counters::default(),
         records: Vec::new(),
         layouts: Vec::new(),
         views: Vec::new(),
         fields: Vec::new(),
         types: Vec::new(),
-        functions: Vec::new(),
-        ghosts: Vec::new(),
+        functions: Definitions::new(|f| &f.name),
+        protocols: ownership::Protocols::new(),
+        resources: Vec::new(),
+        ghosts: Definitions::new(|f| &f.name),
         shades: Vec::new(),
         answers: Vec::new(),
         tables: Vec::new(),
         texts: None,
         ghost: false,
+        addressed: false,
         acting: false,
         outside: false,
         failing: false,
@@ -351,6 +445,8 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         teams: Vec::new(),
         history: history::History::default(),
         pending: Vec::new(),
+        cleanups: Vec::new(),
+        turn: 0,
         writes: 0,
         fresh: 0,
         finish: 0,
@@ -359,23 +455,44 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
     })
 }
 
-pub fn parse(src: &str) -> Result<Function, String> {
+#[derive(Clone, Copy)]
+enum Parse {
+    Program,
+    Declaration,
+    Interface,
+    Readability,
+}
+
+fn parsed(src: &str, mode: Parse) -> Result<Function, String> {
     let renamed = scope::renamed(src)?;
-    equal::parsed(renamed.as_deref().unwrap_or(src))
+    equal::headed(renamed.as_deref().unwrap_or(src), mode).map(|x| x.0)
+}
+
+pub fn parse(src: &str) -> Result<Function, String> {
+    parsed(src, Parse::Program)
+}
+
+fn validate(src: &str) -> Result<(), String> {
+    parsed(src, Parse::Readability).map(drop)
 }
 
 pub fn plain(src: &str) -> Result<Function, String> {
     let renamed = scope::renamed(src)?;
     let mut p = tokenize(renamed.as_deref().unwrap_or(src))?;
-    p.function(false)
+    p.function(Parse::Program)
         .map_err(|e| format!("line {}: {e}", p.line()))
 }
 
 pub(crate) fn declaration(src: &str) -> Result<Function, String> {
-    let mut p = tokenize(src)?;
-    let found = p
-        .function(true)
-        .map_err(|e| format!("line {}: {e}", p.line()))?;
+    declared(src, Parse::Declaration)
+}
+
+pub(crate) fn interface(src: &str) -> Result<Function, String> {
+    declared(src, Parse::Interface)
+}
+
+fn declared(src: &str, mode: Parse) -> Result<Function, String> {
+    let (found, _) = equal::headed(src, mode)?;
     if found.decreases.is_some() {
         return Err("a declaration cannot be recursive".into());
     }
@@ -484,6 +601,34 @@ fn breaks(lines: &[Line]) -> bool {
     })
 }
 
+type Linear = (Option<(String, u64)>, u64);
+
+fn linear(e: &Expr) -> Result<Linear, String> {
+    let large = || "a length must fit in 64 bits".to_string();
+    let other = || "no formula with one parameter".to_string();
+    Ok(match e {
+        Expr::Name(name) => (Some((name.clone(), 1)), 0),
+        Expr::Plus(a, b) => {
+            let ((a, k), (b, n)) = (linear(a)?, linear(b)?);
+            let own = match (a, b) {
+                (Some(_), Some(_)) => return Err(other()),
+                (a, b) => a.or(b),
+            };
+            (own, k.checked_add(n).ok_or_else(large)?)
+        }
+        Expr::Times(a, b) => {
+            let (own, k, n) = match (linear(a)?, linear(b)?) {
+                ((None, n), (own, k)) | ((own, k), (None, n)) => (own, k, n),
+                _ => return Err(other()),
+            };
+            let times = |(name, k): (String, u64)| Some((name, k.checked_mul(n)?));
+            let own = own.map(|own| times(own).ok_or_else(large)).transpose()?;
+            (own, k.checked_mul(n).ok_or_else(large)?)
+        }
+        e => (None, constant::value(e)?),
+    })
+}
+
 impl<'a> Parser<'a> {
     fn token(&self) -> &'a str {
         self.tokens[self.pos].1
@@ -521,48 +666,7 @@ impl<'a> Parser<'a> {
     }
     fn plain_name(&mut self) -> Result<String, String> {
         let t = self.token();
-        if !t.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
-            || matches!(
-                t,
-                "fn" | "pub"
-                    | "use"
-                    | "enum"
-                    | "spec"
-                    | "invariant"
-                    | "lemma"
-                    | "const"
-                    | "struct"
-                    | "as"
-                    | "usize"
-                    | "u8"
-                    | "u16"
-                    | "u32"
-                    | "u64"
-                    | "i8"
-                    | "i16"
-                    | "i32"
-                    | "i64"
-                    | "bool"
-                    | "true"
-                    | "false"
-                    | "let"
-                    | "assert"
-                    | "snapshot"
-                    | "old"
-                    | "return"
-                    | "if"
-                    | "else"
-                    | "mut"
-                    | "requires"
-                    | "ensures"
-                    | "for"
-                    | "while"
-                    | "in"
-                    | "forall"
-                    | "continue"
-                    | "break"
-            )
-        {
+        if !identifier(t) {
             let hint = match t {
                 "forall" => ", write `forall j in 0..n: ..` first or after `==>`",
                 _ => "",
@@ -573,10 +677,8 @@ impl<'a> Parser<'a> {
         Ok(t.to_string())
     }
     fn number(&mut self) -> Result<u64, String> {
-        let value = self
-            .token()
-            .parse()
-            .map_err(|_| format!("expected an unsigned word, found '{}'", self.token()))?;
+        let value = literal::number(self.token())
+            .ok_or_else(|| format!("expected an unsigned word, found '{}'", self.token()))?;
         self.pos += 1;
         Ok(value)
     }
@@ -643,7 +745,7 @@ impl<'a> Parser<'a> {
             if matches!(self.token(), "&&" | "||") {
                 let found = self.token();
                 return Err(format!(
-                    "expected ')', found '{found}': a value in parentheses is one comparison"
+                    "expected ')', found '{found}': a value in parentheses is one comparison; put the condition into a `spec fn ... -> bool` and compare its call"
                 ));
             }
             self.expect(")")?;
@@ -695,11 +797,24 @@ impl<'a> Parser<'a> {
             self.lit(&name)?;
             if let Some(value) = self.seen(&name, depth)? {
                 Ok(value)
-            } else if let Some((_, x)) = self.constants.iter().find(|(c, _)| *c == name) {
+            } else if let Some((_, x)) = self.constants.named(&name) {
                 Ok(x.clone())
+            } else if name == "address"
+                && self.ghost
+                && self.token() == "("
+                && self.known(&name).is_none()
+            {
+                self.expect("(")?;
+                let own = self.ident()?;
+                self.expect(")")?;
+                if !matches!(self.typed(&own), Some(record::Shape::Slice(_))) {
+                    return Err(format!("'address(..)' names a slice, and '{own}' is none"));
+                }
+                self.addressed = true;
+                Ok(Expr::Name(crate::model::address(&own)))
             } else if self.known_table(&name).is_some() {
                 self.lookup(name, depth)
-            } else if let Some(index) = self.known(&name).filter(|_| self.token() == "(") {
+            } else if let Some(index) = (self.token() == "(").then(|| self.known(&name)).flatten() {
                 self.apply(index, depth)
             } else if self.token() == "(" {
                 if self.ghost {
@@ -709,7 +824,7 @@ impl<'a> Parser<'a> {
             } else if name == "result" && !self.answers.is_empty() {
                 let value = self.answer()?;
                 self.project(value)
-            } else if let Some(k) = self.record(&name).filter(|_| self.token() == "{") {
+            } else if let Some(k) = (self.token() == "{").then(|| self.record(&name)).flatten() {
                 let value = self.literal(k, depth)?;
                 self.project(value)
             } else if let Some(value) = self.variable(&name) {
@@ -729,7 +844,11 @@ impl<'a> Parser<'a> {
                     .ok_or_else(|| format!("unknown variant '{name}::{label}'"))?;
                 Ok(Expr::Variant(Width::Enum(ty), tag as u64))
             } else if self.eat("[") {
-                let lo = self.expr(depth + 1)?;
+                let lo = if self.token() == ".." {
+                    Expr::Num(0)
+                } else {
+                    self.expr(depth + 1)?
+                };
                 if !self.eat("..") {
                     self.expect("]")?;
                     let value = self.element_of(name, lo);
@@ -951,6 +1070,9 @@ impl<'a> Parser<'a> {
     }
 
     fn test(&mut self) -> Result<Guard, String> {
+        if let Some(range) = self.returned_range()? {
+            return Ok(range);
+        }
         let line = self.line();
         let x = self.expr(0)?;
         let c = if let Some(op) = self.comparison() {
@@ -1120,7 +1242,7 @@ impl<'a> Parser<'a> {
         }
         let Some((fold, _)) = self.folds.iter().find(|(f, _)| f.name == self.token()) else {
             if name.is_none()
-                && (matches!(self.token(), "old" | "(" | "!" | "if")
+                && (matches!(self.token(), "old" | "address" | "(" | "!" | "if")
                     || self.known(self.token()).is_some())
             {
                 return Ok(None);
@@ -1221,7 +1343,9 @@ impl<'a> Parser<'a> {
         }
         let claims = self.claims("invariant")?;
         let finish = std::mem::take(&mut self.finish);
+        let turn = std::mem::replace(&mut self.turn, self.cleanups.len());
         let mut body = self.block(depth)?;
+        self.turn = turn;
         self.finish = finish;
         if let Some(mut guard) = rest {
             let mut tail = Vec::new();
@@ -1295,8 +1419,8 @@ impl<'a> Parser<'a> {
         let count = self.fixed()?;
         self.expect("]")?;
         self.expect(";")?;
-        if count == 0 || count.checked_mul(unit.stride).is_none_or(|n| n > 4064) {
-            return Err("a local array holds 1 to 4064 bytes".into());
+        if count == 0 || count.checked_mul(unit.stride).is_none_or(|n| n > 32768) {
+            return Err("a local array holds 1 to 32768 bytes".into());
         }
         self.declare(&name, Shape::Slice(unit))?;
         Ok(Some((name, unit, count)))
@@ -1313,6 +1437,8 @@ impl<'a> Parser<'a> {
             return Err("a call cannot stand here".into());
         }
         let scope = self.types.len();
+        let tracked = self.resources.len();
+        let registered = self.cleanups.len();
         let mut out = Vec::new();
         while !self.eat("}") {
             if exits(&out) {
@@ -1365,6 +1491,9 @@ impl<'a> Parser<'a> {
                 let body = self.traversal(depth + 1, None)?;
                 out.push(Line(line, Stmt::Loop(body)));
                 continue;
+            } else if self.eat("defer") {
+                self.defer(line, &mut out)?;
+                continue;
             } else if self.eat("continue") {
                 Stmt::Continue
             } else if self.eat("break") {
@@ -1402,6 +1531,22 @@ impl<'a> Parser<'a> {
                     return Err("expected a function call".into());
                 };
                 let shapes = record::form(&self.functions, &name);
+                if let Some(form) = shapes.filter(|f| f.loan.is_some()) {
+                    if form.results.len() == 1 {
+                        return Err(format!("'{name}' returns one borrowed slice"));
+                    }
+                    if form.results.len() != given.len() {
+                        return Err(format!("'{name}' returns another number of results"));
+                    }
+                    let values = self.called(line, name, args, &mut out)?;
+                    for ((own, mutable), value) in given.into_iter().zip(values) {
+                        if own != "_" {
+                            self.bound(line, &own, None, value, mutable, &mut out)?;
+                        }
+                    }
+                    self.expect(";")?;
+                    continue;
+                }
                 let shapes = shapes.map_or(Vec::new(), |f| f.results.clone());
                 if !shapes.is_empty() && shapes.len() != given.len() {
                     return Err(format!("'{name}' returns another number of results"));
@@ -1417,6 +1562,7 @@ impl<'a> Parser<'a> {
                     }));
                     if own != "_" {
                         self.declare(&own, shape)?;
+                        self.track_return(&name, at, &own);
                     }
                 }
                 let stmt = Stmt::Unpack(names, name, args);
@@ -1448,7 +1594,9 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let form = record::form(&self.functions, self.token());
-                let wide = form.is_some_and(|f| matches!(f.results[..], [Shape::Record(_)]));
+                let wide = form.is_some_and(|f| {
+                    f.loan.is_some() || matches!(f.results[..], [Shape::Record(_)])
+                });
                 let own = match form.map(|f| &f.results[..]) {
                     Some([own @ Shape::Scalar(Width::Signed(_))]) => *own,
                     _ => Shape::Scalar(Width::Word),
@@ -1475,6 +1623,9 @@ impl<'a> Parser<'a> {
                 let n = self.ident()?;
                 self.expect("=")?;
                 let from = self.ident()?;
+                if self.token() == "." {
+                    return Err(format!("'snapshot' keeps a whole slice, not a part of '{from}'; a number of 'io' from before a call is written with what the call added, such as `io.got - n`"));
+                }
                 if let Some(shape @ Shape::Slice(_)) = self.typed(&from) {
                     self.declare(&n, shape)?;
                 }
@@ -1503,9 +1654,17 @@ impl<'a> Parser<'a> {
                 self.expect(";")?;
                 continue;
             } else if self.eat("return") {
-                if let Some((name, args)) = if self.whole() { self.call()? } else { None } {
+                if matches!(self.answers[..], [Shape::Slice(_)]) {
+                    let value = self.value(0)?;
+                    if !matches!(value, Expr::Name(_) | Expr::Slice(..)) {
+                        return Err("expected a slice to return".into());
+                    }
+                    Stmt::Return(value)
+                } else if let Some((name, args)) = if self.whole() { self.call()? } else { None } {
                     let form = record::form(&self.functions, &name);
                     let same = |a: &Shape, b: &Shape| match (a, b) {
+                        (Shape::Slice(a), Shape::Slice(b)) => a == b,
+                        (Shape::Slice(_), _) | (_, Shape::Slice(_)) => false,
                         (Shape::Record(a), Shape::Record(b)) => a == b,
                         (Shape::Record(_), _) | (_, Shape::Record(_)) => false,
                         (Shape::Scalar(a), Shape::Scalar(b)) => {
@@ -1520,7 +1679,15 @@ impl<'a> Parser<'a> {
                     }) {
                         return Err(format!("'{name}' returns another type"));
                     }
-                    Stmt::Call(name, args)
+                    if self.borrowed().is_some() {
+                        if form.is_none() {
+                            return Err(format!("expected a borrowed slice from '{name}'"));
+                        }
+                        let values = self.called(line, name, args, &mut out)?;
+                        Stmt::Give(self.spread(values))
+                    } else {
+                        Stmt::Call(name, args)
+                    }
                 } else if self.answers.len() > 1 || matches!(self.answers[..], [Shape::Record(_)]) {
                     let several = self.answers.len() > 1;
                     if several {
@@ -1539,6 +1706,7 @@ impl<'a> Parser<'a> {
                     if values.len() != self.answers.len() {
                         return Err("incorrect number of results".into());
                     }
+                    self.check_returns(&values)?;
                     for (value, &shape) in values.iter().zip(&self.answers) {
                         self.expects(value, shape)?;
                     }
@@ -1564,9 +1732,13 @@ impl<'a> Parser<'a> {
                         self.pos = start;
                         self.pending.truncate(mark.0);
                         let test = self.guard(0, 0)?;
-                        let answer =
-                            |v| vec![Line(line, Stmt::Return(Expr::Variant(Width::Bool, v)))];
-                        Stmt::If(test, answer(1), answer(0))
+                        let mut answer = |v| {
+                            let mut branch = Vec::new();
+                            let stmt = Stmt::Return(Expr::Variant(Width::Bool, v));
+                            self.leave(line, stmt, &mut branch)?;
+                            Ok::<_, String>(branch)
+                        };
+                        Stmt::If(test, answer(1)?, answer(0)?)
                     }
                 }
             } else if self.tried(line, &mut out)?.is_some() {
@@ -1655,8 +1827,13 @@ impl<'a> Parser<'a> {
             };
             self.expect(";")?;
             self.flush(&mut out);
-            search::expand(line, stmt, &mut out)?;
+            self.leave(line, stmt, &mut out)?;
         }
+        if self.cleanups.len() > registered && !exits(&out) {
+            self.unwind(registered, None, &mut out)?;
+        }
+        self.cleanups.truncate(registered);
+        self.resources.truncate(tracked);
         self.types.truncate(scope);
         Ok(out)
     }
@@ -1671,6 +1848,51 @@ impl<'a> Parser<'a> {
         let unit = self.unit()?;
         self.expect("]")?;
         Ok(unit)
+    }
+    fn sized(&mut self) -> Result<(Unit, Option<Count>), String> {
+        self.expect("[")?;
+        let unit = self.unit()?;
+        let mut count = None;
+        if self.eat(";") {
+            if let Some((name, times, plus)) = self.counting()? {
+                self.expect("]")?;
+                return Ok((unit, Some(Count::Named(name, times, plus))));
+            }
+            let n = self.fixed()?;
+            if n == 0 {
+                return Err("a slice with its length in the type has at least one element".into());
+            }
+            if n.checked_mul(unit.stride)
+                .is_none_or(|n| n >= crate::model::LONGEST)
+            {
+                return Err("a slice has less than 2^63 bytes".into());
+            }
+            count = Some(Count::Fixed(n));
+        }
+        self.expect("]")?;
+        Ok((unit, count))
+    }
+    fn counting(&mut self) -> Result<Option<(String, u64, u64)>, String> {
+        let words = self.tokens[self.pos..].iter().map(|t| t.1);
+        let words = words.take_while(|&t| t != "]").collect::<Vec<_>>();
+        let name = |t: &str| t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+        let constant = |t: &str| self.constants.named(t).is_some();
+        if !words.iter().any(|&t| name(t) && t != "as" && !constant(t)) {
+            return Ok(None);
+        }
+        let from = self.pos;
+        let found = self.ghostly(|p| p.expr(0)).and_then(|e| linear(&e));
+        let found = found.ok().filter(|_| self.token() == "]");
+        match found {
+            Some((Some((name, times)), plus)) if times > 0 => Ok(Some((name, times, plus))),
+            _ => {
+                self.pos = from;
+                Err(format!(
+                    "a length in the type is a constant, a parameter or a formula such as '2 * n + 1' with one parameter, not '{}': pass that number as its own parameter",
+                    words.join(" ")
+                ))
+            }
+        }
     }
     fn unit(&mut self) -> Result<Unit, String> {
         if let Some(record) = self.record(self.token()) {
@@ -1693,18 +1915,7 @@ impl<'a> Parser<'a> {
         })
     }
     fn scalar(&mut self) -> Result<Width, String> {
-        let known = match self.token() {
-            "usize" | "u64" => Some(Width::Word),
-            "u32" => Some(Width::Long),
-            "u16" => Some(Width::Half),
-            "u8" => Some(Width::Byte),
-            "bool" => Some(Width::Bool),
-            "i64" => Some(Width::Signed(Size::Double)),
-            "i32" => Some(Width::Signed(Size::Word)),
-            "i16" => Some(Width::Signed(Size::Half)),
-            "i8" => Some(Width::Signed(Size::Byte)),
-            name => vector::vector(name).map(Width::Vector),
-        };
+        let known = builtin(self.token());
         if let Some(width) = known {
             self.pos += 1;
             return Ok(width);
@@ -1782,7 +1993,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn function(&mut self, declaration: bool) -> Result<Function, String> {
+    fn function(&mut self, mode: Parse) -> Result<Function, String> {
+        let declaration = matches!(mode, Parse::Declaration | Parse::Interface);
         while self.token() == "fold" {
             let start = self.pos;
             let fold = self.fold()?;
@@ -1794,14 +2006,24 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let mut skipped = Vec::new();
         let mut helpers = Vec::<Function>::new();
+        let mut checked = 0;
         loop {
             self.items(&mut skipped)?;
             let from = self.pos;
             let outside = !declaration && self.eat("system");
             self.outside = outside;
             let (mut found, end) = self.single(declaration, outside)?;
-            if helpers.iter().any(|h| h.name == found.name) {
+            if self
+                .functions
+                .position(&found.name)
+                .is_some_and(|k| k < helpers.len())
+            {
                 return Err(format!("duplicate function '{}'", found.name));
+            }
+            if !matches!(mode, Parse::Readability) {
+                found.enums = self.enums.clone();
+                found.specs = self.specs.to_vec();
+                found.lemmas = self.lemmas.to_vec();
             }
             let last = self.token().is_empty();
             self.recruit(&mut helpers);
@@ -1809,15 +2031,21 @@ impl<'a> Parser<'a> {
             if let Some(form) = self.functions.last_mut() {
                 form.tables = found.tables.iter().map(|t| t.name.clone()).collect();
             }
+            if last && found.signature.returned.is_some() {
+                return Err(
+                    "a borrowed slice is returned by a helper, choose a concrete caller".into(),
+                );
+            }
             if last && outside {
                 return Err("a system call cannot be selected".into());
             }
-            if let Some(own) = helpers.iter().find(|h| h.signature.shaded()) {
+            if let Some(own) = helpers[checked..].iter().find(|h| h.signature.shaded()) {
                 return Err(format!(
                     "'{}' has ghost parameters, so only C can call it yet",
                     own.name
                 ));
             }
+            checked = helpers.len();
             if last {
                 found.interface = self.interface(&found, start..end, &skipped);
                 self.label(&mut found, &mut helpers);
@@ -1902,7 +2130,7 @@ impl<'a> Parser<'a> {
                 self.expect("=")?;
                 let n = self.constant(width)?;
                 self.expect(";")?;
-                if self.constants.iter().any(|c| c.0 == name) || self.known_table(&name).is_some() {
+                if self.constants.named(&name).is_some() || self.known_table(&name).is_some() {
                     return Err(format!("duplicate constant '{name}'"));
                 }
                 self.constants.push((name, n));
@@ -1932,12 +2160,15 @@ impl<'a> Parser<'a> {
         self.expect("(")?;
         let mut signature = Signature::default();
         let mut params = Vec::new();
+        let mut protocol = ownership::Protocol::default();
         self.types.clear();
+        self.resources.clear();
         self.answers.clear();
         self.crew = None;
         self.shades.clear();
         let mut access = Vec::new();
         let mut first = true;
+        let mut sized = Vec::new();
         while self.token() != ")" {
             if !first {
                 self.expect(",")?;
@@ -1947,7 +2178,10 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 self.shade(&mut signature)?;
                 let part = from..self.pos;
-                self.noted(|head| head.parameters.push(part));
+                self.noted(|head| {
+                    head.parameters.push(part);
+                    head.passed.push(Vec::new());
+                });
                 first = false;
                 continue;
             }
@@ -1966,21 +2200,49 @@ impl<'a> Parser<'a> {
                 if crew.is_some() && self.crew.replace(n.clone()).is_some() {
                     return Err("a function has one parameter '&mut Threads'".into());
                 }
-                let unit = match crew {
-                    Some(unit) => unit,
-                    None => self.element()?,
+                let (unit, count) = match crew {
+                    Some(unit) => (unit, None),
+                    None => self.sized()?,
                 };
+                let kind = match (crew.is_some(), &count) {
+                    (true, _) => "threads",
+                    (_, Some(_)) => "pointer",
+                    _ => "slice",
+                };
+                let own = vec![(n.clone(), kind)];
+                self.noted(|head| head.passed.push(own));
                 access.push(mode == Access::Write);
                 params.push(Shape::Slice(unit));
                 self.declare(&n, Shape::Slice(unit))?;
-                signature.add_buffer(n.clone(), mode, unit);
+                match count {
+                    Some(count) => {
+                        let own = (n.clone(), count.clone());
+                        self.noted(|head| head.counts.extend([own]));
+                        match count {
+                            Count::Fixed(count) => {
+                                signature.add_known(n.clone(), mode, unit, count);
+                            }
+                            Count::Named(name, times, plus) => {
+                                signature.add_sized(n.clone(), mode, unit);
+                                sized.push((n.clone(), name, times, plus));
+                            }
+                        }
+                    }
+                    None => signature.add_buffer(n.clone(), mode, unit),
+                }
                 if crew.is_some() {
                     signature.enlist(&n);
                 }
             } else {
+                let mode = self.qualifier();
                 let shape = self.shape()?;
+                if let Some(mode) = mode {
+                    self.track_value(&mut protocol, mode, Some(&n), &params, shape)?;
+                }
                 access.push(false);
                 params.push(shape);
+                let own = head::kinds(self.parts(&n, shape));
+                self.noted(|head| head.passed.push(own));
                 for (part, width) in self.parts(&n, shape) {
                     signature.add_scalar(part, width);
                 }
@@ -1990,19 +2252,49 @@ impl<'a> Parser<'a> {
             self.noted(|head| head.parameters.push(part));
             first = false;
         }
+        for (name, count, times, plus) in &sized {
+            signature.resize(name, (count, *times, *plus))?;
+        }
         self.expect(")")?;
         self.expect("->")?;
         let mut results = Vec::new();
         let mut fails = false;
         let several = self.eat("(");
+        let mut loan = None;
         loop {
+            if self.token() == "&" {
+                if inline || outside || declaration {
+                    return Err("only a private helper can return a borrowed slice".into());
+                }
+                if loan.is_some() {
+                    return Err("only one result can borrow a slice".into());
+                }
+                if fails {
+                    return Err("'error' is only the type of the last result".into());
+                }
+                let view = self.returning_slice(&mut signature, &results)?;
+                results.push(Shape::Slice(view.unit));
+                loan = Some(view);
+                if several && self.eat(",") {
+                    continue;
+                }
+                break;
+            }
             if fails {
                 return Err("'error' is only the type of the last result".into());
             }
             let from = self.pos;
+            let mode = self.qualifier();
             let (shape, error) = self.outcome()?;
+            if let Some(mode) = mode {
+                self.track_value(&mut protocol, mode, None, &results, shape)?;
+            }
             let part = from..self.pos;
-            self.noted(|head| head.results.push(part));
+            let own = head::kinds(self.parts("", shape));
+            self.noted(|head| {
+                head.results.push(part);
+                head.given.push(own);
+            });
             results.push(shape);
             fails = error;
             if !several || !self.eat(",") {
@@ -2016,14 +2308,16 @@ impl<'a> Parser<'a> {
             }
         }
         self.failing = fails;
-        let mut others = results.iter().flat_map(|&s| self.parts("", s));
+        let mut others = results.iter().flat_map(|&s| self.result_parts(s));
         let result = others.next().ok_or("missing result")?.1;
         let others = others.map(|p| p.1).collect::<Vec<_>>();
         if others.len() > 7 {
             return Err("a function returns one to eight values".into());
         }
         self.answers.clone_from(&results);
+        self.remember_protocol(&name, protocol, fails);
         self.functions.push(Form {
+            loan,
             name: name.clone(),
             params,
             results,
@@ -2070,6 +2364,9 @@ impl<'a> Parser<'a> {
                 return Err("a function that is proved apart cannot be cleared".into());
             }
         }
+        signature.extended = self.extended(&signature)?;
+        signature.twins = self.twins(&signature)?;
+        signature.beside = self.beside()?;
         let mut decreases = None;
         let mut requires = Vec::new();
         for _ in 0..2 {
@@ -2083,7 +2380,16 @@ impl<'a> Parser<'a> {
             }
         }
         let example = self.claims("example")?;
+        if std::mem::take(&mut self.addressed) {
+            return Err("'address(..)' is for 'ensures': what a call needs is said about the slices themselves".into());
+        }
         let (mut ensures, reduction) = self.post()?;
+        if let Some(loan) = self.borrowed() {
+            ensures.extend(loan.bounds().map(|c| (opened, c)));
+        }
+        spec::settled(&signature, &ensures)?;
+        signature.addressed = std::mem::take(&mut self.addressed);
+        spec::placed(&signature, &ensures)?;
         let releases = self.releases(&signature)?;
         if signature.cleared && !releases.is_empty() {
             return Err(
@@ -2101,10 +2407,10 @@ impl<'a> Parser<'a> {
             let known = self.ranged(&v.name, v.width).into_iter();
             requires.extend(known.map(|c| (line, plain(c))));
         }
-        let widths = self.widths(&self.answers);
-        for (k, &width) in widths.iter().enumerate() {
-            let name = match widths.len() {
-                1 => "result".to_string(),
+        let widths = std::iter::once(result).chain(others.iter().copied());
+        for (k, width) in widths.enumerate() {
+            let name = match others.len() {
+                0 => "result".to_string(),
                 _ => format!("result.{k}"),
             };
             let known = self.ranged(&name, width).into_iter();
@@ -2135,9 +2441,10 @@ impl<'a> Parser<'a> {
                 locals.push(local);
             }
             self.finish = self.finished();
-            let body = self.rest(0)?;
+            let mut body = self.rest(0)?;
             self.finish = 0;
             self.guarded(from..self.pos)?;
+            self.check_ownership(&name, &mut body)?;
             body
         };
         let found = Function {
@@ -2145,11 +2452,12 @@ impl<'a> Parser<'a> {
             helpers: Vec::new(),
             tables: Vec::new(),
             fields: Arc::default(),
+            cells: Arc::default(),
             interface: String::new(),
             reduction,
-            enums: self.enums.clone(),
-            specs: self.specs.clone(),
-            lemmas: self.lemmas.clone(),
+            enums: Vec::new(),
+            specs: Vec::new(),
+            lemmas: Vec::new(),
             result,
             others,
             name,

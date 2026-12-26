@@ -107,6 +107,60 @@ proof
     { simp_at h3 [h4, h5]; absurd } }
 qed
 
+theorem wmoved_grant: !R W x l k t n a v r A B z c p h nf vf. covers A R ==> covers B W ==>
+  ~(wmoved l k t n a v R W r z c p x nf vf = Mach r z c p x nf vf) ==>
+  wmoved l k t n a v A B r z c p h nf vf = wmoved l k t n a v anywhere anywhere r z c p h nf vf
+proof
+  intro; unfold_at h3 [wmoved_def]; unfold [wmoved_def]
+  cases "l = 1"
+  { cases "aok R r n a k"
+    { have one "aok A r n a k" { apply aok_wide "A" "R" >> assumption }
+      have two "aok anywhere r n a k" { apply aok_wide "anywhere" "R" { apply covers_all } { assumption } }
+      simp [h4, one, two] }
+    { simp_at h3 [h4, h5]; absurd } }
+  { cases "aok W r n a k"
+    { have one "aok B r n a k" { apply aok_wide "B" "W" >> assumption }
+      have two "aok anywhere r n a k" { apply aok_wide "anywhere" "W" { apply covers_all } { assumption } }
+      simp [h4, one, two] }
+    { simp_at h3 [h4, h5]; absurd } }
+qed
+
+theorem wmore_grant: !R W x l b g k y t n a v r A B z c p h nf vf. covers A R ==> covers B W ==>
+  ~(wmore l b g k y t n a v R W r z c p x nf vf = Mach r z c p x nf vf) ==>
+  wmore l b g k y t n a v A B r z c p h nf vf = wmore l b g k y t n a v anywhere anywhere r z c p h nf vf
+proof
+  intro; unfold_at h3 [wmore_def]; unfold [wmore_def]
+  cases "l = 1"
+  { cases "aok R r n a (y * g)"
+    { have one "aok A r n a (y * g)" { apply aok_wide "A" "R" >> assumption }
+      have two "aok anywhere r n a (y * g)" { apply aok_wide "anywhere" "R" { apply covers_all } { assumption } }
+      simp [h4, one, two] }
+    { simp_at h3 [h4, h5]; absurd } }
+  { cases "aok W r n a (y * g)"
+    { have one "aok B r n a (y * g)" { apply aok_wide "B" "W" >> assumption }
+      have two "aok anywhere r n a (y * g)" { apply aok_wide "anywhere" "W" { apply covers_all } { assumption } }
+      simp [h4, one, two] }
+    { simp_at h3 [h4, h5]; absurd } }
+qed
+
+theorem wpaired_grant: !R W x l k t u n a v r A B z c p h nf vf. covers A R ==> covers B W ==>
+  ~(wpaired l k t u n a v R W r z c p x nf vf = Mach r z c p x nf vf) ==>
+  wpaired l k t u n a v A B r z c p h nf vf = wpaired l k t u n a v anywhere anywhere r z c p h nf vf
+proof
+  intro; unfold_at h3 [wpaired_def]; unfold [wpaired_def]
+  cases "l = 1"
+  { cases "aok R r n a (2 * k)"
+    { have one "aok A r n a (2 * k)" { apply aok_wide "A" "R" >> assumption }
+      have two "aok anywhere r n a (2 * k)" { apply aok_wide "anywhere" "R" { apply covers_all } { assumption } }
+      simp [h4, one, two] }
+    { simp_at h3 [h4, h5]; absurd } }
+  { cases "aok W r n a (2 * k)"
+    { have one "aok B r n a (2 * k)" { apply aok_wide "B" "W" >> assumption }
+      have two "aok anywhere r n a (2 * k)" { apply aok_wide "anywhere" "W" { apply covers_all } { assumption } }
+      simp [h4, one, two] }
+    { simp_at h3 [h4, h5]; absurd } }
+qed
+
 theorem wmany_grant: !R W x l g k t n a r A B z c p h nf vf. covers A R ==> covers B W ==>
   ~(wmany l g k t n a R W r z c p x nf vf = Mach r z c p x nf vf) ==>
   wmany l g k t n a A B r z c p h nf vf = wmany l g k t n a anywhere anywhere r z c p h nf vf
@@ -130,7 +184,7 @@ theorem wgo_grant: !v R W g A B r z c p h nf vf. covers A R ==> covers B W ==>
   wgo v A B r z c p h nf vf = wgo v anywhere anywhere r z c p h nf vf
 proof
   apply winstr_induct
-  repeat { intro; rewrite [wgo_def] >> { { unfold_at h3 [wgo_def]; apply wmem_grant "R" "W" "g" >> assumption } | { unfold_at h3 [wgo_def]; apply wpair_grant "R" "W" "g" >> assumption } | { unfold_at h3 [wgo_def]; apply wmany_grant "R" "W" "g" >> assumption } | { simp } } }
+  repeat { intro; rewrite [wgo_def] >> { { unfold_at h3 [wgo_def]; apply wmem_grant "R" "W" "g" >> assumption } | { unfold_at h3 [wgo_def]; apply wmoved_grant "R" "W" "g" >> assumption } | { unfold_at h3 [wgo_def]; apply wmore_grant "R" "W" "g" >> assumption } | { unfold_at h3 [wgo_def]; apply wpair_grant "R" "W" "g" >> assumption } | { unfold_at h3 [wgo_def]; apply wpaired_grant "R" "W" "g" >> assumption } | { unfold_at h3 [wgo_def]; apply wmany_grant "R" "W" "g" >> assumption } | { simp } } }
 qed
 
 theorem go_grant: !i R W g A B r z c p h nf vf. covers A R ==> covers B W ==>

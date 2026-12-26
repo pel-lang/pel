@@ -29,10 +29,16 @@ impl Function {
                 continue;
             };
             let region = Region(own.slot);
-            let count = out.iter().find(|g| g.slot == region.length());
-            let room = count.map_or(0, |g| {
-                g.value.saturating_mul(self.signature.unit(region).stride)
-            });
+            let count = match self.signature.known(region) {
+                Some(n) => n,
+                None => {
+                    let count = self.signature.size(region);
+                    let found = out.iter().find(|g| g.slot == count.slot);
+                    let found = count.value(found.map_or(0, |g| g.value));
+                    found.unwrap_or(u64::MAX)
+                }
+            };
+            let room = count.saturating_mul(self.signature.unit(region).stride);
             if at.checked_add(size.bytes()).is_none_or(|end| end > room) {
                 return Err(format!(
                     "line {line}: the example names a place outside the slice"
@@ -55,7 +61,11 @@ impl Function {
                 let scalar = own.scalars.iter().find(|s| s.name == *name);
                 (scalar.ok_or(form)?.slot, None)
             }
-            Expr::Length(name) => (buffer(name)?.region.length(), None),
+            Expr::Length(name) => {
+                let length = buffer(name)?.length();
+                let known = "the length of this slice stands in its type already";
+                (length.ok_or(known)?, None)
+            }
             Expr::At(name, index, part) => {
                 let found = buffer(name)?;
                 let index = constant::value(index).map_err(|_| form)?;

@@ -111,19 +111,29 @@ fn adopted(bytes: &[u8], source: &str, goal: Goal) -> Result<Box<Unit>, String> 
         pel_core::flow::adopt::unreduced();
     }
     pel_core::flow::adopt::give(body.unwrap_or(bytes).to_vec());
-    let mut made = pel_core::route(source, goal);
-    let mut near = pel_core::flow::adopt::reached();
-    for shape in 1..pel_core::flow::adopt::SHAPES {
-        if made.is_ok() {
-            break;
-        }
+    let mut found: Option<(Result<pel_core::Route, String>, usize)> = None;
+    let shapes = pel_core::flow::adopt::SHAPES;
+    let count = if function.hollow() { 1 } else { shapes.len() };
+    for shape in shapes.into_iter().take(count) {
         pel_core::flow::adopt::turn(shape);
         let next = pel_core::route(source, goal);
-        let far = pel_core::flow::adopt::reached();
-        if next.is_ok() || far >= near {
-            (made, near) = (next, far);
+        let far = match pel_core::flow::adopt::reached() {
+            _ if count > 1 && shape == shapes[0] => 0,
+            far => far,
+        };
+        let whole = matches!(&next, Ok(pel_core::Route::Graph(unit)) if unit.whole());
+        let better = match &found {
+            None => true,
+            Some((made, near)) => whole || made.is_err() && (next.is_ok() || far >= *near),
+        };
+        if better {
+            found = Some((next, far));
+        }
+        if whole {
+            break;
         }
     }
+    let made = found.map_or(Err(pel_core::OPEN.into()), |f| f.0);
     match made {
         Ok(pel_core::Route::Graph(mut unit)) if unit.image == bytes => {
             if body.is_none() {
@@ -255,7 +265,12 @@ fn run() -> Result<(), String> {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
             let out = Path::new(out);
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
-            let route = pel_core::route(&source, goal);
+            let drafted = pel_core::route(&source, Goal::Image);
+            let own = matches!(&drafted, Ok(pel_core::Route::Graph(unit)) if unit.image == bytes);
+            let route = match own {
+                true => pel_core::route(&source, goal),
+                false => drafted,
+            };
             if let (Err(e), true) = (&route, pel_core::reference(&source).is_err()) {
                 return Err(e.clone());
             }
@@ -265,9 +280,14 @@ fn run() -> Result<(), String> {
                     return certificate(unit, out);
                 }
             }
-            let strange = ["unsupported instruction", "invalid branch target"];
+            let strange = [
+                "unsupported instruction",
+                "invalid branch target",
+                "does not reduce its narrow",
+            ];
             let mut first = None;
-            if let Ok(model) = pel_core::reference(&source) {
+            let said = !pel_core::parse::parse(&source)?.hollow();
+            if let (true, Ok(model)) = (said, pel_core::reference(&source)) {
                 match evidence(&bytes, &source, out) {
                     Ok(()) => return contract(&model, &source, out),
                     Err(e) if strange.iter().any(|word| e.contains(word)) => {}
@@ -311,6 +331,14 @@ fn run() -> Result<(), String> {
         }
     }
     if let [_, action, source, name, used @ ..] = argv.as_slice() {
+        if action == "constants" && name == "beside" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            for (name, held) in pel_core::flow::constants(&source)? {
+                let held = held.iter().map(|b| format!("{b:02x}"));
+                println!("{name} {}", held.collect::<String>());
+            }
+            return Ok(());
+        }
         if action == "told" {
             let read = |path: &String| fs::read_to_string(path).map_err(|e| e.to_string());
             let used = used.iter().map(read).collect::<Result<Vec<_>, _>>()?;
@@ -320,6 +348,31 @@ fn run() -> Result<(), String> {
                 pel_core::parse::module::told(&read(source)?, name, &used)?
             );
             return Ok(());
+        }
+    }
+    if let [_, action, source, name, out, stored @ ..] = argv.as_slice() {
+        if action == "open" {
+            POOL.start(pel_core::flow::workers())?;
+            if let [folder, again @ ..] = stored {
+                pel_core::flow::cache::open(Path::new(folder), again);
+            }
+            pel_core::flow::only::look(name);
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let out = Path::new(out);
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            let pel_core::Route::Graph(unit) = pel_core::route(&source, Goal::Proof)? else {
+                return Err("expected a control graph".into());
+            };
+            let open = unit.lacking.iter().map(|(n, _)| format!("{n}\n"));
+            let files = [
+                ("open.txt", open.collect::<String>()),
+                ("origins.tsv", unit.origins.clone()),
+                ("reasons.txt", unit.reasons.clone()),
+            ];
+            let files = files
+                .each_ref()
+                .map(|(name, text)| (*name, text.as_bytes()));
+            return save(out, &files);
         }
     }
     if let [_, action, source, name, out, used @ ..] = argv.as_slice() {

@@ -11,6 +11,7 @@ TOOLS = (("pel-core", "switches"), ("pel-prover", "--switches"))
 SOURCES = ("core/src", "core/proof", "core/check", "prover", "hol", "digest", "Cargo.toml", "Cargo.lock")
 PASSED = {"PEL_CACHE_SIZE", "PEL_WORKERS"}
 SETTINGS = PASSED | {
+    "PEL_BEFORE",
     "PEL_CACHE",
     "PEL_CHECKER",
     "PEL_COMMIT",

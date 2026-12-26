@@ -338,6 +338,33 @@ proof
   { assumption } { assumption } { unfold [rooms_def]; conjs >> assumption } { rewrite [here]; assumption } { assumption } { assumption } { assumption }
 qed
 
+theorem frame_grown: !V b t s. b <= t ==> t <= s ==> with_frame (with_frame V t s) b t = with_frame V b s
+proof
+  intro; ext; rewrite [with_frame_def, with_frame_def]; split
+  { take "u"; cases u { left; assumption } { right; split >> arith } { right; split >> arith } }
+  { take "u"; cases u { left; left; assumption } { by_cases "x < t" { right; split >> arith } { left; right; split >> arith } } }
+qed
+
+theorem calms_sink_on: !t s G n b q Z f R W H (j:num -> num) (h:num -> num) (r:num -> num) z c p nf vf P.
+  f p = Subsp n ==> WSUB t n = b ==> b + n = t ==> t <= s ==> WADD p 4 = q ==> (!x. b <= x ==> x < t ==> Z x /\ H x) ==> tame H j ==>
+  (!x. s <= x ==> j x = G x) ==>
+  (!i. (!x. s <= x ==> i x = G x) ==> tame H i ==> calms Z f (with_frame R b s) (with_frame W b s) (Mach (UPDATE r 31 b) z c q (veil H i h) nf vf) P) ==>
+  0 < n ==> calms Z f (with_frame R t s) (with_frame W t s) (Mach (UPDATE r 31 t) z c p (veil H j h) nf vf) P
+proof
+  intro
+  have here "UPDATE r 31 t 31 = t" { simp [UPDATE_def] }
+  have again "UPDATE (UPDATE r 31 t) 31 b = UPDATE r 31 b" { ext; rewrite [UPDATE_def]; cases "x = 31" { have e "x = 31" { assumption }; simp [e, UPDATE_def] } { have e "~(x = 31)" { assumption }; simp [e, UPDATE_def] } }
+  have low "b <= t" { arith }
+  have wide "!V. with_frame (with_frame V t s) b t = with_frame V b s" { intro; apply frame_grown >> assumption }
+  have sink "!i. (!x. t <= x ==> i x = j x) ==> tame H i ==> calms Z f (with_frame (with_frame R t s) b (UPDATE r 31 t 31)) (with_frame (with_frame W t s) b (UPDATE r 31 t 31)) (Mach (UPDATE (UPDATE r 31 t) 31 b) z c q (veil H i h) nf vf) P"
+  { intro; rewrite [here, again, wide]; apply h9
+    { intro; have a "i x = j x" { apply h11; arith }; have b' "j x = G x" { apply h8; assumption }; rewrite [a]; assumption }
+    { assumption } }
+  apply calms_sink "n" "b" "q" "Z" "f" "with_frame R t s" "with_frame W t s" "H" "j" "h" "UPDATE r 31 t"
+  { assumption } { rewrite [here]; assumption } { rewrite [here]; assumption } { assumption } { rewrite [here]; assumption } { assumption }
+  { rewrite [here]; intro; have go "calms Z f (with_frame (with_frame R t s) b (UPDATE r 31 t 31)) (with_frame (with_frame W t s) b (UPDATE r 31 t 31)) (Mach (UPDATE (UPDATE r 31 t) 31 b) z c q (veil H i h) nf vf) P" { apply sink >> assumption }; unfold_at go [here]; assumption } { assumption }
+qed
+
 theorem calms_climb: !n b q Z f R W (h:num -> num) (r:num -> num) z c p nf vf P.
   f p = Addsp n ==> WADD (r 31) n = b ==> r 31 + n = b ==> WADD p 4 = q ==> (!x. r 31 <= x ==> x < b ==> Z x) ==> 0 < n ==>
   calms Z f no_place no_place (Mach (UPDATE r 31 b) z c q h nf vf) P ==>
@@ -422,6 +449,12 @@ define calm_image regs (inputs:(num -> bool) -> (num -> bool) -> (num -> num) ->
     calms (byte_in (DIFF (r 31) room) room) (within p (p + extent image) (fetch h)) (off_stack R (DIFF (r 31) room) (r 31)) (off_stack W (DIFF (r 31) room) (r 31))
       (Mach r z c p h nf vf) (\t. effects r h t /\ promises regs laws r h t);
 
+define calm_image_at p regs (inputs:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool) effects laws room image =
+  !R W r z c h nf vf. aligned p ==> loaded image h p ==> p + extent image < WORD ==> untouched W p (p + extent image) ==> readable_image R p image ==>
+    (r 30 < p \/ p + extent image <= r 30) ==> inputs R W r h ==>
+    calms (byte_in (DIFF (r 31) room) room) (within p (p + extent image) (fetch h)) (off_stack R (DIFF (r 31) room) (r 31)) (off_stack W (DIFF (r 31) room) (r 31))
+      (Mach r z c p h nf vf) (\t. effects r h t /\ promises regs laws r h t);
+
 theorem permits_off: !R a n s k. permits R a n ==> clear (byte_in (DIFF s k) k) a n ==> k <= s ==> permits (off_stack R (DIFF s k) s) a n
 proof
   intro; unfold_at h1 [permits_def]; unfold_at h2 [clear_def]; unfold [permits_def, off_stack_def]; intro
@@ -500,16 +533,16 @@ proof
     { assumption }
 qed
 
-theorem calm_covered: !regs inputs effects laws room image. calm_image regs inputs effects laws room image ==> stacked_well room inputs ==> regs <= 31 ==>
-  covered regs inputs effects laws room image
+theorem calm_covered_at: !p regs inputs effects laws room image. calm_image_at p regs inputs effects laws room image ==> stacked_well room inputs ==> regs <= 31 ==>
+  covered_at p regs inputs effects laws room image
 proof
-  intro; unfold [covered_def]; intro
+  intro; unfold [covered_at_def]; intro
   have sw "room <= r 31 /\ permits R (DIFF (r 31) room) room /\ permits W (DIFF (r 31) room) room" { unfold_at h2 [stacked_well_def]; apply h2 "R" "W" "r" "h"; assumption }
   cases sw
   have fits "room <= r 31" { assumption }
   have back "r 31 = room + DIFF (r 31) room" { apply diff_spec; assumption }
   have ran "calms (byte_in (DIFF (r 31) room) room) (within p (p + extent image) (fetch h)) (off_stack R (DIFF (r 31) room) (r 31)) (off_stack W (DIFF (r 31) room) (r 31)) (Mach r z c p h nf vf) (\t. effects r h t /\ promises regs laws r h t)"
-  { unfold_at h1 [calm_image_def]; apply h1 >> assumption }
+  { unfold_at h1 [calm_image_at_def]; apply h1 >> assumption }
   have got "comes_to (\t. effects r h t /\ promises regs laws r h t) lo (DIFF (r 31) room) (r 31) p (p + extent image) W h k" { apply run_here "room" "image" "\t. effects r h t /\ promises regs laws r h t" "R" "W" "r" "z" "c" "p" "h" "nf" "vf" "lo" "g" "k" >> assumption }
   unfold_at got [comes_to_def, gets_to_def]
   have prom "promises regs laws r h t" { assumption }
@@ -521,4 +554,10 @@ proof
   split { intro; have l "DIFF (r 31) room <= stack_top (k m) /\ stack_top (k m) <= r 31" { apply levels; assumption }; cases l; split { assumption } { arith } }
   split { apply same_alike; assumption }
   split >> assumption
+qed
+
+theorem calm_covered: !regs inputs effects laws room image. calm_image regs inputs effects laws room image ==> stacked_well room inputs ==> regs <= 31 ==>
+  covered regs inputs effects laws room image
+proof
+  intro; apply covered_each; intro; apply calm_covered_at { unfold_at h1 [calm_image_def]; unfold [calm_image_at_def]; intro; apply h1 >> assumption } { assumption } { assumption }
 qed

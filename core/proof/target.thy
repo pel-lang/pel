@@ -98,6 +98,22 @@ define covered preserve_from (inputs:(num -> bool) -> (num -> bool) -> (num -> n
       (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + room) /\
       agrees lo (r 31) t (k n) /\ effects r h t /\ promises preserve_from laws r h t;
 
+define covered_at p preserve_from (inputs:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool) effects laws room image =
+  !R W (r:num -> num) z c (h:num -> num) nf vf lo g k.
+    aligned p ==> loaded image h p ==> p + extent image < WORD ==>
+    untouched W p (p + extent image) ==> readable_image R p image ==>
+    (r 30 < p \/ p + extent image <= r 30) ==>
+    inputs R W r h ==>
+    lo + room <= r 31 ==> (!q. lo <= q ==> q + room < r 31 ==> ~R q /\ ~W q) ==>
+    (!n q. g n q < 256) ==>
+    k 0 = Mach r z c p h nf vf ==> disturbed R W lo g k ==>
+    ?n t. (!m. m < n ==> p <= place_of (k m) /\ place_of (k m) < p + extent image) /\
+      (!m. m <= n ==> stack_top (k m) <= r 31 /\ r 31 <= stack_top (k m) + room) /\
+      agrees lo (r 31) t (k n) /\ effects r h t /\ promises preserve_from laws r h t;
+
+define constant_at a bytes (R:num -> bool) (W:num -> bool) (h:num -> num) =
+  a + extent bytes < WORD /\ loaded bytes h a /\ permits R a (extent bytes) /\ untouched W a (a + extent bytes);
+
 define byte_in base length x = base <= x /\ x < base + length;
 
 define same_bytes (a:num -> num) x n (b:num -> num) y m =

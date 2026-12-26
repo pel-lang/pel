@@ -68,6 +68,27 @@ impl Writer<'_> {
         }
     }
 
+    fn sinks(&self) -> Vec<(String, u64, String)> {
+        let (base, frame) = (self.base(), self.frame());
+        let code = &self.code.segments[&self.flow.order[0]].code;
+        let lowers = code.iter().map_while(|op| match op {
+            Insn::Lower(n) => Some(u64::from(*n)),
+            _ => None,
+        });
+        let mut left = frame;
+        let steps = lowers.map(|n| {
+            let above = |left: u64| match left {
+                0 => base.clone(),
+                left if left == frame => "(r 31)".into(),
+                left => format!("({base} + {left})"),
+            };
+            let from = above(left);
+            left -= n;
+            (from, n, above(left))
+        });
+        steps.collect()
+    }
+
     pub(super) fn sunk(&self) -> bool {
         self.quiet() && self.code.frame > 0
     }
@@ -143,7 +164,7 @@ qed"#,
     }
 
     pub(super) fn settled(&mut self, i: usize, at: &str, term: &str) {
-        self.line(format!("have still{i} \"hushed f {at} = {term}\" {{ apply hushed_is {{ assumption }} {{ simp [keeps_sp_def, vkeeps_sp_def, akeeps_sp_def] }} }}"));
+        self.line(format!("have still{i} \"hushed f {at} = {term}\" {{ apply hushed_is {{ assumption }} {{ simp [keeps_sp_def, vkeeps_sp_def, akeeps_sp_def, wkeeps_sp_def] }} }}"));
     }
 
     pub(super) fn plunge(&mut self, tag: usize) -> Result<(), String> {
@@ -184,12 +205,14 @@ qed"#,
             let run = go("H", "r", "h");
             format!("have ready \"hold{tag} H G{tables} R W r h\" {{ unfold [hold{tag}_def]; conjs >> assumption }}\n  {open}\n  {run}{given} {{ apply arrive{first}{arrive} {{ intro; have away \"~(j = 31)\" {{ assumption }}; simp [UPDATE_def, away] }} {{ simp [UPDATE_def] }} {{ apply still_same; assumption }} }}\n")
         };
+        let steps = self.sinks();
+        let start = place(4 * steps.len());
         writeln!(
             self.out,
             r#"
 theorem body{tag}: !f R W (H:num -> bool) (G:num -> num){spots} (r:num -> num) z c p (h:num -> num) nf vf.
   {whole} ==> p + {size} < WORD ==> {need} usable H R W {base} {frame} ==> usable Z Z Z {base} {frame} ==>{held}
-  returns f R W (Mach (UPDATE r 31 {base}) z c (p + 4) (veil H G h) nf vf) (done{tag} H G r h)
+  returns f R W (Mach (UPDATE r 31 {base}) z c {start} (veil H G h) nf vf) (done{tag} H G r h)
 proof
   intro
   {body}qed"#
@@ -214,24 +237,56 @@ proof
             .map(|k| format!(" \"table{k}\""))
             .collect::<String>();
         let mine = self.picked(first);
+        let (mut downs, mut zones, mut dive) = (String::new(), String::new(), String::new());
+        let last = steps.len() - 1;
+        for (k, (from, n, to)) in steps.iter().enumerate() {
+            let tag = match last {
+                0 => String::new(),
+                _ => k.to_string(),
+            };
+            let (at, next) = (place(4 * k), place(4 * k + 4));
+            let given = " { assumption }";
+            if last == 0 {
+                writeln!(downs, "  have down \"WSUB {from} {n} = {to}\" {{ apply checked_sub >> {{ assumption | arith }} }}").unwrap();
+            } else {
+                writeln!(downs, "  have down{k} \"WSUB {from} {n} = {to}\" {{ have flat \"WSUB {from} {n} = DIFF {from} {n}\" {{ apply checked_sub >> arith }}; have part \"{from} = {n} + DIFF {from} {n}\" {{ apply diff_spec; arith }}; arith }}").unwrap();
+                writeln!(downs, "  have back{k} \"{to} + {n} = {from}\" {{ arith }}").unwrap();
+                writeln!(zones, "  have zone{k} \"!x. {to} <= x ==> x < {from} ==> Z x /\\ H x\" {{ intro; apply seen >> arith }}").unwrap();
+            }
+            writeln!(
+                downs,
+                "  have pc{tag} \"WADD {at} 4 = {next}\" {{ apply wadd_small >> arith }}"
+            )
+            .unwrap();
+            let name = match k == last {
+                true => "i".into(),
+                false => format!("i{k}"),
+            };
+            let rule = match k {
+                0 => format!("apply calms_sink \"{n}\" \"{to}\" \"{next}\"{}", given.repeat(6)),
+                _ => format!("apply calms_sink_on \"{from}\" \"(r 31)\" \"G\" \"{n}\" \"{to}\" \"{next}\"{}{{ arith }}{}", given.repeat(3) + " ", given.repeat(4)),
+            };
+            write!(
+                dive,
+                "{rule}\n  {{ intro_as \"{name}\"; take \"over{tag}\"; take \"mild{tag}\"; "
+            )
+            .unwrap();
+        }
+        let rise = ["}\n  { arith }"].repeat(steps.len()).join(" ");
         write!(
             text,
             r#"  {mine}
   unfold_at mine [part{first}_def]
-  have down "WSUB (r 31) {frame} = {base}" {{ apply checked_sub >> {{ assumption | arith }} }}
-  have pc "WADD p 4 = (p + 4)" {{ apply wadd_small >> arith }}
-  have house "houses Z H" {{ assumption }}
+{downs}  have house "houses Z H" {{ assumption }}
   unfold_at house [houses_def]
   have own "usable H H H {base} {frame}" {{ assumption }}
   have spread "usable H {r} {w} {base} {frame}" {{ apply usable_with >> assumption }}
   have inside "!x. {base} <= x ==> x < r 31 ==> H x /\ H x /\ H x" {{ unfold_at own [usable_def]; intro; have all "!x. {base} <= x ==> x < {base} + {frame} ==> H x /\ H x /\ H x" {{ assumption }}; apply all >> arith }}
   have seen "!x. {base} <= x ==> x < r 31 ==> Z x /\ H x" {{ intro; have in "H x /\ H x /\ H x" {{ apply inside >> assumption }}; cases in; have all "!x. H x ==> Z x" {{ assumption }}; split {{ apply all; assumption }} {{ assumption }} }}
   have zone "usable Z Z Z {base} {frame}" {{ unfold [usable_def]; intro; have both "Z x /\ H x" {{ apply seen >> arith }}; cases both; conjs >> assumption }}
-{again}  apply calms_sink "{frame}" "{base}" "(p + 4)" {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }}
-  {{ intro_as "i"; take "over"; take "mild"; apply calms_weaken "done{tag} H i r h"
+{zones}{again}  {dive}apply calms_weaken "done{tag} H i r h"
   {{ apply body{tag} "Z" "f" "{r}" "{w}" "H" "i"{named} >> {{ assumption | {{ unfold [need{tag}_def]; conjs >> {{ assumption | {{ apply permits_with; assumption }} | {TRY} }} }} }} }}
-  {{ intro; apply regain{tag} "H" "i" >> assumption }} }}
-  {{ arith }}
+  {{ intro; apply regain{tag} "H" "i" >> assumption }} {rise}
 "#
         )
         .unwrap();
@@ -263,23 +318,41 @@ qed"#,
     }
 
     pub(super) fn begins(&self, k: usize) -> usize {
-        usize::from(self.sunk() && k == self.flow.order[0])
+        match self.sunk() && k == self.flow.order[0] {
+            true => self.sinks().len(),
+            false => 0,
+        }
     }
 
     pub(super) fn rise(&mut self, m: &mut Simulation, i: usize, at: usize, n: u16) {
         let (base, frame, next) = (self.base(), self.frame(), place(at + 4));
         let rules = m.rules();
-        self.line(format!("have rest{i} \"WADD {base} {n} = (r 31)\" {{ have flat \"WADD {base} {n} = {base} + {n}\" {{ apply wadd_small >> arith }}; arith }}"));
+        let from = m.regs[31].clone();
+        let to = match self
+            .sinks()
+            .into_iter()
+            .find(|s| s.2 == from && s.1 == u64::from(n))
+        {
+            Some(step) => step.0,
+            None => "(r 31)".into(),
+        };
+        let tag = match u64::from(n) == frame {
+            true => String::new(),
+            false => i.to_string(),
+        };
+        let end = to.trim_start_matches("(r 31)");
+        let end = if end.is_empty() { "r 31" } else { end };
+        self.line(format!("have rest{i} \"WADD {from} {n} = {to}\" {{ have flat \"WADD {from} {n} = {from} + {n}\" {{ apply wadd_small >> arith }}; arith }}"));
         self.line(format!(
             "have pc{at} \"WADD {} 4 = {next}\" {{ apply wadd_small >> arith }}",
             place(at)
         ));
-        self.line(format!("have zone \"!x. {base} <= x ==> x < r 31 ==> Z x\" {{ intro; have own \"usable Z Z Z {base} {frame}\" {{ assumption }}; unfold_at own [usable_def]; have all \"!x. {base} <= x ==> x < {base} + {frame} ==> Z x /\\ Z x /\\ Z x\" {{ assumption }}; have in \"Z x /\\ Z x /\\ Z x\" {{ apply all >> arith }}; cases in; assumption }}"));
+        self.line(format!("have zone{tag} \"!x. {from} <= x ==> x < {end} ==> Z x\" {{ intro; have own \"usable Z Z Z {base} {frame}\" {{ assumption }}; unfold_at own [usable_def]; have all \"!x. {base} <= x ==> x < {base} + {frame} ==> Z x /\\ Z x /\\ Z x\" {{ assumption }}; have in \"Z x /\\ Z x /\\ Z x\" {{ apply all >> arith }}; cases in; assumption }}"));
         self.line("apply leave");
         let reads = format!("{{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }}");
-        self.line(format!("apply calms_climb \"{n}\" \"(r 31)\" \"{next}\" {{ assumption }} {reads} {reads} {{ assumption }} {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}]; intro; apply zone >> assumption }} {{ arith }}"));
+        self.line(format!("apply calms_climb \"{n}\" \"{to}\" \"{next}\" {{ assumption }} {reads} {reads} {{ assumption }} {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}]; intro; apply zone{tag} >> assumption }} {{ arith }}"));
         self.line("apply calms_lift");
-        m.regs[31] = "(r 31)".into();
+        m.regs[31] = to;
     }
 
     pub(super) fn settle_calm(&mut self, bound: u64, tag: usize) {
@@ -316,10 +389,11 @@ qed"#,
                 "expected_def",
             ),
         };
+        let paged = super::local::paged(self.outer);
         let text = format!(
             r#"
 theorem implements: !f R  W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> {given} R W r h ==>
+  installed code_image f p ==> p + {n} < WORD{paged} ==> {given} R W r h ==>
   calms {area} f {r} {w} (Mach r z c {base} h nf vf) (expected r h)
 proof
   intro
@@ -365,7 +439,7 @@ qed"#,
             return;
         }
         let met = "apply implements >> { assumption | { apply install_image >> assumption } }";
-        let text = exact(self.code.size, self.flow.answers, bound, "", met);
+        let text = exact(self.code.size, self.flow.answers, bound, "", met, false);
         self.out.push_str(&text);
     }
 }
@@ -376,25 +450,38 @@ pub(in crate::flow) fn exact(
     bound: u64,
     steps: &str,
     met: &str,
+    beside: bool,
 ) -> String {
+    let (asked, at, whole) = match beside {
+        true => (
+            "covered_at p 16 (admitted_here p)",
+            "_at",
+            "unfold_at given [admitted_here_def]; have given \"admitted R W r h\" { assumption }; ",
+        ),
+        false => ("covered 16 admitted", "", ""),
+    };
     let (law, out) = match answers {
         1 => ("agreed", "exists \"v\"; "),
         _ => ("(\\r h answer after. T)", "exists \"v\"; "),
+    };
+    let (opened, closed, inputs) = match beside {
+        true => ("unfold [request_def]; intro\n  ", "", "(admitted_here p)"),
+        false => ("", "unfold [request_def]; ", "admitted"),
     };
     format!(
         r#"
 theorem exact_image: request body
 proof
   have len "extent body = {n}" {{ simp [body_def, extent_def] }}
-  have wanted "covered 16 admitted expected {law} {bound} body"
-  {{ apply calm_covered
-  {{ unfold [calm_image_def]; rewrite [len]; intro
+  {opened}have wanted "{asked} expected {law} {bound} body"
+  {{ apply calm_covered{at}
+  {{ unfold [calm_image{at}_def]; rewrite [len]; intro
 {steps}    apply calms_weaken "expected r h"
     {{ {met} }}
     {{ intro; split {{ assumption }} {{ have done "expected r h t" {{ assumption }}; unfold_at done [expected_def, promises_def]; unfold [promises_def]; {out}exists "m"; split {{ assumption }} {{ assumption | simp }} }} }} }}
-  {{ unfold [stacked_well_def]; intro; have given "admitted R W r h" {{ assumption }}; unfold_at given [admitted_def]; conjs >> assumption }}
+  {{ unfold [stacked_well_def]; intro; have given "{inputs} R W r h" {{ assumption }}; {whole}unfold_at given [admitted_def]; conjs >> assumption }}
   {{ arith }} }}
-  unfold [request_def]; assumption
+  {closed}assumption
 qed
 "#
     )

@@ -1,0 +1,72 @@
+use system;
+use files;
+use streams;
+use bytes;
+
+const BLOCK: usize = 32768;
+const PAIR: usize = 2 * BLOCK;
+
+spec fn equal_blocks(s: &[u8], at: usize, n: usize) -> bool {
+    s[at..at + n] == s[at + n..at + 2 * n]
+}
+
+lemma matched_block(s: &[u8], end: usize, n: usize)
+    requires n <= BLOCK, 2 * n <= end, end <= s.len(),
+        end - 2 * n == PAIR * ((end - 2 * n) / PAIR),
+        forall i in 0..n: s[end - 2 * n + i] == s[end - n + i]
+    ensures n == BLOCK ==> end / PAIR == (end - 2 * n) / PAIR + 1,
+        n == BLOCK ==> end == PAIR * (end / PAIR),
+        n == BLOCK ==> equal_blocks(s, end - PAIR, BLOCK) == true,
+        n < BLOCK ==> end / PAIR == (end - 2 * n) / PAIR,
+        n < BLOCK ==> end % 2 == 0,
+        n < BLOCK ==> equal_blocks(s, PAIR * (end / PAIR), (end % PAIR) / 2) == true
+{
+}
+
+fn compare_files(first: &[u8], second: &[u8], left: &mut [u8], right: &mut [u8]) -> (usize, error) with io
+    requires 0 < first.len(), first[first.len() - 1] == 0,
+        0 < second.len(), second[second.len() - 1] == 0,
+        left.len() == BLOCK, right.len() == BLOCK, io.got == 0
+    ensures result.0 <= 1, io.sent == old(io.sent),
+        result.1 == 0 ==> io.faults == old(io.faults),
+        result.1 == 0 && result.0 == 0 ==> io.ended == 1,
+        result.1 == 0 && result.0 == 0 ==> io.got <= io.input.len(),
+        result.1 == 0 && result.0 == 0 ==> io.got % 2 == 0,
+        forall j in 0..io.got / PAIR: result.1 == 0 && result.0 == 0 ==> equal_blocks(io.input, PAIR * j, BLOCK) == true,
+        result.1 == 0 && result.0 == 0 ==> equal_blocks(io.input, PAIR * (io.got / PAIR), (io.got % PAIR) / 2) == true
+{
+    let a = input_file(first)?;
+    defer close_input(a)?;
+    let b = input_file(second)?;
+    defer close_input(b)?;
+    loop
+        invariant io.sent == old(io.sent), io.faults == old(io.faults),
+            io.got <= io.input.len(), io.got == PAIR * (io.got / PAIR),
+            forall j in 0..io.got / PAIR: equal_blocks(io.input, PAIR * j, BLOCK) == true
+    {
+        let n = read_block(a, left)?;
+        let m = read_block(b, right)?;
+        if !same(left[..n], right[..m]) { return (1, 0); }
+        assert n == m;
+        matched_block(io.input, io.got, n);
+        if n < left.len() { return (0, 0); }
+    }
+}
+
+pub fn cmp(args: &[u8], left: &mut [u8], right: &mut [u8]) -> usize with io
+    requires left.len() == BLOCK, right.len() == BLOCK, io.got == 0
+    ensures result <= 2, io.sent == old(io.sent),
+        result < 2 ==> io.faults == old(io.faults),
+        result == 0 ==> io.ended == 1,
+        result == 0 ==> io.got <= io.input.len(),
+        result == 0 ==> io.got % 2 == 0,
+        forall j in 0..io.got / PAIR: result == 0 ==> equal_blocks(io.input, PAIR * j, BLOCK) == true,
+        result == 0 ==> equal_blocks(io.input, PAIR * (io.got / PAIR), (io.got % PAIR) / 2) == true
+{
+    let (a, end) = argument(args, 1);
+    let (b, last) = argument(args, 2);
+    if end == args.len() || last == args.len() || last + 1 != args.len() { return 2; }
+    let (different, code) = compare_files(args[a..end + 1], args[b..last + 1], left, right);
+    if code != 0 { return 2; }
+    return different;
+}

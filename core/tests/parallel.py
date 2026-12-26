@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import io
 import json
 import os
@@ -74,9 +75,15 @@ def ask(worker, suite, name):
     return None
 
 
+def allowed():
+    """Asks the command in PEL_BEFORE before each test. It may wait; if it fails, no further test starts."""
+    command = os.environ.get("PEL_BEFORE")
+    return not command or subprocess.run(command, shell=True, stdin=subprocess.DEVNULL).returncode == 0
+
+
 def drain(command, tests, report):
     worker = None
-    while True:
+    while tests.qsize() and allowed():
         try:
             suite, name = tests.get_nowait()
         except queue.Empty:
@@ -214,7 +221,11 @@ def main():
             failed.append(f"{suite}.{name}")
             print(reply["text"], flush=True)
 
-    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(args.jobs) as pool:
+    given = os.environ.get("PEL_SHARED")
+    if given:
+        print(f"{len(os.listdir(given))} proofs of sources are given, each for one compiler and prover")
+    room = contextlib.nullcontext(given) if given else tempfile.TemporaryDirectory()
+    with room as folder, ThreadPoolExecutor(args.jobs) as pool:
         os.environ["PEL_SHARED"] = folder
         for lane in [
             pool.submit(drain, command, tests, report) for _ in range(args.jobs)
@@ -223,7 +234,10 @@ def main():
     total = time.perf_counter() - start
     if record:
         keep_times(record, times)
+    left = tests.qsize()
     print(f"{len(names)} tests, {len(failed)} failed, {skipped} skipped, {total:.0f} s")
+    if left:
+        print(f"STOPPED by PEL_BEFORE: {left} tests did not run")
     print(switches.line(args.bin.resolve(), "allowed" if cache else "off"))
     print(f"{len(waiting)} paused")
     for name, reason in waiting.items():
@@ -232,7 +246,7 @@ def main():
         print(line)
     for name in failed:
         print("FAILED", name)
-    sys.exit(bool(failed) or not names and not args.resume)
+    sys.exit(bool(failed) or bool(left) or not names and not args.resume)
 
 
 if __name__ == "__main__":
