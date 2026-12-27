@@ -1,0 +1,65 @@
+fn edit_pair[P,H,
+    get: scoped fn(&mut P, usize) -> (H, error) with alloc,
+    grow: fn(&mut P, &mut H, usize) -> error with alloc,
+    pair: fn(&mut P, &mut H, &mut H) -> (Pieces[usize], error)
+](p: &mut P, n: usize) -> (usize, error) with alloc {
+    using x = get(p, n)?;
+    using y = get(p, n * 2)?;
+    let first = pair(p, x, y)?;
+    for i in 0..n {
+        first.first[i] = i + 1;
+        first.second[2 * i] = first.first[i] * 3;
+    }
+    grow(p, x, 3 * n)?;
+    let second = pair(p, y, x)?;
+    for i in 0..n {
+        if second.second[i] != i + 1 || second.first[2 * i] != 3 * (i + 1) { fail 70; }
+        if second.first[2 * i + 1] != 0 || second.second[n + i] != 0 { fail 71; }
+        second.second[n + i] = second.first[2 * i] + 1;
+    }
+    grow(p, y, 0)?;
+    let last = pair(p, y, x)?;
+    if last.first.len() != 0 { fail 72; }
+    let mut sum = 0;
+    for i in 0..last.second.len() { sum = sum + last.second[i]; }
+    return (sum, 0);
+}
+
+pub fn pairs(cells: &mut [usize], tags: &mut [u8], n: usize) -> (usize, error) with alloc {
+    let mut a = brand A in arena[usize](cells, tags)?;
+    let mut b = brand B in reservoir[usize](6 * n)?;
+    let mut c = brand C in heap[usize](3 * n);
+    let x = edit_pair[Arena[A,usize],Extent[A,usize],
+        fn claim[A,usize], fn reshape[A,usize], fn access_two[A,usize]](a, n)?;
+    let y = edit_pair[Reservoir[B,usize],Extent[B,usize],
+        fn acquire[B,usize], fn expand[B,usize], fn borrow_two[B,usize]](b, n)?;
+    let z = edit_pair[Heap[C,usize],Chunk[C,usize],
+        fn request[C,usize], fn reallocate[C,usize], fn contents_two[C,usize]](c, n)?;
+    if x != y || y != z { fail 73; }
+    return (x, 0);
+}
+
+struct RecordData {
+    id: usize,
+    payload: Buffer[u8],
+}
+
+pub fn batches(limit: usize) -> (usize, error) with alloc {
+    let mut p = brand B in heap[RecordData](limit);
+    using rows = request[B,RecordData](p, 0)?;
+    let mut used = 0;
+    for i in 1..10 {
+        let mut payload = allocate[u8](i)?;
+        payload[i - 1] = i;
+        let item = RecordData { id: i, payload: move(payload) };
+        used = push[RecordData,Heap[B,RecordData],Chunk[B,RecordData],
+            fn reallocate[B,RecordData],fn contents[B,RecordData]](p, rows, used, 16, move(item))?;
+    }
+    let values = contents[B,RecordData](p, rows)?;
+    let mut sum = 0;
+    for i in 0..used {
+        let index = values[i].id - 1;
+        sum = sum + values[i].payload[index];
+    }
+    return (sum, 0);
+}

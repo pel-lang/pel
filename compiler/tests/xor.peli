@@ -1,0 +1,5 @@
+fn zip_xor(left: &[u64], right: &[u64], out: &mut [u64]) -> usize
+    requires left.len() <= right.len(), left.len() <= out.len()
+    changes out[0..left.len()]
+    ensures result == left.len(),
+        forall j in 0..left.len(): out[j] == (left[j] ^ right[j]);

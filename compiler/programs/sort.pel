@@ -1,0 +1,103 @@
+struct Span {
+    start: usize,
+    size: usize,
+}
+
+struct Lines {
+    bytes: Vector[u8],
+    spans: Vector[Span],
+}
+
+fn collect() -> (Lines, error) with io {
+    let mut bytes = vector[u8]()?;
+    let mut spans = vector[Span]()?;
+    let mut block = allocate[u8](65536)?;
+    let mut start = 0;
+    while true {
+        let n = read(0, block)?;
+        if n == 0 { break; }
+        let base = bytes.count;
+        extend[u8](bytes, block[..n])?;
+        for i in 0..n {
+            if block[i] == 10 {
+                let end = base + i;
+                append[Span](spans, Span { start: start, size: end - start })?;
+                start = end + 1;
+            }
+        }
+    }
+    if start < bytes.count {
+        append[Span](spans, Span { start: start, size: bytes.count - start })?;
+    }
+    return (Lines { bytes: move(bytes), spans: move(spans) }, 0);
+}
+
+fn compare(data: &[u8], a: Span, b: Span) -> usize {
+    let left = data[a.start..a.start + a.size];
+    let right = data[b.start..b.start + b.size];
+    return byte_order(left, right);
+}
+
+fn line_before(data: &[u8], a: Span, b: Span) -> bool {
+    return compare(data, a, b) == 0;
+}
+
+pub fn sort_spans(data: &[u8], rows: &mut [Span]) -> error with alloc {
+    if rows.len() < 2 { return 0; }
+    let mut scratch = allocate[Span](rows.len())?;
+    stable_sort[Span,u8,fn line_before](data, rows, scratch)?;
+    return 0;
+}
+
+fn send(bytes: &[u8]) -> error with io {
+    let mut i = 0;
+    while i < bytes.len() {
+        let count = write(1, bytes[i..])?;
+        if count == 0 { return 5; }
+        i = i + count;
+    }
+    return 0;
+}
+
+fn emit(data: &[u8], rows: &[Span], unique: bool) -> error with io {
+    let mut block = allocate[u8](65536)?;
+    let mut used = 0;
+    for i in 0..rows.len() {
+        let line = rows[i];
+        if unique && i > 0 && compare(data, rows[i-1], line) == 1 { continue; }
+        let text = data[line.start..line.start + line.size];
+        if text.len() >= block.len() - used {
+            send(block[..used])?;
+            used = 0;
+        }
+        if text.len() >= block.len() {
+            send(text)?;
+        } else {
+            for k in 0..text.len() { block[used + k] = text[k]; }
+            used = used + text.len();
+        }
+        block[used] = 10;
+        used = used + 1;
+    }
+    send(block[..used])?;
+    return 0;
+}
+
+fn run(unique: bool) -> error with io {
+    let mut t = collect()?;
+    let data = items[u8](t.bytes);
+    let mut rows = t.spans.data[..t.spans.count];
+    sort_spans(data, rows)?;
+    emit(data, rows, unique)?;
+    return 0;
+}
+
+pub fn sort_all() -> error with io {
+    run(false)?;
+    return 0;
+}
+
+pub fn sort_unique() -> error with io {
+    run(true)?;
+    return 0;
+}

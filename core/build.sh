@@ -22,6 +22,6 @@ case "$(uname -s) $(uname -m)" in
   *) echo "note: Pel makes programs for ARM64 only, they do not run on this machine" >&2 ;;
 esac
 . ./hol/rustpaths.sh
-cargo build --release --locked --target-dir target -p pel-core -p pel-prover
+cargo build --release --locked --target-dir target -p pel-core -p pel-prover -p pel-compiler
 sh core/check/build.sh --tools
 python3 -IB core/switches.py --built

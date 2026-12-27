@@ -1,0 +1,159 @@
+seal {
+    struct Arena[B,T] {
+        cells: &mut [T],
+        used: &mut [u8],
+    }
+
+    struct Reservoir[B,T] {
+        cells: Buffer[T],
+        used: Buffer[u8],
+        limit: usize,
+    }
+
+    struct Extent[B,T] {
+        first: usize,
+        size: usize,
+    }
+
+    generative fn arena[B,T](cells: &mut [T], tags: &mut [u8]) -> (Arena[B,T], error) {
+        if tags.len() < cells.len() { fail 28; }
+        let n = cells.len();
+        for i in 0..n { tags[i] = 0; }
+        return (Arena[B,T] { cells: cells, used: tags[..n] }, 0);
+    }
+
+    generative fn reservoir[B,T](limit: usize) -> (Reservoir[B,T], error) with alloc {
+        return (Reservoir[B,T] {
+            cells: allocate[T](0)?, used: allocate[u8](0)?, limit: limit
+        }, 0);
+    }
+
+    private fn find_run(used: &[u8], limit: usize, first: usize, last: usize, n: usize) -> (usize, error) {
+        if n <= last - first { return (first, 0); }
+        if n > limit { fail 28; }
+        if first < last && n <= used.len() - first {
+            let end = first + n;
+            let mut i = last;
+            while i < end && used[i] == 0 { i = i + 1; }
+            if i == end { return (first, 0); }
+        }
+        let mut start = 0;
+        for i in 0..used.len() {
+            if used[i] != 0 && (i < first || i >= last) {
+                start = i + 1;
+            } else if i + 1 - start == n {
+                return (start, 0);
+            }
+        }
+        if n > limit - start { fail 28; }
+        return (start, 0);
+    }
+
+    private fn relocate_cells[T](cells: &mut [T], from: usize, to: usize, n: usize) -> error {
+        if to < from {
+            for i in 0..n {
+                let item = take(cells[from + i]);
+                cells[to + i] = move(item);
+            }
+        } else if to > from {
+            let mut i = n;
+            while i > 0 {
+                i = i - 1;
+                let item = take(cells[from + i]);
+                cells[to + i] = move(item);
+            }
+        }
+        return 0;
+    }
+
+    private fn install_run[B,T](cells: &mut [T], used: &mut [u8], r: &mut Extent[B,T],
+        start: usize, n: usize) -> error {
+        let end = r.first + r.size;
+        if n <= r.size {
+            for i in r.first + n..end { used[i] = 0; }
+        } else {
+            relocate_cells[T](cells, r.first, start, r.size)?;
+            for i in start + r.size..start + n { let old = take(cells[i]); }
+            for i in r.first..end { used[i] = 0; }
+            for i in start..start + n { used[i] = 1; }
+            r.first = start;
+        }
+        r.size = n;
+        return 0;
+    }
+
+    fn reshape[B,T](a: &mut Arena[B,T], r: &mut Extent[B,T], n: usize) -> error {
+        let start = find_run(a.used, a.cells.len(), r.first, r.first + r.size, n)?;
+        install_run[B,T](a.cells, a.used, r, start, n)?;
+        return 0;
+    }
+
+    fn expand[B,T](a: &mut Reservoir[B,T], r: &mut Extent[B,T], n: usize) -> error with alloc {
+        let cap = a.cells.len();
+        let start = find_run(a.used[..cap], a.limit, r.first, r.first + r.size, n)?;
+        if start + n > cap {
+            let mut target = a.limit;
+            if cap <= a.limit - cap { target = cap * 2; }
+            if target < start + n { target = start + n; }
+            if a.used.len() < target { resize(a.used, target)?; }
+            resize(a.cells, target)?;
+        }
+        install_run[B,T](a.cells, a.used, r, start, n)?;
+        return 0;
+    }
+
+    private fn relinquish[B,T](a: &mut Arena[B,T], r: &mut Extent[B,T]) -> error {
+        reshape[B,T](a, r, 0)?;
+        return 0;
+    }
+
+    fn claim[B,T](a: &mut Arena[B,T], n: usize) -> (Extent[B,T], error) finally relinquish[B,T] {
+        let mut r = Extent[B,T] { first: 0, size: 0 };
+        reshape[B,T](a, r, n)?;
+        return (move(r), 0);
+    }
+
+    private fn restore[B,T](a: &mut Reservoir[B,T], r: &mut Extent[B,T]) -> error with alloc {
+        expand[B,T](a, r, 0)?;
+        return 0;
+    }
+
+    fn acquire[B,T](a: &mut Reservoir[B,T], n: usize) -> (Extent[B,T], error) with alloc finally restore[B,T] {
+        let mut r = Extent[B,T] { first: 0, size: 0 };
+        expand[B,T](a, r, n)?;
+        return (move(r), 0);
+    }
+
+    fn access[B,T](a: &mut Arena[B,T], r: &mut Extent[B,T]) -> (&mut [T], error) {
+        return (a.cells[r.first..r.first + r.size], 0);
+    }
+
+    fn borrow[B,T](a: &mut Reservoir[B,T], r: &mut Extent[B,T]) -> (&mut [T], error) {
+        return (a.cells[r.first..r.first + r.size], 0);
+    }
+
+    private fn both[B,T](cells: &mut [T], x: &Extent[B,T], y: &Extent[B,T]) -> (Pieces[T], error) {
+        let end_x = x.first + x.size;
+        let end_y = y.first + y.size;
+        if x.size == 0 {
+            return (Pieces[T] { first: cells[..0], second: cells[y.first..end_y] }, 0);
+        }
+        if y.size == 0 {
+            return (Pieces[T] { first: cells[x.first..end_x], second: cells[..0] }, 0);
+        }
+        if x.first < y.first {
+            let parts = cut[T](cells, y.first)?;
+            return (Pieces[T] { first: parts.first[x.first..end_x], second: parts.second[..y.size] }, 0);
+        }
+        let parts = cut[T](cells, x.first)?;
+        return (Pieces[T] { first: parts.second[..x.size], second: parts.first[y.first..end_y] }, 0);
+    }
+
+    fn access_two[B,T](a: &mut Arena[B,T], x: &mut Extent[B,T], y: &mut Extent[B,T]) -> (Pieces[T], error) {
+        return (both[B,T](a.cells, x, y)?, 0);
+    }
+
+    fn borrow_two[B,T](a: &mut Reservoir[B,T], x: &mut Extent[B,T], y: &mut Extent[B,T]) -> (Pieces[T], error) {
+        return (both[B,T](a.cells, x, y)?, 0);
+    }
+}

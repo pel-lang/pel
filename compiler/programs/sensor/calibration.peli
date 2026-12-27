@@ -1,0 +1,3 @@
+fn bias(value: usize) -> usize
+    requires value <= 65535
+    ensures result == (value ^ 32768);

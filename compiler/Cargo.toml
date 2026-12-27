@@ -1,0 +1,6 @@
+[package]
+name = "pel-compiler"
+version.workspace = true
+edition = "2021"
+license = "MIT"
+publish = false

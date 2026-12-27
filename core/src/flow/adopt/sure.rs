@@ -39,6 +39,7 @@ impl Walk<'_> {
         let gap = [test.0, test.2]
             .iter()
             .any(|&x| self.flow.gulf(self.law, x).is_some());
-        gap && self.flow.entails(&self.known, test)
+        let forward = super::aligned() && matches!(step, Scalar::Zero(.., far) if far > 0);
+        (gap || forward) && self.flow.entails(&self.known, test)
     }
 }

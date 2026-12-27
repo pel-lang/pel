@@ -1,0 +1,3 @@
+pub fn combine(left: &[u64], right: &[u64], parts: &mut [u64]) -> usize {
+    return zip_xor(left, right, parts);
+}

@@ -1,0 +1,7 @@
+fn little(data: &[u8], offset: usize) -> usize {
+    return data[offset: le u16];
+}
+
+fn big(data: &[u8], offset: usize) -> usize {
+    return data[offset: be u16];
+}

@@ -1,0 +1,9 @@
+fn push[T](items: &mut Buffer[T], used: usize, x: T) -> (usize, error) with alloc {
+    if used == items.len() {
+        let mut cap = 8;
+        if used != 0 { cap = used * 2; }
+        resize(items, cap)?;
+    }
+    items[used] = x;
+    return (used + 1, 0);
+}

@@ -1,0 +1,53 @@
+fn transfer[T](data: &mut [u8], from: usize, to: usize, action: usize) -> (usize, error) {
+    if action == 0 {
+        let x = data[from: be T];
+        data[to: le T] = x;
+        return (x, 0);
+    }
+    if action == 1 {
+        let x = data[from: le T];
+        data[to: be T] = x;
+        return (x, 0);
+    }
+    if action == 2 {
+        let x = take(data[from: be T]);
+        return (x, 0);
+    }
+    data[to: le T] = from;
+    return (data[to: le T], 0);
+}
+
+pub fn field8(data: &mut [u8], from: usize, to: usize, action: usize) -> (usize, error) {
+    let x = transfer[u8](data, from, to, action)?;
+    return (x, 0);
+}
+
+pub fn field16(data: &mut [u8], from: usize, to: usize, action: usize) -> (usize, error) {
+    let x = transfer[u16](data, from, to, action)?;
+    return (x, 0);
+}
+
+pub fn field32(data: &mut [u8], from: usize, to: usize, action: usize) -> (usize, error) {
+    let x = transfer[u32](data, from, to, action)?;
+    return (x, 0);
+}
+
+pub fn field64(data: &mut [u8], from: usize, to: usize, action: usize) -> (usize, error) {
+    let x = transfer[u64](data, from, to, action)?;
+    return (x, 0);
+}
+
+fn step(count: &mut [u8], offset: usize) -> usize {
+    count[0] = count[0] + 1;
+    return offset;
+}
+
+pub fn sequence(data: &mut [u8], count: &mut [u8], i: usize, x: usize) -> error {
+    data[step(count, i): be u16] = step(count, x);
+    return 0;
+}
+
+pub fn bounded(data: &[u8], i: usize) -> (usize, error) {
+    if i > data.len() || data.len() - i < 4 { return (0, 17); }
+    return (data[i: be u32], 0);
+}

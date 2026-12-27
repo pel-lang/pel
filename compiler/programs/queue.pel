@@ -1,0 +1,96 @@
+struct Ready[S] {
+    jobs: Pool[S,Job[S]],
+    tickets: Vector[Handle[S,Job[S]]],
+    head: Handle[S,Job[S]],
+}
+
+struct Job[S] {
+    id: usize,
+    tag: usize,
+    prev: Handle[S,Job[S]],
+    next: Handle[S,Job[S]],
+}
+
+struct JobEvent {
+    id: usize,
+    tag: usize,
+}
+
+fn join[S](jobs: &mut Pool[S,Job[S]], a: &Handle[S,Job[S]], b: &Handle[S,Job[S]]) -> error {
+    let mut left = edit[S,Job[S]](jobs, a)?;
+    left[0].next = b;
+    let mut right = edit[S,Job[S]](jobs, b)?;
+    right[0].prev = a;
+    return 0;
+}
+
+fn submit[S](q: &mut Ready[S], tag: usize) -> (JobEvent, error) with alloc {
+    let id = q.tickets.count + 1;
+    reserve[Handle[S,Job[S]]](q.tickets, id)?;
+    let h = insert[S,Job[S]](q.jobs, Job[S] {
+        id: id, tag: tag, prev: missing[S,Job[S]](), next: missing[S,Job[S]](),
+    })?;
+    if present[S,Job[S]](q.jobs, q.head) {
+        let first = lookup[S,Job[S]](q.jobs, q.head)?;
+        let last = first[0].prev;
+        join[S](q.jobs, last, h)?;
+        join[S](q.jobs, h, q.head)?;
+    } else {
+        join[S](q.jobs, h, h)?;
+        set_handle[S,Job[S]](q.head, h)?;
+    }
+    append[Handle[S,Job[S]]](q.tickets, h)?;
+    return (JobEvent { id: id, tag: tag }, 0);
+}
+
+fn operate[S](q: &mut Ready[S], h: &Handle[S,Job[S]], op: usize, arg: usize) -> (JobEvent, error) with alloc {
+    if !present[S,Job[S]](q.jobs, h) {
+        return (JobEvent { id: 0, tag: 0 }, 0);
+    }
+    if op == 1 || op == 3 {
+        let old = remove[S,Job[S]](q.jobs, h)?;
+        if same_handle[S,Job[S]](old.next, h) {
+            set_handle[S,Job[S]](q.head, missing[S,Job[S]]())?;
+        } else {
+            join[S](q.jobs, old.prev, old.next)?;
+            if same_handle[S,Job[S]](q.head, h) { set_handle[S,Job[S]](q.head, old.next)?; }
+        }
+        return (JobEvent { id: old.id, tag: old.tag }, 0);
+    }
+    if op == 5 {
+        let mut page = edit[S,Job[S]](q.jobs, h)?;
+        page[0].tag = arg;
+    }
+    let job = lookup[S,Job[S]](q.jobs, h)?;
+    if op == 2 { set_handle[S,Job[S]](q.head, job[0].next)?; }
+    return (JobEvent { id: job[0].id, tag: job[0].tag }, 0);
+}
+
+fn dispatch[S](q: &mut Ready[S], op: usize, arg: usize) -> (JobEvent, error) with alloc {
+    if op == 0 { return (submit[S](q, arg)?, 0); }
+    if op > 5 { fail 22; }
+    if op == 1 || op == 4 {
+        if arg == 0 || arg > q.tickets.count { return (JobEvent { id: 0, tag: 0 }, 0); }
+        let h = q.tickets.data[arg-1];
+        return (operate[S](q, h, op, arg)?, 0);
+    }
+    return (operate[S](q, q.head, op, arg)?, 0);
+}
+
+pub fn schedule(stream: &[u64], out: &mut [u64]) -> (usize, error) with alloc {
+    if stream.len() % 2 != 0 { fail 22; }
+    if out.len() < stream.len() { fail 28; }
+    let jobs = brand S in pool[Job[S]]()?;
+    let mut q = Ready[S] {
+        jobs: move(jobs), tickets: vector[Handle[S,Job[S]]]()?,
+        head: missing[S,Job[S]](),
+    };
+    let mut results = allocate[usize](stream.len())?;
+    for i in 0..stream.len()/2 {
+        let e = dispatch[S](q, stream[2*i], stream[2*i+1])?;
+        results[2*i] = e.id;
+        results[2*i+1] = e.tag;
+    }
+    for i in 0..stream.len() { out[i] = results[i]; }
+    return (stream.len(), 0);
+}

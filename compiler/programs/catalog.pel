@@ -1,0 +1,67 @@
+struct Catalog {
+    content: Vector[u8],
+    ends: Vector[u64],
+}
+
+struct Note {
+    key: &[u8],
+    value: &[u8],
+}
+
+fn u32le(bytes: &[u8], i: usize) -> usize {
+    return bytes[i] | (bytes[i+1] << 8) | (bytes[i+2] << 16) | (bytes[i+3] << 24);
+}
+
+fn ingest(t: &mut Catalog, data: &[u8]) -> error with alloc {
+    let mut i = 0;
+    while i < data.len() {
+        if data.len() - i < 17 { return 1; }
+        let k = u32le(data, i + 1);
+        let v = u32le(data, i + 5);
+        i = i + 17;
+        if k + v > data.len() - i { return 1; }
+        for j in i..i + k + v {
+            append[u8](t.content, data[j])?;
+        }
+        append[u64](t.ends, t.content.count - v)?;
+        append[u64](t.ends, t.content.count)?;
+        i = i + k + v;
+    }
+    return 0;
+}
+
+fn open_catalog(data: &[u8]) -> (Catalog, error) with alloc {
+    let mut t = Catalog { content: vector[u8]()?, ends: vector[u64]()? };
+    ingest(t, data)?;
+    return (move(t), 0);
+}
+
+fn record(t: &Catalog, i: usize) -> Note {
+    let bytes = items[u8](t.content);
+    let offsets = items[u64](t.ends);
+    let mut begin = 0;
+    if i != 0 { begin = offsets[2 * i - 1]; }
+    let at = offsets[2 * i];
+    let end = offsets[2 * i + 1];
+    return Note { key: bytes[begin..at], value: bytes[at..end] };
+}
+
+fn summarize(note: &Note) -> usize {
+    let mut total = 1;
+    for i in 0..note.key.len() { total = total + note.key[i]; }
+    for i in 0..note.value.len() { total = total + 2 * note.value[i]; }
+    return total;
+}
+
+pub fn catalog_probe(before: &[u8], more: &[u8], i: usize) -> (usize, error) with alloc {
+    let mut t = open_catalog(before)?;
+    let mut first = 0;
+    if i < t.ends.count / 2 {
+        let old_note = record(t, i);
+        first = summarize(old_note);
+    }
+    ingest(t, more)?;
+    if i >= t.ends.count / 2 { return (0, 2); }
+    let new_note = record(t, i);
+    return (first + summarize(new_note), 0);
+}

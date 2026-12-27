@@ -1,0 +1,16 @@
+struct Link {
+    next: Buffer[Link],
+}
+
+pub fn spine(depth: usize, abort_code: usize) -> (usize, error) with alloc {
+    let mut root = allocate[Link](1)?;
+    for i in 0..depth {
+        let tail = take(root[0]);
+        let mut chain = allocate[Link](1)?;
+        chain[0] = move(tail);
+        let head = Link { next: move(chain) };
+        root[0] = move(head);
+    }
+    if abort_code != 0 { fail abort_code; }
+    return (root[0].next.len(), 0);
+}

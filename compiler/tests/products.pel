@@ -1,0 +1,46 @@
+struct Packed {
+    payload: Buffer[u8],
+    offsets: Buffer[u64],
+}
+
+fn create(mode: usize) -> (Packed, error) with alloc {
+    let mut p = Packed { payload: allocate[u8](8)?, offsets: allocate[u64](8)? };
+    if mode == 1 { fail 13; }
+    if mode == 2 { p.payload[8] = 1; }
+    p.offsets[0] = 2;
+    return (move(p), 0);
+}
+
+fn create_again(mode: usize) -> (Packed, error) with alloc {
+    let fresh = create(mode)?;
+    if mode == 3 { fail 18; }
+    return (move(fresh), 0);
+}
+
+pub fn make_fail(mode: usize) -> (usize, error) with alloc {
+    let p = create_again(mode)?;
+    return (p.offsets[0], 0);
+}
+
+fn clip(data: &mut Buffer[u8], i: usize) -> (&mut [u8], error) {
+    return (data[i..i + 1], 0);
+}
+
+pub fn borrow_again(i: usize) -> (usize, error) with alloc {
+    let mut data = allocate[u8](4)?;
+    let mut sub = clip(data, i)?;
+    sub[0] = 25;
+    resize(data, 100)?;
+    return (data[i], 0);
+}
+
+fn borrow_val(data: &[u64], i: usize) -> (&[u64], error) {
+    return (data[i..i + 1], 0);
+}
+
+pub fn indexed(i: usize) -> (usize, error) with alloc {
+    let mut data = allocate[u64](4)?;
+    for j in 0..4 { data[j] = j + 3; }
+    let sub = borrow_val(data, i)?;
+    return (sub[0], 0);
+}

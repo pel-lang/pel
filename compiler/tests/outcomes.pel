@@ -1,0 +1,245 @@
+enum Outcome[T,E] { ok(T), error(E) }
+enum Piece { finished, borrowed(&[u8]), fault(usize) }
+enum Claim { none, leased(&mut [u8]) }
+zero enum Cell[T] { vacant, occupied(T) }
+struct Cargo { bytes: Buffer[u8] }
+struct Failed { code: usize, original: Cargo }
+struct Two { a: Buffer[u8], b: Buffer[u8] }
+
+fn grow(before: Cargo, n: usize) -> Outcome[Cargo,Failed] with alloc {
+    let mut current = move(before);
+    match try resize(current.bytes, n) {
+        ok { return Outcome[Cargo,Failed]::ok(move(current)); }
+        error(code) {
+            return Outcome[Cargo,Failed]::error(Failed { code: code, original: move(current) });
+        }
+    }
+}
+
+fn check(value: &Outcome[Cargo,Failed]) -> usize {
+    match value {
+        error(f) { return f.original.bytes.len(); }
+        ok(item) { return item.bytes.len(); }
+    }
+}
+
+pub fn recover(n: usize) -> (usize, error) with alloc {
+    let mut data = allocate[u8](7)?;
+    data[5] = 201;
+    let attempt = grow(Cargo { bytes: move(data) }, n);
+    let count = check(attempt);
+    match attempt {
+        ok(item) { return (count + item.bytes[5], 0); }
+        error(mut rejected) {
+            if rejected.original.bytes[5] != 201 { fail 1; }
+            resize(rejected.original.bytes, 41)?;
+            return (1000 + count + rejected.code + rejected.original.bytes[5], 0);
+        }
+    }
+}
+
+fn pair(code: usize) -> (Two,error) with alloc {
+    let both = Two { a: allocate[u8](13)?, b: allocate[u8](19)? };
+    if code > 0 { fail code; }
+    return (move(both),0);
+}
+
+pub fn batch(code: usize) -> usize with alloc {
+    match try pair(code) {
+        ok(both) { return both.a.len() + both.b.len(); }
+        error(c) { return c; }
+    }
+}
+
+pub fn partial(n: usize) -> usize with alloc {
+    match try Two { a: allocate[u8](13)?, b: allocate[u8](n + 1)? } {
+        ok(both) { return both.a.len() + both.b.len(); }
+        error(c) { return c; }
+    }
+}
+
+fn piece(data: &[u8], start: usize) -> Piece {
+    if start == data.len() { return Piece::finished; }
+    match try data[start..] {
+        error(code) { return Piece::fault(code); }
+        ok(section) { return Piece::borrowed(section); }
+    }
+}
+
+fn nested(data: &[u8], start: usize) -> Outcome[Piece,usize] {
+    if start == 91 { return Outcome[Piece,usize]::error(91); }
+    return Outcome[Piece,usize]::ok(piece(data, start));
+}
+
+pub fn peek(data: &[u8], start: usize) -> usize {
+    match nested(data, start) {
+        ok(part) {
+            match part {
+                finished { return 0; }
+                borrowed(bytes) { return bytes[0]; }
+                fault(code) { return code; }
+            }
+        }
+        error(c) { return c; }
+    }
+}
+
+fn claim(data: &mut [u8], index: usize) -> Claim {
+    if index >= data.len() { return Claim::none; }
+    return Claim::leased(data[index..index + 1]);
+}
+
+pub fn mark(data: &mut [u8], index: usize) -> usize {
+    match claim(data,index) {
+        leased(mut slot) { slot[0] = 133; }
+        none { return 9; }
+    }
+    return data[index];
+}
+
+pub fn rows(n: usize) -> (usize,error) with alloc {
+    let mut items = allocate[Cell[Cargo]](n)?;
+    let mut total = 0;
+    for i in 0..n {
+        match &items[i] {
+            vacant {}
+            occupied(_) { fail 1; }
+        }
+        let v = Cell[Cargo]::occupied(Cargo { bytes: allocate[u8](i + 1)? });
+        items[i] = move(v);
+    }
+    for i in 0..n {
+        match &items[i] {
+            occupied(row) { total = total + row.bytes.len(); }
+            vacant { fail 2; }
+        }
+        if i % 2 == 0 {
+            match take(items[i]) {
+                occupied(_) { continue; }
+                vacant { fail 3; }
+            }
+        }
+    }
+    resize(items,n / 2)?;
+    return (total,0);
+}
+
+pub fn checked(n: usize, d: usize) -> usize {
+    match try n / d + 17 {
+        ok(value) { return value; }
+        error(code) { return code; }
+    }
+}
+
+enum Phase { ready(Cargo), paused(Cargo) }
+enum Diagnosis { fine, repair(&mut [u8]) }
+
+fn diagnose(x: &mut [u8], n: usize) -> Diagnosis {
+    if x.len() >= n { return Diagnosis::fine; }
+    return Diagnosis::repair(x);
+}
+
+pub fn heal(n: usize) -> (usize,error) with alloc {
+    let mut data = allocate[u8](7)?;
+    match diagnose(data,n) {
+        fine { return (0,0); }
+        repair(mut target) { target[6] = 166; }
+    }
+    resize(data,n)?;
+    return (data[6],0);
+}
+
+pub fn nested_rows(n: usize) -> (usize,error) with alloc {
+    let mut entries = allocate[Cell[Phase]](n)?;
+    let mut total = 0;
+    for i in 0..n {
+        let mut b = allocate[u8](i+1)?;
+        b[i] = i;
+        let start = Phase::ready(Cargo { bytes: move(b) });
+        let cell = Cell[Phase]::occupied(move(start));
+        entries[i] = move(cell);
+        match take(entries[i]) {
+            vacant { fail 1; }
+            occupied(job) {
+                match job {
+                    paused(_) { fail 2; }
+                    ready(payload) {
+                        let modified = Cell[Phase]::occupied(Phase::paused(move(payload)));
+                        entries[i] = move(modified);
+                    }
+                }
+            }
+        }
+        match &entries[i] {
+            vacant { fail 3; }
+            occupied(stage) {
+                match stage {
+                    ready(_) { fail 4; }
+                    paused(row) { total = total + row.bytes[i]; }
+                }
+            }
+        }
+    }
+    return (total,0);
+}
+
+fn as_status(code: usize) -> error {
+    return code;
+}
+
+pub fn nested_try(code: usize) -> usize with alloc {
+    match try allocate[u8](23) {
+        ok(mut bytes) {
+            bytes[22] = 111;
+            match try as_status(code) {
+                ok { return bytes.len(); }
+                error(c) {
+                    match try bytes[c] {
+                        ok(value) { return value; }
+                        error(reason) { return reason; }
+                    }
+                }
+            }
+        }
+        error(c) { return c; }
+    }
+}
+
+pub fn iterations(n: usize) -> usize with alloc {
+    let mut count = 0;
+    for i in 0..n {
+        match try allocate[u8](i+1) {
+            ok(above) {
+                if i == 12 { break; }
+                if i % 2 == 0 { continue; }
+                count = count + above.len();
+            }
+            error(_) { continue; }
+        }
+    }
+    return count;
+}
+
+fn choose[T](n: usize, local: &mut [T]) -> Outcome[Buffer[T],&mut [T]] with alloc {
+    match try allocate[T](n) {
+        ok(block) { return Outcome[Buffer[T],&mut [T]]::ok(move(block)); }
+        error(_) { return Outcome[Buffer[T],&mut [T]]::error(local); }
+    }
+}
+
+fn forward[T,E](x: Outcome[T,E]) -> Outcome[T,E] with alloc {
+    return move(x);
+}
+
+pub fn fallback(data: &mut [u8], n: usize) -> usize with alloc {
+    match forward[Buffer[u8],&mut [u8]](choose[u8](n,data)) {
+        ok(mut block) {
+            if block.len() > 0 { block[0] = 11; }
+            return block.len();
+        }
+        error(mut local) {
+            if local.len() > 0 { local[0] = 99; }
+            return 1000 + local.len();
+        }
+    }
+}

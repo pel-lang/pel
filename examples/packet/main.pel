@@ -1,0 +1,11 @@
+use io: read_all, write_all;
+use load16: load16;
+
+fn main() -> error with io {
+    let packet = read_all(0)?;
+    if packet.len() < 2 { return 22; }
+    let size = load16(packet, 0);
+    if size != packet.len() - 2 { return 22; }
+    write_all(1, packet[2..])?;
+    return 0;
+}

@@ -202,7 +202,22 @@ def exact(source, out):
     t.write(out / f"{len(roles):03}.holproof", t.eqmp(t.sym(seal), pair))
 
 
-def pack(source, out, reference=False):
+def compact(source, out, bin_dir):
+    if not (source / "client.holproof").is_file():
+        raise Rejected("a compact submission needs a client declaration")
+    if any((source / (name + ".holproof")).exists() for name in MODEL):
+        raise Rejected("a compact submission must omit all model files")
+    if next(source.glob("assembly*.holproof"), None):
+        raise Rejected("a linked chain needs a full export")
+    with tempfile.TemporaryDirectory() as tmp, contextlib.closing(
+        Worker(bin_dir / "pel-prover", "--worker")
+    ) as worker:
+        model = basis(Prover(worker, Path(tmp)), ROOT / "prover/theories")
+        paths = {proof.path.stem: proof.path for proof in model}
+        pack(source, out, model=paths)
+
+
+def pack(source, out, reference=False, *, model=None):
     shutil.copyfile(source / "body.bin", out / "body.bin")
     if reference or not (source / "client.holproof").exists():
         return exact(source, out)
@@ -225,7 +240,7 @@ def pack(source, out, reference=False):
             roles.append(f"policy{level}")
         roles.extend([f"caller{level}", f"assembly{level}"])
     for i, name in enumerate(roles):
-        path = source / (name + ".holproof")
+        path = (model or {}).get(name, source / (name + ".holproof"))
         dest = out / f"{i:03}.holproof"
         if depth and i >= len(roles) - 2:
             dest.write_bytes(public_names(path.read_bytes(), depth))
@@ -305,10 +320,17 @@ def main():
     route = commands.add_parser("routing", help="prepare the conditional linking rules")
     route.add_argument("output", type=Path)
     route.add_argument("--bin", type=Path, default=ROOT / "target/release")
-    submit = commands.add_parser("pack", help="package a full verify.py export")
+    submit = commands.add_parser("pack", help="package a proof for an independent recipient")
     submit.add_argument("source", type=Path)
     submit.add_argument("output", type=Path)
-    submit.add_argument(
+    submit.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    form = submit.add_mutually_exclusive_group()
+    form.add_argument(
+        "--compact",
+        action="store_true",
+        help="restore model proofs for a compact client bundle from pel check",
+    )
+    form.add_argument(
         "--reference",
         action="store_true",
         help="export a source proof even with a client contract",
@@ -322,6 +344,8 @@ def main():
                 caller(args, out)
             elif args.command == "routing":
                 routing(args, out)
+            elif args.compact:
+                compact(args.source, out, args.bin)
             else:
                 pack(args.source, out, args.reference)
     except (Rejected, OSError, ValueError) as e:

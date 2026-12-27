@@ -1,13 +1,12 @@
 # Start here
 
-Pel is a language for small, fast functions and programs on ARM64. Its compiler
-makes machine code and a proof about exactly these bytes. The proof says what
-the code reads and writes, and that it keeps the contract that you wrote.
-A separate small checker checks the proof, so you do not have to trust the
-compiler.
+[Install Pel](install.md) on Apple silicon or ARM64 Linux. To write a program
+with `fn main()`, see [Writing a program](programming.md). It covers modules,
+dynamic storage, files and checking a linked function.
 
-You need a Mac with Apple silicon or an ARM64 Linux, and Pel itself:
-[installation](install.md), one command.
+This page uses the entry convention for whole-program proofs. You will specify
+what a function reads, writes and returns and check a proof of the machine
+code with an independent verifier.
 
 ## A program that reads its input
 

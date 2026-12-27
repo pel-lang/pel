@@ -1,6 +1,7 @@
 mod apart;
 mod array;
 mod borrow;
+mod byte_field;
 mod changes;
 mod cleanup;
 pub(crate) mod constant;
@@ -274,6 +275,7 @@ struct Parser<'a> {
     tables: Vec<Table>,
     texts: Option<(String, Vec<u8>)>,
     ghost: bool,
+    field_budget: u64,
     addressed: bool,
     acting: bool,
     outside: bool,
@@ -444,6 +446,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         tables: Vec::new(),
         texts: None,
         ghost: false,
+        field_budget: 131072,
         addressed: false,
         acting: false,
         outside: false,
@@ -871,6 +874,9 @@ impl<'a> Parser<'a> {
             } else {
                 self.expr(depth + 1)?
             };
+            if self.eat(":") {
+                return self.byte_field(name, lo);
+            }
             if !self.eat("..") {
                 self.expect("]")?;
                 let value = self.element_of(name, lo);

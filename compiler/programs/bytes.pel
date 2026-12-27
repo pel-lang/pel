@@ -1,0 +1,33 @@
+fn byte_order(left: &[u8], right: &[u8]) -> usize {
+    let mut n = left.len();
+    if right.len() < n { n = right.len(); }
+    let mut i = 0;
+    while n - i >= 8 {
+        let a = left[i: be u64];
+        let b = right[i: be u64];
+        if a < b { return 0; }
+        if a > b { return 2; }
+        i = i + 8;
+    }
+    if n - i >= 4 {
+        let a = left[i: be u32];
+        let b = right[i: be u32];
+        if a < b { return 0; }
+        if a > b { return 2; }
+        i = i + 4;
+    }
+    if n - i >= 2 {
+        let a = left[i: be u16];
+        let b = right[i: be u16];
+        if a < b { return 0; }
+        if a > b { return 2; }
+        i = i + 2;
+    }
+    if i < n {
+        if left[i] < right[i] { return 0; }
+        if left[i] > right[i] { return 2; }
+    }
+    if left.len() < right.len() { return 0; }
+    if left.len() > right.len() { return 2; }
+    return 1;
+}

@@ -1,0 +1,24 @@
+pub fn byte_at(data: &[u8], i: usize) -> usize
+    requires i < data.len()
+    ensures result == data[i]
+{
+    return data[i];
+}
+
+pub fn position(data: &[u64], i: usize) -> usize
+    requires i < data.len()
+    ensures result == data[i]
+{
+    return data[i];
+}
+
+pub fn replace_position(data: &mut [u64], i: usize, x: usize) -> usize
+    requires i < data.len()
+    ensures result == old(data[i]), data[i] == x,
+        forall j in 0..i: data[j] == old(data[j]),
+        forall j in i + 1..data.len(): data[j] == old(data[j])
+{
+    let before = data[i];
+    data[i] = x;
+    return before;
+}

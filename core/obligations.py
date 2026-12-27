@@ -128,7 +128,6 @@ def stage(tool, path, entry, system, out, report):
     with (
         tempfile.TemporaryDirectory() as sources_dir,
         tempfile.TemporaryDirectory(dir=output.parent) as binary_dir,
-        tempfile.TemporaryDirectory(dir=target.parent) as report_dir,
     ):
         build = Build(Path(sources_dir), tool, path, entry, system, out)
         modules = {name.casefold() + ".pel" for name in build.inputs if name not in (".", "system")}
@@ -138,6 +137,11 @@ def stage(tool, path, entry, system, out, report):
         binary = Path(binary_dir) / output.name
         yield build, binary
         data = build.report(binary)
+        publish(output, target, binary, data)
+
+
+def publish(output, target, binary, data):
+    with tempfile.TemporaryDirectory(dir=target.parent) as report_dir:
         pending = Path(report_dir) / "report.json"
         pending.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
         pending.chmod(0o600)

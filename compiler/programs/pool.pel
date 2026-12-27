@@ -1,0 +1,102 @@
+seal {
+    zero struct Handle[B,T] {
+        slot: usize,
+        generation: usize,
+    }
+
+    zero struct Slot {
+        generation: usize,
+        next: usize,
+        live: u8,
+    }
+
+    struct Pool[B,T] {
+        free: usize,
+        slots: Vector[Slot],
+        values: Buffer[T],
+    }
+
+    generative fn pool[B,T]() -> (Pool[B,T], error) with alloc {
+        return (Pool[B,T] {
+            free: 0, slots: vector[Slot]()?, values: allocate[T](0)?,
+        }, 0);
+    }
+
+    fn missing[B,T]() -> Handle[B,T] {
+        return Handle[B,T] { slot: 0, generation: 0 };
+    }
+
+    fn present[B,T](p: &Pool[B,T], h: &Handle[B,T]) -> bool {
+        return h.slot < p.slots.count &&
+            p.slots.data[h.slot].live == 1 && p.slots.data[h.slot].generation == h.generation;
+    }
+
+    private fn prepare[B,T](p: &mut Pool[B,T]) -> error with alloc {
+        if p.free == 0 {
+            let needed = p.slots.count + 1;
+            reserve[Slot](p.slots, needed)?;
+            if needed > p.values.len() { resize(p.values, p.slots.data.len())?; }
+        }
+        return 0;
+    }
+
+    fn insert[B,T](p: &mut Pool[B,T], value: T) -> (Handle[B,T], error) with alloc {
+        prepare[B,T](p)?;
+        let mut i = p.slots.count;
+        if p.free == 0 {
+            p.slots.count = i + 1;
+            p.slots.data[i].generation = 1;
+        } else {
+            i = p.free - 1;
+            p.free = p.slots.data[i].next;
+        }
+        p.values[i] = move(value);
+        p.slots.data[i].next = 0;
+        p.slots.data[i].live = 1;
+        return (Handle[B,T] {
+            slot: i, generation: p.slots.data[i].generation,
+        }, 0);
+    }
+
+    fn lookup[B,T](p: &Pool[B,T], h: &Handle[B,T]) -> (&[T], error) {
+        if !present[B,T](p, h) { fail 2; }
+        return (p.values[h.slot..h.slot+1], 0);
+    }
+
+    fn edit[B,T](p: &mut Pool[B,T], h: &Handle[B,T]) -> (&mut [T], error) {
+        if !present[B,T](p, h) { fail 2; }
+        return (p.values[h.slot..h.slot+1], 0);
+    }
+
+    fn remove[B,T](p: &mut Pool[B,T], h: &Handle[B,T]) -> (T, error) with alloc {
+        if !present[B,T](p, h) { fail 2; }
+        let i = h.slot;
+        let value = take(p.values[i]);
+        p.slots.data[i].live = 0;
+        if h.generation == 18446744073709551615 {
+            p.slots.data[i].generation = 0;
+        } else {
+            p.slots.data[i].generation = h.generation + 1;
+            p.slots.data[i].next = p.free;
+            p.free = i + 1;
+        }
+        return (move(value), 0);
+    }
+
+    fn relocate[A,B,T](src: &mut Pool[A,T], dst: &mut Pool[B,T], h: &Handle[A,T]) -> (Handle[B,T], error) with alloc {
+        if !present[A,T](src, h) { fail 2; }
+        prepare[B,T](dst)?;
+        let value = remove[A,T](src, h)?;
+        return (insert[B,T](dst, move(value))?, 0);
+    }
+
+    fn same_handle[B,T](a: &Handle[B,T], b: &Handle[B,T]) -> bool {
+        return a.slot == b.slot && a.generation == b.generation;
+    }
+
+    fn set_handle[B,T](dst: &mut Handle[B,T], src: &Handle[B,T]) -> error {
+        dst.slot = src.slot;
+        dst.generation = src.generation;
+        return 0;
+    }
+}

@@ -1,0 +1,71 @@
+struct Branch {
+    tag: u8,
+    small: u16,
+    large: u32,
+    left: Buffer[u8],
+    right: Buffer[u64],
+    children: Buffer[Branch],
+}
+
+fn prepare(v: &mut Branch, n: usize) -> error with alloc {
+    v.tag = n;
+    v.small = 5000+n;
+    v.large = 3000000+n;
+    resize(v.left,n)?;
+    resize(v.right,n+1)?;
+    v.left[n-1] = n;
+    v.right[n] = n+10;
+    return 0;
+}
+
+fn label(v: &Branch) -> usize {
+    let bytes = v.left;
+    let words = v.right;
+    return v.tag + v.small + v.large + bytes[bytes.len()-1] + words[words.len()-1];
+}
+
+pub fn nested(n: usize) -> (usize, error) with alloc {
+    let mut root = allocate[Branch](2)?;
+    prepare(root[0],n)?;
+    prepare(root[1],n+1)?;
+    resize(root[1].children,2)?;
+    prepare(root[1].children[0],n+2)?;
+    prepare(root[1].children[1],n+3)?;
+    let picked = take(root[1].children[1]);
+    root[0] = move(picked);
+    let a = label(root[0]);
+    let b = label(root[1]);
+    let c = label(root[1].children[0]);
+    let d = root[1].children[1].left.len() + root[1].children[1].tag;
+    resize(root,1)?;
+    resize(root,3)?;
+    let e = root[1].children.len() + root[2].right.len();
+    return (a + 2*b + 3*c + 4*d + 5*e + 6*label(root[0]), 0);
+}
+
+fn path(x: &mut Branch, n: usize) -> error with alloc {
+    if n != 0 {
+        resize(x.children,1)?;
+        path(x.children[0],n-1)?;
+    }
+    return 0;
+}
+
+pub fn deep(n: usize) -> (usize, error) with alloc {
+    let mut root = allocate[Branch](1)?;
+    path(root[0],n)?;
+    return (root[0].children.len(),0);
+}
+
+pub fn exchange_bytes(bytes: &mut [u8], i: usize, j: usize) -> error with alloc {
+    exchange[u8](bytes,i,j)?;
+    return 0;
+}
+
+pub fn tiny(n: usize) -> (usize,error) with alloc {
+    let mut tally = vector[u16]()?;
+    append[u16](tally,45)?;
+    append[u16](tally,n)?;
+    swap_remove[u16](tally,0)?;
+    return (tally.data[0],0);
+}

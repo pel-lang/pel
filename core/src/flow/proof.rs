@@ -1,8 +1,10 @@
 mod array;
+mod batches;
 mod blend;
 mod call;
 pub(super) mod calm;
 pub(super) mod crew;
+mod fields;
 mod foreign;
 mod frame;
 mod glide;
@@ -1044,6 +1046,9 @@ pub(super) fn unit(
     let (mut files, mut out) = split::split(out, parts.len(), apart);
     if parts.iter().any(|p| !p.code.flat.is_empty()) {
         let all = files.first_mut().map_or(&mut out, |f| &mut f.text);
+        if super::adopt::batched() {
+            all.insert_str(0, concat!(include_str!("../../proof/batches.thy"), "\n"));
+        }
         all.insert_str(0, FOREIGN);
     }
     let pair = parts[last].flow.answers > 1;
@@ -2685,7 +2690,8 @@ qed"#,
         let mut start = Vec::new();
         self.guarded.clear();
         let mut turns = BTreeMap::<usize, [Vec<Claim>; 2]>::new();
-        for item in self.flow.blocks[k].items.clone() {
+        let mut items = self.flow.blocks[k].items.clone().into_iter().peekable();
+        while let Some(item) = items.next() {
             let turn = match item {
                 Item::Need(line, Reason::Invariant, _) => Some(line),
                 _ => None,
@@ -2706,6 +2712,16 @@ qed"#,
             let text = self.flow.announce(&claim, &plain);
             match item {
                 Item::Need(line, why, _) => {
+                    if super::adopt::batched() && why == Reason::Assertion {
+                        if let Some((script, tail)) =
+                            batches::paired(self.flow, &claim, items.peek())
+                        {
+                            start.push(script);
+                            facts.claims.extend([claim, tail]);
+                            items.next();
+                            continue;
+                        }
+                    }
                     let (n, proof) =
                         self.check(line, self.cause(k, why), facts, &text, Some(&claim));
                     if let Some((p, ..)) = claim.bound.filter(|_| !claim.guards.is_empty()) {
@@ -2884,6 +2900,16 @@ qed"#,
             }
         }
         let mut machine = Simulation::new(self.flow, segment, memory);
+        if super::adopt::aligned() {
+            for &x in segment.seats.values() {
+                if matches!(self.flow.node(x), Node::Bits(super::Logic::Minus, ..)) {
+                    let value = self.flow.show(x, &plain);
+                    self.line(format!(
+                        "have residue \"{value} <= 18446744073709551615\" {{ apply minus_bounds }}"
+                    ));
+                }
+            }
+        }
         if k == self.flow.order[0] {
             for (slot, _) in self.flow.arrays() {
                 machine.entry[input(slot) as usize] = false;
@@ -4244,6 +4270,18 @@ qed"#,
                 fact.invert()
             };
             let text = self.flow.state(holds, &plain);
+            if super::adopt::aligned()
+                && equal
+                && matches!(
+                    op.scalar(),
+                    Some(crate::arm::scalar::Scalar::Test(0 | 1, _))
+                )
+            {
+                if let Some([x, y]) = self.code.segments[&k].plan.get(&i).map(Vec::as_slice) {
+                    let [x, y] = [*x, *y].map(|t| self.flow.show(t, &plain));
+                    self.line(format!("have same{i} \"({cond}) <=> ({x} = {y})\" {{ apply chunk_equal >> arith }}\n  unfold_at guard{i} [same{i}]"));
+                }
+            }
             if text.trim_matches(['(', ')']) != guard {
                 let more = match self.code.flat.is_empty() {
                     true => "",
@@ -4472,9 +4510,14 @@ qed"#,
         };
         let lits = lits.iter().map(|l| format!(" {}", self.lit(m, l.0)));
         let lits = lits.collect::<String>();
+        let shifted = if super::adopt::batched() {
+            " | { diffs; arith } | { simp [chunk_zero] >> arith }"
+        } else {
+            ""
+        };
         premises.push_str(&format!(
             " {{ apply arrive{to}{}{lits} {{ intro; {{ assumption | {{ apply saved >> assumption }} | {{ apply saved >> assumption }} | {{ ifs >> {{ arith | {{ apply saved >> assumption }} }} }} | {} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved >> assumption }} }} }}{soft} }} }}{} }}",
-            format!(" {{ {g}{{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }}{fuel} }}").repeat(count),
+            format!(" {{ {g}{{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption{shifted} }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }}{fuel} }}").repeat(count),
             m.still(&[], self.manner.fueled()),
             if self.tall {
                 let first = format!("rewrite [select_yes, select_no, reflexive{rules}]; {{ assumption | arith | simp }}");
@@ -4526,6 +4569,10 @@ qed"#,
         };
         let mut proofs = String::new();
         let special = self.flow.ensures.clone();
+        let mut observed = fields::ByteFacts::new(facts);
+        for &x in &all {
+            observed.observe(self, x);
+        }
         let last = clauses.len() - 1;
         let mut posts = 0..;
         for (i, clause) in clauses[..last].iter().enumerate() {
@@ -4578,7 +4625,17 @@ qed"#,
                 write!(proofs, "{{ {proof} }} | ").unwrap();
                 continue;
             }
-            let (_, proof) = self.check(line, "Postcondition".into(), facts, &goal, claim.as_ref());
+            if let Some(c) = claim.as_ref().filter(|c| c.is_plain()) {
+                observed.observe(self, c.goal.0);
+                observed.observe(self, c.goal.2);
+            }
+            let (_, proof) = self.check(
+                line,
+                "Postcondition".into(),
+                &observed.facts,
+                &goal,
+                claim.as_ref(),
+            );
             write!(proofs, "{{ {proof} }} | ").unwrap();
             let sum = goal.contains(" * 9223372036854775808)");
             if let Some(claim) = claim.as_ref().filter(|_| sum) {

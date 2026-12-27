@@ -1,0 +1,86 @@
+struct Memo {
+    bytes: Buffer[u8],
+}
+
+struct Side {
+    roots: Buffer[Tree],
+    tags: Buffer[u16],
+}
+
+struct Extras {
+    data: Buffer[u32],
+    forks: Buffer[Side],
+    notes: Buffer[Memo],
+}
+
+struct Tree {
+    name: Buffer[u8],
+    links: Buffer[Tree],
+    more: Extras,
+}
+
+fn identify(node: &mut Tree, id: usize) -> error with alloc {
+    resize(node.name, id)?;
+    node.name[id - 1] = id;
+    resize(node.more.data, id + 1)?;
+    node.more.data[id] = 100 + id;
+    return 0;
+}
+
+fn plant(node: &mut Tree, id: usize) -> error with alloc {
+    identify(node, id)?;
+    resize(node.links, 3)?;
+    identify(node.links[0], id + 1)?;
+    identify(node.links[2], id + 2)?;
+    resize(node.more.forks, 2)?;
+    resize(node.more.forks[0].roots, 2)?;
+    identify(node.more.forks[0].roots[1], id + 3)?;
+    resize(node.more.forks[0].tags, id + 4)?;
+    resize(node.more.forks[1].tags, id + 5)?;
+    resize(node.more.notes, 2)?;
+    resize(node.more.notes[0].bytes, id + 6)?;
+    return 0;
+}
+
+pub fn grove(mode: usize) -> (usize, error) with alloc {
+    let mut roots = allocate[Tree](3)?;
+    plant(roots[0], 1)?;
+    plant(roots[2], 10)?;
+    resize(roots, 6)?;
+    let left = take(roots[2].links[0]);
+    roots[0].links[1] = move(left);
+    let other = take(roots[2].more.forks[0].roots[1]);
+    roots[1] = move(other);
+    let whole = take(roots[2]);
+    roots[4] = move(whole);
+    if mode == 1 { fail 53; }
+    resize(roots[0].links, 1)?;
+    if mode == 2 { fail 54; }
+    resize(roots[0].links, 4)?;
+    resize(roots, 2)?;
+    if mode == 3 { fail 55; }
+    resize(roots, 5)?;
+    let a = roots[0].links[0].name[1];
+    let b = roots[1].more.data[13];
+    let c = roots[0].more.forks[0].roots[1].name[3];
+    let d = roots[3].more.forks.len() + roots[0].links[2].name.len();
+    return (a + 100 * b + 20000 * c + d, 0);
+}
+
+pub fn woven(depth: usize) -> (usize, error) with alloc {
+    let mut root = allocate[Tree](1)?;
+    for i in 0..depth {
+        let mut side = allocate[Side](2)?;
+        resize(side[1].roots, 1)?;
+        let child = take(root[0]);
+        side[1].roots[0] = move(child);
+        let extra = Extras {
+            data: allocate[u32](0)?, forks: move(side), notes: allocate[Memo](0)?,
+        };
+        let item = Tree {
+            name: allocate[u8](0)?, links: allocate[Tree](0)?, more: move(extra),
+        };
+        root[0] = move(item);
+    }
+    return (root[0].more.forks.len(), 0);
+}

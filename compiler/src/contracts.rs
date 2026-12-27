@@ -1,0 +1,550 @@
+use crate::ir::{Graph, Signature, WORD};
+use crate::tree::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug)]
+pub struct Contract {
+    pub names: Vec<String>,
+    pub pre: Vec<Term>,
+    pub post: Vec<Term>,
+    pub selected: Option<Selected>,
+}
+
+#[derive(Debug)]
+pub struct Selected {
+    pub text: String,
+    pub stack: Option<u64>,
+    pub(crate) frame: Option<Frame>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Term {
+    pub ty: Type,
+    pub line: usize,
+    pub node: Node,
+}
+
+#[derive(Debug, Clone)]
+pub enum Node {
+    Literal(u64),
+    Input(usize),
+    Result,
+    Error,
+    Bound(usize),
+    Length(Box<Term>),
+    Index(Box<Term>, Box<Term>),
+    Old(Box<Term>),
+    Not(Box<Term>),
+    Binary(Binary, Box<Term>, Box<Term>),
+    Forall(String, Box<Term>, Box<Term>, Box<Term>),
+}
+
+struct Scope<'a> {
+    args: BTreeMap<String, usize>,
+    hidden: BTreeSet<usize>,
+    inputs: &'a [Type],
+    result: ResultType,
+    names: Vec<&'a str>,
+    post: bool,
+    expanded: usize,
+}
+
+fn validate_terms(
+    f: &Function,
+    names: Vec<String>,
+    inputs: &[Type],
+    result: ResultType,
+    hidden: BTreeSet<usize>,
+) -> Result<Contract> {
+    let mut scope = Scope {
+        hidden,
+        args: names
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, n)| (n, i))
+            .collect(),
+        inputs,
+        result,
+        names: Vec::new(),
+        post: false,
+        expanded: 0,
+    };
+    if scope.args.len() != names.len() {
+        return Err(format!("line {}: repeated parameter", f.line));
+    }
+    if scope.args.contains_key("result") || scope.args.contains_key("error") {
+        return Err(format!("line {}: reserved result name", f.line));
+    }
+    let pre = scope.clauses(&f.requires)?;
+    scope.post = true;
+    let post = scope.clauses(&f.ensures)?;
+    Ok(Contract {
+        names,
+        pre,
+        post,
+        selected: None,
+    })
+}
+
+pub fn validate(f: &Function, sig: &Signature, records: &[Record]) -> Result<Contract> {
+    let mut names = Vec::new();
+    let mut hidden = BTreeSet::new();
+    for ((name, _), layout) in f.inputs.iter().zip(&sig.parameters) {
+        let mut opaque = BTreeSet::new();
+        if !f.requires.is_empty() || !f.ensures.is_empty() {
+            for (path, ty) in &layout.groups {
+                if matches!(ty, Type::Record(id, _) if !records[*id].representation.visible(f.seal))
+                {
+                    opaque.insert(path.as_str());
+                }
+            }
+        }
+        for leaf in &layout.leaves {
+            if !opaque.is_empty()
+                && leaf
+                    .path
+                    .match_indices('.')
+                    .any(|(i, _)| opaque.contains(&leaf.path[..i]))
+            {
+                hidden.insert(names.len());
+            }
+            names.push(format!("{name}{}", leaf.path));
+        }
+    }
+    let mut contract = validate_terms(f, names, &sig.inputs, sig.result, hidden)?;
+    if let Specification::Selected { text, frame } = &f.specification {
+        boundary(f)?;
+        let effect = frame
+            .as_ref()
+            .map(|x| checked_frame(&contract, &sig.inputs, sig.result, x))
+            .transpose()?;
+        if let Some(change) = &effect {
+            if writable(f) != [change.place] {
+                return Err("declare a single prefix change on the only writable slice".into());
+            }
+        }
+        contract.selected = Some(Selected {
+            text: text.clone(),
+            stack: f.stack,
+            frame: effect,
+        });
+    }
+    Ok(contract)
+}
+
+fn boundary(f: &Function) -> Result<()> {
+    if f.result != ResultType::Value(WORD)
+        || f.effects != Effects::Pure
+        || !f
+            .inputs
+            .iter()
+            .all(|(_, ty)| matches!(ty, Type::View(unit, _) if unit.integer()) || *ty == WORD)
+    {
+        return Err(
+            "external operations require slices, word arguments and one word result".into(),
+        );
+    }
+    Ok(())
+}
+
+fn writable(f: &Function) -> Vec<usize> {
+    f.inputs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, ty))| matches!(ty, Type::View(_, true)).then_some(i))
+        .collect()
+}
+
+pub(crate) fn import(text: &str) -> Result<Function> {
+    let (mut f, frame) = crate::parse::interface(text)?;
+    boundary(&f)?;
+    match (writable(&f).as_slice(), frame) {
+        ([], None) => {}
+        ([dest], Some(expr)) => {
+            let (_, effect) = declaration(&f, &expr)?;
+            if effect.place != *dest {
+                return Err("change target differs from writable argument".into());
+            }
+        }
+        _ => return Err("declare a prefix frame for the single writable slice".into()),
+    }
+    f.specification = Specification::Imported(text.to_owned());
+    Ok(f)
+}
+
+#[derive(Debug)]
+pub(crate) struct Frame {
+    pub place: usize,
+    pub hi: Term,
+}
+
+pub(crate) fn declaration(f: &Function, frame: &Expr) -> Result<(Contract, Frame)> {
+    let (names, inputs): (Vec<_>, Vec<_>) = f.inputs.iter().cloned().unzip();
+    let contract = validate_terms(f, names, &inputs, f.result, BTreeSet::new())?;
+    let effect = checked_frame(&contract, &inputs, f.result, frame)?;
+    Ok((contract, effect))
+}
+
+fn checked_frame(
+    contract: &Contract,
+    inputs: &[Type],
+    result: ResultType,
+    frame: &Expr,
+) -> Result<Frame> {
+    let mut scope = Scope {
+        hidden: BTreeSet::new(),
+        args: contract
+            .names
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, n)| (n, i))
+            .collect(),
+        inputs,
+        result,
+        names: Vec::new(),
+        post: false,
+        expanded: 0,
+    };
+    let Kind::Range(root, Some(lo), Some(hi)) = &frame.kind else {
+        return Err("expected an explicit output range".into());
+    };
+    let target = scope.term(root, false)?;
+    let Node::Input(place) = target.node else {
+        return Err("expected an output slice".into());
+    };
+    let hi = scope.term(hi, false)?;
+    if !matches!(target.ty, Type::View(_, true))
+        || !hi.ty.number()
+        || !matches!(lo.kind, Kind::Number(0, Unit::WORD, _))
+    {
+        return Err("expected a prefix of a writable slice".into());
+    }
+    Ok(Frame { place, hi })
+}
+
+impl<'a> Scope<'a> {
+    fn clauses(&mut self, xs: &'a [Expr]) -> Result<Vec<Term>> {
+        xs.iter()
+            .map(|x| {
+                let t = self.term(x, false)?;
+                if t.ty != Type::Bool {
+                    return Err(format!("line {}: contract must be a proposition", x.line));
+                }
+                Ok(t)
+            })
+            .collect()
+    }
+    fn term(&mut self, x: &'a Expr, entry: bool) -> Result<Term> {
+        let error = |m: &str| format!("line {}: {m}", x.line);
+        let start = self.expanded;
+        self.expanded += 1;
+        let (ty, node) = match &x.kind {
+            Kind::Bytes(_) => return Err(error("static byte views are unsupported in contracts")),
+            Kind::Number(n, unit, _) => (Type::Number(*unit), Node::Literal(*n)),
+            Kind::Truth(p) => (Type::Bool, Node::Literal(u64::from(*p))),
+            Kind::Name(n) if n == "result" && self.post && !entry => (
+                self.result
+                    .value()
+                    .ok_or_else(|| error("function has no value result"))?,
+                Node::Result,
+            ),
+            Kind::Name(n) if n == "error" && self.post && !entry && self.result.fails() => {
+                (WORD, Node::Error)
+            }
+            Kind::Name(_) | Kind::Field(..) => {
+                let n = x.path().ok_or_else(|| error("expected a named field"))?;
+                if let Some(&i) = self.args.get(n.as_str()) {
+                    if self.hidden.contains(&i) {
+                        return Err(error("a contract cannot inspect a sealed field"));
+                    }
+                    let ty = match self.inputs[i] {
+                        Type::Edit(u) | Type::Buffer(u) => Type::View(u, false),
+                        ty => ty,
+                    };
+                    (ty, Node::Input(i))
+                } else if let Some(i) = self.names.iter().position(|p| *p == n) {
+                    (WORD, Node::Bound(i))
+                } else {
+                    return Err(error(&format!("unknown contract name '{n}'")));
+                }
+            }
+            Kind::Length(child) => {
+                let v = self.term(child, entry)?;
+                if !matches!(v.ty, Type::View(..)) {
+                    return Err(error("length needs a slice"));
+                }
+                (WORD, Node::Length(Box::new(v)))
+            }
+            Kind::Index(child, index, field) => {
+                let v = self.term(child, entry)?;
+                let i = self.term(index, entry)?;
+                let Type::View(u, _) = v.ty else {
+                    return Err(error("index needs a slice"));
+                };
+                if !i.ty.number() {
+                    return Err(error("index must be a number"));
+                }
+                if !u.integer() {
+                    return Err(error(
+                        "record projections are not yet supported in contracts",
+                    ));
+                }
+                if let Some(field) = field {
+                    if u != Unit::BYTE || !field.unit.integer() {
+                        return Err(error(
+                            "byte access needs a byte slice and an unsigned integer",
+                        ));
+                    }
+                    let words = field.unit.width();
+                    self.expanded = start + (self.expanded - start + 8) * words;
+                    if self.expanded > 131072 {
+                        return Err(error("expanded contract is too large"));
+                    }
+                    return Ok(Term::integer(v, i, *field, x.line));
+                }
+                (Type::Number(u), Node::Index(Box::new(v), Box::new(i)))
+            }
+            Kind::Not(child) => {
+                let a = self.term(child, entry)?;
+                if a.ty != Type::Bool {
+                    return Err(error("negation needs a proposition"));
+                }
+                (Type::Bool, Node::Not(Box::new(a)))
+            }
+            Kind::Binary(op, l, r) => {
+                use Binary::*;
+                let a = self.term(l, entry)?;
+                let b = self.term(r, entry)?;
+                let nums = a.ty.number() && b.ty.number();
+                let bools = a.ty == Type::Bool && b.ty == Type::Bool;
+                let ty = match op {
+                    Eq | Ne if nums || bools => Type::Bool,
+                    Lt | Le | Gt | Ge if nums => Type::Bool,
+                    And | Or if bools => Type::Bool,
+                    Add | Sub | Mul | Div | Mod | Shl | Shr | Band | Bor | Xor if nums => WORD,
+                    _ => return Err(error("ill-typed contract operands")),
+                };
+                (ty, Node::Binary(*op, Box::new(a), Box::new(b)))
+            }
+            Kind::Call(name, types, args, false)
+                if types.is_empty() && name == "old" && args.len() == 1 && self.post && !entry =>
+            {
+                let a = self.term(&args[0], true)?;
+                if !a.ty.scalar() {
+                    return Err(error("snapshot a scalar or indexed value"));
+                }
+                (a.ty, Node::Old(Box::new(a)))
+            }
+            Kind::Forall(var, l, h, body) if self.post && !entry => {
+                if matches!(var.as_str(), "result" | "error")
+                    || self.args.contains_key(var.as_str())
+                    || self.names.contains(&var.as_str())
+                {
+                    return Err(error("quantified name is already in scope"));
+                }
+                let a = self.term(l, entry)?;
+                let b = self.term(h, entry)?;
+                self.names.push(var);
+                let body = self.term(body, entry)?;
+                self.names.pop();
+                if !(a.ty.number() && b.ty.number() && body.ty == Type::Bool) {
+                    return Err(error("expected numeric bounds and a proposition"));
+                }
+                (
+                    Type::Bool,
+                    Node::Forall(var.clone(), Box::new(a), Box::new(b), Box::new(body)),
+                )
+            }
+            _ => return Err(error("unsupported or effectful expression in contract")),
+        };
+        Ok(Term {
+            ty,
+            line: x.line,
+            node,
+        })
+    }
+}
+
+fn operation(op: Binary) -> (&'static str, u8) {
+    use Binary::*;
+    match op {
+        Or => ("||", 1),
+        And => ("&&", 2),
+        Eq => ("==", 3),
+        Ne => ("!=", 3),
+        Lt => ("<", 3),
+        Le => ("<=", 3),
+        Gt => (">", 3),
+        Ge => (">=", 3),
+        Bor => ("|", 4),
+        Xor => ("^", 5),
+        Band => ("&", 6),
+        Shl => ("<<", 7),
+        Shr => (">>", 7),
+        Add => ("+", 8),
+        Sub => ("-", 8),
+        Mul => ("*", 9),
+        Div => ("/", 9),
+        Mod => ("%", 9),
+    }
+}
+
+impl Term {
+    fn integer(input: Term, index: Term, field: ByteField, line: usize) -> Term {
+        let width = field.unit.width();
+        let word = |node| Term {
+            ty: WORD,
+            line,
+            node,
+        };
+        let n = |x: usize| word(Node::Literal(x as u64));
+        let pair = |op, a, b| word(Node::Binary(op, Box::new(a), Box::new(b)));
+        let mut result = (0..width)
+            .map(|i| {
+                let at = if i == 0 {
+                    index.clone()
+                } else {
+                    pair(Binary::Add, index.clone(), n(i))
+                };
+                let byte = Term {
+                    ty: Type::Number(Unit::BYTE),
+                    line,
+                    node: Node::Index(Box::new(input.clone()), Box::new(at)),
+                };
+                let shift = match field.order {
+                    Endian::Little => i,
+                    Endian::Big => width - i - 1,
+                } * 8;
+                if shift == 0 {
+                    byte
+                } else {
+                    pair(Binary::Shl, byte, n(shift))
+                }
+            })
+            .reduce(|a, b| pair(Binary::Bor, a, b))
+            .unwrap();
+        result.ty = Type::Number(field.unit);
+        result
+    }
+
+    fn render<'a>(&'a self, g: &Contract, bindings: &mut Vec<&'a str>, floor: u8) -> String {
+        match &self.node {
+            Node::Literal(n) if self.ty == Type::Bool => (*n != 0).to_string(),
+            Node::Literal(n) => n.to_string(),
+            Node::Input(i) => g.names[*i].clone(),
+            Node::Bound(i) => bindings[*i].into(),
+            Node::Error => "error".into(),
+            Node::Result => "result".into(),
+            Node::Index(v, i) => format!(
+                "{}[{}]",
+                v.render(g, bindings, 11),
+                i.render(g, bindings, 0)
+            ),
+            Node::Length(v) => format!("{}.len()", v.render(g, bindings, 11)),
+            Node::Not(v) => format!("!{}", v.render(g, bindings, 10)),
+            Node::Old(v) => format!("old({})", v.render(g, bindings, 0)),
+            Node::Binary(op, l, r) => {
+                let (name, prec) = operation(*op);
+                let text = format!(
+                    "{} {name} {}",
+                    l.render(g, bindings, prec),
+                    r.render(g, bindings, prec + 1)
+                );
+                if prec < floor {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            }
+            Node::Forall(n, lo, hi, test) => {
+                let l = lo.render(g, bindings, 0);
+                let h = hi.render(g, bindings, 0);
+                bindings.push(n.as_str());
+                let body = test.render(g, bindings, 0);
+                bindings.pop();
+                let text = format!("forall {n} in {l}..{h}: {body}");
+                if floor > 0 {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            }
+        }
+    }
+    pub(crate) fn at(&self, g: &Contract, var: &str) -> String {
+        self.render(g, &mut vec![var], 0)
+    }
+    pub fn display(&self, g: &Contract) -> String {
+        self.render(g, &mut Vec::new(), 0)
+    }
+}
+
+pub(crate) fn page_type(t: Type) -> Result<String> {
+    match t {
+        Type::Number(Unit::WORD) => Ok("usize".into()),
+        Type::Number(u) => Ok(format!("u{}", u.width() * 8)),
+        Type::View(u, _) if !u.integer() => Err("element needs a layout-aware receiver".into()),
+        Type::View(u, w) => Ok(format!(
+            "&{}[u{}]",
+            if w { "mut " } else { "" },
+            u.width() * 8
+        )),
+        _ => Err("type outside the independent page subset".into()),
+    }
+}
+
+pub fn page(g: &Graph, stack: u64) -> Result<String> {
+    g.require_plain_image()?;
+    if let Some(claim) = &g.contract.selected {
+        if claim.stack != Some(stack) {
+            return Err("cannot override a selected stack condition".into());
+        }
+        return Ok(claim.text.clone());
+    }
+    if g.sig.effects != Effects::Pure || !g.sig.public || g.contract.post.is_empty() {
+        return Err("expected a pure public operation with a postcondition".into());
+    }
+    let ResultType::Value(ty) = g.sig.result else {
+        return Err("unsupported public result".into());
+    };
+    let args = g
+        .sig
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(i, &ty)| Ok(format!("{}: {}", g.places[i].name, page_type(ty)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut decl = format!(
+        "fn {}({}) -> {}\n    stack {stack}",
+        g.symbol(),
+        args.join(", "),
+        page_type(ty)?
+    );
+    for (kind, terms) in [("requires", &g.contract.pre), ("ensures", &g.contract.post)] {
+        let mut column = 0;
+        for (i, t) in terms.iter().enumerate() {
+            let text = t.display(&g.contract);
+            let head = if i == 0 {
+                format!("\n    {kind} ")
+            } else if column + text.len() + 2 > 75 || matches!(t.node, Node::Forall(..)) {
+                ",\n        ".into()
+            } else {
+                ", ".into()
+            };
+            if let Some((_, rest)) = head.split_once('\n') {
+                column = rest.len();
+            } else {
+                column += head.len();
+            }
+            write!(&mut decl, "{head}{text}").unwrap();
+            column += text.len();
+        }
+    }
+    decl.push_str(";\n");
+    Ok(decl)
+}

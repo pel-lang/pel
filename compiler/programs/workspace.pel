@@ -1,0 +1,23 @@
+enum Workspace[Own, Loan] { acquired(Own), spare(Loan), failed(usize) }
+
+fn choose_space[T](needed: usize, spare: &mut [T]) -> Workspace[Buffer[T], &mut [T]] with alloc {
+    match try allocate[T](needed) {
+        ok(storage) {
+            return Workspace[Buffer[T], &mut [T]]::acquired(move(storage));
+        }
+        error(code) {
+            if spare.len() < needed { return Workspace[Buffer[T], &mut [T]]::failed(code); }
+            return Workspace[Buffer[T], &mut [T]]::spare(spare[..needed]);
+        }
+    }
+}
+
+fn order_with_spare[T,C,before: fn(&[C], T, T) -> bool](context: &[C], rows: &mut [T], spare: &mut [T]) -> error with alloc {
+    if rows.len() < 2 { return 0; }
+    match choose_space[T](rows.len(), spare) {
+        acquired(mut storage) { stable_sort[T,C,fn before](context, rows, storage)?; }
+        spare(mut storage) { stable_sort[T,C,fn before](context, rows, storage)?; }
+        failed(code) { return code; }
+    }
+    return 0;
+}

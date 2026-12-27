@@ -1,0 +1,19 @@
+fn push[T,P,H,
+    grow: fn(&mut P, &mut H, usize) -> error with alloc,
+    lend: fn(&mut P, &mut H) -> (&mut [T], error)
+](p: &mut P, h: &mut H, used: usize, limit: usize, item: T) -> (usize, error) with alloc {
+    if used >= limit { fail 28; }
+    let capacity = lend(p, h)?.len();
+    if used > capacity { fail 34; }
+    if used == capacity {
+        let mut target = limit;
+        if used == 0 {
+            target = 1;
+        } else if used <= limit - used {
+            target = used * 2;
+        }
+        grow(p, h, target)?;
+    }
+    lend(p, h)?[used] = move(item);
+    return (used + 1, 0);
+}

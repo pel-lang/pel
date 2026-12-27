@@ -1,0 +1,58 @@
+use vector: vector, append, pop, items;
+
+struct Tree {
+    edges: Buffer[Buffer[Tree]],
+}
+
+fn pair[T](length: usize) -> (Buffer[Buffer[T]], error) with alloc {
+    let mut rows = allocate[Buffer[T]](2)?;
+    resize(rows[1], length)?;
+    return (move(rows), 0);
+}
+
+fn tree(depth: usize) -> (usize, error) with alloc {
+    let mut roots = allocate[Tree](1)?;
+    for i in 0..depth {
+        let mut edges = pair[Tree](3)?;
+        let child = take(roots[0]);
+        if roots[0].edges.len() != 0 { fail 4; }
+        edges[1][2] = move(child);
+        let parent = Tree { edges: move(edges) };
+        roots[0] = move(parent);
+    }
+    return (roots[0].edges.len(), 0);
+}
+
+fn consume(row: Buffer[u8], empty: Buffer[u8]) -> (usize, error) with alloc {
+    return (row[2] + empty[0], 0);
+}
+
+pub fn owned_elements(n: usize) -> (usize, error) with alloc {
+    let width = tree(n)?;
+    let mut rows = pair[u8](3)?;
+    rows[1][2] = 91;
+    resize(rows, 4)?;
+    rows[0] = allocate[u8](5)?;
+    rows[0] = take(rows[1]);
+    if rows[1].len() != 0 || rows[3].len() != 0 { fail 1; }
+    resize(rows[3], 7)?;
+    resize(rows, 2)?;
+    resize(rows, 4)?;
+    if rows[3].len() != 0 || rows[0][2] != 91 { fail 2; }
+    let mut stack = vector[Buffer[u8]]()?;
+    append(stack, take(rows[0]))?;
+    for i in 0..n {
+        let mut row = allocate[u8](i + 1)?;
+        row[i] = i + 1;
+        append(stack, move(row))?;
+    }
+    if items(stack)[0].len() != 3 { fail 5; }
+    let mut sum: usize = 0;
+    for i in 0..n {
+        let last = pop(stack)?;
+        if last.len() != n - i { fail 3; }
+        sum = sum + last[n - i - 1];
+    }
+    let marker = consume(pop(stack)?, allocate[u8](4)?)?;
+    return (sum + width + marker, 0);
+}

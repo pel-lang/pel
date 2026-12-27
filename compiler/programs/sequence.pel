@@ -1,0 +1,22 @@
+fn exchange[T](values: &mut [T], left: usize, right: usize) -> error with alloc {
+    if left >= values.len() || right >= values.len() { return 34; }
+    if left != right {
+        let a = take(values[left]);
+        let b = take(values[right]);
+        values[left] = move(b);
+        values[right] = move(a);
+    }
+    return 0;
+}
+
+fn swap_remove[T](v: &mut Vector[T], at: usize) -> error with alloc {
+    if at >= v.count { return 34; }
+    let last = v.count-1;
+    let removed = take(v.data[at]);
+    if at != last {
+        let replacement = take(v.data[last]);
+        v.data[at] = move(replacement);
+    }
+    v.count = last;
+    return 0;
+}

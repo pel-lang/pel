@@ -1,0 +1,53 @@
+fn echo[T](item: T) -> T with alloc {
+    return move(item);
+}
+
+fn fresh(n: usize) -> (Buffer[u8], error) with alloc {
+    return (allocate[u8](n)?,0);
+}
+
+fn measure(owner: Buffer[u8]) -> usize with alloc {
+    return owner.len();
+}
+
+fn consume(a: Buffer[u8], b: Buffer[u8], code: usize) -> (usize, error) with alloc {
+    if code != 0 { fail code; }
+    return (a.len()+b.len(),0);
+}
+
+pub fn order(code: usize) -> (usize,error) with alloc {
+    let n = consume(fresh(37)?,fresh(61)?,code)?;
+    return (n,0);
+}
+
+pub fn loop_owners(n: usize) -> (usize, error) with alloc {
+    let mut i = 0;
+    while i < n && measure(fresh(11)?) == 11 {
+        i = i+1;
+    }
+    if n > 0 || measure(fresh(23)?) == 23 {
+        for k in 0..measure(fresh(5)?) {
+            i = i+measure(fresh(k+1)?);
+        }
+    }
+    return (i,0);
+}
+
+fn wrap(n: usize) -> (Vector[u8], error) with alloc {
+    let mut data = vector[u8]()?;
+    append[u8](data,n)?;
+    return (move(data),0);
+}
+
+pub fn pass_owners(n: usize) -> (usize, error) with alloc {
+    let mut rows = vector[Vector[u8]]()?;
+    for i in 0..n {
+        append[Vector[u8]](rows,echo[Vector[u8]](wrap(i)?))?;
+    }
+    let transferred = echo[Vector[Vector[u8]]](move(rows));
+    let mut total = 0;
+    for i in 0..n {
+        total = total+items[u8](transferred.data[i])[0];
+    }
+    return (echo[usize](total)+echo[Vector[u8]](wrap(9)?).data[0],0);
+}

@@ -1,0 +1,8 @@
+struct Samples[T] {
+    data: &[T],
+    count: usize,
+}
+
+fn block[T](data: &[T], count: usize) -> Samples[T] {
+    return Samples[T] { data: data, count: count };
+}

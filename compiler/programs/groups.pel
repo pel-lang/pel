@@ -1,0 +1,49 @@
+struct Group {
+    tag: usize,
+    values: Vector[u64],
+}
+
+fn process(rows: &mut Vector[Group], stream: &[u64]) -> error with alloc {
+    if stream.len() % 3 != 0 { return 22; }
+    for i in 0..stream.len()/3 {
+        let op = stream[3*i];
+        let a = stream[3*i+1];
+        let b = stream[3*i+2];
+        if op == 0 {
+            append[Group](rows, Group { tag: a, values: vector[u64]()? })?;
+        } else if op == 1 {
+            if a >= rows.count { return 34; }
+            append[u64](rows.data[a].values, b)?;
+        } else if op == 2 {
+            exchange[Group](rows.data[..rows.count], a, b)?;
+        } else if op == 3 {
+            swap_remove[Group](rows, a)?;
+        } else {
+            return 22;
+        }
+    }
+    return 0;
+}
+
+pub fn groups(stream: &[u64], out: &mut [u64]) -> (usize, error) with alloc {
+    let mut table = vector[Group]()?;
+    process(table, stream)?;
+    let rows = items[Group](table);
+    let mut needed = 0;
+    for i in 0..rows.len() {
+        needed = needed + 2 + rows[i].values.count;
+    }
+    if needed > out.len() { return (0, 28); }
+    let mut cursor = 0;
+    for i in 0..rows.len() {
+        let values = items[u64](rows[i].values);
+        out[cursor] = rows[i].tag;
+        out[cursor+1] = values.len();
+        cursor = cursor+2;
+        for j in 0..values.len() {
+            out[cursor] = values[j];
+            cursor = cursor+1;
+        }
+    }
+    return (cursor, 0);
+}

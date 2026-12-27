@@ -1,0 +1,37 @@
+fn lines(data: &[u8]) -> usize {
+    if data.len() == 0 { return 0; }
+    let mut count = 1;
+    for i in 1..data.len() {
+        if data[i-1] == 10 { count = count+1; }
+    }
+    return count;
+}
+
+fn put_word(out: &mut [u8], value: usize) -> error {
+    for i in 0..8 {
+        out[i] = (value >> (8*i)) & 255;
+    }
+    return 0;
+}
+
+fn build_index(data: &[u8], header: &mut [u8], offsets: &mut [u8]) -> (usize, error) {
+    let count = lines(data);
+    if count > offsets.len()/8 { return (0, 28); }
+    put_word(header, count)?;
+    let mut at = 0;
+    for i in 0..data.len() {
+        if i == 0 || data[i-1] == 10 {
+            put_word(offsets[at..at+8], i)?;
+            at = at+8;
+        }
+    }
+    return (count, 0);
+}
+
+pub fn directory(page: &mut [u8], n: usize) -> (usize, error) {
+    let layout = cut[u8](page, n)?;
+    if layout.second.len() < 8 { return (0, 28); }
+    let index = cut[u8](layout.second, 8)?;
+    let count = build_index(layout.first, index.first, index.second)?;
+    return (count, 0);
+}

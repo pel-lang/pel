@@ -1,0 +1,47 @@
+fn write_all(bytes: &[u8]) -> error with io {
+    let mut at = 0;
+    while at < bytes.len() {
+        let n = write(1, bytes[at..])?;
+        if n == 0 { return 5; }
+        at = at + n;
+    }
+    return 0;
+}
+
+pub fn reverse() -> error with io {
+    let mut block = allocate[u8](65536)?;
+    let mut input = allocate[u8](0)?;
+    let mut positions = allocate[u64](0)?;
+    let mut count = 0;
+    let mut size = 0;
+    let mut begin = true;
+    while true {
+        let n = read(0, block)?;
+        if n == 0 { break; }
+        for i in 0..n {
+            if begin {
+                count = push[u64](positions, count, size)?;
+            }
+            let b = block[i];
+            size = push[u8](input, size, b)?;
+            begin = b == 10;
+        }
+    }
+    if !begin { size = push[u8](input, size, 10)?; }
+    let mut pending = 0;
+    while count != 0 {
+        count = count - 1;
+        let start = positions[count];
+        for i in start..size {
+            block[pending] = input[i];
+            pending = pending + 1;
+            if pending == block.len() {
+                write_all(block)?;
+                pending = 0;
+            }
+        }
+        size = start;
+    }
+    write_all(block[..pending])?;
+    return 0;
+}

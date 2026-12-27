@@ -1,9 +1,10 @@
 # The compiler and its proofs
 
-This folder holds the compiler of [Pel](../README.md), its proofs, the receivers, the library and the
-examples. To write programs in Pel, read the [start page](../docs/start.md), the
-[tutorial](../docs/tutorial.md) and the [reference](../docs/reference.md). The larger programs have
-[pages of their own](../docs/programs/README.md).
+This folder holds the Pel command, the direct machine-code producer, the automatic
+prover and the receivers. [Programs with main](../docs/programming.md) use the
+[typed compiler](../compiler/README.md) and can submit [linked functions](../docs/programming.md#checking-a-linked-function)
+to the same proof machinery. See [Start here](../docs/start.md) for a whole-program
+proof and [Programs](../docs/programs/README.md) for larger examples.
 
 This page is about the proofs: how somebody who does not trust the author, the compiler or the source
 checks that machine code keeps a contract.

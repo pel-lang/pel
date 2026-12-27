@@ -1,0 +1,60 @@
+fn frontier[P,H,
+    grow: fn(&mut P, &mut H, usize) -> error with alloc,
+    lend: fn(&mut P, &mut H) -> (&mut [usize], error)
+](p: &mut P, seen: &mut H, current: &mut H, count: usize, next: &mut H,
+    offsets: &[usize], edges: &[usize]) -> (usize, error) with alloc {
+    let n = offsets.len() - 1;
+    let mut used = 0;
+    for i in 0..count {
+        let v = lend(p, current)?[i];
+        let step = lend(p, seen)?[v] + 1;
+        for j in offsets[v]..offsets[v + 1] {
+            let w = edges[j];
+            if lend(p, seen)?[w] == 0 {
+                lend(p, seen)?[w] = step;
+                used = push[usize,P,H,fn grow,fn lend](p, next, used, n, w)?;
+            }
+        }
+    }
+    return (used, 0);
+}
+
+fn breadth[P,H,
+    get: scoped fn(&mut P, usize) -> (H, error) with alloc,
+    grow: fn(&mut P, &mut H, usize) -> error with alloc,
+    lend: fn(&mut P, &mut H) -> (&mut [usize], error)
+](p: &mut P, offsets: &[usize], edges: &[usize], start: usize,
+    distance: &mut [usize]) -> (usize, error) with alloc {
+    if offsets.len() == 0 || offsets[0] != 0 { fail 22; }
+    let n = offsets.len() - 1;
+    if start >= n || offsets[n] != edges.len() { fail 22; }
+    if distance.len() < n { fail 28; }
+    for i in 0..n {
+        if offsets[i] > offsets[i + 1] { fail 22; }
+    }
+    for i in 0..edges.len() {
+        if edges[i] >= n { fail 22; }
+    }
+    using seen = get(p, n)?;
+    using odd = get(p, 1)?;
+    using even = get(p, 0)?;
+    lend(p, odd)?[0] = start;
+    lend(p, seen)?[start] = 1;
+    let mut count = 1;
+    while count != 0 {
+        count = frontier[P,H,fn grow,fn lend](p, seen, odd, count, even, offsets, edges)?;
+        if count == 0 { break; }
+        count = frontier[P,H,fn grow,fn lend](p, seen, even, count, odd, offsets, edges)?;
+    }
+    let depths = lend(p, seen)?;
+    let mut reached = 0;
+    for i in 0..n {
+        if depths[i] == 0 {
+            distance[i] = 18446744073709551615;
+        } else {
+            distance[i] = depths[i] - 1;
+            reached = reached + 1;
+        }
+    }
+    return (reached, 0);
+}

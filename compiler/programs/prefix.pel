@@ -1,0 +1,65 @@
+struct Expression {
+    code: u8,
+    literal: Buffer[u8],
+    children: Buffer[Expression],
+    pending: usize,
+}
+
+pub fn prefix(input: &[u8], output: &mut [u8]) -> (usize, error) with alloc {
+    let mut stack = allocate[Expression](1)?;
+    let mut count = 0;
+    let mut at = 0;
+    while at < input.len() {
+        let code = input[at];
+        at = at + 1;
+        if code < 128 {
+            if code > input.len() - at { fail 22; }
+            if count == stack.len() { resize(stack, count * 2)?; }
+            let mut text = allocate[u8](code)?;
+            for i in 0..code { text[i] = input[at + i]; }
+            at = at + code;
+            let leaf = Expression {
+                code: code, literal: move(text), children: allocate[Expression](0)?, pending: 1,
+            };
+            stack[count] = move(leaf);
+        } else {
+            let arity = code - 127;
+            if arity > count { fail 22; }
+            let mut args = allocate[Expression](arity)?;
+            count = count - arity;
+            let mut peak = 1;
+            for i in 0..arity {
+                let item = take(stack[count + i]);
+                let need = item.pending + arity - i - 1;
+                if need > peak { peak = need; }
+                args[i] = move(item);
+            }
+            let group = Expression {
+                code: code, literal: allocate[u8](0)?, children: move(args), pending: peak,
+            };
+            stack[count] = move(group);
+        }
+        count = count + 1;
+    }
+    if count != 1 { fail 22; }
+    if output.len() < input.len() { fail 28; }
+    let needed = stack[0].pending;
+    if needed > stack.len() { resize(stack, needed)?; }
+    let mut written = 0;
+    while count != 0 {
+        count = count - 1;
+        let mut node = take(stack[count]);
+        output[written] = node.code;
+        written = written + 1;
+        for i in 0..node.literal.len() {
+            output[written] = node.literal[i];
+            written = written + 1;
+        }
+        count = count + node.children.len();
+        for i in 0..node.children.len() {
+            let child = take(node.children[i]);
+            stack[count - 1 - i] = move(child);
+        }
+    }
+    return (written, 0);
+}

@@ -114,13 +114,11 @@ fn adopted(bytes: &[u8], source: &str, goal: Goal) -> Result<Box<Unit>, String> 
     }
     pel_core::flow::adopt::give(body.unwrap_or(bytes).to_vec());
     let mut found: Option<(Result<pel_core::Route, String>, usize)> = None;
-    let shapes = pel_core::flow::adopt::SHAPES;
-    let count = if function.hollow() { 1 } else { shapes.len() };
-    for shape in shapes.into_iter().take(count) {
+    for shape in pel_core::flow::adopt::shapes(&function) {
         pel_core::flow::adopt::turn(shape);
         let next = pel_core::route(source, goal);
         let far = match pel_core::flow::adopt::reached() {
-            _ if count > 1 && shape == shapes[0] => 0,
+            _ if !function.hollow() && shape == pel_core::flow::adopt::SHAPES[0] => 0,
             far => far,
         };
         let whole = matches!(&next, Ok(pel_core::Route::Graph(unit)) if unit.whole());

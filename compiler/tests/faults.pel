@@ -1,0 +1,52 @@
+pub fn adjust(n: usize) -> (usize, error) with alloc {
+    let mut a = allocate[u64](0)?;
+    resize(a, n)?;
+    return (a.len(), 0);
+}
+
+pub fn scope(mode: usize) -> (usize, error) with alloc {
+    let mut a = allocate[u64](3)?;
+    a[0] = 77;
+    let mut b = move(a);
+    for i in 0..6 {
+        let mut tmp = allocate[u8](i+1)?;
+        tmp[i] = i + 7;
+        if i == 0 { continue; }
+        if mode == 1 { return (0, 65); }
+        if mode == 2 { return (tmp[i+1], 0); }
+        if mode == 3 { return (i - 5, 0); }
+        if mode == 4 { return (i / 0, 0); }
+        if mode == 5 { return (i << 64, 0); }
+        if mode == 6 { return (i << 63, 0); }
+        if mode == 7 { tmp[i] = 256; }
+        if mode == 8 { return (tmp[1..0].len(), 0); }
+        if mode == 9 { return (18446744073709551615 + i, 0); }
+        if mode == 10 { return (18446744073709551615 * 2, 0); }
+        if mode == 11 { return (18446744073709551615 << i, 0); }
+        if mode == 12 { return (tmp[0..i+2].len(), 0); }
+        if mode == 13 { return (i % 0, 0); }
+        if mode == 14 { return (i >> 64, 0); }
+        if i == 2 { break; }
+    }
+    resize(b, 1)?;
+    resize(b, 10)?;
+    let prev = b[0];
+    for j in 1..b.len() {
+        if b[j] != 0 { return (0, 84); }
+    }
+    resize(b, 0)?;
+    drop(b);
+    if mode == 0 || 1 / mode > 1 { return (prev, 0); }
+    return (0, 34);
+}
+
+pub fn borrow_slice() -> (usize, error) with alloc {
+    let mut a = allocate[u8](4)?;
+    let mut child = a[1..];
+    let mut nested = child[1..];
+    nested[0] = 60;
+    let z = child[1];
+    let stable = a[2];
+    resize(a, 4096)?;
+    return (a[2] + stable + z, 0);
+}

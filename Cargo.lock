@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "pel-compiler"
+version = "0.1.1"
+
+[[package]]
 name = "pel-core"
 version = "0.1.1"
 dependencies = [

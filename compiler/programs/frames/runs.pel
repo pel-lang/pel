@@ -1,0 +1,50 @@
+seal {
+    struct Stream[B] {
+        input: &[u8],
+        pos: usize,
+    }
+
+    struct Block[B] {
+        start: usize,
+        end: usize,
+        data: Buffer[u8],
+    }
+
+    generative fn open[B](input: &[u8]) -> Stream[B] {
+        return Stream[B] { input: input, pos: 0 };
+    }
+
+    fn available[B](s: &Stream[B]) -> bool {
+        return s.pos < s.input.len();
+    }
+
+    private fn issue[B](start: usize, end: usize, data: Buffer[u8]) -> Block[B] with alloc {
+        return Block[B] { start: start, end: end, data: move(data) };
+    }
+
+    fn next[B](s: &Stream[B]) -> (Block[B], error) with alloc {
+        let mut p = s.pos;
+        if s.input.len() - p < 2 { fail 22; }
+        let size = s.input[p] + 256*s.input[p+1];
+        p = p + 2;
+        let mut data = allocate[u8](size)?;
+        let mut done = 0;
+        while done < size {
+            if s.input.len() - p < 2 { fail 22; }
+            let n = s.input[p];
+            if n == 0 || n > size - done { fail 22; }
+            for i in 0..n {
+                data[done+i] = s.input[p+1];
+            }
+            done = done + n;
+            p = p + 2;
+        }
+        return (issue[B](s.pos, p, move(data)), 0);
+    }
+
+    fn commit[B](s: &mut Stream[B], b: Block[B]) -> (Buffer[u8], error) with alloc {
+        if s.pos != b.start { fail 2; }
+        s.pos = b.end;
+        return (move(b.data), 0);
+    }
+}

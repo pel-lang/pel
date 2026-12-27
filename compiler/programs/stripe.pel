@@ -1,0 +1,92 @@
+seal {
+    struct Tape[B] {
+        output: Vector[u8],
+        pending: usize,
+    }
+
+    struct Reservation[B] {
+        offset: usize,
+        data: Buffer[u8],
+    }
+
+    generative fn tape[B]() -> (Tape[B], error) with alloc {
+        return (Tape[B] { output: vector[u8]()?, pending: 0 }, 0);
+    }
+
+    fn book[B](t: &mut Tape[B], size: usize) -> (Reservation[B], error) with alloc {
+        let start = t.output.count;
+        let end = start + 8 + size;
+        let data = allocate[u8](size)?;
+        reserve[u8](t.output, end)?;
+        t.output.count = end;
+        t.pending = t.pending + 1;
+        return (Reservation[B] { offset: start, data: move(data) }, 0);
+    }
+
+    fn writable[B](r: &mut Reservation[B]) -> &mut [u8] {
+        return r.data[..];
+    }
+
+    fn commit[B](t: &mut Tape[B], r: Reservation[B]) -> error with alloc {
+        for k in 0..8 {
+            t.output.data[r.offset+k] = (r.data.len() >> (8*k)) & 255;
+        }
+        for k in 0..r.data.len() {
+            t.output.data[r.offset+8+k] = r.data[k];
+        }
+        t.pending = t.pending - 1;
+        return 0;
+    }
+
+    fn completed[B](t: &Tape[B]) -> (&[u8], error) {
+        if t.pending != 0 { fail 16; }
+        return (items[u8](t.output), 0);
+    }
+}
+
+fn stage[B](t: &mut Tape[B], data: &[u8]) -> (Reservation[B], error) with alloc {
+    let mut r = book[B](t, data.len())?;
+    let mut dst = writable[B](r);
+    for i in 0..data.len() { dst[i] = data[i]; }
+    return (move(r), 0);
+}
+
+fn step(at: usize, width: usize, limit: usize) -> usize {
+    if limit-at < width { return limit; }
+    return at+width;
+}
+
+fn pack[B](t: &mut Tape[B], data: &[u8], width: usize, start: usize) -> error with alloc {
+    let mut cursor = start;
+    while cursor < data.len() {
+        let end = step(cursor, width, data.len());
+        let first = stage[B](t, data[cursor..end])?;
+        cursor = step(end, width, data.len());
+        if cursor < data.len() {
+            let next = step(cursor, width, data.len());
+            let second = stage[B](t, data[cursor..next])?;
+            commit[B](t, move(second))?;
+            cursor = step(next, width, data.len());
+        }
+        commit[B](t, move(first))?;
+    }
+    return 0;
+}
+
+pub fn stripe(data: &[u8], width: usize, out: &mut [u8]) -> (usize, error) with alloc {
+    if width == 0 { fail 22; }
+    let mut count = 0;
+    if data.len() > 0 { count = 1 + (data.len()-1)/width; }
+    let needed = 8 + data.len() + count*8;
+    if out.len() < needed { fail 28; }
+    let mut left = brand Even in tape()?;
+    let mut right = brand Odd in tape()?;
+    pack[Even](left, data, width, 0)?;
+    pack[Odd](right, data, width, step(0, width, data.len()))?;
+    let a = completed[Even](left)?;
+    let b = completed[Odd](right)?;
+    for k in 0..8 { out[k] = (a.len() >> (k*8)) & 255; }
+    for i in 0..a.len() { out[8+i] = a[i]; }
+    for i in 0..b.len() { out[8+a.len()+i] = b[i]; }
+    return (needed, 0);
+}

@@ -1,0 +1,11 @@
+pub fn reverse_positions(lines: &[u64], out: &mut [u64]) -> usize
+    requires lines.len() <= out.len()
+    ensures result == lines.len(),
+        forall i in 0..lines.len(): out[i] == lines[lines.len() - i - 1],
+        forall j in lines.len()..out.len(): out[j] == old(out[j])
+{
+    for i in 0..lines.len() {
+        out[i] = lines[lines.len() - i - 1];
+    }
+    return lines.len();
+}

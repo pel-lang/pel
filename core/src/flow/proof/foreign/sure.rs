@@ -47,7 +47,9 @@ impl Writer<'_> {
         let (op, at) = (segment.code[i], segment.offset + 4 * i);
         let step = op.scalar().ok_or(OPEN)?;
         let turn = match step {
-            Scalar::Test(_, far) => usize::try_from(far / 4).map_err(|_| OPEN)?,
+            Scalar::Test(_, far) | Scalar::Zero(.., far) => {
+                usize::try_from(far / 4).map_err(|_| OPEN)?
+            }
             _ => return Err(OPEN.into()),
         };
         let far = at + 4 * turn;
@@ -59,10 +61,11 @@ impl Writer<'_> {
         }
         let told = self.asked(m, step, &plan)?;
         let sign = if told.direct { "" } else { "~" };
-        let (given, reads, truth) = told.read(told.direct, true);
-        let (rule, cond, jump) = (told.rule, told.cond, told.off.cast_unsigned());
-        let to = place(far);
-        self.line(format!("have guard{i} \"{sign}({cond})\" {{ assumption | arith | {{ diffs; arith }} }}\n  apply {rule}{given} \"{jump}\" \"{to}\" {{ assumption }} {reads} {{ apply take_yes {truth} {JUMP} }}"));
+        let apply = told.apply(true, &place(far), JUMP);
+        self.line(format!(
+            "have guard{i} \"{sign}({})\" {{ assumption | arith | {{ diffs; arith }} }}\n  {apply}",
+            told.cond
+        ));
         Ok(i + turn)
     }
 }

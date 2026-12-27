@@ -1,0 +1,3 @@
+impl load16 {
+    return data[i: le u16];
+}

@@ -503,6 +503,36 @@ class Command(unittest.TestCase):
             pel.save_contract(page, b"second")
         self.assertEqual(page.read_bytes(), b"first")
 
+    def test_type_watch_checks_standard_sources_before_showing_a_result(self):
+        library = self.work / "lib"
+        library.mkdir()
+        helper = library / "numbers.pel"
+        entry = self.work / "main.pel"
+        entry.write_text("use numbers: size;\nfn main() -> error { return size(); }\n")
+        helper.write_text("fn size() -> usize { return 1; }\n")
+        command = [pel.application.compiler(), "watch", entry, library]
+        read = pel.application.poll
+        answers = []
+
+        def edit_after_check(process):
+            answer = read(process)
+            answers.append(answer)
+            if len(answers) == 1:
+                helper.write_text("fn size() -> usize { return true; }\n")
+            self.assertLess(len(answers), 6)
+            return answer
+
+        with (
+            subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as compiler,
+            mock.patch.object(pel.application, "poll", edit_after_check),
+            mock.patch.object(pel.application.time, "sleep"),
+        ):
+            updates = pel.application.updates(compiler)
+            self.assertIn(f"{helper}:1:", next(updates))
+            self.assertIsInstance(answers[0], dict)
+            helper.write_text("fn size() -> usize { return 2; }\n")
+            self.assertEqual(next(updates), answers[0])
+
     def test_watch_withholds_an_answer_after_an_edit(self):
         source = self.work / "root.pel"
         helper = self.work / "one.pel"
@@ -1512,7 +1542,7 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
             for name in re.findall(r"^#+ (.*)$", text, re.M):
                 yield re.sub(r"[^\w\- ]", "", name.lower()).replace(" ", "-")
 
-        pages = [p for p in ROOT.glob("*.md")] + [p for d in ("docs", "core", "prover") for p in (ROOT / d).rglob("*.md")]
+        pages = [p for p in ROOT.glob("*.md")] + [p for d in ("docs", "compiler", "core", "prover") for p in (ROOT / d).rglob("*.md")]
         self.assertGreater(len(pages), 20)
         for page in pages:
             text = re.sub(r"```.*?```", "", page.read_text(), flags=re.S)
@@ -1629,6 +1659,49 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
                     wrong = f"{name}_wrong{i}"
                     (self.work / f"{wrong}.pel").write_text(source.replace(f"fn {name}(", f"fn {wrong}("))
                     self.assertIn(f"{wrong}: not proved", self.pel("check", f"{wrong}.pel", wrong, "--code", "lanes.o", status=1))
+
+    def test_disjoint_shifted_bytes_match_a_machine_field(self):
+        little = "(x[i + 3] << 24 | x[i + 2] << 16) | (x[i + 1] << 8 | x[i])"
+        big = "x[i] << 24 | x[i + 1] << 16 | x[i + 2] << 8 | x[i + 3]"
+        sign = "_" if sys.platform == "darwin" else ""
+        for name, value, code in (("little", little, "ldr w0, [x0, x2]"), ("big", big, "ldr w8, [x0, x2]\nrev w0, w8")):
+            text = [".text", f".globl {sign}{name}", ".p2align 2", f"{sign}{name}:", code, "ret"]
+            if not sign:
+                text.extend([f".type {name}, %function", f".size {name}, .-{name}"])
+            (self.work / "word.s").write_text("\n".join(text) + "\n")
+            subprocess.run(["cc", "-c", "word.s"], cwd=self.work, check=True)
+            signature = f"fn {name}(x: &[u8], i: usize) -> usize"
+            clauses = f"requires i <= x.len(), x.len() - i >= 4\n    ensures result < 4294967296, result == {value}"
+            source = f"pub {signature}\n    {clauses}\n{{ return {value}; }}\n"
+            (self.work / "source.pel").write_text(source)
+            page = self.work / f"{name}.peli"
+            page.write_text(f"{signature}\n    stack 0\n    {clauses};\n")
+            self.pel("check", "source.pel", name, "--code", "word.o", "--contract", page, "--out", name)
+            self.pel("verify", name, page)
+            (self.work / "source.pel").write_text(source.replace("<< 8", "<< 7"))
+            self.pel("check", "source.pel", name, "--code", "word.o", status=1)
+
+    def test_stack_bound_for_a_contract_without_a_source(self):
+        sign = "_" if sys.platform == "darwin" else ""
+        for stem, code in (("leaf", "ret"), ("frame", "sub sp, sp, #16\nadd sp, sp, #16\nret")):
+            text = [".text", f".globl {sign}same", ".p2align 2", f"{sign}same:", code]
+            if not sign:
+                text.extend([".type same, %function", ".size same, .-same"])
+            (self.work / f"{stem}.s").write_text("\n".join(text) + "\n")
+            subprocess.run(["cc", "-c", f"{stem}.s"], cwd=self.work, check=True)
+        page = self.work / "same.peli"
+        head = "fn same(stack: usize) -> usize\n    stack\n    0\n    ensures result == stack"
+        page.write_text(head + ";\n")
+        self.assertIn("also nothing on the stack", self.pel("check", page, "--code", "leaf.o", "--out", "leaf"))
+        self.assertIn("accepted", self.pel("verify", "leaf", page))
+        self.assertIn("uses 16 bytes", self.pel("check", page, "--code", "frame.o", status=1))
+        page.write_text(head.replace("0", "16") + ";\n")
+        self.pel("check", page, "--code", "frame.o", "--out", "frame")
+        self.assertIn("accepted", self.pel("verify", "frame", page))
+        page.write_text(head + ";\n")
+        self.assertIn("refused", self.pel("verify", "frame", page, status=1))
+        (self.work / "same.pel").write_text(f"pub {head} {{ return stack; }}\n")
+        self.assertIn("is for contract files", self.pel("check", "same.pel", status=1))
 
     def test_code_of_another_compiler(self):
         (self.work / "search.pel").write_text("""spec fn pick(a: usize, b: usize) -> usize { if a < b { b } else { a } }

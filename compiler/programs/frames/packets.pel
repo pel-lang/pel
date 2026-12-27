@@ -1,0 +1,53 @@
+use vector: Vector, vector, reserve, items;
+use checksum: frame_sum as check_byte;
+
+fn checked_sum(data: &[u8]) -> (usize, error) {
+    let check = check_byte(data);
+    if check > 255 { fail 74; }
+    return (check, 0);
+}
+
+seal {
+    struct Stream[B] {
+        output: Vector[u8],
+    }
+
+    struct Block[B] {
+        start: usize,
+        check: usize,
+        data: Buffer[u8],
+    }
+
+    generative fn open[B]() -> (Stream[B], error) with alloc {
+        return (Stream[B] { output: vector[u8]()? }, 0);
+    }
+
+    private fn issue[B](start: usize, check: usize, data: Buffer[u8]) -> Block[B] with alloc {
+        return Block[B] { start: start, check: check, data: move(data) };
+    }
+
+    fn next[B](s: &Stream[B], data: Buffer[u8]) -> (Block[B], error) with alloc {
+        if data.len() > 65535 { fail 22; }
+        let check = checked_sum(data)?;
+        return (issue[B](s.output.count, check, move(data)), 0);
+    }
+
+    fn commit[B](s: &mut Stream[B], b: Block[B]) -> error with alloc {
+        if s.output.count != b.start { fail 2; }
+        let n = b.data.len();
+        let end = b.start + n + 3;
+        reserve[u8](s.output, end)?;
+        s.output.data[b.start] = n & 255;
+        s.output.data[b.start+1] = n >> 8;
+        s.output.data[b.start+2] = b.check;
+        for i in 0..n {
+            s.output.data[b.start+3+i] = b.data[i];
+        }
+        s.output.count = end;
+        return 0;
+    }
+
+    fn contents[B](s: &Stream[B]) -> &[u8] {
+        return items[u8](s.output);
+    }
+}

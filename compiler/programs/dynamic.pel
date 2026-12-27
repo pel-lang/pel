@@ -1,0 +1,7 @@
+pub fn dynamic(offsets: &[usize], edges: &[usize], start: usize,
+    distance: &mut [usize]) -> (usize, error) with alloc {
+    let mut pool = brand B in heap[usize](distance.len());
+    return (breadth[Heap[B,usize], Chunk[B,usize],
+        fn request[B,usize], fn reallocate[B,usize], fn contents[B,usize]
+    ](pool, offsets, edges, start, distance)?, 0);
+}

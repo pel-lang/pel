@@ -1,0 +1,24 @@
+use vector: Vector, vector, append, reserve;
+
+const LF: u8 = 10;
+
+fn reverse_lines(input: &[u8]) -> (Vector[u8], error) with alloc {
+    let mut output = vector[u8]()?;
+    reserve(output, input.len())?;
+    let mut end = input.len();
+    let terminated = end > 0 && input[end - 1] == LF;
+    if terminated { end = end - 1; }
+    while true {
+        let mut start = end;
+        while start > 0 && input[start - 1] != LF {
+            start = start - 1;
+        }
+        for i in start..end {
+            append(output, input[i])?;
+        }
+        if start > 0 || terminated { append(output, LF)?; }
+        if start == 0 { break; }
+        end = start - 1;
+    }
+    return (move(output), 0);
+}

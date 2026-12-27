@@ -1,0 +1,16 @@
+pub fn starts(data: &[u8], out: &mut [u64]) -> (usize, error) with alloc {
+    let mut positions = allocate[u64](0)?;
+    let mut count = 0;
+    let mut begin = true;
+    for i in 0..data.len() {
+        if begin {
+            count = push[u64](positions, count, i)?;
+        }
+        begin = data[i] == 10;
+    }
+    if out.len() < count { return (0, 28); }
+    for j in 0..count {
+        out[j] = positions[count - 1 - j];
+    }
+    return (count, 0);
+}

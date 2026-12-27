@@ -1,0 +1,6 @@
+fn normalize(data: &[u8], count: usize, out: &mut [usize]) -> usize
+    stack 2048
+    requires count <= out.len(), count <= data.len(), count <= data.len() - count
+    changes out[0..count]
+    ensures result == count,
+        forall i in 0..count: out[i] == ((data[i + i] | (data[i + i + 1] << 8)) ^ 32768);

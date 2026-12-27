@@ -1,0 +1,26 @@
+use process: argument, argument_count;
+use file: open_file, read_file;
+use io: write_all;
+
+fn copy(path: &[u8], buffer: &mut [u8]) -> error with io {
+    using file = open_file(path)?;
+    while true {
+        let n = read_file(file, buffer)?;
+        if n == 0 { break; }
+        write_all(1, buffer[..n])?;
+    }
+    return 0;
+}
+
+fn main() -> error with io {
+    if argument_count() == 0 {
+        write_all(2, "usage: cat FILE...\n")?;
+        return 22;
+    }
+    let mut buffer = allocate[u8](65536)?;
+    for i in 0..argument_count() {
+        let path = argument(i)?;
+        copy(path, buffer)?;
+    }
+    return 0;
+}

@@ -1,0 +1,387 @@
+use crate::tree::{Binary, Effects, Endian, ResultType, Type, Unit};
+use std::fmt::Write;
+
+pub type Value = usize;
+pub type Slot = usize;
+pub type Label = usize;
+pub const WORD: Type = Type::Number(Unit::WORD);
+
+impl Unit {
+    pub fn width(self) -> usize {
+        match self {
+            Self::WORD => 8,
+            Self::INT => 4,
+            Self::HALF => 2,
+            Self::BYTE => 1,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn value_type(self) -> Type {
+        if let Some(child) = self.inner() {
+            Type::Buffer(child)
+        } else if let Some(id) = self.base_record() {
+            Type::Record(id, crate::tree::Mode::Owned)
+        } else {
+            Type::Number(self)
+        }
+    }
+}
+
+impl Type {
+    pub fn maximum(self) -> u64 {
+        match self {
+            Self::Number(u) => u64::MAX >> (64 - u.width() * 8),
+            _ => u64::MAX,
+        }
+    }
+
+    pub fn scalar(self) -> bool {
+        matches!(self, Self::Number(_) | Self::Bool)
+    }
+    pub fn number(self) -> bool {
+        matches!(self, Self::Number(_))
+    }
+    pub fn owned(self) -> bool {
+        matches!(self, Self::Buffer(_))
+    }
+}
+
+impl ResultType {
+    pub fn value(self) -> Option<Type> {
+        match self {
+            Self::Value(t) | Self::Fallible(t) => Some(t),
+            Self::Status => None,
+        }
+    }
+    pub fn fails(self) -> bool {
+        !matches!(self, Self::Value(_))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signature {
+    pub symbol: String,
+    pub cleanup: Option<String>,
+    pub public: bool,
+    pub inputs: Vec<Type>,
+    pub by_address: Vec<bool>,
+    pub parameters: Vec<crate::layout::Layout>,
+    pub output: Option<crate::layout::Layout>,
+    pub result: ResultType,
+    pub effects: Effects,
+}
+
+impl Signature {
+    pub fn physical_result(&self) -> ResultType {
+        if self.output.is_some() {
+            if self.result.fails() {
+                ResultType::Status
+            } else {
+                ResultType::Value(WORD)
+            }
+        } else {
+            self.result
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Place {
+    pub name: String,
+    pub ty: Type,
+    pub mutable: bool,
+    pub parent: Option<Slot>,
+    pub reborrow: Option<Value>,
+    pub address: Option<(Value, usize)>,
+    pub home: Option<(Slot, usize)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Actual {
+    Value(Value),
+    Edit(Slot),
+    Out(Slot),
+    Transfer(Slot),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Payload {
+    Value(Value),
+    Owner(Slot),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lane {
+    pub unit: Unit,
+    pub offset: usize,
+    pub order: Option<Endian>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Footprint {
+    pub write: bool,
+    pub extent: usize,
+}
+
+#[derive(Debug)]
+pub enum Op {
+    Constant(u64),
+    Bytes(crate::tree::Bytes),
+    Load(Slot),
+    Project(Slot),
+    Install(Slot, Slot),
+    Bind(Slot, Value),
+    New(Slot),
+    Vacant(Slot),
+    Adopt(Slot),
+    Resize(Slot, Value),
+    Move(Slot, Slot),
+    Drop(Slot),
+    Release(Slot),
+    Len(Value),
+    Part(Value, Value, Value),
+    Locate(Value, Value, Footprint),
+    Read(Value, Lane),
+    Write(Value, Lane, Value),
+    Fits(Value),
+    Binary(Binary, Value, Value),
+    Not(Value),
+    Guard(Value),
+    Assert(Value),
+    Input(Value, Value),
+    Output(Value, Value),
+    Call(usize, Vec<Actual>),
+    Foreign(Vec<Actual>),
+    Publish(Vec<Payload>),
+}
+
+#[derive(Debug)]
+pub struct Step {
+    pub line: usize,
+    pub op: Op,
+    pub value: Option<Value>,
+    pub error: Option<Value>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum End {
+    Open,
+    Jump(Label),
+    Branch(Value, Label, Label),
+    Return(Option<Value>, Option<Value>),
+    Fail(Value),
+}
+
+#[derive(Debug)]
+pub struct Block {
+    pub steps: Vec<Step>,
+    pub end: End,
+    pub unwind: Option<Slot>,
+}
+
+#[derive(Debug)]
+pub struct Register {
+    pub ty: Type,
+    pub from: Option<Slot>,
+}
+
+#[derive(Debug)]
+pub struct Interface {
+    pub name: String,
+    pub policy: Option<String>,
+    pub stack: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StaticData {
+    Absent,
+    Callee,
+    Local(Slot),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Iteration {
+    pub enter: Label,
+    pub first: Label,
+    pub next: Label,
+    pub cursor: Slot,
+    pub low: Value,
+    pub high: Value,
+}
+
+#[derive(Debug)]
+pub struct Graph {
+    pub(crate) iterations: Vec<Iteration>,
+    pub(crate) data: StaticData,
+    pub interface: Option<Interface>,
+    pub sig: Signature,
+    pub file_line: usize,
+    pub body: (Label, usize),
+    pub places: Vec<Place>,
+    pub regs: Vec<Register>,
+    pub blocks: Vec<Block>,
+    pub cleanup: std::collections::BTreeMap<Slot, Option<Slot>>,
+    pub(crate) obligations: crate::regions::Obligations,
+    pub(crate) captures: crate::regions::Captures,
+    pub contract: crate::contracts::Contract,
+}
+
+#[derive(Debug)]
+pub struct Module {
+    pub graphs: Vec<Graph>,
+    pub memory: crate::storage::Memory,
+}
+
+impl Graph {
+    pub fn require_plain_image(&self) -> Result<(), String> {
+        if self.data != StaticData::Absent {
+            return Err("static byte storage is outside the machine page model".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn calls(&self) -> impl Iterator<Item = usize> + '_ {
+        self.blocks.iter().flat_map(|b| &b.steps).filter_map(|s| {
+            if let Op::Call(f, _) = s.op {
+                Some(f)
+            } else {
+                None
+            }
+        })
+    }
+    pub fn view(&self, place: Slot) -> Type {
+        let p = &self.places[place];
+        match p.ty {
+            Type::Buffer(u) => Type::View(u, p.mutable),
+            Type::Edit(u) => Type::View(u, true),
+            ty => ty,
+        }
+    }
+
+    pub fn root(&self, mut p: Slot) -> Slot {
+        while let Some(parent) = self.places[p].parent {
+            p = parent;
+        }
+        p
+    }
+
+    pub fn symbol(&self) -> &str {
+        &self.sig.symbol
+    }
+
+    pub fn info(&self) -> String {
+        let mut out = String::new();
+        writeln!(
+            out,
+            "fn {} at {}: {:?} {:?}",
+            self.symbol(),
+            self.file_line,
+            self.sig.result,
+            self.sig.effects
+        )
+        .unwrap();
+        for (i, p) in self.places.iter().enumerate() {
+            writeln!(out, "  p{i} {} {:?} parent {:?}", p.name, p.ty, p.parent).unwrap();
+        }
+        for (p, parent) in &self.cleanup {
+            writeln!(out, "  leave {p} Release({p}) -> {parent:?}").unwrap();
+        }
+        for (i, b) in self.blocks.iter().enumerate() {
+            writeln!(out, "  b{i}").unwrap();
+            for s in &b.steps {
+                let result = s
+                    .value
+                    .map_or_else(String::new, |v| format!("v{v} {:?} = ", self.regs[v].ty));
+                let status = s
+                    .error
+                    .map_or_else(String::new, |v| format!(" status v{v}"));
+                writeln!(out, "    {} {result}{:?}{status}", s.line, s.op).unwrap();
+            }
+            writeln!(out, "    {:?} unwind {:?}", b.end, b.unwind).unwrap();
+        }
+        out
+    }
+}
+
+impl Module {
+    pub fn host_functions(&self) -> impl Iterator<Item = (&Graph, &str)> {
+        self.graphs.iter().filter_map(|g| {
+            let target = g.interface.as_ref()?;
+            target.policy.is_none().then_some((g, target.name.as_str()))
+        })
+    }
+
+    pub fn obligations(&self) -> String {
+        let mut text = String::from("open machine obligations v1\n");
+        for g in &self.graphs {
+            let Some(i) = &g.interface else {
+                writeln!(text, "open body {}", g.symbol()).unwrap();
+                if let Some(c) = &g.contract.selected {
+                    writeln!(text, "policy {}\n{}", c.text.len(), c.text).unwrap();
+                }
+                continue;
+            };
+            let Some(policy) = &i.policy else {
+                writeln!(text, "open host {} {}", i.name, g.symbol()).unwrap();
+                continue;
+            };
+            writeln!(text, "open binding {} {}", i.name, g.symbol()).unwrap();
+            for (name, ty) in g.contract.names.iter().zip(&g.sig.inputs) {
+                match *ty {
+                    Type::View(unit, writable) => {
+                        let access = if writable { "exclusive" } else { "shared" };
+                        writeln!(text, "argument {name} {access} {} bytes", unit.width()).unwrap();
+                    }
+                    WORD => writeln!(text, "argument {name} word").unwrap(),
+                    _ => unreachable!(),
+                }
+            }
+            writeln!(text, "policy {}\n{}", policy.len(), policy).unwrap();
+        }
+        for caller in &self.graphs {
+            for (b, block) in caller.blocks.iter().enumerate() {
+                for (s, step) in block.steps.iter().enumerate() {
+                    if let Op::Call(callee, _) = step.op {
+                        let target = &self.graphs[callee];
+                        let symbol = target
+                            .interface
+                            .as_ref()
+                            .map_or_else(|| target.symbol(), |i| &i.name);
+                        writeln!(
+                            text,
+                            "open call {} b{b}.{s} line {} to {symbol}",
+                            caller.symbol(),
+                            step.line
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+        text
+    }
+
+    pub fn info(&self) -> String {
+        self.graphs
+            .iter()
+            .map(Graph::info)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    pub fn entry(&self, name: &str) -> Option<usize> {
+        if name == "main" {
+            self.graphs
+                .iter()
+                .position(|f| f.symbol() == "pel_local.main")
+        } else {
+            self.find(name)
+        }
+    }
+
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.graphs
+            .iter()
+            .position(|f| f.sig.public && f.symbol() == name)
+    }
+}

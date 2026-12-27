@@ -1,0 +1,490 @@
+mod affine;
+mod flow;
+mod order;
+pub(crate) mod transfer;
+use self::affine::{derive, Atom, Form, Witness};
+use crate::contracts::{Node, Term};
+use crate::ir::*;
+use crate::tree::*;
+pub(crate) use flow::{Choices, Selection, SliceCheck};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+const MAX: i128 = u64::MAX as i128;
+
+#[derive(Clone, Debug)]
+struct Reason {
+    goal: Form,
+    proof: Option<Witness>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Decision {
+    pub block: Label,
+    pub line: usize,
+    pub status: Value,
+    premises: Vec<Form>,
+    reasons: Vec<Reason>,
+}
+
+impl Decision {
+    fn proved(&self, r: &Reason) -> bool {
+        r.proof
+            .as_ref()
+            .is_some_and(|w| w.validates(&self.premises, &r.goal))
+    }
+
+    pub fn justified(&self) -> bool {
+        !self.reasons.is_empty() && self.reasons.iter().all(|r| self.proved(r))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub decisions: Vec<Decision>,
+    pub fresh: BTreeSet<Value>,
+    transfers: BTreeMap<Label, transfer::Transfer>,
+    flow: flow::Flow,
+}
+
+impl Plan {
+    pub fn removable(&self) -> BTreeSet<Value> {
+        self.decisions
+            .iter()
+            .filter(|d| d.justified())
+            .map(|d| d.status)
+            .collect()
+    }
+    pub fn report(&self, g: &Graph) -> String {
+        let mut out = String::new();
+        writeln!(
+            &mut out,
+            "{} {} of {} checks",
+            g.symbol(),
+            self.removable().len(),
+            self.decisions.len()
+        )
+        .unwrap();
+        for (k, t) in &self.transfers {
+            let action = match t.source {
+                transfer::Source::Copy(_) => "copy",
+                transfer::Source::Fill(_) => "fill",
+            };
+            writeln!(
+                &mut out,
+                "  block {k} guarded {action} of {}-byte elements",
+                t.output.unit.width()
+            )
+            .unwrap();
+        }
+        for &id in &self.fresh {
+            writeln!(&mut out, "  fresh storage at status {id}").unwrap();
+        }
+        for d in &self.decisions {
+            writeln!(
+                &mut out,
+                "  {} block {} status {} {}",
+                d.line,
+                d.block,
+                d.status,
+                if d.justified() {
+                    "discharged locally"
+                } else {
+                    "retained"
+                }
+            )
+            .unwrap();
+            for r in &d.reasons {
+                writeln!(&mut out, "    {:?} >= 0 {:?}", r.goal, r.proof).unwrap();
+                if let Some(w) = &r.proof {
+                    for &(i, factor) in &w.parts {
+                        writeln!(&mut out, "      {i} {factor} * {:?}", d.premises[i]).unwrap();
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Condition(Binary, Form, Form);
+
+impl Condition {
+    fn facts(&self, truth: bool) -> Vec<Form> {
+        use Binary::*;
+        let Self(op, a, b) = self;
+        match (op, truth) {
+            (Lt, true) | (Ge, false) => vec![b.greater(a)],
+            (Gt, true) | (Le, false) => vec![a.greater(b)],
+            (Le, true) | (Gt, false) => vec![b.minus(a)],
+            (Ge, true) | (Lt, false) => vec![a.minus(b)],
+            (Eq, true) | (Ne, false) => vec![a.minus(b), b.minus(a)],
+            (Eq, false) | (Ne, true) if b == &Form::lit(0) => vec![a.greater(b)],
+            (Eq, false) | (Ne, true) if a == &Form::lit(0) => vec![b.greater(a)],
+            _ => vec![],
+        }
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+fn operation(op: Binary, a: &Form, b: &Form) -> Option<Form> {
+    match op {
+        Binary::Sub => a.minus(b),
+        Binary::Add => a.plus(b),
+        Binary::Mul => a.product(b),
+        _ => None,
+    }
+}
+
+fn expression(g: &Graph, t: &Term) -> Option<Form> {
+    match &t.node {
+        Node::Input(i) if !g.sig.by_address[*i] && g.sig.inputs[*i].number() => {
+            Some(Form::argument(Atom::Input(*i)))
+        }
+        Node::Length(v) => match v.node {
+            Node::Input(i) if matches!(g.sig.inputs[i], Type::View(..)) => {
+                Some(Form::argument(Atom::Input(i)))
+            }
+            _ => None,
+        },
+        Node::Literal(n) => Some(Form::lit(*n as i128)),
+        Node::Binary(op, l, r) => operation(*op, &expression(g, l)?, &expression(g, r)?),
+        _ => None,
+    }
+}
+
+fn premise(g: &Graph, t: &Term, positive: bool, out: &mut Vec<Form>) {
+    match &t.node {
+        Node::Binary(Binary::And, a, b) if positive => {
+            premise(g, a, true, out);
+            premise(g, b, true, out);
+        }
+        Node::Binary(Binary::Or, a, b) if !positive => {
+            premise(g, a, false, out);
+            premise(g, b, false, out);
+        }
+        Node::Not(v) => premise(g, v, !positive, out),
+        Node::Binary(op, l, r) => {
+            if let (Some(a), Some(b)) = (expression(g, l), expression(g, r)) {
+                out.extend(Condition(*op, a, b).facts(positive));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Clone, Default)]
+struct State {
+    original: BTreeMap<Slot, Slot>,
+    facts: Vec<Form>,
+    regs: BTreeMap<Value, Form>,
+    places: BTreeMap<Slot, Form>,
+    conditions: BTreeMap<Value, (Condition, bool)>,
+}
+
+impl State {
+    fn entry(g: &Graph, phase: Phase) -> Self {
+        let mut state = Self::default();
+        for i in 0..g.sig.inputs.len() {
+            if !g.sig.by_address[i] && !g.places[i].mutable {
+                state.places.insert(i, Form::argument(Atom::Input(i)));
+            }
+        }
+        for s in g.blocks.iter().flat_map(|b| &b.steps) {
+            let Some(r) = s.value else { continue };
+            let fixed = match s.op {
+                Op::Constant(n) => Some(Form::lit(n as i128)),
+                Op::Load(p) if !g.places[p].mutable => state.places.get(&p).cloned(),
+                Op::Len(v) => state.regs.get(&v).cloned(),
+                _ => None,
+            };
+            if let Some(term) = fixed {
+                state.put(r, term);
+            }
+        }
+        if phase == Phase::Body {
+            for t in &g.contract.pre {
+                premise(g, t, true, &mut state.facts);
+            }
+        }
+        state
+    }
+    fn get(&self, v: Value) -> Form {
+        self.regs
+            .get(&v)
+            .cloned()
+            .unwrap_or_else(|| Form::argument(Atom::Value(v)))
+    }
+    fn put(&mut self, v: Value, expr: Form) {
+        self.regs.insert(v, expr);
+    }
+    fn bound(&mut self, r: Form) {
+        if self.facts.len() < 64 && !self.facts.contains(&r) {
+            self.facts.push(r);
+        }
+    }
+
+    fn refine(&mut self, test: Value, truth: bool) {
+        if let Some((c, sign)) = self.conditions.get(&test) {
+            for f in c.facts(*sign == truth) {
+                self.bound(f);
+            }
+        }
+    }
+    fn simple(&mut self, s: &Step) {
+        let v = || s.value.unwrap();
+        match &s.op {
+            Op::Constant(n) => self.put(v(), Form::lit(*n as i128)),
+            Op::Load(p) => {
+                let term = self
+                    .places
+                    .entry(*p)
+                    .or_insert_with(|| Form::argument(Atom::Value(v())))
+                    .clone();
+                self.put(v(), term);
+            }
+            Op::Bind(p, r) => {
+                self.places.insert(*p, self.get(*r));
+            }
+            Op::Project(p) | Op::Resize(p, _) => {
+                self.original.remove(p);
+                self.places.remove(p);
+            }
+            Op::Install(dest, src) => {
+                self.original.remove(src);
+                self.original.remove(dest);
+                self.places.remove(dest);
+                self.places.insert(*src, Form::lit(0));
+            }
+            Op::New(p) | Op::Vacant(p) | Op::Release(p) | Op::Drop(p) => {
+                self.original.remove(p);
+                self.places.insert(*p, Form::lit(0));
+            }
+            Op::Move(p, q) => {
+                if let Some(arg) = self.original.remove(p) {
+                    self.original.insert(*q, arg);
+                }
+                if let Some(value) = self.places.remove(p) {
+                    self.places.insert(*q, value);
+                } else {
+                    self.places.remove(q);
+                }
+                self.places.insert(*p, Form::lit(0));
+            }
+            Op::Call(_, args) => {
+                for x in args {
+                    if let Actual::Edit(p) | Actual::Out(p) | Actual::Transfer(p) = x {
+                        self.original.remove(p);
+                        self.places.remove(p);
+                    }
+                }
+            }
+            Op::Len(view) => self.put(v(), self.get(*view)),
+            Op::Binary(op, x, y) if s.error.is_none() => {
+                let cond = Condition(*op, self.get(*x), self.get(*y));
+                self.conditions.insert(v(), (cond, true));
+            }
+            Op::Not(x) => {
+                if let Some((cond, b)) = self.conditions.get(x) {
+                    self.conditions.insert(v(), (cond.clone(), !*b));
+                }
+            }
+            Op::Assert(x) | Op::Guard(x) => self.refine(*x, true),
+            _ => {}
+        }
+    }
+
+    fn checks(&self, g: &Graph, s: &Step) -> Option<Vec<Form>> {
+        match s.op {
+            Op::Locate(a, i, access) => Some(vec![self
+                .get(a)
+                .minus(&self.get(i))?
+                .minus(&Form::lit(access.extent as i128))?]),
+            Op::Fits(v) => Some(vec![self
+                .get(v)
+                .fits(g.regs[s.value?].ty.maximum().into())?]),
+            Op::Part(a, l, h) => Some(vec![
+                self.get(a).minus(&self.get(h))?,
+                self.get(h).minus(&self.get(l))?,
+            ]),
+            Op::Binary(op, a, b) => {
+                let l = self.get(a);
+                let r = self.get(b);
+                match op {
+                    Binary::Add | Binary::Mul => Some(vec![operation(op, &l, &r)?.fits(MAX)?]),
+                    Binary::Sub => Some(vec![l.minus(&r)?]),
+                    Binary::Div | Binary::Mod => Some(vec![r.greater(&Form::lit(0))?]),
+                    Binary::Shr => Some(vec![r.fits(63)?]),
+                    Binary::Shl if r.factors.is_empty() && (0..64).contains(&r.constant) => {
+                        Some(vec![l.fits(MAX >> r.constant)?])
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn success(&mut self, g: &Graph, step: &Step) {
+        if let Some(reqs) = self.checks(g, step) {
+            for need in reqs {
+                self.bound(need);
+            }
+        }
+        let v = || step.value.unwrap();
+        let expr = match step.op {
+            Op::Binary(op, x, y) => operation(op, &self.get(x), &self.get(y)),
+            Op::Fits(x) => Some(self.get(x)),
+            Op::Part(_, l, h) => self.get(h).minus(&self.get(l)),
+            Op::Resize(p, n) => {
+                self.places.insert(p, self.get(n));
+                None
+            }
+            _ => None,
+        };
+        if let Some(expr) = expr {
+            self.put(v(), expr);
+        }
+        if let Some(r) = step.value {
+            let value = self.get(r);
+            if let Some(f) = value.fits(g.regs[r].ty.maximum().into()) {
+                self.bound(f);
+            }
+            self.bound(value);
+        }
+    }
+}
+
+fn outgoing(end: End) -> Vec<Label> {
+    match end {
+        End::Jump(target) => vec![target],
+        End::Branch(_, a, b) => vec![a, b],
+        _ => vec![],
+    }
+}
+
+fn checked_success(b: &Block, test: Value) -> Option<&Step> {
+    let [.., checked, zero, eq] = b.steps.as_slice() else {
+        return None;
+    };
+    let Op::Binary(Binary::Eq, a, b) = eq.op else {
+        return None;
+    };
+    (checked.error == Some(a)
+        && matches!(zero.op, Op::Constant(0))
+        && zero.value == Some(b)
+        && eq.value == Some(test))
+    .then_some(checked)
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Phase {
+    Preconditions,
+    Body,
+}
+
+pub fn plan(g: &Graph) -> Plan {
+    let mut plan = Plan {
+        transfers: g
+            .iterations
+            .iter()
+            .filter_map(|&it| Some((it.enter, transfer::analyze(g, it)?)))
+            .collect(),
+        ..Plan::default()
+    };
+    let mut predecessors = vec![0; g.blocks.len()];
+    for b in &g.blocks {
+        for k in outgoing(b.end) {
+            predecessors[k] += 1;
+        }
+    }
+    let incoming = order::incoming(g);
+    if !g.contract.pre.is_empty() {
+        visit(g, &predecessors, &incoming, Phase::Preconditions, &mut plan);
+    }
+    visit(g, &predecessors, &incoming, Phase::Body, &mut plan);
+    plan
+}
+
+fn visit(
+    g: &Graph,
+    predecessors: &[usize],
+    incoming: &[Option<order::Bounds>],
+    phase: Phase,
+    plan: &mut Plan,
+) {
+    let start = match phase {
+        Phase::Preconditions => (0, 0),
+        Phase::Body => g.body,
+    };
+    let seed = State::entry(g, phase);
+    let mut queue = vec![(start.0, seed.clone())];
+    let mut visited = BTreeSet::new();
+    while let Some((k, mut state)) = queue.pop() {
+        if !visited.insert(k) {
+            continue;
+        }
+        if predecessors[k] != 1 {
+            state = seed.clone();
+            if let Some(bounds) = &incoming[k] {
+                bounds.seed(&mut state);
+            }
+        }
+        if k == 0 {
+            state.inputs(g);
+        }
+        let block = &g.blocks[k];
+        let from = if k == start.0 { start.1 } else { 0 };
+        let last = phase == Phase::Preconditions && k == g.body.0;
+        let through = if last { g.body.1 } else { block.steps.len() };
+        for s in &block.steps[from..through] {
+            plan.observe(g, s, &state);
+            if let Some(status) = s.error {
+                if matches!(
+                    s.op,
+                    Op::Binary(..) | Op::Locate(..) | Op::Part(..) | Op::Fits(..)
+                ) {
+                    let reasons = state
+                        .checks(g, s)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|goal| {
+                            let proof = derive(&state.facts, &goal);
+                            Reason { goal, proof }
+                        })
+                        .collect();
+                    plan.decisions.push(Decision {
+                        block: k,
+                        line: s.line,
+                        status,
+                        premises: state.facts.clone(),
+                        reasons,
+                    });
+                }
+            }
+            state.simple(s);
+        }
+        if last {
+            continue;
+        }
+        match block.end {
+            End::Branch(test, a, b) => {
+                if !(g.blocks[b].steps.is_empty() && matches!(g.blocks[b].end, End::Fail(_))) {
+                    let mut no = state.clone();
+                    no.refine(test, false);
+                    queue.push((b, no));
+                }
+                state.refine(test, true);
+                if let Some(s) = checked_success(block, test) {
+                    state.success(g, s);
+                }
+                queue.push((a, state));
+            }
+            End::Jump(k) => queue.push((k, state)),
+            _ => {}
+        }
+    }
+}

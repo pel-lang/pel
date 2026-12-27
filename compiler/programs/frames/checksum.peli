@@ -1,0 +1,3 @@
+fn frame_sum(data: &[u8]) -> usize
+    requires data.len() <= 65535
+    ensures result < 256;
