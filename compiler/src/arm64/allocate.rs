@@ -163,14 +163,14 @@ impl Frame {
                             nodes[r].copies.push(*d);
                         }
                     }
-                    Inst::Call(_, args, out) => {
+                    Inst::Call(_, args, out, regs) => {
                         calls = true;
-                        outgoing = outgoing.max(args.len().saturating_sub(8) * 8);
+                        outgoing = outgoing.max((args.len() - *regs) * 8);
                         results(&mut nodes, out, &mut live);
                         for &r in &live {
                             nodes[r].across = true;
                         }
-                        prefer(&mut nodes, args);
+                        prefer(&mut nodes, &args[..*regs]);
                     }
                     Inst::Store(..) => {}
                 }

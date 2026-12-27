@@ -80,6 +80,19 @@ def inventory(listing):
             units[name] = {"kind": kind, "status": "open", "calls": []}
             if kind == "component":
                 units[name]["module"] = extra[0]
+            if kind == "host" and extra:
+                if len(extra) != 3 or extra[0] not in ("C", "posix") or not all(s.isdecimal() for s in extra[1:]):
+                    raise Usage("invalid native calling convention")
+                units[name]["abi"] = extra[0]
+                pointers, tail = map(int, extra[1:])
+                if tail > 7:
+                    raise Usage("invalid native variadic arguments")
+                if tail:
+                    units[name]["variadic_from"] = tail
+                if pointers > 255:
+                    raise Usage("invalid native pointer arguments")
+                if pointers:
+                    units[name]["pointer_args"] = [i for i in range(8) if pointers & (1 << i)]
         else:
             raise Usage("inconsistent compiler inventory")
     for name, to in calls:
@@ -125,6 +138,10 @@ def link(folder, output, *files):
 
 def output_paths(paths, originals, root, folder):
     modules = {p.name.casefold() for p in (folder / "inputs").iterdir()}
+    for name in tuple(modules):
+        if name.endswith(".pel"):
+            stem = name.partition(".")[0]
+            modules.update((stem + ".pel", stem + ".macos.pel", stem + ".linux.pel"))
     outputs = set()
     for path in paths:
         place = path.parent.resolve(strict=True) / path.name

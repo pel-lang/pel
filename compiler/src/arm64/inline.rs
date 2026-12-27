@@ -21,7 +21,7 @@ fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body) {
         ops: source.ops.split_off(at + 1),
         end: std::mem::take(&mut source.end),
     };
-    let Some(Inst::Call(_, args, out)) = source.ops.pop() else {
+    let Some(Inst::Call(_, args, out, _)) = source.ops.pop() else {
         unreachable!()
     };
     let start = caller.registers;

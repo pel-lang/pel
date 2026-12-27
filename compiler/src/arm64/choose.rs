@@ -28,6 +28,9 @@ fn arm(ops: &[Inst], result: Arg) -> Option<Expr> {
             }
         }
     }
+    if let Expr::Math(Alu::Add | Alu::Sub, Var(_), b @ Num(_)) = value {
+        return super::encode::arithmetic_immediate(b).map(|_| value);
+    }
     let mut cheap = true;
     value.visit(&mut |a| cheap &= matches!(a, Var(_) | Num(0..=4095)));
     cheap.then_some(value)

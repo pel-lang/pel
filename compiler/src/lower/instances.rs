@@ -11,7 +11,22 @@ impl Instances {
     pub(super) fn new(source: &crate::specialize::Concrete, affine: Vec<bool>) -> Result<Self> {
         let mut indices = BTreeMap::new();
         let mut queue = Vec::new();
+        let mut linked = BTreeSet::new();
         for (id, f) in source.functions.iter().enumerate() {
+            let symbol = match &f.specification {
+                Specification::Host { symbol, .. } => Some(symbol),
+                Specification::Imported(_) => Some(&f.name),
+                _ if f.public => Some(&f.name),
+                _ => None,
+            };
+            if let Some(symbol) = symbol {
+                if !linked.insert(symbol) {
+                    return Err(format!(
+                        "line {}: conflicting linked symbol '{symbol}'",
+                        f.line
+                    ));
+                }
+            }
             indices.insert(f.name.clone(), id);
             queue.push(Arc::new(Self::layout(f, &source.records)?));
         }

@@ -64,10 +64,12 @@ pub fn exits(log: &mut [usize], refuse: usize, fault: usize,
 }
 
 fn staged(a: &mut Audit) -> (Buffer[u8], error) with alloc {
-    using p = begin(a, 1)?;
-    let mut data = allocate[u8](31)?;
-    data[0] = 91;
-    return (move(data), 0);
+    {
+        using p = begin(a, 1)?;
+        let mut data = allocate[u8](31)?;
+        data[0] = 91;
+        return (move(data), 0);
+    }
 }
 
 pub fn export_buffer(log: &mut [usize], fault: usize) -> (usize, error) with alloc {

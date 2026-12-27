@@ -110,7 +110,11 @@ impl Program {
 
     fn serve(&mut self) -> io::Result<()> {
         let mut out = io::stdout().lock();
-        let mut inputs = ProjectLoader::default();
+        let linux = self
+            .build
+            .as_ref()
+            .map_or(cfg!(target_os = "linux"), |build| build.linux);
+        let mut inputs = ProjectLoader::for_target(linux);
         let mut pending = true;
         for byte in io::stdin().lock().bytes() {
             let request = byte?;

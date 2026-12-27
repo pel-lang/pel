@@ -11,9 +11,12 @@ export PATH="$PWD/bin:$PATH"
 pel --version
 ```
 
-Install Rust, Go 1.24 or later, Python 3.10 or later and a C toolchain with
-`cc` on your path. Pel emits AArch64 object files directly. It uses `cc` to
-link executables and compile any C adapters.
+To build the tools, install Rust, Go 1.24 or later, Python 3.10 or later
+and a C toolchain with `cc` on your path. On macOS you need the command
+line tools and SDK. On Linux you need binutils and the libc development files.
+
+Pel writes AArch64 object files and invokes `ld` directly. Ordinary Pel
+programs need no C compilation. Use `--host` to add a C adapter.
 
 Everything stays in this folder, except a cache of proofs in `~/.cache/pel`. To
 use `pel` in new terminals, add the `export` line with the full path to your shell

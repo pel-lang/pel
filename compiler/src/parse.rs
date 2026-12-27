@@ -91,6 +91,7 @@ pub fn complete_file(text: &str) -> Checked<()> {
                     | "fn"
                     | "impl"
                     | "extern"
+                    | "unsafe"
                     | "struct"
                     | "enum"
                     | "zero"
@@ -105,7 +106,7 @@ pub fn complete_file(text: &str) -> Checked<()> {
             ));
         }
         if !started {
-            constant = matches!(token.text, "const" | "extern");
+            constant = matches!(token.text, "const" | "extern" | "unsafe");
         }
         started = true;
         match token.text {
@@ -233,7 +234,7 @@ fn declarations(
             }
             parser.function_id = program.functions.len();
             let mut f = parser.function()?;
-            if generative && matches!(f.specification, Specification::Host) {
+            if generative && matches!(f.specification, Specification::Host { .. }) {
                 return Err(parser.error("a host function cannot generate a brand"));
             }
             if private && f.public {
@@ -288,7 +289,7 @@ pub(crate) fn declaration(text: &str) -> Checked<(Function, Expr)> {
 pub(crate) fn interface(text: &str) -> Checked<(Function, Option<Expr>)> {
     let mut p = Parser::new(tokens(text)?, vec![]);
     p.receiver = true;
-    let mut f = p.header(true)?;
+    let mut f = p.header(true, None)?;
     if f.public || f.arity != 0 || !f.operations.is_empty() {
         return Err(p.error("expected a single concrete receiver declaration"));
     }
@@ -896,9 +897,22 @@ impl<'a> Parser<'a> {
     }
 
     fn function(&mut self) -> Checked<Function> {
-        let host = self.eat("extern");
-        let mut f = self.header(false)?;
-        if host {
+        let host = if self.eat("unsafe") {
+            self.expect("extern")?;
+            if self.eat("\"C\"") {
+                Some(ForeignAbi::C)
+            } else if self.eat("\"posix\"") {
+                Some(ForeignAbi::Posix)
+            } else {
+                return Err(self.error("expected a native calling convention, \"C\" or \"posix\""));
+            }
+        } else if self.eat("extern") {
+            Some(ForeignAbi::Adapter)
+        } else {
+            None
+        };
+        let mut f = self.header(false, host)?;
+        if let Specification::Host { abi, args, .. } = f.specification {
             self.expect(";")?;
             if f.public
                 || f.generic()
@@ -910,15 +924,18 @@ impl<'a> Parser<'a> {
                     .error("expected a concrete host signature without contracts or a finalizer"));
             }
             let word = Type::Number(Unit::WORD);
-            if f.effects != Effects::Io
-                || f.result.value().is_some_and(|t| t != word)
-                || f.inputs
-                    .iter()
-                    .any(|(_, t)| *t != word && !matches!(t, Type::View(Unit::BYTE, _)))
-            {
-                return Err(self.error("host functions need with io, word or byte-slice inputs, and a word, error or (usize, error) result"));
+            if abi == ForeignAbi::Adapter {
+                if f.effects != Effects::Io
+                    || f.result.value().is_some_and(|t| t != word)
+                    || f.inputs
+                        .iter()
+                        .any(|(_, t)| *t != word && !matches!(t, Type::View(Unit::BYTE, _)))
+                {
+                    return Err(self.error("host functions need with io, word or byte-slice inputs, and a word, error or (usize, error) result"));
+                }
+            } else {
+                self.native_signature(&f, abi, args)?;
             }
-            f.specification = Specification::Host;
         } else {
             f.body = self.block()?;
         }
@@ -926,7 +943,54 @@ impl<'a> Parser<'a> {
         Ok(f)
     }
 
-    fn header(&mut self, interface: bool) -> Checked<Function> {
+    fn link_name(&mut self) -> Checked<String> {
+        let text = self.here().text;
+        let Some(name) = text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            return Err(self.error("expected a quoted native symbol"));
+        };
+        let mut bytes = name.bytes();
+        if !bytes
+            .next()
+            .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+            || !bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        {
+            return Err(self.error("expected a C identifier for the native symbol"));
+        }
+        if name == "main" || name.starts_with("pel_") {
+            return Err(self.error("reserved native symbol"));
+        }
+        self.i += 1;
+        Ok(name.to_owned())
+    }
+
+    fn native_signature(&self, f: &Function, abi: ForeignAbi, args: ForeignArgs) -> Checked<()> {
+        let integer = |t| matches!(t, Type::Number(Unit::WORD | Unit::INT));
+        if f.effects != Effects::Io {
+            return Err(self.error("native calls require with io"));
+        }
+        if f.name == "main" || f.name.starts_with("pel_") {
+            return Err(self.error("reserved native symbol"));
+        }
+        let mut words = 0;
+        for (i, &(_, t)) in f.inputs.iter().enumerate() {
+            if !integer(t) && !matches!(t, Type::View(Unit::BYTE, _)) {
+                return Err(self.error("native arguments must be u32, usize or byte slices"));
+            }
+            words += args.words(i, t);
+        }
+        if words > 8 {
+            return Err(self.error("a native call can use at most eight argument registers"));
+        }
+        match (abi, f.result) {
+            (ForeignAbi::C, ResultType::Value(t)) if integer(t) => Ok(()),
+            (ForeignAbi::Posix, ResultType::Fallible(t)) if integer(t) => Ok(()),
+            (ForeignAbi::Posix, ResultType::Status) => Ok(()),
+            (ForeignAbi::C, _) => Err(self.error("C calls return u32 or usize")),
+            _ => Err(self.error("posix calls return error, (u32, error) or (usize, error)")),
+        }
+    }
+
+    fn header(&mut self, interface: bool, host: Option<ForeignAbi>) -> Checked<Function> {
         let line = self.here().line;
         let public = self.eat("pub");
         self.expect("fn")?;
@@ -935,11 +999,38 @@ impl<'a> Parser<'a> {
         let operations = self.binders(true)?;
         self.expect("(")?;
         let mut inputs = Vec::new();
+        let mut args = ForeignArgs::default();
         while !self.at(")") {
+            if self.eat("...") {
+                if host.and_then(ForeignAbi::native).is_none()
+                    || args.variadic.is_some()
+                    || !(1..8).contains(&inputs.len())
+                {
+                    return Err(
+                        self.error("expected a single variadic tail after fixed native arguments")
+                    );
+                }
+                args.variadic = Some(inputs.len() as u8);
+            }
             let name = self.name()?;
             self.expect(":")?;
             self.local(&name);
-            inputs.push((name, self.ty()?));
+            let pointer = self.eat("ptr");
+            let ty = self.ty()?;
+            if pointer {
+                if host.and_then(ForeignAbi::native).is_none()
+                    || !matches!(ty, Type::View(Unit::BYTE, _))
+                {
+                    return Err(self.error("ptr requires a byte slice in a native declaration"));
+                }
+                if inputs.len() >= 8 {
+                    return Err(
+                        self.error("a native call can use at most eight argument registers")
+                    );
+                }
+                args.pointers |= 1 << inputs.len();
+            }
+            inputs.push((name, ty));
             if !self.eat(",") {
                 break;
             }
@@ -978,6 +1069,18 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let specification = if let Some(abi) = host {
+            let symbol = if abi == ForeignAbi::Adapter {
+                format!("pel_host_{name}")
+            } else if self.eat("=") {
+                self.link_name()?
+            } else {
+                name.clone()
+            };
+            Specification::Host { abi, args, symbol }
+        } else {
+            Specification::Inline
+        };
         Ok(Function {
             line,
             name,
@@ -986,7 +1089,7 @@ impl<'a> Parser<'a> {
             private: false,
             public,
             stack,
-            specification: Specification::Inline,
+            specification,
             arity: self.parameters.len(),
             operations,
             cleanup,
@@ -1049,7 +1152,9 @@ impl<'a> Parser<'a> {
 
     fn statement(&mut self) -> Checked<Stmt> {
         let line = self.here().line;
-        let kind = if self.eat("if") {
+        let kind = if self.at("{") {
+            Action::Block(self.block()?)
+        } else if self.eat("if") {
             let test = self.expr(0)?;
             let yes = self.block()?;
             let no = if !self.eat("else") {

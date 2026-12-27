@@ -1,0 +1,51 @@
+use process: argument, argument_count;
+use digits: parse_uint;
+use file: open_file, read_exact_at;
+use io: write_all, block_end, IO_BLOCK;
+use archive: pack, lookup;
+
+fn equal(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn get(path: &[u8], index: usize) -> error with io {
+    using file = open_file(path)?;
+    let span = lookup(file, index)?;
+    let mut block = allocate[u8](IO_BLOCK)?;
+    let mut pos = span.start;
+    while pos < span.end {
+        let next = block_end(pos, span.end);
+        read_exact_at(file, pos, block[..next - pos])?;
+        write_all(1, block[..next - pos])?;
+        pos = next;
+    }
+    return 0;
+}
+
+fn main() -> error with io {
+    let argc = argument_count();
+    if argc >= 2 {
+        let command = argument(0)?;
+        let path = argument(1)?;
+        if equal(command, "pack") {
+            let mut sources = allocate[Buffer[u8]](argc - 2)?;
+            for i in 0..sources.len() {
+                let source = argument(i + 2)?;
+                sources[i] = move(source);
+            }
+            pack(path, sources)?;
+            return 0;
+        }
+        if equal(command, "get") && argc == 3 {
+            let number = argument(2)?;
+            get(path, parse_uint(number, 10)?)?;
+            return 0;
+        }
+    }
+    write_all(2, "usage: indexed_file pack ARCHIVE [FILE...]\n       indexed_file get ARCHIVE INDEX\n")?;
+    return 22;
+}

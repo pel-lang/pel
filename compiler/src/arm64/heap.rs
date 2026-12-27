@@ -412,7 +412,7 @@ fn recursive_release_calls_are_acyclic_and_need_only_free() {
                     .iter()
                     .flat_map(|block| &block.ops)
                     .all(|op| match op {
-                        Inst::Call(name, _, _) => ready.contains(name),
+                        Inst::Call(name, ..) => ready.contains(name),
                         _ => true,
                     })
             })

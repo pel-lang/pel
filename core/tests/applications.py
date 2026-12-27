@@ -160,6 +160,103 @@ class Applications(unittest.TestCase):
             self.invoke(out, data=frame, status=1)
             self.assert_fresh(out, *args)
 
+    def test_reachable_native_calls(self):
+        app = self.work / "main.pel"
+        source = """seal {
+    private unsafe extern "C" fn getpid() -> u32 with io;
+    private extern fn unavailable() -> error with io;
+    fn unused() -> error with io { unavailable()?; return 0; }
+    fn status() -> usize with io { return RESULT; }
+}
+fn main() -> error with io { return status(); }
+"""
+        initial = source.replace("RESULT", "0")
+        app.write_text(initial)
+        out = self.work / "program"
+        with self.watching(PEL, "build", app, "-o", out) as edit:
+            self.assertIn(b"wrote ", edit())
+            self.invoke(out)
+            self.assert_fresh(out, app)
+            self.assertIn(b"wrote ", edit(app, source.replace("RESULT", "getpid()")))
+            self.invoke(out, status=1)
+            self.assert_fresh(out, app)
+            self.assertIn(b"wrote ", edit(app, initial))
+            self.invoke(out)
+            self.assert_fresh(out, app)
+        checked = self.invoke(PEL, "check", "--types", "--json", app)
+        self.assertFalse(any(f["kind"] == "host" for f in json.loads(checked.stdout)["functions"].values()))
+
+    def test_target_modules(self):
+        app = self.work / "main.pel"
+        app.write_text("use config: code; fn main() -> error { return code(); }")
+        sources = {osname: self.work / f"config.{osname}.pel" for osname in ("linux", "macos")}
+        chosen = sources[application.SYSTEM]
+        shared = self.work / "config.pel"
+        body = "fn code() -> usize { return 0; }"
+        for path in sources.values():
+            path.write_text(body if path == chosen else "invalid on this target")
+        out = self.work / "program"
+        report = self.work / "open.json"
+        self.invoke(PEL, "build", app, "-o", out, "--obligations", report)
+        inputs = json.loads(report.read_text())["inputs"]
+        self.assertEqual(inputs, {app.name: identity(app), chosen.name: identity(chosen)})
+        with self.watching(PEL, "build", app, "-o", out) as edit:
+            self.assertIn(b"wrote ", edit())
+            self.invoke(out)
+            self.assertIn(b"wrote ", edit(chosen, body.replace("0", "1")))
+            self.invoke(out, status=1)
+            self.assert_fresh(out, app)
+            self.assertIn(b"ambiguous module", edit(shared, body))
+            self.invoke(out, status=1)
+            self.assertIn(b"wrote ", edit(chosen, None))
+            self.invoke(out)
+            self.assert_fresh(out, app)
+        for path in [shared, *sources.values()]:
+            self.invoke(PEL, "build", app, "-o", path, status=2)
+        self.assertEqual(shared.read_text(), body)
+        self.assertFalse(chosen.exists())
+
+    def test_target_component_uses_the_shared_declaration(self):
+        packet = self.work / "decoder"
+        shutil.copytree(ROOT / "examples/packet", packet)
+        body = packet / f"load16.{application.SYSTEM}.pel"
+        (packet / "load16.pel").rename(body)
+        policy = packet / "load16.peli"
+        out = self.work / "decode"
+        report = self.work / "open.json"
+        self.invoke(PEL, "build", packet, "-o", out, "--obligations", report)
+        inputs = json.loads(report.read_text())["inputs"]
+        self.assertEqual(inputs[body.name], identity(body))
+        self.assertEqual(inputs[policy.name], identity(policy))
+        self.assertEqual(self.invoke(out, data=b"\3\0abc").stdout, b"abc")
+        policy.rename(body.with_suffix(".peli"))
+        self.invoke(PEL, "build", packet, "-o", out, status=1)
+
+    def test_build_watch_native_symbol(self):
+        app = self.work / "main.pel"
+        source = r"""unsafe extern "C" fn compare(a:ptr &[u8], b:ptr &[u8], n:usize) -> u32 with io = "memcmp";
+fn main() -> error with io {
+    if compare("a\0b", "a\0c", 3) == 0 { return 1; }
+    return 0;
+}
+"""
+        app.write_text(source)
+        out = self.work / "program"
+        with self.watching(PEL, "build", app, "-o", out) as edit:
+            self.assertIn(b"wrote ", edit())
+            self.invoke(out)
+            self.assert_fresh(out, app)
+            self.assertIn(b"wrote ", edit(app, source.replace("memcmp", "strncmp")))
+            self.invoke(out, status=1)
+            self.assert_fresh(out, app)
+            self.assertIn(b"wrote ", edit(app, source))
+            self.invoke(out)
+            self.assert_fresh(out, app)
+        functions = json.loads(self.invoke(PEL, "check", "--types", "--json", app).stdout)["functions"]
+        self.assertEqual(functions["memcmp"], {"abi": "C", "pointer_args": [0, 1],
+                                               "kind": "host", "calls": [], "status": "open"})
+        self.assertIn("memcmp", functions["pel_local.main"]["calls"])
+
     def test_build_watch_host(self):
         app = self.work / "main.pel"
         host = self.work / "host.c"

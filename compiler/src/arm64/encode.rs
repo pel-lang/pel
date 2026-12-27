@@ -5,6 +5,14 @@ use crate::object::{Kind, Object, Relocation, Symbol};
 const SP: u32 = 31;
 const ZERO: u32 = 31;
 
+pub(super) fn arithmetic_immediate(arg: Arg) -> Option<u32> {
+    match arg {
+        Num(n) if n < 4096 => Some((n as u32) << 10),
+        Num(n) if n < 1 << 24 && n.is_multiple_of(4096) => Some(1 << 22 | ((n >> 12) as u32) << 10),
+        _ => None,
+    }
+}
+
 fn bits(cond: Cc) -> u32 {
     match cond {
         Cc::Eq => 0,
@@ -222,16 +230,16 @@ impl Emit<'_> {
         self.transfer(&pairs);
     }
 
-    fn outputs(&mut self, args: &[Arg]) {
+    fn outputs(&mut self, args: &[Arg], registers: usize) {
         let pairs = args
             .iter()
             .enumerate()
             .map(|(i, &a)| {
                 (
-                    if i < 8 {
+                    if i < registers {
                         Home::Cpu(i as u32)
                     } else {
-                        Home::Spill((i - 8) * 8)
+                        Home::Spill((i - registers) * 8)
                     },
                     self.source(a),
                 )
@@ -270,7 +278,7 @@ impl Emit<'_> {
     fn maths(&mut self, d: u32, op: Alu, a: Arg, b: Arg) {
         let x = self.read(a, 12);
         match (op, b) {
-            (Alu::Add | Alu::Sub, Num(n)) if n < 4096 => {
+            (Alu::Add | Alu::Sub, Num(n)) if arithmetic_immediate(b).is_some() => {
                 self.adjust(d, x, n as usize, op == Alu::Sub)
             }
             (Alu::Lsl, Num(n)) => {
@@ -309,12 +317,11 @@ impl Emit<'_> {
 
     fn subtract_flags(&mut self, d: u32, a: Arg, b: Arg) {
         let x = self.read(a, 12);
-        match b {
-            Num(i) if i < 4096 => self.put(0xf1000000 | (i as u32) << 10 | x << 5 | d),
-            _ => {
-                let y = self.read(b, 13);
-                self.put(0xeb000000 | y << 16 | x << 5 | d);
-            }
+        if let Some(field) = arithmetic_immediate(b) {
+            self.put(0xf1000000 | field | x << 5 | d);
+        } else {
+            let y = self.read(b, 13);
+            self.put(0xeb000000 | y << 16 | x << 5 | d);
         }
     }
 
@@ -488,8 +495,8 @@ impl Emit<'_> {
                 };
                 self.access(*addr, *width, r, false);
             }
-            Inst::Call(name, args, results) => {
-                self.outputs(args);
+            Inst::Call(name, args, results, registers) => {
+                self.outputs(args, *registers);
                 self.relocated(0x94000000, name, Kind::Branch26);
                 self.inputs(results);
             }
@@ -550,7 +557,7 @@ impl Emit<'_> {
                 return None;
             }
             Exit::Return(ref args) => {
-                self.outputs(args);
+                self.outputs(args, 8);
                 self.saves(true);
                 self.put(0xd65f03c0);
                 return None;

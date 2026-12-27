@@ -73,6 +73,14 @@ use a definition from `lines.pel`, or `use lines: reverse_lines as reverse;`
 to rename it locally. The compiler selects the entry and its dependencies.
 A local file and a standard library module cannot share an imported name.
 
+If an implementation differs across targets, supply `lines.macos.pel` and
+`lines.linux.pel`. The import stays the same. Pick either a shared module
+or a target file for each system. Pel rejects an ambiguous choice. A
+separately compiled implementation on either target uses the same
+`lines.peli` declaration. The [file library](../lib/file.pel) gets its
+[macOS](../lib/file_flags.macos.pel) and [Linux](../lib/file_flags.linux.pel)
+flags this way.
+
 A [seal](../compiler/README.md#local-identities-and-sealed-records) limits who can
 construct or inspect a representation. Mark helpers inside it `private`.
 Use `pub fn` for functions you want to export at a machine boundary. Ordinary
@@ -94,6 +102,9 @@ fn positions(data: &[u8], marker: u8) -> (Vector[usize], error) with alloc {
 
 - `let` binds a value. `let mut` allows updates. A loop over `a..b` excludes `b`.
   Operands are evaluated left to right. Boolean operators short circuit.
+- Braces form a scope. A standalone block can end a borrow or close a file
+  before the next statement. A `while true` loop falls through only via
+  `break`. A loop that returns on every exit needs no trailing return.
 - `Buffer[T]` owns its storage. `allocate[T](n)?` returns zero-initialized elements.
   `resize(buffer, n)?` preserves the common prefix. An allocation failure leaves
   the old buffer intact. `move(value)` transfers a named owner.
@@ -114,6 +125,28 @@ fn positions(data: &[u8], marker: u8) -> (Vector[usize], error) with alloc {
   `false`. Use `u8` when every bit of a byte matters.
 - `"text"` is a byte slice with static lifetime. Use `\n`, `\0` or `\xFF` to
   include specific bytes. There is no implicit terminator.
+
+A record of numbers and booleans can be copied, assigned and returned by
+value. The same rule applies to nested records with those fields.
+
+```pel
+struct Span { start: usize, end: usize }
+
+fn ordered(span: Span) -> Span {
+    let mut result_span = span;
+    if span.start > span.end {
+        result_span = Span { start: span.end, end: span.start };
+    }
+    return result_span;
+}
+```
+
+For an owned buffer or a record containing buffers, use a fresh value or
+`move(source)` to replace a mutable destination. The replacement must be
+ready before Pel releases the old storage. Side effects during evaluation
+still take effect. You cannot replace storage while a live view depends on
+it. Borrowed records stay borrowed. Affine records and records containing
+views do not support whole-record replacement.
 
 A generic function gets a concrete implementation for each type it uses. Supply
 the type when constructing an empty vector. Calls such as `append(bytes, 3)?`
@@ -221,9 +254,44 @@ can interrupt cleanup. See [scoped resources](../compiler/providers.md).
 | --- | --- |
 | [file](../lib/file.pel) | `open_file` opens for reading. `create_file` requires a new file. `append_file` creates or appends. Paths containing a zero byte are rejected. |
 | [file](../lib/file.pel) | `read_file` fills up to one buffer and returns a count. `contents` reads the remaining bytes. `write_file` writes all bytes. `sync_file` requests an OS flush. |
+| [file](../lib/file.pel) | `read_at` and `write_at` transfer up to 64 KiB at a byte offset and return a count. `read_exact_at` and `write_all_at` repeat until the slice is complete. `set_length` resizes a file. These operations leave the cursor unchanged. |
 | [io](../lib/io.pel) | `read_all` and `write_all` operate on raw descriptors. `read_limit(fd, n)` reads at most `n` bytes and probes one more byte for EOF. Excess input gives status 27. |
 
-For bounded memory, use the [streaming file reader](../examples/cat/main.pel).
+A positional transfer checks that the whole range ends at or before
+2⁶³ − 1. An unrepresentable range gives status 27. At EOF `read_at`
+returns zero. A short file causes `read_exact_at` to return status 5.
+Append handles reject positional writes and resizing with status 22.
+
+To make a file available at its destination only when complete, pass a
+writer to `publish_new`. The writer gets a temporary file in the destination
+directory. It can stream data or write at specific offsets.
+
+```pel
+use file: File, publish_new, write_file;
+
+fn save(out: &mut File, data: &[u8]) -> error with io {
+    write_file(out, data)?;
+    return 0;
+}
+
+fn main() -> error with io {
+    publish_new[u8, fn save]("message", "ready\n")?;
+    return 0;
+}
+```
+
+After the writer succeeds, Pel syncs and closes the file, then creates the
+destination with a hard link. An existing name stays intact. Use a stable,
+trusted directory on a filesystem that supports hard links. The temporary
+file starts with owner-only permissions. Its descriptor may be inherited
+by a child process. Pel tries to remove the temporary name on both success
+and error. A cleanup error can leave it behind, even after the complete file
+has appeared at the destination. The directory itself is never synced.
+There is no crash durability guarantee.
+
+The [streaming reader](../examples/cat/main.pel) copies files one block
+at a time. The [indexed archive](../examples/indexed_file/) uses positional
+I/O to stream a single value from a larger file.
 An OS error can occur after a partial read or write. Propagating the error
 does not undo earlier effects.
 
@@ -327,8 +395,8 @@ pel verify "$work/proof" "$page" --object "$work/parts/load16.o" --program "$wor
 ```
 
 The objects directory contains `pel.program.o` and one object per separately
-compiled or supplied component. A program with host calls also has
-`pel.platform.o`. The [size comparison tool](../examples/size_diff)
+compiled or supplied component. Programs using process arguments or C
+adapters also have `pel.platform.o`. The [size comparison tool](../examples/size_diff)
 reads two of these objects and reports function sizes in bytes.
 
 The program prints `hello`. The caller checks the preconditions before the call.
@@ -351,6 +419,73 @@ and C header with input checks in the implementation. Add `--assume-inputs`
 only if the caller establishes the preconditions.
 
 ## Host functions
+
+A direct declaration names a linker symbol and describes its calling
+convention. This is how the [file library](../lib/file.pel) calls `pread`.
+
+```pel
+unsafe extern "posix" fn pread(fd: u32, out: &mut [u8], offset: usize) -> (usize, error) with io;
+unsafe extern "C" fn getpid() -> u32 with io;
+```
+
+The declaration is a promise by the author. Check the signature on each
+target, including integer widths and the return convention. The callee must
+respect the bounds and access mode of each slice and must never retain its
+pointer. Keep declarations private inside a `seal` when callers need a
+wrapper to enforce these rules.
+
+Both conventions use the fixed AArch64 integer calling convention. A `u32`
+or `usize` takes one register. A byte slice takes two, the pointer and the
+byte count. An empty slice may have a null pointer. Up to eight argument
+words are available per call.
+
+Use `ptr` on a byte slice to pass just its address. The usual access and
+lifetime checks still apply. The caller is responsible for any explicit
+length, terminator or other convention the callee requires. A quoted C
+identifier after `=` selects a different linker name.
+
+```pel
+seal {
+    private unsafe extern "C" fn compare(a: ptr &[u8], b: ptr &[u8], n: usize) -> u32 with io = "memcmp";
+
+    fn equal_bytes(a: &[u8], b: &[u8]) -> bool with io {
+        if a.len() != b.len() { return false; }
+        return a.len() == 0 || compare(a, b, a.len()) == 0;
+    }
+}
+```
+
+The obligations report uses the linker name. `pointer_args` lists the
+zero-based positions of the arguments passed by address alone.
+
+Use `...` before the first variadic argument of a C function. Declare
+one concrete call shape, including every argument after the marker. Pel
+checks all the arguments at each call. Use the C types after promotion.
+For example, `open` expects the creation mode in a variadic slot.
+
+```pel
+unsafe extern "posix" fn raw_open(path: ptr &[u8], flags: u32, ... mode: u32) -> (u32, error) with io = "open";
+```
+
+On [Apple ARM64](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms),
+the tail uses eight-byte stack slots. On [Linux ARM64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst),
+these arguments continue in integer registers. The report records the
+zero-based position of the first such argument in `variadic_from`.
+
+The return convention depends on the declaration.
+
+- `"C"` returns the bits of a `u32` or `usize`.
+- `"posix"` expects a return value of −1 at the declared width on failure.
+  A pair such as `(usize, error)` gives the value on success. A result of
+  `error` alone discards a 32-bit success value. On failure Pel reads
+  `errno`, using status 5 if it is zero. The caller decides whether to retry.
+
+The linker selects the provider. An additional object can supply a symbol
+even when the same name exists in the system library. Review all linked
+objects. The obligations report records the declared ABI and leaves each
+native call open.
+
+### C adapters
 
 A Pel module can declare an operation provided by a C adapter.
 

@@ -5,7 +5,9 @@ and components with a separate contract. Start with [Writing a program](../docs/
 The compiler resolves the entry and its dependencies, specializes generic
 functions and builds a control flow graph with explicit loans and cleanup.
 It selects AArch64 instructions, assigns registers and writes Mach-O or ELF
-objects. Pel also emits the standard startup and file operations. The
+objects. It emits startup code and argument accessors. The [file
+library](../lib/file.pel) calls system functions through [typed native
+declarations](../docs/programming.md#host-functions). The
 `pel build` command and the development `exe` command use the same
 linker arguments. Both invoke `ld` directly. macOS links against the
 system SDK. Linux uses the startup objects and libc from the system
@@ -214,6 +216,8 @@ See `programs/stable.pel` and `programs/reorder.pel` for a stable sort parameter
 ## Value transfer and evaluation
 
 A private function with allocation authority can accept owned storage by value. Use `move(x)` for a named owner. A new value from a constructor, an evaluated call or `take` can be passed directly. For a copyable numeric input `move` simply supplies the value. One generic append now handles both plain and owning elements.
+
+A named, owned record copies when all its leaf fields are scalar and no part is affine. A borrowed record cannot become an owner by copying it. Assignment to a mutable record, an editable record parameter or an owned buffer evaluates the right side before installing the new fields. The destination must still be live. A successful replacement releases the previous buffers and transfers new ownership. A failed right side unwinds any temporary owners and skips the installation. Previous side effects remain observable. Whole-record replacement excludes affine records and embedded views.
 
 Evaluate the arguments in source order. During evaluation each consumed owner belongs to a temporary of the caller. If a later argument fails, ordinary unwinding releases it. At entry the callee adopts the arguments in order. It releases them in reverse order on every ordinary or propagated exit unless they were transferred further. A callee may return ownership. It may return a loan from a borrowed parameter, subject to provenance and separation checks. It cannot return a loan from an input that it must release.
 

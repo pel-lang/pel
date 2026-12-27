@@ -112,11 +112,15 @@ fn emit(
         interface: match &f.specification {
             Specification::Imported(text) => Some(Interface {
                 name: f.name.clone(),
+                abi: ForeignAbi::Adapter,
+                args: Default::default(),
                 policy: Some(text.clone()),
                 stack: f.stack,
             }),
-            Specification::Host => Some(Interface {
-                name: format!("pel_host_{}", f.name),
+            Specification::Host { abi, args, symbol } => Some(Interface {
+                name: symbol.clone(),
+                abi: *abi,
+                args: *args,
                 policy: None,
                 stack: None,
             }),
@@ -200,7 +204,7 @@ fn emit(
 #[derive(Clone, Copy)]
 struct Loop {
     next: Label,
-    exit: Label,
+    exit: Option<Label>,
     scope: usize,
 }
 
@@ -759,22 +763,11 @@ impl Build<'_, '_> {
                 if let Some(access) = self.indexed(place)? {
                     return self.write_element(&access, x);
                 }
-                match &place.kind {
-                    Kind::Name(_) | Kind::Field(..) => {
-                        let p = self.place(place)?;
-                        let ty = self.graph.places[p].ty;
-                        if !self.graph.places[p].mutable || !ty.scalar() {
-                            return Err(
-                                self.error("only mutable numbers and booleans can be reassigned")
-                            );
-                        }
-                        let v = self.eval(x)?;
-                        let v = self.fit(v, ty)?;
-                        self.observe(p);
-                        self.push(Op::Bind(p, v), None, None);
-                    }
-                    _ => return Err(self.error("expected an assignable place")),
+                if !matches!(place.kind, Kind::Name(_) | Kind::Field(..)) {
+                    return Err(self.error("expected an assignable place"));
                 }
+                let p = self.place(place)?;
+                self.assign(p, x)?;
             }
             Action::Do(x) => {
                 let Kind::Call(name, _, args, q) = &x.kind else {
@@ -810,6 +803,7 @@ impl Build<'_, '_> {
                 };
                 self.leave(0, Exit::Return(pair.0, pair.1))?;
             }
+            Action::Block(body) => self.scope(body)?,
             Action::Branch(test, a, b) => {
                 let cond = self.condition(test)?;
                 let yes = self.block();
@@ -834,24 +828,28 @@ impl Build<'_, '_> {
             }
             Action::While(test, body) => {
                 let head = self.block();
-                let entry = self.block();
-                let exit = self.block();
                 self.close(End::Jump(head));
                 self.at = Some(head);
-                let cond = self.condition(test)?;
-                self.close(End::Branch(cond, entry, exit));
-                self.at = Some(entry);
+                let exit = if matches!(test.kind, Kind::Truth(true)) {
+                    None
+                } else {
+                    let entry = self.block();
+                    let exit = self.block();
+                    let cond = self.condition(test)?;
+                    self.close(End::Branch(cond, entry, exit));
+                    self.at = Some(entry);
+                    Some(exit)
+                };
                 self.loops.push(Loop {
                     next: head,
                     exit,
                     scope: self.names.len(),
                 });
                 self.scope(body)?;
-                self.loops.pop();
                 if self.at.is_some() {
                     self.close(End::Jump(head));
                 }
-                self.at = Some(exit);
+                self.at = self.loops.pop().unwrap().exit;
             }
             Action::For(name, start, end, body) => {
                 let before = self.names.len();
@@ -880,7 +878,7 @@ impl Build<'_, '_> {
                 self.at = Some(entry);
                 self.loops.push(Loop {
                     next,
-                    exit,
+                    exit: Some(exit),
                     scope: self.names.len(),
                 });
                 self.scope(body)?;
@@ -903,8 +901,12 @@ impl Build<'_, '_> {
                     .ok_or_else(|| self.error("outside a loop"))?;
                 let target = if matches!(action, Action::Continue) {
                     block.next
+                } else if let Some(exit) = block.exit {
+                    exit
                 } else {
-                    block.exit
+                    let exit = self.block();
+                    self.loops.last_mut().unwrap().exit = Some(exit);
+                    exit
                 };
                 self.leave(block.scope, Exit::Jump(target))?;
             }

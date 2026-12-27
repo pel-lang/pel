@@ -215,6 +215,25 @@ impl Build<'_, '_> {
             }
         };
         match &x.kind {
+            Kind::Name(_) | Kind::Field(..) if x.path().is_some() => {
+                let src = self.resolve_place(x)?;
+                let ty = self.graph.places[src].ty;
+                let Type::Record(id, access) = ty else {
+                    return Ok(false);
+                };
+                if access != Mode::Owned {
+                    return Err(self.error("cannot take ownership of a borrowed record"));
+                }
+                check(ty)?;
+                let fields = &self.memory.frames[id].fields;
+                if self.instances.affine(ty) || fields.iter().any(|(_, t, _)| !t.scalar()) {
+                    return Err(
+                        self.error("use move to transfer a record with non-copyable fields")
+                    );
+                }
+                self.observe(src);
+                self.transfer(name, writable, src, ty)?;
+            }
             Kind::Variant(ty, case, value) => {
                 check(*ty)?;
                 self.variant(name, writable, *ty, case, value.as_deref())?;
@@ -251,6 +270,52 @@ impl Build<'_, '_> {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    pub(super) fn assign(&mut self, dest: Slot, x: &Expr) -> Result<()> {
+        let target = &self.graph.places[dest];
+        if !target.mutable {
+            return Err(self.error("assignment requires a mutable place"));
+        }
+        let ty = match target.ty {
+            t if t.scalar() => {
+                let v = self.eval(x)?;
+                let v = self.fit(v, t)?;
+                self.observe(dest);
+                self.push(Op::Bind(dest, v), None, None);
+                return Ok(());
+            }
+            Type::Record(id, Mode::Owned | Mode::Unique) => Type::Record(id, Mode::Owned),
+            Type::Buffer(u) | Type::Edit(u) => Type::Buffer(u),
+            _ => return Err(self.error("cannot reassign a borrowed view")),
+        };
+        let layout = Layout::of(ty, self.records)?;
+        if self.instances.affine(ty)
+            || layout
+                .leaves
+                .iter()
+                .any(|l| !l.ty.owned() && !l.ty.scalar())
+        {
+            return Err(self.error("cannot replace an affine record or a record containing views"));
+        }
+        if layout.leaves.iter().any(|l| l.ty.owned()) {
+            self.need(Effects::Alloc)?;
+        }
+        let base = target.name.clone();
+        let temp = self.temporary();
+        self.declaration(&temp, false, Some(ty), x)?;
+        self.observe(dest);
+        for leaf in &layout.leaves {
+            let from = self.slot(&format!("{temp}{}", leaf.path))?;
+            let to = self.slot(&format!("{base}{}", leaf.path))?;
+            if leaf.ty.owned() {
+                self.push(Op::Install(to, from), None, None);
+            } else {
+                let v = self.load(from);
+                self.push(Op::Bind(to, v), None, None);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn publish(&mut self, args: &[Expr]) -> Result<()> {

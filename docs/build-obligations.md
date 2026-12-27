@@ -14,13 +14,16 @@ pel build examples/packet --out packet --objects parts --obligations packet.json
 The `pel-program-obligations-v1` report identifies the entry, selected module
 files, declarations, native adapters, linked component objects, compiler and
 executable. Each function lists its direct calls before native optimization.
-A generic function can appear as several instances. A seal can contribute
-members unused by the entry. A host binding identifies a native call. These
-identities describe the build and grant no verification authority.
+A generic function can appear as several instances. The program includes
+functions reachable from its entry and public exports. A direct native
+call is listed under its linker name with its ABI. The optional fields
+`pointer_args` and `variadic_from` refer to parameter positions in the Pel
+declaration, counted from zero. These identities describe the build and
+grant no verification authority.
 
 `--objects` saves `pel.program.o` and each component object. Programs with
-host calls also have a `pel.platform.o` for startup and the selected system
-operations. Its identity appears under `host` in the report. These objects
+process arguments or C adapters also have a `pel.platform.o` for startup
+and argument access. Its identity appears under `host` in the report. These objects
 are inputs to the linker. The report identifies the linked executable separately.
 
 To check a single component in a fresh build, run

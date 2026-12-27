@@ -1,6 +1,6 @@
-use super::{encode, files, process};
+use super::{encode, process};
 use crate::{
-    ir::{Module, WORD},
+    ir::{Graph, WORD},
     object::Object,
     tree::{ResultType, Type, Unit},
 };
@@ -10,27 +10,20 @@ use std::collections::BTreeSet;
 enum Service {
     Count,
     Argument,
-    Open,
-    Close,
-    Sync,
 }
 
 pub struct Platform(BTreeSet<Service>);
 
 impl Platform {
-    pub fn select(module: &Module) -> Result<Self, String> {
+    pub fn select(hosts: &[(&Graph, &str)]) -> Result<Self, String> {
         use ResultType::*;
         use Service::*;
-        const INPUT: Type = Type::View(Unit::BYTE, false);
         const OUTPUT: Type = Type::View(Unit::BYTE, true);
         let mut selected = BTreeSet::new();
-        for (g, name) in module.host_functions() {
+        for &(g, name) in hosts {
             let (service, inputs, result): (_, &[Type], _) = match name {
                 "pel_host_os_arg_count" => (Count, &[], Value(WORD)),
                 "pel_host_os_argument" => (Argument, &[WORD, OUTPUT], Fallible(WORD)),
-                "pel_host_os_open" => (Open, &[INPUT, WORD], Fallible(WORD)),
-                "pel_host_os_close" => (Close, &[WORD], Status),
-                "pel_host_os_sync" => (Sync, &[WORD], Status),
                 _ => continue,
             };
             if g.sig.inputs != inputs || g.sig.result != result {
@@ -47,7 +40,7 @@ impl Platform {
         symbols: impl Iterator<Item = &'a str>,
     ) -> Result<Vec<u8>, String> {
         use Service::*;
-        let args = self.0.contains(&Count) || self.0.contains(&Argument);
+        let args = !self.0.is_empty();
         let mut image = Object::default();
         if args {
             process::storage(&mut image);
@@ -57,9 +50,6 @@ impl Platform {
             let body = match operation {
                 Count => process::count(),
                 Argument => process::argument(),
-                Open => files::open(linux),
-                Close => files::close(linux),
-                Sync => files::sync(linux),
             };
             encode::function(&mut image, body)?;
         }
