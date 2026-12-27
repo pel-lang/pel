@@ -240,6 +240,11 @@ theorems that say how the numbers behave, the `q` are defining equations, and th
   [check.py](../../hol/check.py), for example `SUC (BIT0 n) = BIT1 n`. An
   operation (`SUC + * DIFF DIV MOD < <= = COND /\ \/ ~`) may be used only if the
   laws that `COMPUTE_NEEDS` lists for it are among the `p`.
+- `0`, `BIT0`, `BIT1`, `T`, `F` and the operations are recognised by name. Each one that this
+  file or an earlier one defines must have exactly the type that its laws use, for example
+  `0 : num` and `SUC : num -> num`. A more general type such as `0 : 'a` is refused, since
+  the laws are proved for `num` only. Only `=` and the two branches of `COND` may have any
+  type, and `=` is evaluated on `num`.
 - Each `q` is `f x1 ... xj = body`, where `f` is a constant that is not built in,
   the `x` are different variables, no type variable occurs, and neither an `x`
   nor the body is a function.
