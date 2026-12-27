@@ -142,7 +142,7 @@ fn boundary(f: &Function) -> Result<()> {
         || !f
             .inputs
             .iter()
-            .all(|(_, ty)| matches!(ty, Type::View(..)) || *ty == WORD)
+            .all(|(_, ty)| matches!(ty, Type::View(unit, _) if unit.integer()) || *ty == WORD)
     {
         return Err(
             "external operations require slices, word arguments and one word result".into(),
@@ -220,7 +220,7 @@ fn checked_frame(
     let hi = scope.term(hi, false)?;
     if !matches!(target.ty, Type::View(_, true))
         || !hi.ty.number()
-        || !matches!(lo.kind, Kind::Number(0, Unit::Word, _))
+        || !matches!(lo.kind, Kind::Number(0, Unit::WORD, _))
     {
         return Err("expected a prefix of a writable slice".into());
     }
@@ -289,13 +289,13 @@ impl<'a> Scope<'a> {
                 if !i.ty.number() {
                     return Err(error("index must be a number"));
                 }
-                if matches!(u, Unit::Row(_)) {
+                if !u.integer() {
                     return Err(error(
                         "record projections are not yet supported in contracts",
                     ));
                 }
                 if let Some(field) = field {
-                    if u != Unit::Byte || matches!(field.unit, Unit::Row(_) | Unit::Param(_)) {
+                    if u != Unit::BYTE || !field.unit.integer() {
                         return Err(error(
                             "byte access needs a byte slice and an unsigned integer",
                         ));
@@ -412,7 +412,7 @@ impl Term {
                     pair(Binary::Add, index.clone(), n(i))
                 };
                 let byte = Term {
-                    ty: Type::Number(Unit::Byte),
+                    ty: Type::Number(Unit::BYTE),
                     line,
                     node: Node::Index(Box::new(input.clone()), Box::new(at)),
                 };
@@ -486,9 +486,9 @@ impl Term {
 
 pub(crate) fn page_type(t: Type) -> Result<String> {
     match t {
-        Type::Number(Unit::Word) => Ok("usize".into()),
+        Type::Number(Unit::WORD) => Ok("usize".into()),
         Type::Number(u) => Ok(format!("u{}", u.width() * 8)),
-        Type::View(Unit::Row(_), _) => Err("record element needs a layout-aware receiver".into()),
+        Type::View(u, _) if !u.integer() => Err("element needs a layout-aware receiver".into()),
         Type::View(u, w) => Ok(format!(
             "&{}[u{}]",
             if w { "mut " } else { "" },

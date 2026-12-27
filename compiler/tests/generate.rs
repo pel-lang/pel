@@ -1,6 +1,12 @@
+use pel_compiler::arm64::{self, Abi};
 use pel_compiler::build;
-use pel_compiler::llvm::{self, Abi};
 use pel_compiler::workspace::{Emission, Generator, Settings, Workspace};
+
+const TRAP: [u8; 4] = 0xd4200000u32.to_le_bytes();
+
+fn has(data: &[u8], bytes: &[u8]) -> bool {
+    data.windows(bytes.len()).any(|chunk| chunk == bytes)
+}
 
 const PORTS: &str = include_str!("../programs/vector.pel");
 const SORT: &str = concat!(
@@ -40,7 +46,7 @@ fn generate(g: &mut Generator, w: &mut Workspace, s: Settings, base: u64) -> Emi
     g.generate(w, "app", "sort_all", s, base).unwrap()
 }
 
-fn expected(text: &str, settings: Settings) -> Vec<String> {
+fn expected(text: &str, settings: Settings) -> Vec<Vec<u8>> {
     let (mut fresh, _) = program();
     fresh.set(fresh.revision(), "lib", text).unwrap();
     let emission = generate(&mut Generator::default(), &mut fresh, settings, 0);
@@ -57,7 +63,7 @@ fn overlays_match_fresh_code_across_generations_and_abis() {
             s.abi = abi;
             s.width = width;
             let mut g = Generator::default();
-            let mut state = vec![String::new(); 1];
+            let mut state = vec![Vec::new(); 1];
             let mut previous = 0;
             let mut source = PORTS.to_string();
             for n in [8, 13, 17, 2, 16] {
@@ -72,7 +78,7 @@ fn overlays_match_fresh_code_across_generations_and_abis() {
                 let emission = generate(&mut g, &mut w, s, previous);
                 if previous == 0 {
                     assert!(emission.reset);
-                    state.resize(emission.total, String::new());
+                    state.resize(emission.total, Vec::new());
                 } else {
                     assert!(!emission.reset);
                     assert_eq!(emission.update.changed.len(), 2);
@@ -89,13 +95,13 @@ fn overlays_match_fresh_code_across_generations_and_abis() {
                 if state.len() == 1 {
                     let snap = w.snapshot("app", "sort_all").unwrap();
                     let full = build(snap.source()).unwrap();
-                    let options = llvm::Options {
+                    let options = arm64::Options {
                         entry: Some("sort_all"),
                         ranges: true,
                         abi,
                         ..Default::default()
                     };
-                    assert_eq!(state[0], llvm::emit(&full, &options).unwrap());
+                    assert_eq!(state[0], arm64::emit(&full, &options).unwrap());
                 }
             }
         }
@@ -159,10 +165,6 @@ fn every_physical_environment_binds_a_distinct_plan() {
         },
         Settings { width: 3, ..s },
         Settings { ranges: false, ..s },
-        Settings {
-            address: llvm::Address::Offset,
-            ..s
-        },
     ] {
         let other = generate(&mut g, &mut w, option, prior);
         assert!(other.reset);
@@ -212,13 +214,13 @@ fn guarded_public_dependencies_do_not_inherit_unchecked_entry_assumptions() {
     assert!(first
         .chunks
         .iter()
-        .any(|(_, ir)| ir.contains("define i64 @pick") && ir.contains("call void @pel.guard")));
+        .any(|(_, ir)| has(ir, b"pick\0") && has(ir, &TRAP)));
     let dependency = g
         .generate(&mut w, "app", "pick", s, first.generation)
         .unwrap();
     assert!(dependency.reset);
     assert_eq!(dependency.total, 1);
-    assert!(!dependency.chunks[0].1.contains("call void @pel.guard"));
+    assert!(!has(&dependency.chunks[0].1, &TRAP));
     assert!(g
         .generate(
             &mut w,
@@ -274,12 +276,9 @@ pub fn client(n:usize)->(usize,error) with alloc {
         .into_iter()
         .map(|(_, code)| code)
         .collect::<Vec<_>>();
-    let has_fresh = |all: &[String]| {
-        let code = all
-            .iter()
-            .find(|s| s.contains("define hidden i64 @pel_local.expand("))
-            .unwrap();
-        code.contains("call i64 @pel.change(ptr %p0, %View zeroinitializer,")
+    let has_fresh = |all: &[Vec<u8>]| {
+        let code = all.iter().find(|s| has(s, b"pel_local.expand\0")).unwrap();
+        has(code, b"pel.allocate\0")
     };
     assert!(has_fresh(&state));
     let mut generation = start.generation;
@@ -313,4 +312,67 @@ pub fn client(n:usize)->(usize,error) with alloc {
         assert!(no_change.chunks.is_empty());
         generation = no_change.generation;
     }
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn link_changed_objects_with_the_previous_generation() {
+    use std::{
+        fs,
+        process::{self, Command},
+    };
+    let mut w = Workspace::default();
+    let mut source = r#"
+        fn label()->&[u8] {return "red";}
+        fn send(data:&[u8])->error with io {
+            let n=write(1,data)?;
+            if n!=data.len(){return 1;}
+            return 0;
+        }
+        pub fn start()->error with io {
+            send(label())?;
+            send("!")?;
+            return 0;
+        }"#
+    .to_owned();
+    w.set(0, "client", &source).unwrap();
+    let mut generator = Generator::default();
+    let settings = Settings {
+        width: 1,
+        abi: Abi::Mixed,
+        linux: cfg!(target_os = "linux"),
+        ranges: true,
+        executable: true,
+        ..Default::default()
+    };
+    let dir = std::env::temp_dir().join(format!("pel-units-{}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    let exe = dir.join("client");
+    let mut base = 0;
+    for word in ["red", "blue"] {
+        if base != 0 {
+            source = amend(&mut w, "client", &source, "red", word);
+        }
+        let out = generator
+            .generate(&mut w, "client", "start", settings, base)
+            .unwrap();
+        assert_eq!(out.total, 3);
+        assert_eq!(out.chunks.len(), if base == 0 { out.total } else { 1 });
+        base = out.generation;
+        let path = |i| dir.join(format!("part{i}.o"));
+        for (i, bytes) in out.chunks {
+            fs::write(path(i), bytes).unwrap();
+        }
+        let status = Command::new("cc")
+            .args((0..out.total).map(path))
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success());
+        assert_eq!(run.stdout, format!("{word}!").as_bytes());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

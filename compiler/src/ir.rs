@@ -4,23 +4,26 @@ use std::fmt::Write;
 pub type Value = usize;
 pub type Slot = usize;
 pub type Label = usize;
-pub const WORD: Type = Type::Number(Unit::Word);
+pub const WORD: Type = Type::Number(Unit::WORD);
 
 impl Unit {
     pub fn width(self) -> usize {
         match self {
-            Self::Word => 8,
-            Self::Int => 4,
-            Self::Half => 2,
-            Self::Byte => 1,
-            Self::Param(_) | Self::Row(_) => unreachable!(),
+            Self::WORD => 8,
+            Self::INT => 4,
+            Self::HALF => 2,
+            Self::BYTE => 1,
+            _ => unreachable!(),
         }
     }
 
     pub fn value_type(self) -> Type {
-        match self {
-            Unit::Row(id) => Type::Record(id, crate::tree::Mode::Owned),
-            _ => Type::Number(self),
+        if let Some(child) = self.inner() {
+            Type::Buffer(child)
+        } else if let Some(id) = self.base_record() {
+            Type::Record(id, crate::tree::Mode::Owned)
+        } else {
+            Type::Number(self)
         }
     }
 }
@@ -197,8 +200,19 @@ pub(crate) enum StaticData {
     Local(Slot),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Iteration {
+    pub enter: Label,
+    pub first: Label,
+    pub next: Label,
+    pub cursor: Slot,
+    pub low: Value,
+    pub high: Value,
+}
+
 #[derive(Debug)]
 pub struct Graph {
+    pub(crate) iterations: Vec<Iteration>,
     pub(crate) data: StaticData,
     pub interface: Option<Interface>,
     pub sig: Signature,

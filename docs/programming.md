@@ -30,6 +30,7 @@ A zero result from `main` gives the process exit code 0. An error gives exit cod
 | Command | Result |
 | --- | --- |
 | `pel check --types .` | Checks the selected source, including types, ownership, borrowing and declared effects. |
+| `pel check --types --watch .` | Keeps the compiler running and reports source errors as you edit the program. |
 | `pel check . --json` | Lists the open machine obligations. Exits with status 1 while the program is unproved. |
 | `pel build . -o app --obligations open.json` | Writes a native executable and a [report](build-obligations.md). Use two new paths. |
 | `pel run . -- first second` | Builds and runs the program with two arguments. |
@@ -37,6 +38,20 @@ A zero result from `main` gives the process exit code 0. An error gives exit cod
 The program can run before proof search. To check a machine-code claim for a function,
 see [Checking a linked function](#checking-a-linked-function). Whole-program proofs are
 currently available for [another entry convention](start.md#a-program-that-reads-its-input).
+
+## Checking edits
+
+Run `pel check --types --watch .` in a second terminal while editing.
+Save the entry file, a local or standard module, or the `.pel` body or
+`.peli` declaration of a selected component. The compiler follows changes to
+`use` declarations and checks again when a missing file appears. It compares
+the inputs again before showing each result, so quick saves can produce one
+report. Fix errors and save again in the same session. Press Ctrl-C to stop.
+
+With `--link`, the supplied declaration determines how calls are checked.
+A successful source check leaves the machine obligations open, including the
+behavior of any supplied object. To list those obligations, run
+`pel check . --json` separately with the same `--link` arguments.
 
 ## Files and names
 
@@ -95,6 +110,12 @@ to read its elements, `items_mut(v)` to edit them, and `reserve(v, n)?` to make
 room for at least `n` elements. `pop(v)?` transfers the last element to the caller.
 An empty vector gives status 34. A failed `append(v, move(x))` leaves the vector
 unchanged and releases the transferred value.
+
+A buffer or vector can own other buffers. For example,
+`let mut rows = allocate[Buffer[u8]](n)?;` creates `n` empty rows.
+Use `resize(rows[i], width)?;` to grow one. Taking a row with
+`let row = take(rows[i]);` transfers its storage and leaves an empty row.
+A live view into that row prevents the transfer.
 
 An error can be handled locally. For example, with `pop` imported, this function
 uses a default for an empty vector and propagates any other error.

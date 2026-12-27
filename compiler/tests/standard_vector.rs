@@ -77,8 +77,7 @@ fn callers_must_respect_the_seal_loans_and_transfers() {
 }
 
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-#[test]
-fn nested_vectors_survive_growth_removal_and_failed_allocations() {
+fn run_native(module: &str, entry: &str) {
     use std::process::{self, Command};
 
     fn run(command: &mut Command) {
@@ -86,7 +85,7 @@ fn nested_vectors_survive_growth_removal_and_failed_allocations() {
         assert!(status.success(), "{command:?} exited with {status}");
     }
 
-    let dir = std::env::temp_dir().join(format!("pel-standard-vector-{}", process::id()));
+    let dir = std::env::temp_dir().join(format!("pel-{module}-{}", process::id()));
     std::fs::create_dir(&dir).unwrap();
     let object = dir.join("vector.o");
     let executable = dir.join("vector");
@@ -94,20 +93,33 @@ fn nested_vectors_survive_growth_removal_and_failed_allocations() {
         .args([
             "object",
             "--select",
-            "standard_vector",
-            "reverse_rows",
+            module,
+            entry,
             "--hooks",
             "--ranges",
             "../lib/vector.pel",
-            "tests/standard_vector.pel",
-            "-o",
         ])
+        .arg(format!("tests/{module}.pel"))
+        .arg("-o")
         .arg(&object));
     run(Command::new("cc")
-        .args(["-std=c11", "tests/standard_vector.c"])
+        .arg("-std=c11")
+        .arg(format!("tests/{module}.c"))
         .arg(&object)
         .arg("-o")
         .arg(&executable));
     run(&mut Command::new(&executable));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn nested_vectors_survive_growth_removal_and_failed_allocations() {
+    run_native("standard_vector", "reverse_rows");
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn owned_buffers_survive_transfers_and_recursive_tree_cleanup() {
+    run_native("owned_elements", "owned_elements");
 }

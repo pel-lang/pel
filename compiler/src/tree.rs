@@ -1,11 +1,74 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Unit {
+pub(crate) enum Atom {
     Byte,
     Half,
     Int,
     Word,
     Row(usize),
     Param(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Unit {
+    pub(crate) atom: Atom,
+    pub(crate) layers: u8,
+}
+
+impl Unit {
+    pub const BYTE: Self = Self::leaf(Atom::Byte);
+    pub const HALF: Self = Self::leaf(Atom::Half);
+    pub const INT: Self = Self::leaf(Atom::Int);
+    pub const WORD: Self = Self::leaf(Atom::Word);
+
+    pub(crate) const fn leaf(atom: Atom) -> Self {
+        Self { atom, layers: 0 }
+    }
+
+    pub(crate) fn row(id: usize) -> Self {
+        Self::leaf(Atom::Row(id))
+    }
+
+    pub(crate) fn param(id: usize) -> Self {
+        Self::leaf(Atom::Param(id))
+    }
+
+    pub(crate) fn base_record(self) -> Option<usize> {
+        if let Atom::Row(id) = self.atom {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn buffer(self) -> Result<Self, String> {
+        if self.layers >= 96 {
+            return Err("buffer type is too deep".into());
+        }
+        Ok(Self {
+            layers: self.layers + 1,
+            ..self
+        })
+    }
+
+    pub(crate) fn inner(self) -> Option<Self> {
+        self.layers
+            .checked_sub(1)
+            .map(|layers| Self { layers, ..self })
+    }
+
+    pub(crate) fn integer(self) -> bool {
+        matches!(self, Self::BYTE | Self::HALF | Self::INT | Self::WORD)
+    }
+}
+
+impl std::fmt::Debug for Unit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(inner) = self.inner() {
+            f.debug_tuple("Buffer").field(&inner).finish()
+        } else {
+            self.atom.fmt(f)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -30,9 +93,10 @@ pub enum Type {
 impl Type {
     pub(crate) fn element(self) -> Result<Unit, String> {
         match self {
-            Self::Number(u)=>Ok(u),
-            Self::Record(id,Mode::Owned)=>Ok(Unit::Row(id)),
-            _=>Err(format!("a slice or buffer element must be an unsigned integer or a stored record, got {self:?}")),
+            Self::Number(u) => Ok(u),
+            Self::Record(id, Mode::Owned) => Ok(Unit::row(id)),
+            Self::Buffer(inner) => inner.buffer(),
+            _ => Err(format!("element must be a storable value, got {self:?}")),
         }
     }
 }

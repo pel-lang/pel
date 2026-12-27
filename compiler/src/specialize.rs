@@ -55,7 +55,7 @@ struct Instance(Item, Vec<Type>, Vec<usize>);
 fn part(argument: Type) -> Option<Unit> {
     match argument {
         Type::Number(u) | Type::Buffer(u) | Type::View(u, _) => Some(u),
-        Type::Record(id, _) => Some(Unit::Row(id)),
+        Type::Record(id, _) => Some(Unit::row(id)),
         _ => None,
     }
 }
@@ -172,12 +172,14 @@ impl Family<'_> {
                 _ => {}
             }
             if let Some(unit) = part(ty) {
-                match unit {
-                    Unit::Row(r) => {
-                        symbol.push_str(&self.rows[r].name);
-                        brands.extend(&self.rows[r].brands);
-                    }
-                    _ => symbol.push_str(&(unit.width() * 8).to_string()),
+                for _ in 0..unit.layers {
+                    symbol.push_str("buf.");
+                }
+                if let Some(r) = unit.base_record() {
+                    symbol.push_str(&self.rows[r].name);
+                    brands.extend(&self.rows[r].brands);
+                } else {
+                    symbol.push_str(&(Unit::leaf(unit.atom).width() * 8).to_string());
                 }
             }
             if symbol.len() > 65535 {
@@ -247,7 +249,7 @@ impl Family<'_> {
             }
         };
         if runtime {
-            if let Some(Unit::Row(id)) = part(ty) {
+            if let Some(id) = part(ty).and_then(Unit::base_record) {
                 if matches!(self.rows[id].origin, Representation::Brand { .. }) {
                     return Err("a brand has no runtime representation".into());
                 }

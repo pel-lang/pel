@@ -1,86 +1,52 @@
 use pel_compiler::{
+    arm64::{self, Abi, Options},
     build,
-    llvm::{self, Abi, Options},
 };
-
-fn boundary(abi: Abi) -> String {
-    let module = build(include_str!("boundary.pel")).unwrap();
-    llvm::emit(
-        &module,
-        &Options {
-            abi,
-            ..Default::default()
-        },
-    )
-    .unwrap()
-}
-
-fn header<'a>(body: &'a str, name: &str) -> &'a str {
-    let part = format!("@{name}(");
-    body.lines()
-        .find(|x| x.starts_with("define ") && x.contains(&part))
-        .unwrap()
-}
 
 #[test]
 fn physical_types_do_not_change_the_external_interface() {
-    let split = boundary(Abi::Fields);
-    let grouped = boundary(Abi::Indirect);
-    let mixed = boundary(Abi::Mixed);
-    for name in ["trigger", "project_entry", "evaluation"] {
-        for variant in [&grouped, &mixed] {
-            assert_eq!(header(&split, name), header(variant, name));
-        }
-    }
-    for name in [
-        "pel_local.again",
-        "pel_local.empty",
-        "pel_local.present",
-        "pel_local.inspect",
-    ] {
-        assert!(header(&split, name).contains(','));
-        for variant in [&grouped, &mixed] {
-            assert!(!header(variant, name).contains(','));
-        }
-    }
-    assert_eq!(
-        header(&split, "pel_local.tiny"),
-        header(&mixed, "pel_local.tiny")
-    );
-    assert!(!header(&grouped, "pel_local.tiny").contains(','));
-}
-
-#[test]
-fn direct_read_avoids_a_copy_only_if_the_source_is_stable() {
-    let m = build(
-        "
-    struct Triple {a:usize,b:usize,c:usize}
-    fn value(t:&Triple)->usize{return t.a;}
-    fn maybe(t:&Triple,x:&mut Triple)->usize{x.a=21;return t.a;}
-    fn literal(n:usize)->Triple{return Triple{b:1,a:n,c:0};}
-    pub fn get(n:usize)->usize{let item=literal(n);return value(item);}
-    pub fn get2(n:usize)->usize{let mut item=literal(n);return maybe(item,item);}
-    ",
-    )
-    .unwrap();
-    for abi in [Abi::Mixed, Abi::Indirect] {
-        let body = llvm::emit(
-            &m,
+    let module = build(include_str!("boundary.pel")).unwrap();
+    for abi in [Abi::Fields, Abi::Indirect, Abi::Mixed] {
+        let image = arm64::compile(
+            &module,
             &Options {
                 abi,
                 ..Default::default()
             },
         )
         .unwrap();
-        let inner = |sym: &str| {
-            body.split(&format!("@{sym}("))
-                .nth(1)
-                .unwrap()
-                .split('}')
-                .next()
-                .unwrap()
-        };
-        assert!(!inner("get").contains("%copies"));
-        assert!(inner("get2").contains("%copies = alloca [24 x i8]"));
+        let mut names = image
+            .functions
+            .iter()
+            .filter(|f| f.public)
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["evaluation", "project_entry", "trigger"]);
+        let bytes = image.encode(cfg!(target_os = "linux")).unwrap();
+        assert!(!bytes.is_empty());
+        #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+        run(&bytes);
     }
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+fn run(bytes: &[u8]) {
+    use std::{env, fs, process};
+    let dir = env::temp_dir().join(format!("pel-abi-{}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    let program = dir.join("boundary");
+    let code = dir.join("boundary.o");
+    fs::write(&code, bytes).unwrap();
+    assert!(process::Command::new("cc")
+        .arg("tests/boundary.c")
+        .arg(code)
+        .arg("-o")
+        .arg(&program)
+        .status()
+        .unwrap()
+        .success());
+    let ran = process::Command::new(program).status().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(ran.success());
 }

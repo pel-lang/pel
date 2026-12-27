@@ -4,7 +4,9 @@ The [Pel command](../bin/pel) uses this crate for programs with `fn main()`
 and components with a separate contract. Start with [Writing a program](../docs/programming.md).
 The compiler resolves the entry and its dependencies, specializes generic
 functions and builds a control flow graph with explicit loans and cleanup.
-It emits LLVM IR for Clang. The [independent verifier](../core/check/README.md)
+It selects AArch64 instructions, assigns registers and writes Mach-O or ELF
+objects. The system C driver links executables and builds any C adapters.
+The [independent verifier](../core/check/README.md)
 checks machine-code claims against the recipient's declaration.
 
 The commands on this page use the compiler directly from the `compiler` directory.
@@ -86,7 +88,7 @@ Multiple possible argument sources and ownership or allocation facts in public m
 
 ## Arithmetic facts
 
-Use `ranges` to inspect proposed eliminations and `--ranges` on a build to enable them. The graph stores the first point after all precondition checks. The analysis starts there. It uses immutable argument sizes, affine comparisons, branch outcomes and facts established along successful checked edges. It forgets editable places at calls and resets path facts at join points. It cannot use a postcondition as an assumption. Each elimination has a nonnegative linear combination of the available inequalities followed by an interval check on the residual expression. Unsupported arithmetic or an exhausted search keeps the check.
+Use `ranges` to inspect proposed eliminations and `--ranges` on a build to enable them. The graph stores the first point after all precondition checks. The analysis starts there. It uses immutable argument sizes, affine comparisons, branch outcomes and facts established along successful checked edges. At a join it keeps comparisons between unaliased scalars and slice lengths only when they hold on every incoming edge. Assignments replace old bounds. Passing a place by address excludes it from this analysis. For a slice the compiler can check the endpoint and the order of the bounds separately. It cannot use a postcondition as an assumption. Each elimination has a nonnegative linear combination of the available inequalities followed by an interval check on the residual expression. Unsupported arithmetic or an exhausted search keeps the check.
 
 The analysis tracks empty buffer descriptors. A private function can use this fact when all possible call sites supply an empty owner or a loan of one. A change of a caller can invalidate an assumption in a callee even when its source is unchanged. The resident generator includes those assumptions in code identity.
 
@@ -112,7 +114,13 @@ Use the same form in a contract. A field expression denotes its constituent unsi
 
 The candidate writer generates the iteration order and invariant from typed terms, without depending on the original loop form. It does not establish totality, bounds, arithmetic safety or ABI compatibility. The recipient controls the page and the exact image. Only independent machine replay may accept a proposal for that page. Refuse other shapes here and leave the ordinary language available.
 
-`--address native` leaves LLVM free to choose addressing forms. On the optional range path a producer can try `--address load-index`, `index`, `load-offset` or `offset` to materialize a register for element indices or byte displacements. The first mode of each pair affects loads, the second also affects stores. A tied register constrains optimization without changing the mathematical offset. This is a candidate search parameter. It imposes no restrictions on accepted machine implementations and supplies no proof of an address. It can cost instructions and disable vectorization.
+## AArch64 code generation
+
+The compiler keeps the typed graph available for range analysis and ownership checks. It then lowers functions to a machine graph with explicit branches for failures. It promotes private storage to registers when no address escapes, inlines small private callees within an object, and uses static single assignment to track values at joins. A value live across a call needs a preserved register or a stack slot. The encoder resolves local branches and emits relocations for calls and static data.
+
+With `--ranges`, a counted loop that copies or fills consecutive integers can process 32 bytes per iteration. Before the first wide access, the generated code checks that the full span fits and that no write can change an upcoming read in the same group. Otherwise it enters the original loop, preserving the order of writes and failures. The original loop also handles the tail.
+
+These choices do not discharge a machine-code obligation. A proof for one object applies to its exact instructions. Recheck the selected function after changing optimization or linking.
 
 ## Record elements
 
@@ -144,7 +152,7 @@ The example supplies a C test double. Link a separate implementation in its plac
 
 `take(rows[i])` produces the stored value and replaces every field with its zero value. A buffer's zero value owns no allocation. The same operation works on an individual field. `rows[i] = move(item)` releases previous contents, installs the new value and consumes the source owners. A whole row with an owner has no implicit copy. The library implements exchange and unordered removal in terms of these operations. The compiler has no operation specific to either algorithm.
 
-Storage can contain unsigned values, embedded records and buffer descriptors. Owning elements stay private. A public slice cannot bring borrowed storage that purports to contain live owned allocations. Other options such as a view into a neighboring field, a nonzero default or a user destructor are outside the current model. A user-defined invariant must separately account for the default state. Types that refer to themselves through a buffer have a finite descriptor layout.
+A buffer can hold unsigned values, records or other buffers. For example, `allocate[Buffer[u8]](n)?` creates `n` empty buffers. Owning elements stay private. A public slice cannot bring borrowed storage that purports to contain live owned allocations. Other options such as a view into a neighboring field, a nonzero default or a user destructor are outside the current model. A user-defined invariant must separately account for the default state. Types that refer to themselves through a buffer have a finite descriptor layout.
 
 On a shrinking resize, owned elements are destroyed from the end and their buffers in reverse field order. A nonempty parent may retain its physical storage. Emptying it releases the allocation. Later regrowth zeros the newly visible range. Expanding a buffer transfers existing descriptors without moving their payloads. Failure to acquire a larger parent leaves the previous ownership tree intact. Stored owners use a [bounded-stack traversal](destruction.md) through recursive fields. Its call depth depends on the static ownership graph. The machine claims for this storage, its users, the nested release code and the allocator remain open.
 
@@ -234,7 +242,7 @@ The rule consumes no bytes, generates no destructor and needs no allocation perm
 
 ## Private calls
 
-`--abi fields` expands records into individual leaves. `--abi indirect` stores each record in the layout used for its elements in a contiguous buffer. A private parameter or result occupies a single address at the IR boundary. `--abi mixed` keeps that representation for exclusive parameters and for other records whose layout takes more than sixteen bytes. It passes the remaining records as individual leaves. Layout, propagation and cleanup are decided before this choice. The external entry points only accept scalar and slice parameters and have the same ABI across all three.
+`--abi fields` expands records into individual leaves. `--abi indirect` stores each record in the layout used for its elements in a contiguous buffer. A private parameter or result occupies a single address at a call boundary. `--abi mixed` keeps that representation for exclusive parameters and for other records whose layout takes more than sixteen bytes. It passes the remaining records as individual leaves. Layout, propagation and cleanup are decided before this choice. The external entry points only accept scalar and slice parameters and have the same ABI across all three.
 
 Arguments are evaluated from left to right. A shared record captures the values of its fields, including slice descriptors. A loan of a slice continues to govern the memory it designates. The implementation may use a stable address directly if the later arguments and callee preserve that observation. Otherwise it takes a copy from the captured values. The address of an exclusive record points into its original storage, including when that storage is an element at a checked index. A change that precedes an error therefore remains visible. A by-value argument occupies private storage. Transferring ownership clears the caller's copy and delegates cleanup to the callee.
 
@@ -288,7 +296,7 @@ The generator divides the selected graph into groups of at most `WIDTH` function
 generate BASE MODULE FUNCTION GENERATION WIDTH ABI TARGET MODE INPUTS CHECKS RUNTIME [distinct|shared]
 ```
 
-Choose `fields`, `mixed` or `indirect` for ABI, `linux` or `macos` for TARGET, `object` or `exe` for MODE, `check` or `assume` for INPUTS, `all` or `ranges` for CHECKS, and `libc` or `hooks` for RUNTIME. The final option selects distinct lexical identities by default or the checked sharing mode described below. The reply has the form `generated VERSION TICKET GENERATION RESET TOTAL SENT INSTANCES DECLARATIONS LENGTH`. Each of the SENT records starts with `unit INDEX SIZE` and carries SIZE bytes of LLVM IR after the newline. LENGTH is the selected source size.
+Choose `fields`, `mixed` or `indirect` for ABI, `linux` or `macos` for TARGET, `object` or `exe` for MODE, `check` or `assume` for INPUTS, `all` or `ranges` for CHECKS, and `libc` or `hooks` for RUNTIME. The final option selects distinct lexical identities by default or the checked sharing mode described below. The reply has the form `generated VERSION TICKET GENERATION RESET TOTAL SENT INSTANCES DECLARATIONS LENGTH`. Each of the SENT records starts with `unit INDEX SIZE` and carries SIZE bytes of a relocatable object after the newline. Replace each returned unit by index. Keep the other units from the previous generation unless RESET is set. LENGTH is the selected source size.
 
 Generation numbers apply only within this process and client. Send zero on a fresh connection or after losing the last complete collection. A reset supplies all indices in `0..TOTAL`. Otherwise replace only the indices supplied in this response. Apply every change before saving the returned generation. A missed generation, a different entry, a rebuilt graph or different options force a reset. Always confirm the ticket after building and before publishing the result. Link only units belonging to the completed collection. Revalidate the toolchain, target, flags and exact ordered inputs separately in any object cache. Check machine evidence against the actual selected image even after a cache hit.
 
@@ -321,7 +329,7 @@ The optional `--share-brands` mode first checks the complete program with distin
 Use file stems as module names and `--select MODULE FUNCTION` to choose the same dependency closure as the editor. Each `--import` supplies an external module referenced through ordinary `use` statements. Separate mode preserves the original public symbols. Keep every object in a linked collection at the same generation.
 
 ```sh
-../target/release/pel-compiler object --select transcode transcode --import programs/frames/checksum.peli programs/vector.pel programs/frames/*.pel --hooks --ranges --opt 3 -o packets.o
+../target/release/pel-compiler object --select transcode transcode --import programs/frames/checksum.peli programs/vector.pel programs/frames/*.pel --hooks --ranges -o packets.o
 cc -std=c11 -O2 tests/frames.c packets.o -o packets
 ./packets
 ```
@@ -332,7 +340,7 @@ The [sensor reader](programs/sensor/sensor.pel) decodes unaligned little-endian 
 
 ```sh
 p=../target/release/pel-compiler
-"$p" object --select sensor normalize --bind sensor normalize programs/sensor/sample.peli --import programs/sensor/calibration.peli programs/sensor/*.pel --ranges --opt 3 -o samples.o
+"$p" object --select sensor normalize --bind sensor normalize programs/sensor/sample.peli --import programs/sensor/calibration.peli programs/sensor/*.pel --ranges -o samples.o
 cc -std=c11 -O2 tests/sensor.c samples.o -o samples
 ./samples
 ```

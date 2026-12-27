@@ -1,10 +1,12 @@
 mod affine;
 mod flow;
+mod order;
+pub(crate) mod transfer;
 use self::affine::{derive, Atom, Form, Witness};
 use crate::contracts::{Node, Term};
 use crate::ir::*;
 use crate::tree::*;
-pub(crate) use flow::{Choices, Selection};
+pub(crate) use flow::{Choices, Selection, SliceCheck};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -26,13 +28,14 @@ pub struct Decision {
 }
 
 impl Decision {
+    fn proved(&self, r: &Reason) -> bool {
+        r.proof
+            .as_ref()
+            .is_some_and(|w| w.validates(&self.premises, &r.goal))
+    }
+
     pub fn justified(&self) -> bool {
-        !self.reasons.is_empty()
-            && self.reasons.iter().all(|r| {
-                r.proof
-                    .as_ref()
-                    .is_some_and(|w| w.validates(&self.premises, &r.goal))
-            })
+        !self.reasons.is_empty() && self.reasons.iter().all(|r| self.proved(r))
     }
 }
 
@@ -40,6 +43,7 @@ impl Decision {
 pub struct Plan {
     pub decisions: Vec<Decision>,
     pub fresh: BTreeSet<Value>,
+    transfers: BTreeMap<Label, transfer::Transfer>,
     flow: flow::Flow,
 }
 
@@ -61,6 +65,18 @@ impl Plan {
             self.decisions.len()
         )
         .unwrap();
+        for (k, t) in &self.transfers {
+            let action = match t.source {
+                transfer::Source::Copy(_) => "copy",
+                transfer::Source::Fill(_) => "fill",
+            };
+            writeln!(
+                &mut out,
+                "  block {k} guarded {action} of {}-byte elements",
+                t.output.unit.width()
+            )
+            .unwrap();
+        }
         for &id in &self.fresh {
             writeln!(&mut out, "  fresh storage at status {id}").unwrap();
         }
@@ -173,7 +189,7 @@ impl State {
     fn entry(g: &Graph, phase: Phase) -> Self {
         let mut state = Self::default();
         for i in 0..g.sig.inputs.len() {
-            if !g.sig.by_address[i] {
+            if !g.sig.by_address[i] && !g.places[i].mutable {
                 state.places.insert(i, Form::argument(Atom::Input(i)));
             }
         }
@@ -371,21 +387,35 @@ enum Phase {
 }
 
 pub fn plan(g: &Graph) -> Plan {
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        transfers: g
+            .iterations
+            .iter()
+            .filter_map(|&it| Some((it.enter, transfer::analyze(g, it)?)))
+            .collect(),
+        ..Plan::default()
+    };
     let mut predecessors = vec![0; g.blocks.len()];
     for b in &g.blocks {
         for k in outgoing(b.end) {
             predecessors[k] += 1;
         }
     }
+    let incoming = order::incoming(g);
     if !g.contract.pre.is_empty() {
-        visit(g, &predecessors, Phase::Preconditions, &mut plan);
+        visit(g, &predecessors, &incoming, Phase::Preconditions, &mut plan);
     }
-    visit(g, &predecessors, Phase::Body, &mut plan);
+    visit(g, &predecessors, &incoming, Phase::Body, &mut plan);
     plan
 }
 
-fn visit(g: &Graph, predecessors: &[usize], phase: Phase, plan: &mut Plan) {
+fn visit(
+    g: &Graph,
+    predecessors: &[usize],
+    incoming: &[Option<order::Bounds>],
+    phase: Phase,
+    plan: &mut Plan,
+) {
     let start = match phase {
         Phase::Preconditions => (0, 0),
         Phase::Body => g.body,
@@ -399,6 +429,9 @@ fn visit(g: &Graph, predecessors: &[usize], phase: Phase, plan: &mut Plan) {
         }
         if predecessors[k] != 1 {
             state = seed.clone();
+            if let Some(bounds) = &incoming[k] {
+                bounds.seed(&mut state);
+            }
         }
         if k == 0 {
             state.inputs(g);

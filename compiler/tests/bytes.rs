@@ -1,5 +1,5 @@
 use pel_compiler::{
-    build, contracts, llvm, range,
+    arm64, build, contracts, range,
     workspace::{Session, Workspace},
 };
 
@@ -153,10 +153,10 @@ fn edits_rebuild_byte_width_order_and_proof_expression() {
             contracts::page(&fresh.graphs[0], 0),
             contracts::page(&known.graphs[0], 0)
         );
-        let opt = llvm::Options {
+        let opt = arm64::Options {
             ranges: true,
             ..Default::default()
         };
-        assert_eq!(llvm::emit(&fresh, &opt), llvm::emit(known, &opt));
+        assert_eq!(arm64::emit(&fresh, &opt), arm64::emit(known, &opt));
     }
 }

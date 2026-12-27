@@ -1,6 +1,6 @@
 use pel_compiler::{
+    arm64::{self, Abi},
     build, compile,
-    llvm::{self, Abi},
     workspace::{server, Analyzer, Generator, Session, Settings, Snapshot, Workspace},
 };
 use std::collections::BTreeSet;
@@ -341,12 +341,12 @@ fn edited_specializations_and_complete_scopes_match_cold_graphs() {
                 let module = got.unwrap();
                 assert_eq!(format!("{module:?}"), format!("{want:?}"));
                 for abi in [Abi::Fields, Abi::Mixed, Abi::Indirect] {
-                    let options = llvm::Options {
+                    let options = arm64::Options {
                         ranges: true,
                         abi,
                         ..Default::default()
                     };
-                    assert_eq!(llvm::emit(module, &options), llvm::emit(&want, &options));
+                    assert_eq!(arm64::emit(module, &options), arm64::emit(&want, &options));
                 }
             }
         }
@@ -509,10 +509,11 @@ fn policies_are_explicit_and_identical_machine_inputs_do_not_prove_the_new_page(
         .generate(&mut w, "main", "transcode", s, second.generation)
         .unwrap();
     assert!(third.reset && second.chunks != third.chunks);
-    assert!(third
-        .chunks
-        .iter()
-        .any(|(_, ir)| ir.contains("call void @pel.guard") && ir.contains("@frame_sum(")));
+    assert!(third.chunks.iter().any(|(_, ir)| ir
+        .as_chunks::<4>()
+        .0
+        .contains(&0xd4200000u32.to_le_bytes())
+        && ir.windows(10).any(|s| s == b"frame_sum\0")));
     patch(&mut w, "checksum", &stricter, "&[u8]", "&[Stream[u8]]");
     assert!(w.snapshot("main", "transcode").is_err());
     assert!(g

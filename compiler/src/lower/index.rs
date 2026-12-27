@@ -60,7 +60,7 @@ impl Build<'_, '_> {
         let (view, unit, _) = self.slice(base)?;
         let index = self.word(at)?;
         let unit = if let Some(field) = encoding {
-            if unit != Unit::Byte || matches!(field.unit, Unit::Row(_) | Unit::Param(_)) {
+            if unit != Unit::BYTE || !field.unit.integer() {
                 return Err(self.error("byte access needs a byte slice and an unsigned integer"));
             }
             field.unit
@@ -68,8 +68,8 @@ impl Build<'_, '_> {
             unit
         };
         let mut fields = Vec::new();
-        let ty = match unit {
-            Unit::Row(id) => {
+        let ty = match unit.value_type() {
+            Type::Record(id, _) => {
                 let mut layout = self.memory.row(id)?;
                 let mut offset = 0;
                 for name in path.into_iter().rev() {
@@ -83,11 +83,11 @@ impl Build<'_, '_> {
                 layout.visit(offset, "", &mut fields);
                 layout.ty
             }
-            _ if path.is_empty() => {
-                fields.push((String::new(), Type::Number(unit), 0));
-                Type::Number(unit)
+            ty if path.is_empty() => {
+                fields.push((String::new(), ty, 0));
+                ty
             }
-            _ => return Err(self.error("numeric elements have no fields")),
+            _ => return Err(self.error("only record elements have fields")),
         };
         Ok(Some(Element {
             encoding: *encoding,
@@ -259,7 +259,15 @@ impl Build<'_, '_> {
         }
         let root = if access.owns() {
             self.need(Effects::Alloc)?;
-            self.place(moved.ok_or_else(|| self.error("use move to install owned storage"))?)?
+            if let Some(named) = moved {
+                self.place(named)?
+            } else if source.path().is_some() {
+                return Err(self.error("use move to install owned storage"));
+            } else {
+                let tmp = self.temporary();
+                self.declaration(&tmp, false, Some(access.ty), source)?;
+                self.slot(&tmp)?
+            }
         } else {
             self.aggregate_place(source, access.ty)?
         };

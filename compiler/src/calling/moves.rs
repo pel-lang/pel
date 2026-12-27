@@ -4,7 +4,7 @@ use crate::storage::Memory;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
-pub(super) struct Moves {
+pub(crate) struct Moves {
     renames: BTreeMap<Slot, Slot>,
     outputs: BTreeMap<Slot, usize>,
 }

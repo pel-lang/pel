@@ -1,5 +1,8 @@
 from hashlib import sha256
 import json
+import os
+import select
+import signal
 import shutil
 from pathlib import Path
 import subprocess
@@ -26,6 +29,101 @@ class Applications(unittest.TestCase):
         result = subprocess.run(args, input=data, capture_output=True, cwd=self.work, timeout=60)
         self.assertEqual(result.returncode, status, (args, result.stderr[-700:]))
         return result
+
+    def assert_edits(self, path, edits, *options):
+        command = [PEL, "check", "--types", path, *options]
+        with subprocess.Popen([*command, "--watch"], cwd=self.work, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+            try:
+                for source, text, status in edits:
+                    if source:
+                        if text is None:
+                            source.unlink()
+                        else:
+                            staged = source.with_suffix(".saving")
+                            staged.write_text(text)
+                            staged.replace(source)
+                    report = b""
+                    while b"waiting for a change" not in report:
+                        self.assertTrue(select.select([child.stdout], [], [], 10)[0], (source, text, report))
+                        data = os.read(child.stdout.fileno(), 65536)
+                        self.assertTrue(data, report)
+                        report += data
+                    actual = report.split(b" changed\n")[-1].split(b"waiting for a change")[0]
+                    fresh = self.invoke(*command, status=status)
+                    self.assertEqual(actual, fresh.stdout + fresh.stderr, (source, text))
+            finally:
+                if child.poll() is None:
+                    child.send_signal(signal.SIGINT)
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    raise
+            self.assertEqual(child.returncode, 0)
+
+    def test_watch_program_and_selected_dependencies(self):
+        entry = self.work / "main.pel"
+        rows = self.work / "rows.pel"
+        shadow = self.work / "io.pel"
+        original = "fn main() -> error { return 0; }\n"
+        entry.write_text(original)
+        program = """use rows: lend;
+use io: write_all;
+fn main() -> error with io {
+    let a = allocate[u8](4)?;
+    let mut b = allocate[u8](4)?;
+    let view = lend(a, b);
+    resize(b, 10)?;
+    write_all(1, view)?;
+    return 0;
+}
+"""
+        lend = "fn lend(a:&[u8], b:&[u8]) -> &[u8] { return a[..]; }\n"
+        self.assert_edits(self.work, [
+            (None, None, 0),
+            (entry, program, 1),
+            (rows, lend, 0),
+            (rows, lend.replace("a[..]", "a[1..]"), 0),
+            (rows, lend.replace("a[..]", "b[1..]"), 1),
+            (rows, lend, 0),
+            (entry, program.replace("with io", "with alloc"), 1),
+            (entry, program.replace("return 0;", "return true;"), 1),
+            (entry, program[:-2], 1),
+            (entry, program, 0),
+            (shadow, "", 1),
+            (shadow, None, 0),
+            (rows, None, 1),
+            (entry, original, 0),
+        ])
+        self.invoke(PEL, "check", "--types", "--watch", self.work, "--json", status=2)
+
+    def test_watch_component_body_contract_and_override(self):
+        packet = self.work / "packet"
+        shutil.copytree(ROOT / "examples/packet", packet)
+        entry = packet / "main.pel"
+        body = packet / "load16.pel"
+        policy = packet / "load16.peli"
+        declaration = policy.read_text()
+        implementation = body.read_text()
+        invalid = implementation.replace("data[i: le u16]", "true")
+        self.assert_edits(entry, [
+            (None, None, 0),
+            (body, invalid, 1),
+            (body, implementation, 0),
+            (policy, declaration.replace("fn load16(", "fn changed("), 1),
+            (policy, None, 1),
+            (policy, declaration, 0),
+        ])
+        body.write_text(invalid)
+        code = self.work / "load16.o"
+        code.write_bytes(b"unverified")
+        self.assert_edits(entry, [
+            (None, None, 0),
+            (policy, declaration.replace("fn load16(", "fn changed("), 1),
+            (policy, declaration, 0),
+            (code, "different", 0),
+        ], "--link", policy, code)
 
     def test_component_selection_and_override(self):
         packet = self.work / "packet"

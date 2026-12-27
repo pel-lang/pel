@@ -1,4 +1,6 @@
-use pel_compiler::{build, llvm};
+mod support;
+
+use pel_compiler::{arm64, build};
 
 fn rejected(source: &str, message: &str) {
     let e = build(source).expect_err(source);
@@ -137,16 +139,32 @@ fn internal_checks_are_retained() {
         pub fn other(x:usize)->usize requires x>0{return x;}",
     )
     .unwrap();
-    let ir = llvm::emit(
+    let checked = arm64::compile(&graph, &Default::default()).unwrap();
+    support::function(&checked, "other", true, &[]);
+    let image = arm64::compile(
         &graph,
-        &llvm::Options {
+        &arm64::Options {
             assume_inputs: true,
             ..Default::default()
         },
     )
     .unwrap();
-    assert_eq!(ir.matches("call void @pel.guard(").count(), 1);
-    assert_eq!(ir.matches("call void @llvm.assume(").count(), 1);
+    support::function(&image, "get", true, &[]);
+    support::function(&image, "proxy", false, &["get"]);
+    support::function(&image, "other", false, &[]);
+    support::run(
+        &image,
+        r#"
+W proxy(W);
+W other(W);
+int main(void) {
+    if (proxy(2) != 2 || other(7) != 7) return 1;
+    signal(SIGTRAP, trapped);
+    proxy(3);
+    return 2;
+}
+"#,
+    );
 }
 
 #[test]
@@ -154,12 +172,101 @@ fn postconditions_cannot_supply_optimization_facts() {
     let text = "pub fn f(x:usize)->usize ensures result==0{return x;}";
     let a = build(text).unwrap();
     let b = build(&text.replace("ensures result==0", "")).unwrap();
-    let options = llvm::Options {
+    let options = arm64::Options {
         assume_inputs: true,
         ..Default::default()
     };
     assert_eq!(
-        llvm::emit(&a, &options).unwrap(),
-        llvm::emit(&b, &options).unwrap()
+        arm64::emit(&a, &options).unwrap(),
+        arm64::emit(&b, &options).unwrap()
+    );
+}
+
+#[test]
+fn inlined_edges_preserve_cycles_and_faults() {
+    let m = build(
+        r#"
+        fn spiral(a:usize, b:usize, c:usize, count:usize) -> usize {
+            let mut x = a;
+            let mut y = b;
+            let mut z = c;
+            for i in 0..count {
+                if i == 4 { continue; }
+                let old = x;
+                x = y;
+                y = z;
+                z = old;
+            }
+            return x ^ (y >> 1) ^ (z >> 2);
+        }
+        fn next(n:usize) -> (usize,error) { return (n+1,0); }
+        pub fn entry(n:usize) -> (usize,error) {
+            let count = next(n)?;
+            return (spiral(n,101,17,count),0);
+        }
+    "#,
+    )
+    .unwrap();
+    let image = arm64::compile(&m, &Default::default()).unwrap();
+    assert_eq!(image.functions.len(), 1);
+    support::run(
+        &image,
+        r#"
+typedef struct { W value, error; } Result;
+Result entry(W);
+int main(void) {
+    for (W i=0; i<300; ++i) {
+        Result r=entry(i);
+        W v[]={i,101,17};
+        W k=(i+1-(i>=4))%3;
+        if (r.error || r.value!=(v[k]^(v[(k+1)%3]>>1)^(v[(k+2)%3]>>2))) return 1;
+    }
+    if (entry(UINT64_MAX).error!=75) return 2;
+    return 0;
+}
+"#,
+    );
+}
+
+#[test]
+fn partial_slice_checks_reject_each_unproved_bound() {
+    let m = build(
+        r#"
+        pub fn len_from(data:&[u8], offset:usize, n:usize) -> (usize,error) {
+            return (data[offset..offset+n].len(),0);
+        }
+        pub fn len_to(data:&[u8], offset:usize) -> (usize,error) {
+            return (data[offset..data.len()].len(),0);
+        }
+    "#,
+    )
+    .unwrap();
+    let image = arm64::compile(
+        &m,
+        &arm64::Options {
+            ranges: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    support::run(
+        &image,
+        r#"
+typedef struct { W value, error; } Result;
+Result len_from(const uint8_t *, W, W, W);
+Result len_to(const uint8_t *, W, W);
+int main(void) {
+    uint8_t data[37]={0};
+    for (W i=0; i<64; ++i) {
+        Result x=len_to(data,37,i);
+        if (i>37 ? x.error!=34 : (x.error || x.value!=37-i)) return 1;
+        for (W n=0; n<64; ++n) {
+            Result y=len_from(data,37,i,n);
+            if (i+n>37 ? y.error!=34 : (y.error || y.value!=n)) return 2;
+        }
+    }
+    return len_from(data,37,1,UINT64_MAX).error!=75;
+}
+"#,
     );
 }

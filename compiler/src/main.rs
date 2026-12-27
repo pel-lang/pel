@@ -1,9 +1,8 @@
 mod application;
-use pel_compiler::{implement, llvm};
+use pel_compiler::{arm64, implement};
 use std::env;
 use std::fs;
-use std::io::Write;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
@@ -11,6 +10,9 @@ fn run() -> Result<(), String> {
         args.next().ok_or_else(|| String::from("missing argument"))
     };
     let mode = next(&mut args)?;
+    if mode == "watch" {
+        return application::watch(args);
+    }
     if mode == "project" {
         return application::run(args);
     }
@@ -33,15 +35,12 @@ fn run() -> Result<(), String> {
     let mut policy = false;
     let mut ranges = false;
     let mut share_brands = false;
-    let mut address = llvm::Address::default();
-    let mut abi = llvm::Abi::default();
+    let mut abi = arm64::Abi::default();
     let mut stack = None;
-    let mut opt = String::from("3");
     let mut files = Vec::new();
     let mut pages = Vec::new();
     let mut claims = Vec::new();
     let mut bindings = std::collections::BTreeMap::new();
-    let mut target = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-o" | "--out" => path = Some(next(&mut args)?),
@@ -82,23 +81,12 @@ fn run() -> Result<(), String> {
             "--share-brands" => share_brands = true,
             "--abi" => {
                 abi = match next(&mut args)?.as_str() {
-                    "fields" => llvm::Abi::Fields,
-                    "indirect" => llvm::Abi::Indirect,
-                    "mixed" => llvm::Abi::Mixed,
+                    "fields" => arm64::Abi::Fields,
+                    "indirect" => arm64::Abi::Indirect,
+                    "mixed" => arm64::Abi::Mixed,
                     _ => return Err("invalid private calling convention".into()),
                 };
             }
-            "--address" => {
-                address = match next(&mut args)?.as_str() {
-                    "native" => llvm::Address::Native,
-                    "load-index" => llvm::Address::LoadIndex,
-                    "index" => llvm::Address::Index,
-                    "load-offset" => llvm::Address::LoadOffset,
-                    "offset" => llvm::Address::Offset,
-                    _ => return Err("unknown address selection".into()),
-                };
-            }
-            "--opt" => opt = next(&mut args)?,
             "--target" => {
                 let name = next(&mut args)?;
                 linux = match name.as_str() {
@@ -106,7 +94,6 @@ fn run() -> Result<(), String> {
                     "arm64-apple-macos" => false,
                     _ => return Err("unsupported ABI".into()),
                 };
-                target = Some(name);
             }
             _ if arg.starts_with('-') => return Err(format!("unknown flag '{arg}'")),
             _ => files.push(arg),
@@ -114,9 +101,6 @@ fn run() -> Result<(), String> {
     }
     if files.is_empty() {
         return Err("expected one or more source files".into());
-    }
-    if !matches!(opt.as_str(), "0" | "1" | "2" | "3" | "s" | "z") {
-        return Err("invalid optimization level".into());
     }
     if !claims.is_empty() && selection.is_some() {
         return Err("use --contract with the ordered source files or --bind MODULE FUNCTION FILE with --select".into());
@@ -257,56 +241,47 @@ fn run() -> Result<(), String> {
             .ok_or_else(|| format!("unknown public symbol '{name}'"))?;
         return emit(pel_compiler::proposal::synthesize(&graph.graphs[id])?);
     }
-    let ir = llvm::emit(
+    if !matches!(mode.as_str(), "object" | "exe") {
+        return Err(
+            "expected check, dump, obligations, ranges, page, proposal, object or exe".into(),
+        );
+    }
+    if mode == "exe" {
+        if entry.is_none() {
+            return Err("provide --entry for an executable".into());
+        }
+        if linux != cfg!(target_os = "linux") {
+            return Err("link an executable on its target system".into());
+        }
+    }
+    let path = path.ok_or("provide --out PATH")?;
+    let bytes = arm64::emit(
         &graph,
-        &llvm::Options {
+        &arm64::Options {
             entry: entry.as_deref(),
             assume_inputs,
             ranges,
-            address,
             abi,
             hooks,
             linux,
         },
     )?;
-    if mode == "ir" {
-        return emit(ir);
+    if mode == "object" {
+        return fs::write(path, bytes).map_err(|e| e.to_string());
     }
-    let mut clang = Command::new("clang");
-    match mode.as_str() {
-        "object" => {
-            clang.arg("-c");
-        }
-        "asm" => {
-            clang.arg("-S");
-        }
-        "exe" if entry.is_some() => {}
-        "exe" => return Err("provide --entry for an executable".into()),
-        _ => {
-            return Err(
-                "expected check, dump, ranges, page, proposal, ir, asm, object or exe".into(),
-            )
-        }
+    let dir = env::temp_dir().join(format!("pel-link-{}", std::process::id()));
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let object = dir.join("unit.o");
+    let status = fs::write(&object, bytes)
+        .and_then(|_| Command::new("cc").arg(&object).arg("-o").arg(path).status());
+    let _ = fs::remove_file(&object);
+    let _ = fs::remove_dir(&dir);
+    let status = status.map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("linker failed with {status}"))
     }
-    if let Some(triple) = target {
-        clang.arg("-target").arg(triple);
-    }
-    let name = path.ok_or_else(|| String::from("provide --out PATH"))?;
-    let mut process = clang
-        .args(["-x", "ir", "-Wno-override-module"])
-        .arg(format!("-O{opt}"))
-        .arg("-")
-        .arg("-o")
-        .arg(name)
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let result = process.stdin.take().unwrap().write_all(ir.as_bytes());
-    let status = process.wait().map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("clang failed with {status}"));
-    }
-    result.map_err(|e| e.to_string())
 }
 
 fn main() -> ExitCode {

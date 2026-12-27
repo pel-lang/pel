@@ -3,8 +3,8 @@ mod generate;
 mod incremental;
 mod project;
 pub use generate::{Emission, Generator, Settings};
-pub use incremental::{Session, Update};
-pub use project::Project;
+pub use incremental::{Session, SnapshotSession, Update};
+pub use project::{Project, ProjectLoader};
 mod select;
 pub mod server;
 

@@ -1,6 +1,6 @@
 use pel_compiler::{
+    arm64::{self, Options},
     compile,
-    llvm::{self, Options},
     workspace::{Session, Workspace},
 };
 
@@ -24,8 +24,8 @@ fn same(full: &str, short: &str) {
                 ..Default::default()
             };
             assert_eq!(
-                llvm::emit(&explicit, &options),
-                llvm::emit(&inferred, &options)
+                arm64::emit(&explicit, &options),
+                arm64::emit(&inferred, &options)
             );
         }
     }
@@ -223,8 +223,8 @@ fn symbolic_replay_depends_on_the_selected_signature_and_nominal_owner() {
         if expected.is_some() {
             let current = live.program(&w, "app", "run").unwrap();
             assert_eq!(
-                llvm::emit(current, &Options::default()),
-                llvm::emit(&check.unwrap(), &Options::default())
+                arm64::emit(current, &Options::default()),
+                arm64::emit(&check.unwrap(), &Options::default())
             );
         } else {
             assert_eq!(update.unwrap_err(), check.unwrap_err());
@@ -277,7 +277,7 @@ fn operation_aliases_with_equal_headers_preserve_declaration_identity() {
     }
     let mut session = Session::default();
     session.analyze(&mut w, "app", "run").unwrap();
-    let before = llvm::emit(
+    let before = arm64::emit(
         session.program(&w, "app", "run").unwrap(),
         &Options::default(),
     );
@@ -288,11 +288,11 @@ fn operation_aliases_with_equal_headers_preserve_declaration_identity() {
         .unwrap();
     let updated = session.analyze(&mut w, "app", "run").unwrap();
     assert!(updated.rebuilt);
-    let after = llvm::emit(
+    let after = arm64::emit(
         session.program(&w, "app", "run").unwrap(),
         &Options::default(),
     );
     let fresh = w.snapshot("app", "run").unwrap().compile(false).unwrap();
-    assert_eq!(after, llvm::emit(&fresh, &Options::default()));
+    assert_eq!(after, arm64::emit(&fresh, &Options::default()));
     assert_ne!(before, after);
 }

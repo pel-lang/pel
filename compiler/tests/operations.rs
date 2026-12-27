@@ -197,7 +197,7 @@ fn edits_to_static_arguments_bind_exact_implementations() {
             assert!(r.reset, "{label}");
         }
         if r.reset {
-            state = vec![String::new(); r.total];
+            state = vec![Vec::new(); r.total];
         }
         for (i, text) in r.chunks {
             state[i] = text;
@@ -271,13 +271,13 @@ fn recovery_and_byte_field_edits_are_compositional() {
         assert_eq!(fresh.is_ok(), accepted, "{to} {:?}", fresh.as_ref().err());
         if let Ok(current) = fresh {
             got.unwrap();
-            let options = pel_compiler::llvm::Options {
+            let options = pel_compiler::arm64::Options {
                 ranges: true,
                 ..Default::default()
             };
             assert_eq!(
-                pel_compiler::llvm::emit(live.unwrap(), &options),
-                pel_compiler::llvm::emit(&current, &options)
+                pel_compiler::arm64::emit(live.unwrap(), &options),
+                pel_compiler::arm64::emit(&current, &options)
             );
         } else {
             got.unwrap_err();

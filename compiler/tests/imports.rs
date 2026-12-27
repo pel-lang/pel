@@ -1,5 +1,7 @@
+mod support;
+
 use pel_compiler::ir::Op;
-use pel_compiler::{build_with, llvm, proposal};
+use pel_compiler::{arm64, build_with, proposal};
 
 const READ: &str = "
 fn common(a: &[u8], b: &[u8]) -> usize
@@ -34,17 +36,35 @@ fn foreign_claims_stay_out_of_code_selection() {
             .count(),
         1
     );
-    let opts = llvm::Options {
+    let opts = arm64::Options {
         ranges: true,
         assume_inputs: true,
         ..Default::default()
     };
-    let ir = llvm::emit(&m, &opts).unwrap();
-    assert!(ir.contains("declare i64 @common(ptr, i64, ptr, i64)"));
-    assert!(ir.contains("call i64 @common("));
+    let image = arm64::compile(&m, &opts).unwrap();
+    assert!(!image.functions.iter().any(|f| f.name == "common"));
+    support::function(&image, external.symbol(), false, &["common"]);
+    support::function(&image, "compare", false, &[external.symbol()]);
+    support::run(
+        &image,
+        r#"
+W compare(const uint8_t *, W);
+W common(const uint8_t *a, W n, const uint8_t *b, W m) {
+    if (a != b || n != 3 || m != 3 || a[2] != 7) _Exit(1);
+    return 18;
+}
+int main(void) {
+    const uint8_t data[] = {8, 9, 7};
+    return compare(data, 3) != 18;
+}
+"#,
+    );
     let reversed = READ.replace("a[k]==b[k]", "a[k]!=b[k]");
     let other = build_with(source, &[&reversed]).unwrap();
-    assert_eq!(llvm::emit(&other, &opts).unwrap(), ir);
+    assert_eq!(
+        arm64::emit(&other, &opts).unwrap(),
+        image.encode(opts.linux).unwrap()
+    );
     assert!(build_with(source, &[]).is_err());
     assert_ne!(m.obligations(), other.obligations());
     assert!(m.obligations().contains(READ));
@@ -54,9 +74,9 @@ fn foreign_claims_stay_out_of_code_selection() {
 fn imports_respect_access_and_check_inputs_at_the_wrapper() {
     let ok = "pub fn transfer(a:&[u8], b:&mut [u8])->usize {return copy(a,b);}";
     let m = build_with(ok, &[WRITE]).unwrap();
-    let ir = llvm::emit(
+    let image = arm64::compile(
         &m,
-        &llvm::Options {
+        &arm64::Options {
             assume_inputs: true,
             ranges: true,
             ..Default::default()
@@ -71,9 +91,30 @@ fn imports_respect_access_and_check_inputs_at_the_wrapper() {
     assert!(inventory.contains("open call transfer b0."));
     assert!(inventory.contains("line 1 to copy"));
     assert!(inventory.contains(&format!("policy {}\n{}", WRITE.len(), WRITE)));
-    assert!(ir.contains(" nobuiltin"));
-    assert_eq!(ir.matches("call void @pel.guard(").count(), 1);
-    assert_eq!(ir.matches("call void @llvm.assume(").count(), 0);
+    let wrapper = m.graphs.iter().find(|g| g.interface.is_some()).unwrap();
+    support::function(&image, wrapper.symbol(), true, &["copy"]);
+    support::function(&image, "transfer", false, &[wrapper.symbol()]);
+    support::run(
+        &image,
+        r#"
+W transfer(const uint8_t *, W, uint8_t *, W);
+W copy(const uint8_t *src, W n, uint8_t *out, W m) {
+    static int called;
+    if (called++ || n != 2 || m != 3) _Exit(1);
+    out[0] = src[0];
+    out[1] = src[1];
+    return n;
+}
+int main(void) {
+    const uint8_t src[] = {27, 31};
+    uint8_t out[] = {0, 0, 99};
+    if (transfer(src, 2, out, 3) != 2 || out[0] != 27 || out[1] != 31 || out[2] != 99) return 2;
+    signal(SIGTRAP, trapped);
+    transfer(src, 2, out, 1);
+    return 3;
+}
+"#,
+    );
     assert!(proposal::from_policy(WRITE).unwrap().contains("stack 0"));
     for bad in [
         "pub fn transfer(a:&[u8])->usize {return copy(a,a);}",

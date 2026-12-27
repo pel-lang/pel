@@ -36,7 +36,7 @@ fn imported_io_requires_the_callers_io_effect() {
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 #[test]
 fn binary_streams_limits_and_failures() {
-    use pel_compiler::llvm;
+    use pel_compiler::arm64;
     use std::{env, fs, process};
 
     let source = r#"
@@ -58,9 +58,9 @@ pub fn relay(input: usize, output: usize, limited: usize, limit: usize) -> error
         .unwrap()
         .compile(false)
         .unwrap();
-    let ir = llvm::emit(
+    let object = arm64::emit(
         &module,
-        &llvm::Options {
+        &arm64::Options {
             hooks: true,
             ranges: true,
             linux: cfg!(target_os = "linux"),
@@ -135,12 +135,12 @@ int main(void) {
     let dir = env::temp_dir().join(format!("pel-standard-io-{}", process::id()));
     fs::create_dir(&dir).unwrap();
     let program = dir.join("relay");
-    let code = dir.join("relay.ll");
+    let code = dir.join("relay.o");
     let driver = dir.join("test.c");
-    fs::write(&code, ir).unwrap();
+    fs::write(&code, object).unwrap();
     fs::write(&driver, harness).unwrap();
-    let built = process::Command::new("clang")
-        .args(["-O2", "-Wno-override-module", "-Itests"])
+    let built = process::Command::new("cc")
+        .args(["-O2", "-Itests"])
         .arg(&code)
         .arg(&driver)
         .arg("-o")

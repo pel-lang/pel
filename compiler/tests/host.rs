@@ -1,4 +1,6 @@
-use pel_compiler::{build, build_with, contracts, llvm, workspace::Workspace};
+mod support;
+
+use pel_compiler::{arm64, build, build_with, contracts, workspace::Workspace};
 
 const HOST: &str = "extern fn send(data: &[u8]) -> (usize, error) with io;";
 const CALLER: &str = "fn main() -> error with io { let n = send(\"ok\")?; return n - 2; }";
@@ -29,16 +31,41 @@ fn host_imports_have_a_distinct_abi_and_no_machine_claim() {
     assert!(contracts::page(binding, 0).is_err());
     assert!(graph.obligations().contains("open host pel_host_send"));
     assert!(!graph.obligations().contains("open binding"));
-    let ir = llvm::emit(
+    let image = arm64::compile(
         &graph,
-        &llvm::Options {
+        &arm64::Options {
             entry: Some("main"),
             ..Default::default()
         },
     )
     .unwrap();
-    assert!(ir.contains("declare %Result @pel_host_send(ptr, i64)"));
-    assert!(ir.contains("define i64 @pel_entry()"));
+    assert!(image
+        .functions
+        .iter()
+        .any(|f| f.public && f.name == "pel_entry"));
+    let main = &graph.graphs[graph.entry("main").unwrap()];
+    support::function(&image, "pel_entry", false, &[main.symbol()]);
+    support::function(&image, binding.symbol(), false, &[symbol]);
+    support::run(
+        &image,
+        r#"
+typedef struct { W value, error; } Result;
+W pel_entry(void);
+static Result result;
+Result pel_host_send(const uint8_t *data, W n) {
+    if (n != 2 || data[0] != 'o' || data[1] != 'k') _Exit(1);
+    return result;
+}
+int main(void) {
+    result = (Result){2, 0};
+    if (pel_entry() != 0) return 2;
+    result = (Result){19, 0};
+    if (pel_entry() != 17) return 3;
+    result = (Result){0, UINT64_C(0x100000002)};
+    return pel_entry() != result.error;
+}
+"#,
+    );
     assert!(build_with(CALLER, &[HOST]).is_err());
 }
 

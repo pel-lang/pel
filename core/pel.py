@@ -1417,7 +1417,7 @@ def parser():
     p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
     p.set_defaults(args=[])
 
-    p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", ["pel check --types examples/cat", "pel check examples/packet/load16.peli --object parts/load16.o", "pel check core/examples/find_from.pel"])
+    p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", ["pel check --types examples/cat", "pel check --types --watch examples/packet", "pel check examples/packet/load16.peli --object parts/load16.o", "pel check core/examples/find_from.pel"])
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="*", help="only these functions")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
@@ -1475,6 +1475,8 @@ def main():
             if args.file.is_dir() and (args.file / "main.pel").is_file():
                 args.file = args.file / "main.pel"
             if args.file.suffix == ".pel" and not (args.command == "build" and args.contract):
+                if args.command == "check" and args.types and args.watch:
+                    return application.watch(args)
                 source = read(args.file)
                 if application.main_source(source):
                     return application.application(args, source)

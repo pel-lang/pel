@@ -37,7 +37,6 @@ seal {
     fn pop[T](v: &mut Vector[T]) -> (T, error) with alloc {
         if v.length == 0 { fail 34; }
         v.length = v.length - 1;
-        let x = take(v.storage[v.length]);
-        return (move(x), 0);
+        return (take(v.storage[v.length]), 0);
     }
 }

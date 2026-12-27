@@ -1,7 +1,7 @@
 use pel_compiler::{
+    arm64::{self, Options},
     build, build_with, contracts,
     ir::Op,
-    llvm::{self, Options},
     parse, proposal,
     tree::{Type, Unit},
     workspace::{Generator, Session, Settings, Workspace},
@@ -12,8 +12,8 @@ fn reject(src: &str, why: &str) {
     assert!(error.contains(why), "{src}\n{error}");
 }
 
-fn object(text: &str) -> String {
-    llvm::emit(&build(text).unwrap(), &Options::default()).unwrap()
+fn object(text: &str) -> Vec<u8> {
+    arm64::emit(&build(text).unwrap(), &Options::default()).unwrap()
 }
 
 #[test]
@@ -35,16 +35,19 @@ fn exact_byte_tokens_survive_delimiters_and_escape_every_octet() {
     assert_eq!(data.as_slice(), &(0..=255).collect::<Vec<_>>());
     assert_eq!(
         g.regs[step.value.unwrap()].ty,
-        Type::View(Unit::Byte, false)
+        Type::View(Unit::BYTE, false)
     );
     let raw = r#"const A:&[u8]=";} fn enum // use xyz;\\\"";
         fn quoted()->&[u8]{return A;}
         pub fn size()->usize{return quoted().len() + "".len();}"#;
     parse::complete_file(raw).unwrap();
-    let ir = object(raw);
-    assert!(ir.contains("private unnamed_addr constant [0 x i8] c\"\""));
-    assert!(ir.contains("\\5C\\22\""));
-    assert!(!ir.contains("fn enum"));
+    let img = arm64::compile(&build(raw).unwrap(), &Options::default()).unwrap();
+    assert!(img.constants.iter().any(|v| !v.public && v.size == 0));
+    assert!(img
+        .constants
+        .iter()
+        .any(|v| img.data[v.offset..v.offset + v.size].ends_with(&[92, 34])));
+    assert!(!img.text.windows(7).any(|w| w == b"fn enum"));
     assert_eq!(
         object(r#"fn x()->&[u8]{return "X";}"#),
         object(r#"fn x()->&[u8]{return "\x58";}"#)
@@ -88,9 +91,22 @@ fn static_initializers_have_checked_byte_bounds_and_exact_widths() {
         const A:&[u8]="\0\xAA\xBB\xCC\xDD";
         const BYTE:u8=B[1];
         pub fn run()->usize{return LE+BE+BYTE+TAIL.len();}"#;
-    let ir = object(source);
-    assert!(ir.contains("3721182122") && ir.contains("2864434397") && ir.contains(" 187"));
-    assert!(!ir.contains("constant [5 x i8]"));
+    let m = build(source).unwrap();
+    let numbers = m
+        .graphs
+        .iter()
+        .flat_map(|g| &g.blocks)
+        .flat_map(|b| &b.steps)
+        .filter_map(|step| match step.op {
+            Op::Constant(n) => Some(n),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for n in [3721182122, 2864434397, 187] {
+        assert!(numbers.contains(&n));
+    }
+    let img = arm64::compile(&m, &Options::default()).unwrap();
+    assert!(!img.constants.iter().any(|v| v.size == 5));
     for (rhs, why) in [
         (r#"A:&[u8]=B; const B:&[u8]=A[..]"#, "cyclic"),
         (r#"A:&[u8]="xyz"[2..1]"#, "bounds"),
@@ -278,7 +294,7 @@ fn chunks_own_their_literals_and_track_transitive_imports() {
         assert_eq!(step.reset, sent == 2);
         version = step.generation;
         if step.reset {
-            chunks = vec![String::new(); 2];
+            chunks = vec![Vec::new(); 2];
         }
         for (id, ir) in step.chunks {
             chunks[id] = ir;
@@ -294,13 +310,12 @@ fn chunks_own_their_literals_and_track_transitive_imports() {
         assert_eq!(
             chunks
                 .iter()
-                .map(|s| s.matches("private unnamed_addr constant").count())
+                .map(|s| s.windows(10).filter(|w| *w == b"pel.bytes.").count())
                 .sum::<usize>(),
             unique
         );
         for chunk in &chunks {
-            assert!(chunk.contains("@pel.bytes.0 = private"));
-            assert!(chunk.contains("ptr @pel.bytes.0,"));
+            assert!(chunk.windows(12).any(|w| w == b"pel.bytes.0\0"));
         }
     }
     edit(&mut w, "app", &mut code, "content; // {} fn run", r#"\q"#);

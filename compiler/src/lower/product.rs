@@ -259,7 +259,7 @@ impl Build<'_, '_> {
             (
                 ResultType::Fallible(_),
                 [x, Expr {
-                    kind: Kind::Number(0, Unit::Word, _),
+                    kind: Kind::Number(0, Unit::WORD, _),
                     ..
                 }],
             ) => x,

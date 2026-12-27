@@ -98,26 +98,20 @@ impl Groups {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Edge {
+pub(crate) struct Edge {
     pub id: usize,
     pub count: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Source {
-    Block(Label),
-    Tail(usize),
-}
-
 #[derive(Debug)]
-pub(super) struct Tail {
+pub(crate) struct Tail {
     pub first: Slot,
     pub next: Option<Edge>,
-    pub paths: Vec<(Source, usize)>,
+    pub count: Option<usize>,
 }
 
 #[derive(Default)]
-pub(super) struct Cleanup {
+pub(crate) struct Cleanup {
     pub locals: BTreeMap<(Label, usize), Vec<Range<Slot>>>,
     pub exits: BTreeMap<Label, Edge>,
     pub tails: Vec<Tail>,
@@ -144,27 +138,22 @@ impl Cleanup {
                 let first = run.start;
                 let id = *known.entry((first, next)).or_insert_with(|| {
                     let id = result.tails.len();
-                    if let Some(edge) = next {
-                        result.tails[edge.id]
-                            .paths
-                            .push((Source::Tail(id), edge.count));
-                    }
                     result.tails.push(Tail {
                         first,
                         next,
-                        paths: Vec::new(),
+                        count: Some(run.len()),
                     });
                     id
                 });
+                if result.tails[id].count != Some(run.len()) {
+                    result.tails[id].count = None;
+                }
                 next = Some(Edge {
                     id,
                     count: run.len(),
                 });
             }
             if let Some(edge) = next {
-                result.tails[edge.id]
-                    .paths
-                    .push((Source::Block(block), edge.count));
                 result.exits.insert(block, edge);
             }
         }

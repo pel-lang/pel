@@ -1,5 +1,5 @@
 use super::{Session, Update, Workspace};
-use crate::llvm::{self, Abi, Address, Encoding};
+use crate::arm64::{self, Abi, Encoding};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
@@ -8,7 +8,6 @@ pub struct Settings {
     pub share_brands: bool,
     pub executable: bool,
     pub abi: Abi,
-    pub address: Address,
     pub assume_inputs: bool,
     pub hooks: bool,
     pub linux: bool,
@@ -16,13 +15,12 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn options(self, symbol: &str) -> llvm::Options<'_> {
-        llvm::Options {
+    fn options(self, symbol: &str) -> arm64::Options<'_> {
+        arm64::Options {
             entry: self.executable.then_some(symbol),
             assume_inputs: self.assume_inputs,
             hooks: self.hooks,
             linux: self.linux,
-            address: self.address,
             ranges: self.ranges,
             abi: self.abi,
         }
@@ -35,7 +33,7 @@ pub struct Emission {
     pub update: Update,
     pub total: usize,
     pub reset: bool,
-    pub chunks: Vec<(usize, String)>,
+    pub chunks: Vec<(usize, Vec<u8>)>,
 }
 
 #[derive(Default)]

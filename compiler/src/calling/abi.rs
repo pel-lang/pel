@@ -25,12 +25,12 @@ impl Abi {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Argument {
+pub(crate) enum Argument {
     Field(usize),
     Record(usize, usize, Mode),
 }
 
-pub(super) struct Parameters {
+pub(crate) struct Parameters {
     pub inputs: Vec<Argument>,
     pub locations: Vec<Option<(usize, usize)>>,
     pub output: Option<usize>,
@@ -73,7 +73,7 @@ impl Parameters {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Pass {
+pub(crate) enum Pass {
     Field(usize),
     Address(Slot),
     Snapshot {
@@ -90,7 +90,7 @@ enum Base {
     Element(Value),
 }
 
-pub(super) struct Plan {
+pub(crate) struct Plan {
     pub active: bool,
     pub bytes: usize,
     pub calls: BTreeMap<(usize, usize), Vec<Pass>>,
@@ -251,5 +251,81 @@ impl Boundary<'_> {
             parts.extend((results..args.len()).map(Pass::Field));
         }
         Ok((parts, bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_inputs_and_results_use_the_selected_layout() {
+        let module = crate::build(include_str!("../../tests/boundary.pel")).unwrap();
+        for abi in [Abi::Fields, Abi::Indirect, Abi::Mixed] {
+            let params = |name: &str| {
+                let g = module.graphs.iter().find(|g| g.symbol() == name).unwrap();
+                Parameters::new(&g.sig, &module.memory, abi)
+            };
+            for name in ["pel_local.again", "pel_local.present", "pel_local.inspect"] {
+                let input = params(name);
+                if abi == Abi::Fields {
+                    assert_eq!(input.inputs.len(), input.locations.len());
+                    assert!(input.inputs.len() > 1);
+                } else {
+                    assert!(matches!(input.inputs.as_slice(), [Argument::Record(..)]));
+                }
+            }
+            assert_eq!(
+                params("pel_local.empty").output.is_some(),
+                abi != Abi::Fields
+            );
+            assert_eq!(
+                params("pel_local.tiny").output.is_some(),
+                abi == Abi::Indirect
+            );
+        }
+    }
+
+    #[test]
+    fn direct_read_avoids_a_copy_only_if_the_source_is_stable() {
+        let module = crate::build(
+            "
+            struct Triple {a:usize,b:usize,c:usize}
+            fn value(t:&Triple)->usize{return t.a;}
+            fn maybe(t:&Triple,x:&mut Triple)->usize{x.a=21;return t.a;}
+            fn literal(n:usize)->Triple{return Triple{b:1,a:n,c:0};}
+            pub fn get(n:usize)->usize{let item=literal(n);return value(item);}
+            pub fn get2(n:usize)->usize{let mut item=literal(n);return maybe(item,item);}
+        ",
+        )
+        .unwrap();
+        for abi in [Abi::Mixed, Abi::Indirect] {
+            let params = module
+                .graphs
+                .iter()
+                .map(|g| Parameters::new(&g.sig, &module.memory, abi))
+                .collect::<Vec<_>>();
+            let plan =
+                |name: &str| Plan::new(&module, module.find(name).unwrap(), &params, abi).unwrap();
+            let stable = plan("get");
+            assert_eq!(stable.bytes, 0);
+            assert!(stable
+                .calls
+                .values()
+                .any(|v| matches!(v.as_slice(), [Pass::Address(_)])));
+            let changed = plan("get2");
+            assert_eq!(changed.bytes, 24);
+            assert!(changed.calls.values().any(|v| matches!(
+                v.as_slice(),
+                [
+                    Pass::Snapshot {
+                        first: 0,
+                        offset: 0,
+                        ..
+                    },
+                    Pass::Address(_)
+                ]
+            )));
+        }
     }
 }

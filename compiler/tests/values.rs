@@ -1,7 +1,7 @@
 use pel_compiler::{
+    arm64::{self, Options},
     build, build_with, contracts,
     ir::{Module, Op},
-    llvm::{self, Options},
     parse, proposal,
     tree::{Type, Unit},
     workspace::{Analyzer, Generator, Session, Settings, Workspace},
@@ -28,11 +28,11 @@ fn literals(m: &Module) -> Vec<(u64, Type)> {
 #[test]
 fn exact_literals_and_named_integer_widths() {
     for (ty, bits, unit) in [
-        ("u8", 8, Unit::Byte),
-        ("u16", 16, Unit::Half),
-        ("u32", 32, Unit::Int),
-        ("usize", 64, Unit::Word),
-        ("u64", 64, Unit::Word),
+        ("u8", 8, Unit::BYTE),
+        ("u16", 16, Unit::HALF),
+        ("u32", 32, Unit::INT),
+        ("usize", 64, Unit::WORD),
+        ("u64", 64, Unit::WORD),
     ] {
         let n = (1u128 << bits) - 1;
         let src = format!("pub fn tag()->usize{{return MAX;}} const MAX:{ty}=0X{n:X};");
@@ -43,7 +43,7 @@ fn exact_literals_and_named_integer_widths() {
         let direct = format!("pub fn tag()->usize{{return 0x{n:x};}}");
         assert_eq!(
             literals(&build(&direct).unwrap()),
-            [(n as u64, Type::Number(Unit::Word))]
+            [(n as u64, Type::Number(Unit::WORD))]
         );
         reject(
             &src.replace(&format!("0X{n:X}"), &(n + 1).to_string()),
@@ -209,7 +209,7 @@ fn aliases_are_hygienic_and_never_cross_kinds() {
     assert_eq!(
         literals(&m)
             .iter()
-            .filter(|(_, ty)| *ty == Type::Number(Unit::Half))
+            .filter(|(_, ty)| *ty == Type::Number(Unit::HALF))
             .map(|x| x.0)
             .collect::<Vec<_>>(),
         [17, 33]
@@ -387,7 +387,7 @@ fn updates_track_transitive_values_and_replay_unchanged_dependencies() {
             }
         }
         if reset {
-            chunks = vec![String::new(); emitted.total];
+            chunks = vec![Vec::new(); emitted.total];
         }
         for (index, text) in emitted.chunks {
             chunks[index] = text;
@@ -413,8 +413,8 @@ fn updates_track_transitive_values_and_replay_unchanged_dependencies() {
             ..Options::default()
         };
         assert_eq!(
-            llvm::emit(current, &opts).unwrap(),
-            llvm::emit(&cold, &opts).unwrap()
+            arm64::emit(current, &opts).unwrap(),
+            arm64::emit(&cold, &opts).unwrap()
         );
     }
     assert!(cache.check(w.snapshot("logic", "run").unwrap()).reused);

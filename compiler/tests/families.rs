@@ -1,4 +1,4 @@
-use pel_compiler::build;
+use pel_compiler::{arm64, build};
 
 #[test]
 fn nested_instances_preserve_nominal_layout() {
@@ -98,11 +98,24 @@ fn reject_malformed_parameters_and_untyped_operations() {
 fn record_declaration_order_is_absent_from_code_identities() {
     let a = "struct NamesSTRIDE{data:Buffer[u64]}";
     let b = "struct FIELDS{next:Buffer[NamesSTRIDE]}";
-    let ir = |defs: String| {
-        let m=build(&format!("{defs} pub fn demo(n:usize)->(usize,error) with alloc{{let v=allocate[FIELDS](n)?;return (v.len(),0);}}")).unwrap();
-        pel_compiler::llvm::emit(&m, &Default::default()).unwrap()
+    let image = |defs: String| {
+        let m = build(&format!(
+            "{defs}
+            pub fn demo(n:usize)->(usize,error) with alloc {{
+                let v=allocate[FIELDS](n)?;
+                return (v.len(),0);
+            }}"
+        ))
+        .unwrap();
+        arm64::compile(&m, &Default::default()).unwrap()
     };
-    let first = ir(format!("{a} {b}"));
-    assert_eq!(first, ir(format!("{b} {a}")));
-    assert!(first.contains("@pel.release.NamesSTRIDE("));
+    let first = image(format!("{a} {b}"));
+    let second = image(format!("{b} {a}"));
+    for linux in [false, true] {
+        assert_eq!(first.encode(linux).unwrap(), second.encode(linux).unwrap());
+    }
+    assert!(first
+        .functions
+        .iter()
+        .any(|f| f.name == "pel.release.FIELDS"));
 }

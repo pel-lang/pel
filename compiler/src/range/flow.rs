@@ -67,9 +67,16 @@ impl super::Plan {
     }
 }
 
+pub(crate) enum SliceCheck {
+    End,
+    Order,
+}
+
 #[derive(Default)]
 pub(crate) struct Choices {
     pub removed: BTreeSet<Value>,
+    pub transfers: BTreeMap<Label, super::transfer::Transfer>,
+    pub slices: BTreeMap<Value, SliceCheck>,
     pub local: BTreeSet<Value>,
     pub inferred: BTreeSet<Value>,
     flow: Flow,
@@ -80,6 +87,22 @@ impl Choices {
         let p = plan(g);
         Self {
             removed: p.removable(),
+            transfers: p.transfers,
+            slices: p
+                .decisions
+                .iter()
+                .filter_map(|d| {
+                    let [end, order] = d.reasons.as_slice() else {
+                        return None;
+                    };
+                    let remaining = match (d.proved(end), d.proved(order)) {
+                        (false, true) => SliceCheck::End,
+                        (true, false) => SliceCheck::Order,
+                        _ => return None,
+                    };
+                    Some((d.status, remaining))
+                })
+                .collect(),
             local: p.fresh,
             inferred: BTreeSet::new(),
             flow: p.flow,

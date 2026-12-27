@@ -1,6 +1,6 @@
 use pel_compiler::{
+    arm64::{self, Options},
     build, compile,
-    llvm::{self, Options},
     workspace::{Session, Workspace},
 };
 
@@ -22,8 +22,8 @@ fn same(explicit: &str, inferred: &str) {
                 ..Default::default()
             };
             assert_eq!(
-                llvm::emit(&original, &options),
-                llvm::emit(&short, &options)
+                arm64::emit(&original, &options),
+                arm64::emit(&short, &options)
             );
         }
     }
@@ -494,8 +494,8 @@ fn replay_reinfers_types_and_refuses_stale_targets() {
                 ..Default::default()
             };
             assert_eq!(
-                llvm::emit(current, &opts),
-                llvm::emit(&fresh.unwrap(), &opts)
+                arm64::emit(current, &opts),
+                arm64::emit(&fresh.unwrap(), &opts)
             );
             assert!(current.graphs.iter().any(|g| g.symbol().contains(expected)));
             assert_eq!(update.unwrap().rebuilt, rebuilt);

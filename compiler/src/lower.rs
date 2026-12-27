@@ -107,6 +107,7 @@ fn emit(
         ));
     }
     let graph = Graph {
+        iterations: Vec::new(),
         data: StaticData::Absent,
         interface: match &f.specification {
             Specification::Imported(text) => Some(Interface {
@@ -450,7 +451,7 @@ impl Build<'_, '_> {
         }
         match &x.kind {
             Kind::Bytes(bytes) => {
-                let ty = Type::View(Unit::Byte, false);
+                let ty = Type::View(Unit::BYTE, false);
                 let root = if let StaticData::Local(slot) = self.graph.data {
                     slot
                 } else {
@@ -532,6 +533,13 @@ impl Build<'_, '_> {
                     _ => self.checked(node, WORD, None),
                 }
             }
+            Kind::Call(n, _, _, false) if n == "take" => {
+                let p = self.operand(x)?;
+                if matches!(self.graph.places[p].ty, Type::Record(..)) {
+                    return Err(self.error("expected a field or scalar value"));
+                }
+                Ok(self.load(p))
+            }
             Kind::Call(n, _, args, q) => self
                 .call(n, args, *q)?
                 .ok_or_else(|| self.error("expected a result")),
@@ -577,7 +585,7 @@ impl Build<'_, '_> {
                 self.need(Effects::Io)?;
                 let f = self.word(fd)?;
                 let v = self.eval(s)?;
-                let v = self.fit(v, Type::View(Unit::Byte, name == "read"))?;
+                let v = self.fit(v, Type::View(Unit::BYTE, name == "read"))?;
                 let op = if name == "read" {
                     Op::Input(f, v)
                 } else {
@@ -666,9 +674,12 @@ impl Build<'_, '_> {
             return self.read_element(&access, name, mutable, annotation, false);
         }
         if let Kind::Call(f, _, args, false) = &x.kind {
-            if f == "take" && args.len() == 1 {
+            if f == "take" {
+                let [item] = args.as_slice() else {
+                    return Err(self.error("take needs an indexed place"));
+                };
                 let access = self
-                    .indexed(&args[0])?
+                    .indexed(item)?
                     .ok_or_else(|| self.error("take needs an indexed place"))?;
                 return self.read_element(&access, name, mutable, annotation, true);
             }
@@ -853,6 +864,14 @@ impl Build<'_, '_> {
                 let entry = self.block();
                 let next = self.block();
                 let exit = self.block();
+                self.graph.iterations.push(Iteration {
+                    enter: self.at.unwrap(),
+                    first: entry,
+                    next,
+                    cursor: i,
+                    low: lo,
+                    high: hi,
+                });
                 self.close(End::Jump(head));
                 self.at = Some(head);
                 let cursor = self.load(i);

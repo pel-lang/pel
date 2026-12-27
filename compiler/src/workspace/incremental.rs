@@ -241,6 +241,80 @@ impl Active {
 }
 
 #[derive(Default)]
+pub struct SnapshotSession {
+    previous: Option<(Snapshot, Active)>,
+}
+
+impl SnapshotSession {
+    fn changes(before: &Snapshot, after: &Snapshot, active: &Active) -> Option<Rebuild> {
+        if before.same_inputs(after) {
+            return Some(Ok(Vec::new()));
+        }
+        if active.erased
+            || before.data.entry != after.data.entry
+            || before.policies() != after.policies()
+            || before.contracts() != after.contracts()
+            || before.declarations().len() != after.declarations().len()
+        {
+            return None;
+        }
+        let old = before.source();
+        let new = after.source();
+        let mut changed = None;
+        for (a, b) in before.declarations().iter().zip(after.declarations()) {
+            if a.module != b.module
+                || a.name != b.name
+                || a.resolved != b.resolved
+                || a.requirements != b.requirements
+            {
+                return None;
+            }
+            if old[a.source.clone()] != new[b.source.clone()] {
+                if changed.is_some() {
+                    return None;
+                }
+                changed = Some((a, b));
+            }
+        }
+        let (a, b) = changed?;
+        if [a, b].iter().any(|d| d.record || d.constant || d.sealed)
+            || old[..a.interface_end] != new[..b.interface_end]
+            || old[a.source.end..] != new[b.source.end..]
+            || height(&old[a.source.clone()]) != height(&new[b.source.clone()])
+        {
+            return None;
+        }
+        let pos = active.positions.get(&(b.module.clone(), b.name.clone()))?;
+        let contract = after
+            .contracts()
+            .iter()
+            .find(|p| p.module == b.module && p.name == b.name);
+        active.prepare(
+            &new[b.source.clone()],
+            pos.line,
+            contract.map(|p| p.text.as_ref()),
+        )
+    }
+
+    pub fn check(&mut self, request: &Snapshot) -> Result<&Module, String> {
+        let updates = self
+            .previous
+            .as_ref()
+            .and_then(|(prev, active)| Self::changes(prev, request, active));
+        if let Some(updates) = updates {
+            let (prev, active) = self.previous.as_mut().unwrap();
+            for (i, graph) in updates? {
+                active.program.graphs[i] = graph;
+            }
+            *prev = request.clone();
+        } else {
+            self.previous = Some((request.clone(), Active::new(request.clone(), true)?));
+        }
+        Ok(&self.previous.as_ref().unwrap().1.program)
+    }
+}
+
+#[derive(Default)]
 pub struct Session {
     active: Option<Active>,
 }

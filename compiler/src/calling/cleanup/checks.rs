@@ -1,5 +1,5 @@
 use super::*;
-use crate::llvm::{Abi, Moves};
+use crate::calling::{Abi, Moves};
 use std::collections::{BTreeSet, VecDeque};
 
 fn inspect(module: &Module, index: usize, abi: Abi) -> (usize, usize, usize) {

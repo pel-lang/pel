@@ -1,4 +1,4 @@
-use pel_compiler::{build, llvm};
+use pel_compiler::{arm64, build};
 
 fn attempt(body: &str) -> Result<(), String> {
     let src = format!(
@@ -26,9 +26,9 @@ fn attempt(body: &str) -> Result<(), String> {
     );
     let module = build(&src)?;
     for ranges in [false, true] {
-        llvm::emit(
+        arm64::emit(
             &module,
-            &llvm::Options {
+            &arm64::Options {
                 ranges,
                 ..Default::default()
             },
@@ -128,4 +128,75 @@ fn generic_exchange_and_removal_use_normal_language_operations() {
     assert!(inventory.contains("open body pel_local.exchange.Group"));
     assert!(inventory.contains("open body pel_local.exchange.8"));
     assert!(inventory.contains("open body groups"));
+}
+
+#[test]
+fn a_borrow_into_a_buffer_blocks_replacing_it_or_moving_its_parent() {
+    let prefix = "
+        fn first(rows:&[Buffer[u8]]) -> &[u8] { return rows[0][..]; }
+        fn trial() -> (usize, error) with alloc {
+            let mut rows = allocate[Buffer[u8]](2)?;
+            resize(rows[0], 3)?;
+            let loan = first(rows);
+        ";
+    for action in [
+        "resize(rows, 4)?;",
+        "resize(rows[0], 4)?;",
+        "let payload = take(rows[0]);",
+        "let payload = allocate[u8](4)?; rows[0] = move(payload);",
+        "let owner = move(rows);",
+        "drop(rows);",
+    ] {
+        let source = format!("{prefix} {action} return (loan.len(), 0); }}");
+        let msg = build(&source).unwrap_err();
+        assert!(
+            msg.contains("live view") || msg.contains("moved or released"),
+            "{action} {msg}"
+        );
+        let valid = format!("{prefix} let n = loan.len(); {action} return (n, 0); }}");
+        build(&valid).unwrap_or_else(|err| panic!("{action} {err}"));
+    }
+}
+
+#[test]
+fn nested_buffers_enforce_storage_and_access_constraints() {
+    for (source, reason) in [
+        ("pub fn f(items:&[Buffer[u8]])->usize { return items.len(); }", "public slices"),
+        ("fn f(items:&[Buffer[u8]])->error with alloc { let b=take(items[0]); return 0; }", "shared slice"),
+        ("fn f(items:&[Buffer[u8]])->error with alloc { resize(items[0], 4)?; return 0; }", "shared slice"),
+        ("fn f(items:&mut [Buffer[u8]])->error with alloc { let b=take(items[0]); items[1]=move(b); drop(b); return 0; }", "moved or released"),
+        ("fn f()->(&[u8],error) with alloc { let items=allocate[Buffer[u8]](1)?; return (items[0][..],0); }", "escapes"),
+        ("seal {struct Handle { id:usize }} fn f()->error with alloc { let items=allocate[Buffer[Handle]](1)?; return 0; }", "zero constructor"),
+    ] {
+        let msg = build(source).unwrap_err();
+        assert!(msg.contains(reason), "{source} {msg}");
+    }
+}
+
+#[test]
+fn fresh_values_and_take_work_in_element_assignments_and_returns() {
+    let valid = "
+        fn remove[T](rows:&mut [T]) -> (T,error) with alloc {
+            return (take(rows[0]), 0);
+        }
+        fn sample(n: usize) -> (usize,error) with alloc {
+            let mut rows = allocate[Buffer[usize]](2)?;
+            rows[1] = allocate[usize](n)?;
+            rows[0] = take(rows[1]);
+            let mut data = remove(rows)?;
+            data[0] = n;
+            return (remove(data)?,0);
+        }";
+    build(valid).unwrap();
+    for bad in [
+        "rows[1] = allocate[u8](n)?;",
+        "rows[1] = rows[0];",
+        "let b = allocate[usize](n)?; rows[1] = b;",
+        "let x = take();",
+    ] {
+        assert!(
+            build(&valid.replace("rows[1] = allocate[usize](n)?;", bad)).is_err(),
+            "{bad}"
+        );
+    }
 }

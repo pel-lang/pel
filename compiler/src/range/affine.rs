@@ -7,6 +7,7 @@ const BUDGET: usize = 192;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum Atom {
     Input(usize),
+    Place(usize),
     Value(usize),
 }
 

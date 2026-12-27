@@ -1,11 +1,17 @@
-use pel_compiler::{build, contracts, llvm, proposal};
-use std::collections::{BTreeMap, BTreeSet};
+use pel_compiler::{
+    arm64, build, contracts,
+    object::{Kind, Object},
+    proposal,
+};
 
-fn emit(program: &str) -> String {
-    let m = build(program).unwrap();
-    llvm::emit(
-        &m,
-        &llvm::Options {
+fn image(program: &str) -> Object {
+    compile(&build(program).unwrap())
+}
+
+fn compile(module: &pel_compiler::ir::Module) -> Object {
+    arm64::compile(
+        module,
+        &arm64::Options {
             hooks: true,
             ..Default::default()
         },
@@ -13,56 +19,35 @@ fn emit(program: &str) -> String {
     .unwrap()
 }
 
-fn symbol(line: &str) -> &str {
-    line.split_once('@').unwrap().1.split_once('(').unwrap().0
+fn calls<'a>(image: &'a Object, name: &str) -> Vec<&'a str> {
+    let function = image.functions.iter().find(|f| f.name == name).unwrap();
+    assert!(!function.public);
+    let range = function.offset..function.offset + function.size;
+    image
+        .relocations
+        .iter()
+        .filter(|r| r.kind == Kind::Branch26 && range.contains(&r.offset))
+        .map(|r| r.name.as_str())
+        .collect()
 }
 
-fn check_calls(ir: &str) {
-    let mut calls = BTreeMap::new();
-    for body in ir.split("define internal ").skip(1) {
-        let body = body.split_once("\n}").unwrap().0;
-        let name = symbol(body.lines().next().unwrap());
-        if !["pel.release", "pel.trim.", "pel.walk.", "pel.begin."]
-            .iter()
-            .any(|p| name.starts_with(p))
-        {
-            continue;
+fn check_walk(image: &Object) {
+    assert_eq!(calls(image, "pel.release"), ["pel_free"]);
+    let walk = calls(image, "pel.trim");
+    assert!(!walk.is_empty());
+    assert!(walk.iter().all(|&target| target == "pel.release"));
+    for f in &image.functions {
+        if f.name.starts_with("pel.release.") {
+            assert_eq!(calls(image, &f.name), ["pel.trim"]);
         }
-        for op in ["alloca ", "ptrtoint ", "inttoptr "] {
-            assert!(!body.contains(op), "{name} uses {op}");
-        }
-        let mut edges = BTreeSet::new();
-        for line in body.lines().filter(|line| line.contains("call ")) {
-            let to = symbol(line);
-            if to != "pel_free" {
-                edges.insert(to);
-            }
-        }
-        calls.insert(name, edges);
     }
-    assert!(calls.contains_key("pel.release"));
-    while !calls.is_empty() {
-        let old = calls.len();
-        let leaves = calls
-            .iter()
-            .filter(|(_, edges)| edges.is_empty())
-            .map(|(name, _)| *name)
-            .collect::<BTreeSet<_>>();
-        calls.retain(|name, outgoing| {
-            outgoing.retain(|target| !leaves.contains(target));
-            !leaves.contains(name)
-        });
-        assert!(
-            calls.len() < old,
-            "destructor cycle or unexpected callee {calls:?}"
-        );
-    }
+    image.encode(true).unwrap();
 }
 
 const ROOT: &str = "pub fn run(n:usize)->error with alloc {let v=allocate[Root](n)?;return 0;}";
 
 #[test]
-fn one_loop_per_recursive_component() {
+fn one_stackless_walk_serves_multiple_recursive_components() {
     let sources = [
         "struct Root { stem: Buffer[Branch], notes: Buffer[Name] }",
         "struct Name { text: Buffer[u8] }",
@@ -70,24 +55,16 @@ fn one_loop_per_recursive_component() {
         "struct Row { a: Buffer[Name], entries:Buffer[Branch] }",
         "struct Index { next:Buffer[Index] }",
     ];
-    let code = emit(&(sources.join("\n") + ROOT));
-    assert_eq!(
-        code,
-        emit(&(sources.into_iter().rev().collect::<Vec<_>>().join("\n") + ROOT))
-    );
-    assert_eq!(code.matches("define internal void @pel.walk.").count(), 2);
-    assert_eq!(code.matches("define internal ptr @pel.begin.").count(), 3);
-    for row in ["Root", "Name", "Branch", "Row", "Index"] {
-        assert!(code.contains(&format!(
-            "define internal void @pel.release.{row}(ptr %slot)"
-        )));
-    }
-    check_calls(&code);
+    let code = image(&(sources.join("\n") + ROOT));
+    let reversed = image(&(sources.into_iter().rev().collect::<Vec<_>>().join("\n") + ROOT));
+    assert_eq!(code.encode(false).unwrap(), reversed.encode(false).unwrap());
+    assert_eq!(calls(&code, "pel.release.Root"), ["pel.trim"]);
+    check_walk(&code);
 }
 
 #[test]
 fn generic_recursive_and_bounded_rows() {
-    let recursive = emit(
+    let recursive = image(
         "
         struct Node[T] { label:T, children:Buffer[Node[T]] }
         pub fn both(n:usize)->error with alloc {
@@ -96,17 +73,15 @@ fn generic_recursive_and_bounded_rows() {
             return 0;
         }",
     );
-    assert_eq!(
-        recursive.matches("define internal void @pel.walk.").count(),
-        2
-    );
-    check_calls(&recursive);
-    let direct = emit(&format!(
+    for root in ["pel.release.Node.8", "pel.release.Node.64"] {
+        assert_eq!(calls(&recursive, root), ["pel.trim"]);
+    }
+    check_walk(&recursive);
+    let direct = image(&format!(
         "struct Root {{ rows:Buffer[Row] }} struct Row {{ bytes:Buffer[u8] }}{ROOT}"
     ));
-    assert!(!direct.contains("@pel.walk."));
-    assert!(direct.contains("call void @pel.release.Row(ptr %ptr0)"));
-    check_calls(&direct);
+    assert_eq!(calls(&direct, "pel.release.Root"), ["pel.trim"]);
+    check_walk(&direct);
 }
 
 #[test]
@@ -118,33 +93,62 @@ fn stored_owners_need_independent_machine_support() {
         include_str!("grove.pel")
     );
     let module = build(&source).unwrap();
-    check_calls(&emit(&source));
+    let code = compile(&module);
+    check_walk(&code);
     for name in ["prefix", "spine", "grove", "woven"] {
         let f = &module.graphs[module.find(name).unwrap()];
         assert!(contracts::page(f, 4096).is_err());
         assert!(proposal::synthesize(f).is_err());
     }
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    check_deep(&code);
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+fn check_deep(code: &Object) {
+    use std::{env, fs, process};
+    let dir = env::temp_dir().join(format!("pel-destruction-{}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    let linux = cfg!(target_os = "linux");
+    let object = dir.join("trees.o");
+    let library = dir.join("check.so");
+    fs::write(&object, code.encode(linux).unwrap()).unwrap();
+    let shared = if linux { "-shared" } else { "-dynamiclib" };
+    let built = process::Command::new("cc")
+        .args(["-std=c11", "-fPIC", shared, "tests/destruction.c"])
+        .arg(object)
+        .arg("-o")
+        .arg(&library)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let ran = process::Command::new("python3")
+        .args(["-IB", "tests/destruction.py"])
+        .arg(library)
+        .arg("--deep")
+        .status()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(ran.success());
 }
 
 #[test]
 fn emit_only_reachable_storage_shapes() {
-    let plain = emit(
+    let plain = image(
         "struct Unused { inner:Buffer[Unused] }
         pub fn length(a:&[u8])->usize {return a.len();}",
     );
-    assert!(!plain.contains("@pel.release.Unused"));
-    assert!(!plain.contains("@pel.walk."));
-    let selected = emit(
-        "struct Tree { children:Buffer[Tree] }
-        struct Sibling { children:Buffer[Sibling] }
-        struct Root { child:Buffer[Tree] }
-        pub fn allocate_some(n:usize)->error with alloc {
-            let v=allocate[Root](n)?;
-            return 0;
-        }",
+    assert_eq!(plain.functions.len(), 1);
+    assert_eq!(plain.functions[0].name, "length");
+    let tree = format!(
+        "struct Tree {{ children:Buffer[Tree] }} struct Root {{ child:Buffer[Tree] }}{ROOT}"
     );
-    assert!(selected.contains("@pel.walk.Tree"));
-    assert!(selected.contains("@pel.release.Root"));
-    assert!(!selected.contains("Sibling"));
-    check_calls(&selected);
+    let selected = image(&tree);
+    let extra = image(&format!(
+        "struct Sibling {{ children:Buffer[Sibling] }}{tree}"
+    ));
+    assert_eq!(selected.encode(true).unwrap(), extra.encode(true).unwrap());
+    let leaf = image(&tree.replace("children:Buffer[Tree]", "children:Buffer[u8]"));
+    assert_ne!(selected.text, leaf.text);
+    check_walk(&selected);
 }

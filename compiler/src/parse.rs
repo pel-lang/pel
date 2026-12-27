@@ -458,7 +458,7 @@ impl<'a> Parser<'a> {
         } else if matches!(self.here().text, "usize" | "u64" | "u32" | "u16" | "u8") {
             Type::Number(self.unit()?)
         } else if self.eat("&") && self.eat("[") && self.eat("u8") && self.eat("]") {
-            Type::View(Unit::Byte, false)
+            Type::View(Unit::BYTE, false)
         } else {
             return Err(self.error("expected an unsigned, boolean or &[u8] constant type"));
         };
@@ -706,31 +706,40 @@ impl<'a> Parser<'a> {
 
     fn unit(&mut self) -> Checked<Unit> {
         if self.eat("usize") || self.eat("u64") {
-            Ok(Unit::Word)
+            Ok(Unit::WORD)
         } else if self.eat("u16") {
-            Ok(Unit::Half)
+            Ok(Unit::HALF)
         } else if self.eat("u32") {
-            Ok(Unit::Int)
+            Ok(Unit::INT)
         } else if self.eat("u8") {
-            Ok(Unit::Byte)
+            Ok(Unit::BYTE)
         } else if let Some(i) = self.parameters.iter().position(|name| self.at(name)) {
             self.i += 1;
-            Ok(Unit::Param(i))
+            Ok(Unit::param(i))
         } else if let Some((_, id)) = self.brands.iter().find(|(name, _)| self.at(name)) {
             self.i += 1;
-            Ok(Unit::Row(*id))
+            Ok(Unit::row(*id))
         } else if self.open_type() {
-            Ok(Unit::Row(self.unresolved_record()?))
+            Ok(Unit::row(self.unresolved_record()?))
         } else if let Some(id) = self.records.iter().position(|(name, _)| self.at(name)) {
             self.i += 1;
-            Ok(Unit::Row(self.application(id)?))
+            Ok(Unit::row(self.application(id)?))
         } else {
             Err(self.error("expected an element type"))
         }
     }
     fn bracket(&mut self) -> Checked<Unit> {
         self.expect("[")?;
-        let unit = self.unit()?;
+        self.depth += 1;
+        if self.depth > 96 {
+            return Err(self.error("type expression too deep"));
+        }
+        let unit = if self.eat("Buffer") {
+            self.bracket()?.buffer()?
+        } else {
+            self.unit()?
+        };
+        self.depth -= 1;
         self.expect("]")?;
         Ok(unit)
     }
@@ -777,7 +786,7 @@ impl<'a> Parser<'a> {
         let name = self.name()?;
         self.binders(false)?;
         self.expect("{")?;
-        let mut fields = vec![("$tag".into(), Type::Number(Unit::Byte))];
+        let mut fields = vec![("$tag".into(), Type::Number(Unit::BYTE))];
         let mut cases = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         while !self.at("}") {
@@ -811,7 +820,7 @@ impl<'a> Parser<'a> {
             return Err(self.error("an enum needs between 1 and 65536 variants"));
         }
         if cases.len() > 256 {
-            fields[0].1 = Type::Number(Unit::Half);
+            fields[0].1 = Type::Number(Unit::HALF);
         }
         self.expect("}")?;
         Ok(Record {
@@ -898,12 +907,12 @@ impl<'a> Parser<'a> {
                 return Err(self
                     .error("expected a concrete host signature without contracts or a finalizer"));
             }
-            let word = Type::Number(Unit::Word);
+            let word = Type::Number(Unit::WORD);
             if f.effects != Effects::Io
                 || f.result.value().is_some_and(|t| t != word)
                 || f.inputs
                     .iter()
-                    .any(|(_, t)| *t != word && !matches!(t, Type::View(Unit::Byte, _)))
+                    .any(|(_, t)| *t != word && !matches!(t, Type::View(Unit::BYTE, _)))
             {
                 return Err(self.error("host functions need with io, word or byte-slice inputs, and a word, error or (usize, error) result"));
             }
@@ -1265,7 +1274,7 @@ impl<'a> Parser<'a> {
             }
             .map_err(|_| self.error("invalid unsigned integer"))?;
             self.i += 1;
-            Kind::Number(n, Unit::Word, NumberSource::Literal)
+            Kind::Number(n, Unit::WORD, NumberSource::Literal)
         } else {
             let id = self.name()?;
             let arg = self.call_arguments()?;

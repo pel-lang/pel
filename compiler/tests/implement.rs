@@ -1,4 +1,10 @@
-use pel_compiler::{contracts, implement, ir, llvm, proposal};
+mod support;
+
+use pel_compiler::{
+    arm64, contracts, implement, ir,
+    object::{Kind, Object},
+    proposal,
+};
 
 const READ: &str = "fn load16(table: &[u8], i: usize) -> usize
     stack 0
@@ -20,16 +26,20 @@ fn program(code: &str, pages: &[&str]) -> ir::Module {
     implement(code, &[], pages, false).unwrap()
 }
 
-fn generate(m: &ir::Module, assume_inputs: bool) -> String {
-    llvm::emit(
+fn native(m: &ir::Module, assume_inputs: bool) -> Object {
+    arm64::compile(
         m,
-        &llvm::Options {
+        &arm64::Options {
             assume_inputs,
             ranges: true,
             ..Default::default()
         },
     )
     .unwrap()
+}
+
+fn generate(m: &ir::Module) -> Vec<u8> {
+    native(m, true).encode(cfg!(target_os = "linux")).unwrap()
 }
 
 #[test]
@@ -44,12 +54,28 @@ fn a_declaration_supplies_parameters_and_guards() {
     assert!(contracts::page(g, 16).is_err());
     assert!(m.obligations().contains("open body load16\npolicy "));
     assert!(m.obligations().contains(READ));
-    assert!(generate(&m, true).contains("call void @llvm.assume("));
-    assert!(generate(&m, false).contains("call void @pel.guard("));
+    support::function(&native(&m, true), "load16", false, &[]);
+    support::function(&native(&m, false), "load16", true, &[]);
     let caller = format!("{BODY}\npub fn first(xs:&[u8])->usize {{return load16(xs,0);}}");
     let called = program(&caller, &[READ]);
-    assert!(!generate(&called, true).contains("call void @llvm.assume("));
-    assert!(generate(&called, true).contains("call void @pel.guard("));
+    let image = native(&called, true);
+    support::function(&image, "load16", true, &[]);
+    support::function(&image, "first", false, &["load16"]);
+    assert_eq!(image.text, native(&called, false).text);
+    support::run(
+        &image,
+        r#"
+W first(const uint8_t *, W);
+W load16(const uint8_t *, W, W);
+int main(void) {
+    const uint8_t data[] = {1, 2, 255};
+    if (first(data, 2) != 0x0201 || load16(data, 3, 1) != 0xff02) return 1;
+    signal(SIGTRAP, trapped);
+    first(data, 1);
+    return 2;
+}
+"#,
+    );
 }
 
 #[test]
@@ -58,13 +84,13 @@ fn a_request_is_never_the_answer() {
     let different = READ.replace("result ==", "result !=");
     let b = program(BODY, &[&different]);
     assert_ne!(a.obligations(), b.obligations());
-    assert_eq!(generate(&a, true), generate(&b, true));
+    assert_eq!(generate(&a), generate(&b));
     let c = program("impl load16 {return 0;}", &[READ]);
-    assert_ne!(generate(&a, true), generate(&c, true));
+    assert_ne!(generate(&a), generate(&c));
     assert_eq!(a.obligations(), c.obligations());
     let looser = READ.replace(">= 2", ">= 1");
     let d = program(BODY, &[&looser]);
-    assert_ne!(generate(&a, true), generate(&d, true));
+    assert_ne!(generate(&a), generate(&d));
 }
 
 #[test]
@@ -95,13 +121,20 @@ fn the_contract_is_independent_of_the_implementation_scope() {
     let m = program(&source, &[READ, WRITE]);
     assert_eq!(m.graphs.len(), 2);
     let same = program(&format!("{MAP}\n{BODY}"), &[WRITE, READ]);
-    assert_eq!(generate(&m, true), generate(&same, true));
+    assert_eq!(generate(&m), generate(&same));
     let adapted = BODY.replace("table[i:", "table[offset(i):");
     let imported = implement(&adapted, &[IMPORT], &[READ], false).unwrap();
     assert!(imported.obligations().contains(READ));
     assert!(imported.obligations().contains(IMPORT));
     assert!(imported.obligations().contains("open binding offset"));
-    assert!(generate(&imported, true).contains("call i64 @offset("));
+    let image = native(&imported, true);
+    let wrapper = imported
+        .graphs
+        .iter()
+        .find(|g| g.interface.is_some())
+        .unwrap();
+    support::function(&image, wrapper.symbol(), false, &["offset"]);
+    support::function(&image, "load16", true, &[wrapper.symbol()]);
 }
 
 #[test]
@@ -109,7 +142,7 @@ fn inference_and_page_scope_follow_static_arguments() {
     let m = program(
         r#"
         fn width[T](x:&[T]) -> usize {return x.len();}
-        fn read_width() -> usize {return width("offset");}
+        fn read_width() -> usize {return width("offset") + "offset"[0];}
         impl load16 {return read_width();}
     "#,
         &[READ],
@@ -119,7 +152,16 @@ fn inference_and_page_scope_follow_static_arguments() {
     assert!(contracts::page(g, 0).unwrap_err().contains("static byte"));
     assert!(proposal::synthesize(g).unwrap_err().contains("static byte"));
     assert!(m.obligations().contains(READ));
-    assert!(generate(&m, true).contains("pel.bytes."));
+    let image = native(&m, true);
+    assert_eq!(image.data, b"offset");
+    let literal = &image.constants[0];
+    assert!(!literal.public);
+    for kind in [Kind::Page21, Kind::PageOff12] {
+        assert!(image
+            .relocations
+            .iter()
+            .any(|r| r.name == literal.name && r.kind == kind));
+    }
 }
 
 #[test]

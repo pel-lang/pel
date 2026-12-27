@@ -1,5 +1,5 @@
 use pel_compiler::workspace::{Analyzer, Generator, Session, Settings, Workspace};
-use pel_compiler::{contracts, implement, llvm};
+use pel_compiler::{arm64, contracts, implement};
 
 const PAGE: &str = include_str!("../programs/sensor/sample.peli");
 const FOREIGN: &str = include_str!("../programs/sensor/calibration.peli");
@@ -109,8 +109,8 @@ fn exact_declaration_is_a_dependency_even_when_code_does_not_change() {
     assert!(!after.reused);
     let new = after.result.as_ref().as_ref().unwrap();
     assert_eq!(
-        llvm::emit(old, &Default::default()),
-        llvm::emit(new, &Default::default())
+        arm64::emit(old, &Default::default()),
+        arm64::emit(new, &Default::default())
     );
     assert_ne!(old.obligations(), new.obligations());
     assert!(new.obligations().contains(&changed));
@@ -343,7 +343,7 @@ fn code_generations_observe_byte_edits_and_typed_dependencies() {
                 .unwrap();
             assert_eq!(update.reset, !matches!(step, 1 | 6));
             if update.reset {
-                pieces.resize(update.total, String::new());
+                pieces.resize(update.total, Vec::new());
             }
             for (id, bytes) in update.chunks {
                 pieces[id] = bytes;
@@ -391,26 +391,32 @@ fn caller_checks_and_plain_image_restrictions_follow_project_dependencies() {
         "api",
         "use local: term; impl value {return term(x);}",
     );
-    let helper = "fn term(x:usize)->usize{return x + 1;}";
+    let helper = "fn term(x:usize)->usize{return x ^ 1;}";
     set(&mut w, "local", helper);
     set(
         &mut w,
         "client",
         "use api: value as take_value; pub fn run(x:usize)->usize{return take_value(x);}",
     );
-    let options = llvm::Options {
+    let options = arm64::Options {
         assume_inputs: true,
         ..Default::default()
     };
     let external = w.snapshot("api", "value").unwrap().compile(false).unwrap();
-    assert!(llvm::emit(&external, &options)
-        .unwrap()
-        .contains("call void @llvm.assume("));
+    let checked = |m: &pel_compiler::ir::Module| {
+        let image = arm64::compile(m, &options).unwrap();
+        let f = image.functions.iter().find(|s| s.name == "value").unwrap();
+        image.text[f.offset..f.offset + f.size]
+            .as_chunks::<4>()
+            .0
+            .contains(&0xd4200000u32.to_le_bytes())
+    };
+    assert!(!checked(&external));
     let mut session = Session::default();
     let mut current = helper.to_string();
     for (old, new, reset, plain) in [
         ("", "", true, true),
-        ("x + 1", "x + \"x\"[0]", true, false),
+        ("x ^ 1", "x + \"x\"[0]", true, false),
         ("\"x\"", "\"y\"", false, false),
         ("x + \"y\"[0]", "x", true, true),
     ] {
@@ -427,11 +433,10 @@ fn caller_checks_and_plain_image_restrictions_follow_project_dependencies() {
         } else {
             assert!(output.unwrap_err().contains("static byte"));
         }
-        let code = llvm::emit(program, &options).unwrap();
-        assert!(!code.contains("call void @llvm.assume("));
-        assert!(code.contains("call void @pel.guard("));
+        let code = arm64::emit(program, &options).unwrap();
+        assert!(checked(program));
         let cold = w.snapshot("client", "run").unwrap().compile(false).unwrap();
-        assert_eq!(code, llvm::emit(&cold, &options).unwrap());
+        assert_eq!(code, arm64::emit(&cold, &options).unwrap());
         assert_eq!(cold.obligations(), program.obligations());
         assert!(program.obligations().contains(page));
     }

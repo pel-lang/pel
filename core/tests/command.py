@@ -503,6 +503,36 @@ class Command(unittest.TestCase):
             pel.save_contract(page, b"second")
         self.assertEqual(page.read_bytes(), b"first")
 
+    def test_type_watch_checks_standard_sources_before_showing_a_result(self):
+        library = self.work / "lib"
+        library.mkdir()
+        helper = library / "numbers.pel"
+        entry = self.work / "main.pel"
+        entry.write_text("use numbers: size;\nfn main() -> error { return size(); }\n")
+        helper.write_text("fn size() -> usize { return 1; }\n")
+        command = [pel.application.compiler(), "watch", entry, library]
+        read = pel.application.poll
+        answers = []
+
+        def edit_after_check(process):
+            answer = read(process)
+            answers.append(answer)
+            if len(answers) == 1:
+                helper.write_text("fn size() -> usize { return true; }\n")
+            self.assertLess(len(answers), 6)
+            return answer
+
+        with (
+            subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as compiler,
+            mock.patch.object(pel.application, "poll", edit_after_check),
+            mock.patch.object(pel.application.time, "sleep"),
+        ):
+            updates = pel.application.updates(compiler)
+            self.assertIn(f"{helper}:1:", next(updates))
+            self.assertIsInstance(answers[0], dict)
+            helper.write_text("fn size() -> usize { return 2; }\n")
+            self.assertEqual(next(updates), answers[0])
+
     def test_watch_withholds_an_answer_after_an_edit(self):
         source = self.work / "root.pel"
         helper = self.work / "one.pel"

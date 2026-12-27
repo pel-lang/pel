@@ -16,7 +16,7 @@ impl Constant {
         match (self.ty, &self.value) {
             (Type::Bool, Truth(v)) => Kind::Truth(*v),
             (Type::Number(unit), Number(n)) => Kind::Number(*n, unit, NumberSource::Constant),
-            (Type::View(Unit::Byte, false), Bytes(bytes)) => Kind::Bytes(bytes.clone()),
+            (Type::View(Unit::BYTE, false), Bytes(bytes)) => Kind::Bytes(bytes.clone()),
             _ => unreachable!(),
         }
     }
@@ -86,7 +86,7 @@ pub(crate) fn resolve(defs: &[Definition]) -> Result<Scope> {
         let def = &defs[id];
         let value = evaluate(&def.rhs, &scope)?;
         match (def.ty, &value) {
-            (Type::Bool, Truth(_)) | (Type::View(Unit::Byte, false), Bytes(_)) => {}
+            (Type::Bool, Truth(_)) | (Type::View(Unit::BYTE, false), Bytes(_)) => {}
             (Type::Number(_), Number(n)) if *n <= def.ty.maximum() => {}
             (Type::Number(_), Number(_)) => {
                 return Err(format!(
@@ -158,9 +158,7 @@ fn evaluate(x: &Expr, scope: &Scope) -> Result<Value> {
             let data = view(a)?;
             let at = index(i)?;
             let (width, order) = match field {
-                Some(field) if matches!(field.unit, Unit::Param(_) | Unit::Row(_)) => {
-                    return Err(bad())
-                }
+                Some(field) if !field.unit.integer() => return Err(bad()),
                 Some(field) => (field.unit.width(), field.order),
                 None => (1, Endian::Little),
             };

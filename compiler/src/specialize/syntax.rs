@@ -79,7 +79,7 @@ pub(super) trait Visit {
                     let mut ty = field.unit.value_type();
                     self.annotation(&mut ty, line)?;
                     field.unit = ty.element()?;
-                    if matches!(field.unit, Unit::Row(_)) {
+                    if !field.unit.integer() && !matches!(field.unit.atom, Atom::Param(_)) {
                         return Err(format!(
                             "line {line}: byte access needs an unsigned integer"
                         ));

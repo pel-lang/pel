@@ -11,35 +11,91 @@ pub struct Project {
     files: BTreeMap<String, (PathBuf, String)>,
 }
 
-fn read(path: &Path) -> Result<String> {
-    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+#[derive(Default)]
+pub struct ProjectLoader {
+    workspace: Workspace,
+    reads: BTreeMap<PathBuf, Result<Vec<u8>>>,
+    probes: BTreeMap<PathBuf, Result<bool>>,
 }
 
-fn source(root: &Path, library: &Path, name: &str) -> Result<PathBuf> {
-    let file = format!("{name}.pel");
-    let local = root.join(&file);
-    let standard = library.join(&file);
-    if standard.try_exists().map_err(|e| e.to_string())? {
-        if local != standard && local.try_exists().map_err(|e| e.to_string())? {
-            return Err(format!(
-                "module '{name}' is both a standard module and a local file, rename {}",
-                local.display()
-            ));
-        }
-        Ok(standard)
-    } else {
-        Ok(local)
+fn read(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn exists(path: &Path) -> Result<bool> {
+    path.try_exists().map_err(|e| e.to_string())
+}
+
+impl ProjectLoader {
+    pub fn current(&self) -> bool {
+        !self.reads.is_empty()
+            && self.reads.iter().all(|(p, v)| read(p) == *v)
+            && self.probes.iter().all(|(p, v)| exists(p) == *v)
     }
-}
 
-impl Project {
-    pub fn load(
+    fn bytes(&mut self, path: &Path) -> Result<&[u8]> {
+        self.reads
+            .entry(path.into())
+            .or_insert_with(|| read(path))
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
+    fn text(&mut self, path: &Path) -> Result<String> {
+        std::str::from_utf8(self.bytes(path)?)
+            .map(str::to_owned)
+            .map_err(|_| format!("{}: stream did not contain valid UTF-8", path.display()))
+    }
+
+    fn exists(&mut self, path: &Path) -> Result<bool> {
+        self.probes
+            .entry(path.into())
+            .or_insert_with(|| exists(path))
+            .clone()
+    }
+
+    fn source(&mut self, root: &Path, library: &Path, name: &str) -> Result<PathBuf> {
+        let file = format!("{name}.pel");
+        let local = root.join(&file);
+        let standard = library.join(&file);
+        if self.exists(&standard)? {
+            if local != standard && self.exists(&local)? {
+                return Err(format!(
+                    "module '{name}' is both a standard module and a local file, rename {}",
+                    local.display()
+                ));
+            }
+            Ok(standard)
+        } else {
+            Ok(local)
+        }
+    }
+
+    pub fn program(
+        &mut self,
+        path: &Path,
+        library: &Path,
+        links: &BTreeMap<String, (PathBuf, PathBuf)>,
+    ) -> Result<Project> {
+        self.reads.clear();
+        self.probes.clear();
+        let text = self.text(path)?;
+        let mut imports = BTreeMap::new();
+        for (name, (page, object)) in links {
+            imports.insert(name.clone(), self.text(page)?);
+            self.bytes(object)?;
+        }
+        self.load(path, text, library, imports, None)
+    }
+
+    fn load(
+        &mut self,
         path: &Path,
         text: String,
         library: &Path,
         imports: BTreeMap<String, String>,
         selected: Option<(&str, &str)>,
-    ) -> Result<Self> {
+    ) -> Result<Project> {
         let dir = path.parent().unwrap_or(Path::new("."));
         let entry = selected.map_or("main", |(name, _)| name);
         let root = path
@@ -50,7 +106,7 @@ impl Project {
         if imports.contains_key(root) {
             return Err(format!("the entry module '{root}' cannot also be linked"));
         }
-        let mut workspace = Workspace::default();
+        let mut workspace = std::mem::take(&mut self.workspace);
         let mut files = BTreeMap::new();
         let mut paired = BTreeSet::new();
         let mut first = Some(text);
@@ -73,8 +129,8 @@ impl Project {
             let (file, body) = if let Some(data) = first.take() {
                 (path.to_path_buf(), data)
             } else {
-                let file = source(dir, library, &name)?;
-                let data = read(&file)?;
+                let file = self.source(dir, library, &name)?;
+                let data = self.text(&file)?;
                 (file, data)
             };
             workspace.set(workspace.revision(), &name, &body)?;
@@ -98,7 +154,7 @@ impl Project {
                 {
                     let function = implementation.to_owned();
                     let page = file.with_extension("peli");
-                    let policy = read(&page)?;
+                    let policy = self.text(&page)?;
                     workspace.policy(workspace.revision(), &name, &policy)?;
                     let provided = &workspace.files[&name];
                     provided
@@ -114,6 +170,15 @@ impl Project {
                 }
             }
             files.insert(name, (file, body));
+        }
+        let removed = workspace
+            .files
+            .keys()
+            .filter(|name| !visited.contains(*name))
+            .cloned()
+            .collect::<Vec<_>>();
+        for name in removed {
+            workspace.remove(workspace.revision(), &name)?;
         }
         let request = workspace.snapshot(root, entry)?;
         let mut components = BTreeMap::new();
@@ -147,11 +212,24 @@ impl Project {
                 ));
             }
         }
-        Ok(Self {
+        self.workspace = workspace;
+        Ok(Project {
             request,
             files,
             components,
         })
+    }
+}
+
+impl Project {
+    pub fn load(
+        path: &Path,
+        text: String,
+        library: &Path,
+        imports: BTreeMap<String, String>,
+        selected: Option<(&str, &str)>,
+    ) -> Result<Self> {
+        ProjectLoader::default().load(path, text, library, imports, selected)
     }
 
     pub fn inputs(&self) -> impl Iterator<Item = (&str, &Path, &str)> {

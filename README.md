@@ -18,7 +18,7 @@
 
 ## Installation
 
-Build from source on Apple silicon or ARM64 Linux with [Rust, Go, Python and Clang](docs/install.md).
+Build from source on Apple silicon or ARM64 Linux with [Rust, Go, Python and a C toolchain](docs/install.md).
 
 ```sh
 git clone https://github.com/pel-lang/pel

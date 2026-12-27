@@ -185,7 +185,7 @@ int main(void) {
         forall j in 0..data.len(): out[j] == data[j];
 """)
         compiler = ROOT / "target/release/pel-compiler"
-        command = [compiler, "object", "--opt", "1", "--ranges", "--assume-inputs", "--contract", self.page, self.source, "-o", self.obj]
+        command = [compiler, "object", "--ranges", "--assume-inputs", "--contract", self.page, self.source, "-o", self.obj]
         subprocess.run(command, check=True)
         image = component.extract(self.obj.read_bytes(), "relay")[1]
         self.source.unlink()

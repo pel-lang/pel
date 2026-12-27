@@ -264,19 +264,19 @@ fn identical_storage_can_share_a_lane_while_loans_remain_separate() {
 }
 
 #[test]
-fn value_arguments_include_storage_and_slices_without_enabling_raw_nested_elements() {
+fn values_can_contain_loans_but_storage_cannot_hold_them() {
     let m = build(include_str!("outcomes.pel")).unwrap();
     assert_eq!(m.memory.frame_bytes("Outcome.buf.8.mut.8").unwrap(), 40);
     let source = "enum Option[T]{none,some(T)} ";
     for (body,why) in [
-        ("fn f()->error with alloc{let b=allocate[Buffer[u8]](2)?;return 0;}","element must"),
+        ("fn f()->error with alloc{let b=allocate[&mut [u8]](2)?;return 0;}","element must"),
         ("fn f()->error with alloc{let b=allocate[&[u8]](2)?;return 0;}","element must"),
         ("fn f(a:Option[&mut Buffer[u8]])->usize{return 0;}","generic arguments"),
         ("fn f()->(Option[&[u8]],error) with alloc{let b=allocate[u8](1)?;return (Option[&[u8]]::some(b),0);}","escapes local"),
         ("fn f(x:&[u8])->Option[&mut [u8]]{return Option[&mut [u8]]::some(x);}","expected View"),
         ("fn f(v:Option[Buffer[u8]])->usize{return 0;}","allocation authority"),
         ("fn looped[T]()->usize{return looped[Buffer[T]]();} pub fn g()->usize{return looped[usize]();}","grow on a recursive path"),
-        ("struct List[T]{items:Buffer[T]} fn f(x:&List[Buffer[u8]])->usize{return 0;}","element must"),
+        ("struct List[T]{items:Buffer[T]} fn f(x:&List[&[u8]])->usize{return 0;}","element must"),
         ("fn f(x:&[u8])->Option[&[u8]]{let o=Option[&mut [u8]]::none;return move(o);}","incompatible record"),
     ]{
         reject(&format!("{source}{body}"),why);

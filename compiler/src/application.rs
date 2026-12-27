@@ -1,6 +1,9 @@
+mod watch;
+pub(super) use watch::watch;
+
 use pel_compiler::{
+    arm64,
     ir::{Graph, Module, Op, WORD},
-    llvm,
     tree::{ResultType, Type, Unit as Element},
     workspace::{Project, Snapshot},
 };
@@ -10,7 +13,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-fn write(path: &Path, data: &str) -> Result<(), String> {
+fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<(), String> {
     fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -26,8 +29,8 @@ fn header(module: &Module) -> Result<String, String> {
         for ty in &g.sig.inputs {
             args.push(match *ty {
                 WORD => "uint64_t",
-                Type::View(Element::Byte, false) => "const uint8_t *, uint64_t",
-                Type::View(Element::Byte, true) => "uint8_t *, uint64_t",
+                Type::View(Element::BYTE, false) => "const uint8_t *, uint64_t",
+                Type::View(Element::BYTE, true) => "uint8_t *, uint64_t",
                 _ => return Err(format!("unsupported host input for '{name}'")),
             });
         }
@@ -92,6 +95,30 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
     for (name, _, text) in project.inputs() {
         write(&inputs.join(format!("{name}.pel")), text)?;
     }
+    let settings = Settings { types, linux };
+    let root = selected.map_or(Unit::Program, |(name, _)| {
+        Unit::Library(name, assume_inputs)
+    });
+    let listing = inventory(&project, root, |request, unit, listing| {
+        let mut part = folder.clone();
+        if let Unit::Component(module, _) = unit {
+            write(
+                &inputs.join(format!("{module}.peli")),
+                request.contracts()[0].text.as_bytes(),
+            )?;
+            part = folder.join("parts").join(module);
+            fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        }
+        settings.emit(&project, request, &part, unit, listing)
+    })?;
+    write(&folder.join("units"), &listing)
+}
+
+fn inventory(
+    project: &Project,
+    root: Unit<'_>,
+    mut visit: impl FnMut(&Snapshot, Unit<'_>, &mut String) -> Result<(), String>,
+) -> Result<String, String> {
     let mut bindings = BTreeMap::new();
     for request in std::iter::once(&project.request).chain(project.components.values()) {
         for policy in request.policies() {
@@ -109,27 +136,18 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
             writeln!(&mut listing, "import\t{name}").unwrap();
         }
     }
-    let settings = Settings { types, linux };
-    let root = selected.map_or(Unit::Program, |(name, _)| {
-        Unit::Library(name, assume_inputs)
-    });
-    settings.emit(&project, &project.request, &folder, root, &mut listing)?;
+    visit(&project.request, root, &mut listing)?;
     for (module, request) in &project.components {
         let [contract] = request.contracts() else {
             return Err(format!("expected one declaration for '{module}'"));
         };
-        write(&inputs.join(format!("{module}.peli")), &contract.text)?;
-        let part = folder.join("parts").join(module);
-        fs::create_dir_all(&part).map_err(|e| e.to_string())?;
-        settings.emit(
-            &project,
+        visit(
             request,
-            &part,
             Unit::Component(module, &contract.name),
             &mut listing,
         )?;
     }
-    write(&folder.join("units"), &listing)
+    Ok(listing)
 }
 
 struct Settings {
@@ -156,6 +174,50 @@ impl Unit<'_> {
         }
         g.symbol().to_string()
     }
+
+    fn inspect(&self, graph: &Module, listing: &mut String) -> Result<Option<String>, String> {
+        let mut host = None;
+        match *self {
+            Unit::Program => {
+                if graph.entry("main").is_none() {
+                    return Err("expected 'fn main() -> error'".into());
+                }
+                if graph.host_functions().next().is_some() {
+                    host = Some(header(graph)?);
+                }
+            }
+            Unit::Library(name, _) | Unit::Component(_, name) => {
+                if graph.find(name).is_none()
+                    || graph.graphs.iter().filter(|g| g.sig.public).count() != 1
+                {
+                    return Err(format!("expected one public implementation of '{name}'"));
+                }
+                if graph.host_functions().next().is_some() {
+                    return Err("cannot use a host function in a pure component".into());
+                }
+            }
+        };
+        for g in &graph.graphs {
+            if g.interface.as_ref().is_some_and(|i| i.policy.is_some()) {
+                continue;
+            }
+            let name = self.symbol(g);
+            match *self {
+                Unit::Component(module, public) if public == name => {
+                    writeln!(listing, "component\t{name}\t{module}").unwrap()
+                }
+                _ if g.interface.is_some() => writeln!(listing, "host\t{name}").unwrap(),
+                _ => writeln!(listing, "body\t{name}").unwrap(),
+            }
+            for step in g.blocks.iter().flat_map(|b| &b.steps) {
+                if let Op::Call(to, _) = step.op {
+                    let target = self.symbol(&graph.graphs[to]);
+                    writeln!(listing, "call\t{name}\t{target}").unwrap();
+                }
+            }
+        }
+        Ok(host)
+    }
 }
 
 impl Settings {
@@ -170,60 +232,24 @@ impl Settings {
         let graph = request
             .compile(true)
             .map_err(|e| project.diagnostic(request, e))?;
-        let (entry, assume_inputs) = match unit {
-            Unit::Program => {
-                if graph.entry("main").is_none() {
-                    return Err("expected 'fn main() -> error'".into());
-                }
-                if graph.host_functions().next().is_some() {
-                    write(&folder.join("pel_host.h"), &header(&graph)?)?;
-                }
-                (Some("main"), false)
-            }
-            Unit::Library(name, _) | Unit::Component(_, name) => {
-                if graph.find(name).is_none()
-                    || graph.graphs.iter().filter(|g| g.sig.public).count() != 1
-                {
-                    return Err(format!("expected one public implementation of '{name}'"));
-                }
-                if graph.host_functions().next().is_some() {
-                    return Err("cannot use a host function in a pure component".into());
-                }
-                (None, !matches!(unit, Unit::Library(_, false)))
-            }
-        };
-        for g in &graph.graphs {
-            if g.interface.as_ref().is_some_and(|i| i.policy.is_some()) {
-                continue;
-            }
-            let name = unit.symbol(g);
-            match unit {
-                Unit::Component(module, public) if public == name => {
-                    writeln!(listing, "component\t{name}\t{module}").unwrap()
-                }
-                _ if g.interface.is_some() => writeln!(listing, "host\t{name}").unwrap(),
-                _ => writeln!(listing, "body\t{name}").unwrap(),
-            }
-            for step in g.blocks.iter().flat_map(|b| &b.steps) {
-                if let Op::Call(to, _) = step.op {
-                    let target = unit.symbol(&graph.graphs[to]);
-                    writeln!(listing, "call\t{name}\t{target}").unwrap();
-                }
-            }
+        if let Some(host) = unit.inspect(&graph, listing)? {
+            write(&folder.join("pel_host.h"), &host)?;
         }
         if !self.types {
-            let ir = llvm::emit(
+            let entry = matches!(unit, Unit::Program).then_some("main");
+            let assume_inputs = matches!(unit, Unit::Library(_, true) | Unit::Component(..));
+            let object = arm64::emit(
                 &graph,
-                &llvm::Options {
+                &arm64::Options {
                     entry,
                     linux: self.linux,
                     assume_inputs,
                     ranges: true,
-                    abi: llvm::Abi::Mixed,
+                    abi: arm64::Abi::Mixed,
                     ..Default::default()
                 },
             )?;
-            write(&folder.join("unit.ll"), &ir)?;
+            write(&folder.join("unit.o"), object)?;
         }
         Ok(())
     }

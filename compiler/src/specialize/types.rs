@@ -19,7 +19,7 @@ pub(super) enum Ty {
     Layer(Shell, Arc<Ty>),
 }
 
-pub(super) const WORD: Ty = Ty::Number(Unit::Word);
+pub(super) const WORD: Ty = Ty::Number(Unit::WORD);
 
 impl Ty {
     pub fn wrap(self, shell: Shell) -> Self {
@@ -27,25 +27,31 @@ impl Ty {
     }
 
     pub fn read(owner: Item, apps: &[Application], ty: Type) -> Self {
-        let unit = |u: Unit| match u {
-            Unit::Param(index) => Self::Param((owner, index)),
-            Unit::Row(i) => {
-                let a = &apps[i];
-                let args = a
-                    .arguments
-                    .iter()
-                    .map(|&t| Self::read(owner, apps, t))
-                    .collect();
-                Self::Record(a.record, args)
+        let unit = |u: Unit| {
+            let mut ty = match u.atom {
+                Atom::Param(index) => Self::Param((owner, index)),
+                Atom::Row(i) => {
+                    let a = &apps[i];
+                    let args = a
+                        .arguments
+                        .iter()
+                        .map(|&t| Self::read(owner, apps, t))
+                        .collect();
+                    Self::Record(a.record, args)
+                }
+                n => Self::Number(Unit::leaf(n)),
+            };
+            for _ in 0..u.layers {
+                ty = ty.wrap(Shell::Buffer);
             }
-            n => Self::Number(n),
+            ty
         };
         match ty {
             Type::Number(u) => unit(u),
             Type::Bool => Self::Bool,
-            Type::Record(i, Mode::Owned) => unit(Unit::Row(i)),
-            Type::Record(i, m) => unit(Unit::Row(i)).wrap(Shell::Borrow(m)),
-            Type::Borrow(i, m) => unit(Unit::Param(i)).wrap(Shell::Borrow(m)),
+            Type::Record(i, Mode::Owned) => unit(Unit::row(i)),
+            Type::Record(i, m) => unit(Unit::row(i)).wrap(Shell::Borrow(m)),
+            Type::Borrow(i, m) => unit(Unit::param(i)).wrap(Shell::Borrow(m)),
             Type::Buffer(u) => unit(u).wrap(Shell::Buffer),
             Type::View(u, m) => unit(u).wrap(Shell::View(m)),
             Type::Edit(u) => unit(u).wrap(Shell::Edit),

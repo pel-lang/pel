@@ -1,4 +1,12 @@
-use pel_compiler::{build, llvm, range};
+use pel_compiler::{arm64, build, range};
+
+fn allocations(obj: &pel_compiler::object::Object, name: &str) -> usize {
+    let f = obj.functions.iter().find(|s| s.name == name).unwrap();
+    obj.relocations
+        .iter()
+        .filter(|r| r.name == "pel.allocate" && (f.offset..f.offset + f.size).contains(&r.offset))
+        .count()
+}
 
 fn removed(text: &str, name: &str) -> (usize, usize) {
     let m = build(text).unwrap();
@@ -30,16 +38,23 @@ fn model_source_of_checked_bounds() {
 fn preconditions_do_not_discharge_their_own_faults() {
     let src = "pub fn inspect(s:&[u8],i:usize)->usize requires s[i]>0, i<s.len() {return s[i];}";
     let m = build(src).unwrap();
-    let ir = llvm::emit(
+    let image = arm64::compile(
         &m,
-        &llvm::Options {
+        &arm64::Options {
             ranges: true,
             ..Default::default()
         },
     )
     .unwrap();
-    assert_eq!(ir.matches("icmp uge i64").count(), 1);
-    assert_eq!(ir.matches("call void @pel.guard(").count(), 2);
+    assert_eq!(removed(src, "inspect"), (1, 2));
+    let traps = image
+        .text
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|w| **w == 0xd4200000u32.to_le_bytes())
+        .count();
+    assert_eq!(traps, 3);
     let open = "pub fn get(s:&[u8],i:usize)->usize ensures i<s.len() {return s[i];}";
     assert_eq!(removed(open, "get"), (0, 1));
     let bad = "pub fn get(s:&[u8],i:usize)->usize requires i<s.len() || i==0 {return s[i];}";
@@ -172,26 +187,15 @@ fn fresh_storage_must_still_be_empty_when_resized() {
         let graph = &m.graphs[m.find("entry").unwrap()];
         let plan = range::plan(graph);
         assert_eq!(plan.fresh.len(), expected, "{body}");
-        let ir = llvm::emit(
+        let image = arm64::compile(
             &m,
-            &llvm::Options {
+            &arm64::Options {
                 ranges: true,
                 ..Default::default()
             },
         )
         .unwrap();
-        let part = ir
-            .split("@entry(")
-            .nth(1)
-            .unwrap()
-            .split("\n}")
-            .next()
-            .unwrap();
-        assert_eq!(
-            part.matches("call i64 @pel.change(").count(),
-            expected,
-            "{body}"
-        );
+        assert_eq!(allocations(&image, "entry"), expected, "{body}");
     }
 }
 
@@ -212,22 +216,15 @@ fn fresh_representations_need_support_from_every_call_path() {
         }}"
         );
         let module = build(&src).unwrap();
-        let ir = llvm::emit(
+        let image = arm64::compile(
             &module,
-            &llvm::Options {
+            &arm64::Options {
                 ranges: true,
                 ..Default::default()
             },
         )
         .unwrap();
-        let inner = ir
-            .split("define internal i64 @pel_local.resize_twice(")
-            .nth(1)
-            .unwrap()
-            .split("\n}")
-            .next()
-            .unwrap();
-        inner.matches("call i64 @pel.change(").count()
+        allocations(&image, "pel_local.resize_twice")
     };
     assert_eq!(use_case(forward, "relay(p)?;"), 1);
     assert_eq!(use_case(forward, "relay(p)?;relay(p)?;"), 0);
@@ -254,4 +251,46 @@ fn fresh_representations_need_support_from_every_call_path() {
         ),
         0
     );
+}
+
+#[test]
+fn joins_keep_bounds_valid_on_every_path() {
+    let source = r#"
+        pub fn prefix(a:&[u8], b:&[u8]) -> (usize,error) {
+            let mut limit=a.len();
+            if b.len()<limit { limit=b.len(); }
+            let mut count=0;
+            let mut i=0;
+            while i<limit {
+                if a[i]==b[i] { count=count+1; }
+                i=i+1;
+            }
+            return (count,0);
+        }
+    "#;
+    let remaining = |text: &str| {
+        let m = build(text).unwrap();
+        let g = &m.graphs[m.find("prefix").unwrap()];
+        let plan = range::plan(g);
+        let removed = plan.removable();
+        g.blocks
+            .iter()
+            .flat_map(|b| &b.steps)
+            .filter(|s| {
+                matches!(s.op, pel_compiler::ir::Op::Locate(..))
+                    && !removed.contains(&s.error.unwrap())
+            })
+            .count()
+    };
+    assert_eq!(remaining(source), 0);
+    assert_eq!(
+        remaining(&source.replace("b.len()<limit", "b.len()>limit")),
+        2
+    );
+    assert_eq!(
+        remaining(&source.replace("i=i+1;", "i=i+1; limit=a.len();")),
+        1
+    );
+    let unsafe_change = source.replace("if a[i]", "limit=b.len(); if a[i]");
+    assert_eq!(remaining(&unsafe_change), 1);
 }

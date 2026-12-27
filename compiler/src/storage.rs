@@ -1,4 +1,5 @@
 use crate::tree::{Mode, Record, Representation, Type, Unit};
+use std::borrow::Cow;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -24,7 +25,7 @@ pub struct Memory {
     sealed: Vec<bool>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Destruction {
     pub name: String,
     pub fields: Vec<(usize, Unit)>,
@@ -104,7 +105,7 @@ impl Memory {
         let mut rows: Vec<_> = records
             .iter()
             .enumerate()
-            .map(|(id, _)| Storage::shape(Unit::Row(id).value_type(), records))
+            .map(|(id, _)| Storage::shape(Unit::row(id).value_type(), records))
             .collect();
         let mut drops = std::collections::BTreeMap::new();
         let mut frames = Vec::new();
@@ -162,7 +163,7 @@ impl Memory {
         let mut users = vec![Vec::new(); rows.len()];
         for (&owner, drop) in &drops {
             for &(_, unit) in &drop.fields {
-                if let Unit::Row(id) = unit {
+                if let Some(id) = unit.base_record() {
                     users[id].push(owner);
                 }
             }
@@ -198,32 +199,59 @@ impl Memory {
         })
     }
 
-    pub(crate) fn releases(&self, units: impl Iterator<Item = Unit>) -> Vec<(usize, &Destruction)> {
+    pub(crate) fn releases(
+        &self,
+        units: impl Iterator<Item = Unit>,
+    ) -> Vec<(Unit, Cow<'_, Destruction>)> {
         let mut work = units.collect::<Vec<_>>();
         let mut selected = std::collections::BTreeMap::new();
         while let Some(unit) = work.pop() {
-            let Unit::Row(id) = unit else {
+            if selected.contains_key(&unit) {
                 continue;
-            };
-            let Some(drop) = self.drops.get(&id) else {
-                continue;
-            };
-            if selected.insert(drop.name.as_str(), (id, drop)).is_none() {
-                work.extend(drop.fields.iter().map(|&(_, u)| u));
             }
+            let drop = if let Some(inner) = unit.inner() {
+                Cow::Owned(Destruction {
+                    name: self.release_name(unit).unwrap().into_owned(),
+                    fields: vec![(0, inner)],
+                })
+            } else if let Some(drop) = unit.base_record().and_then(|id| self.drops.get(&id)) {
+                Cow::Borrowed(drop)
+            } else {
+                continue;
+            };
+            work.extend(drop.fields.iter().map(|&(_, u)| u));
+            selected.insert(unit, drop);
         }
-        selected.into_values().collect()
+        let mut entries = selected.into_iter().collect::<Vec<_>>();
+        entries.sort_unstable_by(|a, b| a.1.name.cmp(&b.1.name));
+        entries
     }
 
-    pub(crate) fn managed(&self, unit: Unit) -> Option<&str> {
-        match unit {
-            Unit::Row(id) => self.drops.get(&id).map(|d| d.name.as_str()),
-            _ => None,
+    pub(crate) fn managed(&self, unit: Unit) -> Option<Unit> {
+        (unit.inner().is_some()
+            || unit
+                .base_record()
+                .is_some_and(|id| self.drops.contains_key(&id)))
+        .then_some(unit)
+    }
+
+    pub(crate) fn release_name(&self, unit: Unit) -> Option<Cow<'_, str>> {
+        if unit.inner().is_some() {
+            let tail = if let Some(row) = unit.base_record() {
+                format!("r{row}")
+            } else {
+                Unit::leaf(unit.atom).width().to_string()
+            };
+            Some(format!("buffer.{}.{tail}", unit.layers).into())
+        } else {
+            self.drops
+                .get(&unit.base_record()?)
+                .map(|d| d.name.as_str().into())
         }
     }
 
     pub(crate) fn sealed(&self, unit: Unit) -> bool {
-        matches!(unit, Unit::Row(id) if self.sealed[id])
+        unit.base_record().is_some_and(|id| self.sealed[id])
     }
 
     pub fn frame_bytes(&self, name: &str) -> Result<usize> {
@@ -251,19 +279,20 @@ impl Memory {
     }
 
     pub(crate) fn validate(&self, ty: Type) -> Result<()> {
-        if let Type::View(Unit::Row(id), _)
-        | Type::Edit(Unit::Row(id))
-        | Type::Buffer(Unit::Row(id)) = ty
-        {
-            self.row(id)?;
+        if let Type::View(u, _) | Type::Edit(u) | Type::Buffer(u) = ty {
+            if let Some(id) = u.base_record() {
+                self.row(id)?;
+            }
         }
         Ok(())
     }
-
     pub(crate) fn stride(&self, unit: Unit) -> usize {
-        match unit {
-            Unit::Row(id) => self.row(id).unwrap().stride,
-            _ => unit.width(),
+        if unit.inner().is_some() {
+            16
+        } else if let Some(id) = unit.base_record() {
+            self.row(id).unwrap().stride
+        } else {
+            unit.width()
         }
     }
 }

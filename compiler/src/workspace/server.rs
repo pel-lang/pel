@@ -157,9 +157,9 @@ impl Host {
                 _ => return Err(protocol("invalid identity sharing option")),
             },
             abi: match *abi {
-                "fields" => crate::llvm::Abi::Fields,
-                "mixed" => crate::llvm::Abi::Mixed,
-                "indirect" => crate::llvm::Abi::Indirect,
+                "fields" => crate::arm64::Abi::Fields,
+                "mixed" => crate::arm64::Abi::Mixed,
+                "indirect" => crate::arm64::Abi::Indirect,
                 _ => return Err(protocol("invalid calling convention")),
             },
             linux: setting(platform, "linux", "macos")?,
@@ -167,7 +167,6 @@ impl Host {
             assume_inputs: setting(boundary, "assume", "check")?,
             ranges: setting(ranges, "ranges", "all")?,
             hooks: setting(hooks, "hooks", "libc")?,
-            ..Default::default()
         };
         let emission = match self.generator.generate(
             &mut self.state,
@@ -192,9 +191,9 @@ impl Host {
             emission.update.declarations,
             emission.update.selected_bytes
         )?;
-        for (id, text) in emission.chunks {
-            writeln!(out, "unit {id} {}", text.len())?;
-            out.write_all(text.as_bytes())?;
+        for (id, bytes) in emission.chunks {
+            writeln!(out, "unit {id} {}", bytes.len())?;
+            out.write_all(&bytes)?;
         }
         Ok(())
     }

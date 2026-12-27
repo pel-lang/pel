@@ -1,13 +1,14 @@
 use pel_compiler::{
+    arm64::{self, Abi, Options},
     build,
-    llvm::{self, Abi, Options},
-    workspace::{Session, Update, Workspace},
+    workspace::{Session, SnapshotSession, Update, Workspace},
 };
 
 #[derive(Default)]
 struct Project {
     world: Workspace,
     analyzer: Session,
+    review: SnapshotSession,
     text: String,
 }
 
@@ -46,8 +47,10 @@ impl Project {
             return reply;
         }
         let selected = selected.unwrap();
+        let reviewed = self.review.check(&selected);
         match build(selected.source()) {
             Err(why) => {
+                assert_eq!(reviewed.unwrap_err(), why);
                 assert_eq!(reply.as_ref().unwrap_err(), &why);
                 assert!(program.is_none());
             }
@@ -57,6 +60,9 @@ impl Project {
                 assert_eq!(summary.declarations, selected.declarations().len());
                 assert_eq!(summary.revision, self.world.revision());
                 let got = program.unwrap();
+                let edited = reviewed.unwrap();
+                assert_eq!(current.info(), edited.info());
+                assert_eq!(current.obligations(), edited.obligations());
                 assert_eq!(current.info(), got.info());
                 assert_eq!(current.obligations(), got.obligations());
                 for abi in [Abi::Fields, Abi::Mixed, Abi::Indirect] {
@@ -66,8 +72,8 @@ impl Project {
                         ..Default::default()
                     };
                     assert_eq!(
-                        llvm::emit(&current, &options).unwrap(),
-                        llvm::emit(got, &options).unwrap()
+                        arm64::emit(&current, &options).unwrap(),
+                        arm64::emit(got, &options).unwrap()
                     );
                 }
             }
@@ -329,7 +335,7 @@ fn the_real_client_is_equivalent_to_a_fresh_world_after_each_transition() {
                         abi: Abi::Mixed,
                         ..Default::default()
                     };
-                    assert_eq!(llvm::emit(got, &options), llvm::emit(&f, &options));
+                    assert_eq!(arm64::emit(got, &options), arm64::emit(&f, &options));
                 }
             }
             reply
