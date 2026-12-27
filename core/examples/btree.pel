@@ -69,8 +69,8 @@ fn drop_long(t: &mut [u64], area: &mut [u8], first: usize, first_stamp: usize) -
     return 0;
 }
 
-fn read_long(t: &mut [u64], area: &mut [u8], first: usize, first_stamp: usize, out: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+fn read_long(t: &mut [u64], area: &mut [u8], first: usize, first_stamp: usize, full: usize, out: &mut [u8]) -> error with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, out.len() <= full
 {
     let mut number = first;
     let mut stamp = first_stamp;
@@ -80,13 +80,16 @@ fn read_long(t: &mut [u64], area: &mut [u8], first: usize, first_stamp: usize, o
         let (p, lost) = load(t, area, number, LONG_WANT + stamp);
         if lost != 0 { return lost; }
         let size = Page::at(area, p).count;
-        if size == 0 || size > out.len() - at { return DAMAGED; }
-        copy(out[at..at + size], area[p + Chain::SIZE..p + Chain::SIZE + size]);
-        at = at + size;
+        if size == 0 || size > full - at { return DAMAGED; }
         number = Chain::at(area, p).link;
         stamp = Chain::at(area, p).link_stamp;
+        if (number == 0) != (size == full - at) { return DAMAGED; }
+        let mut take = size;
+        if take > out.len() - at { take = out.len() - at; }
+        copy(out[at..at + take], area[p + Chain::SIZE..p + Chain::SIZE + take]);
+        at = at + take;
     }
-    if number != 0 { return DAMAGED; }
+    if at == full && number != 0 { return DAMAGED; }
     return 0;
 }
 
@@ -602,7 +605,7 @@ fn give_value(t: &mut [u64], area: &mut [u8], p: usize, slot: usize, out: &mut [
     }
     let size = area.read_u32_le(at);
     if size > out.len() { return (SMALL, size); }
-    let error = read_long(t, area, area.read_u32_le(at + 4), area.read_u32_le(at + 8), out[0..size]);
+    let error = read_long(t, area, area.read_u32_le(at + 4), area.read_u32_le(at + 8), size, out[0..size]);
     return (error, size);
 }
 
@@ -824,17 +827,24 @@ pub fn btree_step(t: &mut [u64], area: &mut [u8], c: &mut [u64], back: usize) ->
     return DAMAGED;
 }
 
-pub fn btree_value(t: &mut [u64], area: &mut [u8], c: &[u64], out: &mut [u8]) -> error with io
+pub fn btree_prefix(t: &mut [u64], area: &mut [u8], c: &[u64], out: &mut [u8]) -> error with io
     requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, c.len() >= Cursor::SIZE
 {
     let view = Cursor::at(c);
-    let size = view.value_size;
-    if size > out.len() { return SMALL; }
+    if out.len() > view.value_size { return LARGE; }
     if view.far == 0 {
-        copy(out[0..size], area[view.value..view.value + size]);
+        copy(out, area[view.value..view.value + out.len()]);
         return 0;
     }
-    return read_long(t, area, view.far, view.far_stamp, out[0..size]);
+    return read_long(t, area, view.far, view.far_stamp, view.value_size, out);
+}
+
+pub fn btree_value(t: &mut [u64], area: &mut [u8], c: &[u64], out: &mut [u8]) -> error with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, c.len() >= Cursor::SIZE
+{
+    let size = Cursor::at(c).value_size;
+    if size > out.len() { return SMALL; }
+    return btree_prefix(t, area, c, out[..size]);
 }
 
 fn folder_of(path: &[u8], room: &mut [u8]) -> usize

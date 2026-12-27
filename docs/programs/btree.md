@@ -102,7 +102,8 @@ have no machine-code proof.
 | `btree_open`, `btree_close` | open or create a file, for changes or only for reading |
 | `btree_get`, `btree_put`, `btree_delete` | one key |
 | `btree_commit`, `btree_undo` | keep or drop all changes since the last commit |
-| `btree_seek`, `btree_edge`, `btree_step`, `btree_value` | move a cursor to a key or an end, then one key in either direction |
+| `btree_seek`, `btree_edge`, `btree_step` | move a cursor to a key or an end, then one key in either direction |
+| `btree_value`, `btree_prefix` | copy the current value or its first bytes |
 | `btree_keep`, `btree_leave` | let a cursor see the last committed state while changes go on |
 | `btree_check` | check order, checksums, and that each page is used once |
 
@@ -110,6 +111,12 @@ The caller gives two slices: 8 MiB of cells and 512 MiB of pages is one choice,
 552 KiB of pages the least. Pages stay in memory until others need the room, and
 a transaction may be larger than the memory. Results of the cursor are offsets in
 the page memory, valid until the next call.
+
+After a successful `btree_step`, call `btree_prefix(t, area, cursor, out)`
+to copy exactly `out.len()` bytes from the start of the value. A request
+longer than the value returns `LARGE`. The function checks the pages it
+visits and stops once it has enough bytes. This can leave later pages
+of a long value unchecked. Copy any needed key bytes before the call.
 
 - A key has 0 to 512 bytes, a value up to 1 GiB. Above 1000 bytes together the
   value lies in pages of its own.

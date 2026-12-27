@@ -1,0 +1,242 @@
+use packed: packed_next;
+use bytes: copy, same;
+use btree_page: order, Order;
+
+enum PackedEdit { Add, Remove, Set, Delete }
+enum BatchStatus { Done, Invalid, Full, Workspace }
+struct BatchResult { size: usize, count: usize, status: BatchStatus }
+
+layout EditSlot { start: u32, rank: u32, previous: u32, last: u32 }
+const EDIT_BYTES: usize = EditSlot::SIZE;
+
+fn batch_failure(used: usize, status: BatchStatus) -> BatchResult {
+    return BatchResult { size: used, count: 0, status };
+}
+
+fn edit_name(edits: &[u8], index: &[u8], i: usize) -> &[u8] from edits {
+    let start = EditSlot::at(index, i * EDIT_BYTES).start;
+    let first = start + 4;
+    return edits[first..first + edits.read_u32_le(start)];
+}
+
+fn edit_end(edits: &[u8], index: &[u8], i: usize) -> usize {
+    if i + 1 == index.len() / EDIT_BYTES { return edits.len(); }
+    return EditSlot::at(index, (i + 1) * EDIT_BYTES).start;
+}
+
+fn edit_before(edits: &[u8], index: &[u8], a: usize, b: usize) -> bool {
+    let x = edit_name(edits, index, a);
+    let y = edit_name(edits, index, b);
+    let relation = order(x, y);
+    if relation == Order::Same { return a < b; }
+    return relation == Order::Less;
+}
+
+fn sift_edit(edits: &[u8], index: &mut [u8], start: usize, n: usize) -> usize
+    requires start < n, n <= index.len() / EDIT_BYTES
+{
+    let mut root = start;
+    let saved = EditSlot::at(index, root * EDIT_BYTES).rank;
+    while root < n / 2 {
+        let mut child = 2 * root + 1;
+        let mut next = EditSlot::at(index, child * EDIT_BYTES).rank;
+        if child + 1 < n {
+            let right = EditSlot::at(index, (child + 1) * EDIT_BYTES).rank;
+            if edit_before(edits, index, next, right) {
+                child = child + 1;
+                next = right;
+            }
+        }
+        if !edit_before(edits, index, saved, next) { break; }
+        let slot = EditSlot::at(index, root * EDIT_BYTES);
+        slot.rank = next;
+        root = child;
+    }
+    let final = EditSlot::at(index, root * EDIT_BYTES);
+    final.rank = saved;
+    return root;
+}
+
+fn sort_edits(edits: &[u8], index: &mut [u8]) -> usize {
+    let mut n = index.len() / EDIT_BYTES;
+    let mut top = n / 2;
+    while top > 0 {
+        top = top - 1;
+        sift_edit(edits, index, top, n);
+    }
+    while n > 1 {
+        n = n - 1;
+        let root = EditSlot::at(index);
+        let end = EditSlot::at(index, n * EDIT_BYTES);
+        let largest = root.rank;
+        root.rank = end.rank;
+        end.rank = largest;
+        sift_edit(edits, index, 0, n);
+    }
+    return 0;
+}
+
+fn group_edits(edits: &[u8], index: &mut [u8]) -> usize {
+    let mut head = 0;
+    let mut prev = 0;
+    for i in 0..index.len() / EDIT_BYTES {
+        let j = EditSlot::at(index, i * EDIT_BYTES).rank;
+        if i == 0 || !same(edit_name(edits, index, head), edit_name(edits, index, j)) {
+            head = j;
+        } else {
+            let first = EditSlot::at(index, head * EDIT_BYTES);
+            first.last = j;
+            let entry = EditSlot::at(index, j * EDIT_BYTES);
+            let start = EditSlot::at(index, prev * EDIT_BYTES).start;
+            entry.previous = edit_end(edits, index, prev) - start;
+        }
+        prev = j;
+    }
+    return 0;
+}
+
+fn edit_index(edits: &[u8], index: &mut [u8], assign: bool, remove: bool) -> (usize, BatchStatus) {
+    let mut at = 0;
+    let mut n = 0;
+    while at < edits.len() {
+        let start = at;
+        let (name, ok) = packed_next(edits, at);
+        if !ok { return (0, BatchStatus::Invalid); }
+        at = name.last;
+        if assign {
+            let (value, valid) = packed_next(edits, at);
+            if !valid { return (0, BatchStatus::Invalid); }
+            at = value.last;
+        }
+        if n == index.len() / EDIT_BYTES { return (0, BatchStatus::Workspace); }
+        let slot = EditSlot::at(index, n * EDIT_BYTES);
+        slot.start = start;
+        slot.rank = n;
+        slot.previous = 0;
+        slot.last = n;
+        n = n + 1;
+    }
+    let used = n * EDIT_BYTES;
+    sort_edits(edits, index[..used]);
+    if !remove { group_edits(edits, index[..used]); }
+    return (used, BatchStatus::Done);
+}
+
+fn matching_edit(edits: &[u8], index: &[u8], name: &[u8], remove: bool) -> usize
+    ensures result <= index.len() / EDIT_BYTES
+{
+    let count = index.len() / EDIT_BYTES;
+    let mut low = 0;
+    let mut high = count;
+    let mut found = count;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let j = EditSlot::at(index, mid * EDIT_BYTES).rank;
+        let relation = order(edit_name(edits, index, j), name);
+        let consumed = remove && relation == Order::Same && EditSlot::at(index, j * EDIT_BYTES).previous != 0;
+        if relation == Order::Less || consumed {
+            low = mid + 1;
+        } else {
+            if relation == Order::Same { found = j; }
+            high = mid;
+        }
+    }
+    return found;
+}
+
+fn emit_edit(out: &mut [u8], edits: &[u8], index: &[u8], i: usize) -> usize
+    ensures result <= out.len()
+{
+    let start = EditSlot::at(index, i * EDIT_BYTES).start;
+    let end = edit_end(edits, index, i);
+    if end - start > out.len() { return 0; }
+    return copy(out, edits[start..end]);
+}
+
+fn merge_edits(data: &[u8], edits: &[u8], index: &mut [u8], out: &mut [u8], pairs: bool, remove: bool) -> BatchResult
+    requires data.len() <= out.len()
+{
+    let count = index.len() / EDIT_BYTES;
+    let mut at = 0;
+    let mut from = 0;
+    let mut written = 0;
+    let mut changed = 0;
+    while at < data.len() {
+        let start = at;
+        let (field, ok) = packed_next(data, at);
+        if !ok { return batch_failure(data.len(), BatchStatus::Invalid); }
+        at = field.last;
+        if pairs {
+            let (value, valid) = packed_next(data, at);
+            if !valid { return batch_failure(data.len(), BatchStatus::Invalid); }
+            at = value.last;
+        }
+        let i = matching_edit(edits, index, data[field.first..field.last], remove);
+        if i == count { continue; }
+        let slot = EditSlot::at(index, i * EDIT_BYTES);
+        if slot.previous != 0 { continue; }
+        slot.previous = at - start;
+        if remove { changed = changed + 1; }
+        else if !pairs { continue; }
+        if start - from > out.len() - written { return batch_failure(data.len(), BatchStatus::Full); }
+        written = written + copy(out[written..], data[from..start]);
+        from = at;
+        if !remove {
+            let n = emit_edit(out[written..], edits, index, slot.last);
+            if n == 0 { return batch_failure(data.len(), BatchStatus::Full); }
+            written = written + n;
+        }
+    }
+    if remove && changed == 0 {
+        return BatchResult { size: at, count: 0, status: BatchStatus::Done };
+    }
+    if !pairs && !remove {
+        written = at;
+    } else {
+        if at - from > out.len() - written { return batch_failure(data.len(), BatchStatus::Full); }
+        written = written + copy(out[written..], data[from..at]);
+    }
+    if !remove {
+        let mut used = data.len();
+        for j in 0..count {
+            let cell = EditSlot::at(index, j * EDIT_BYTES);
+            used = used - cell.previous + (edit_end(edits, index, j) - cell.start);
+            if used > out.len() { return batch_failure(data.len(), BatchStatus::Full); }
+            if cell.previous == 0 {
+                let added = emit_edit(out[written..], edits, index, cell.last);
+                if added == 0 { return batch_failure(data.len(), BatchStatus::Full); }
+                written = written + added;
+                changed = changed + 1;
+            }
+        }
+    }
+    return BatchResult { size: written, count: changed, status: BatchStatus::Done };
+}
+
+fn packed_batch(data: &mut [u8], used: usize, edits: &[u8], op: PackedEdit, work: &mut [u8]) -> BatchResult
+    ensures result.status == BatchStatus::Done ==> result.size <= data.len(),
+        result.status != BatchStatus::Done ==> result.size == used && result.count == 0,
+        result.count <= edits.len() / 4,
+        op == PackedEdit::Add ==> used <= result.size,
+        op == PackedEdit::Remove || op == PackedEdit::Delete ==> result.size <= used,
+        forall i in 0..data.len(): result.status != BatchStatus::Done || i >= result.size ||
+            op == PackedEdit::Add && i < used ==> data[i] == old(data[i])
+{
+    if used > data.len() || edits.len() >= 4294967296 || data.len() >= 4294967296 {
+        return batch_failure(used, BatchStatus::Invalid);
+    }
+    let cap = data.len();
+    if cap > work.len() { return batch_failure(used, BatchStatus::Workspace); }
+    let pairs = op == PackedEdit::Set || op == PackedEdit::Delete;
+    let remove = op == PackedEdit::Remove || op == PackedEdit::Delete;
+    let (bytes, status) = edit_index(edits, work[cap..], op == PackedEdit::Set, remove);
+    if status != BatchStatus::Done { return batch_failure(used, status); }
+    let result = merge_edits(data[..used], edits, work[cap..cap + bytes], work[..cap], pairs, remove);
+    if result.status != BatchStatus::Done { return result; }
+    if op == PackedEdit::Add {
+        copy(data[used..], work[used..result.size]);
+    } else if op == PackedEdit::Set || result.count != 0 {
+        copy(data, work[..result.size]);
+    }
+    return result;
+}

@@ -29,7 +29,7 @@ impl Parser<'_> {
         if !propagate && (form.fails || form.effects) {
             return Err(format!("'defer' cannot discard the result of '{name}'"));
         }
-        if form.loan.is_some() {
+        if !form.loans.is_empty() {
             return Err(format!(
                 "'defer' cannot receive a borrowed slice from '{name}'"
             ));
@@ -89,7 +89,10 @@ impl Parser<'_> {
             let call = self.cleanups[at].clone();
             let mut results = self.called(call.line, call.name, call.arguments, out)?;
             if call.propagate {
-                errors.push((call.line, results.pop().ok_or("expected an error")?));
+                errors.push((
+                    call.line,
+                    results.pop().ok_or("expected an error")?.single()?,
+                ));
             }
         }
         Ok(errors)
@@ -180,7 +183,12 @@ impl Parser<'_> {
             }
             Stmt::Call(name, args) => {
                 let values = self.called(line, name, args, out)?;
-                let mut values = self.spread(values);
+                let mut values = self.spread(
+                    values
+                        .into_iter()
+                        .flat_map(super::group::Output::fields)
+                        .collect(),
+                );
                 match values.len() {
                     1 => Stmt::Return(values.remove(0)),
                     _ => Stmt::Give(values),

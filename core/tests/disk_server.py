@@ -13,7 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from btree_archive import archive, check, run, xxh32
 from live_archive import packed, typed
 from serve import Peer
+import expiry_sweep
+import keywalk
 import watch_cases
+import collection_batches
 from tcp_service import HOST, connect, ended, expect
 from timed_store import MARKER, encoded, snapshot
 
@@ -553,7 +556,10 @@ def main(binary, tool, live):
         conversation(binary, root / "data")
         limits(binary, root / "limits")
         conditional(binary, root / "conditional")
+        keywalk.exercise(binary, tool, root, service)
+        expiry_sweep.exercise(binary, tool, root, service)
         collections(binary, tool, live, root)
+        collection_batches.exercise(binary, root / "batches", service)
         ordered(binary, tool, live, root)
         archive_limits(binary, tool, live, root)
         spill(binary, tool, root / "spill")

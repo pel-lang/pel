@@ -33,9 +33,9 @@ class Unknown(RuntimeError):
     pass
 
 
-def ask(folder):
+def ask(folder, tools=TOOLS):
     rows = {}
-    for tool, word in TOOLS:
+    for tool, word in tools:
         path = Path(folder) / tool
         if not path.exists():
             continue
@@ -77,18 +77,54 @@ def stamp(folder):
     return hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in paths)).hexdigest()
 
 
-def commit(folder):
+def commit(folder, expected=None):
     try:
         found, made = (Path(folder) / "built.txt").read_text().split()
-        return found if made == stamp(folder) else "not built with core/build.sh"
+        return found if made == (expected or stamp(folder)) else "not built with core/build.sh"
     except (OSError, ValueError):
         return "not built with core/build.sh"
 
 
+def report(stored, rows, revision):
+    set_to = [f"{name}={seen}" for name, (usual, seen) in rows.items() if seen != usual]
+    return f"run: {', '.join(set_to) or 'no switches'}; compiler {revision}; stored answers {stored}"
+
+
 def line(folder, stored):
     check(folder)
-    set_to = [f"{name}={seen}" for name, (usual, seen) in ask(folder).items() if seen != usual]
-    return f"run: {', '.join(set_to) or 'no switches'}; compiler {commit(folder)}; stored answers {stored}"
+    return report(stored, ask(folder), commit(folder))
+
+
+class Watch:
+    def __init__(self, folder, compiler, hashes):
+        self.folder = folder
+        self.files = (compiler, folder / "pel-core", folder / "pel-prover", folder / "pel-receive")
+        self.hashes = (hashes[0], *hashes[:3])
+        self.expected = hashlib.sha256(bytes.fromhex(hashes[0] + hashes[1])).hexdigest()
+        self.observed = None
+
+    def identity(self):
+        return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in (path.stat() for path in self.files))
+
+    def observe(self, workers, opening=False):
+        check(self.folder)
+        files = self.identity()
+        key = files, tuple(w.process for w in workers), tuple(os.environ.get(k) for k in sorted(names(self.folder)))
+        if opening or key != self.observed:
+            for path, expected in zip(self.files, self.hashes, strict=True):
+                if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                    raise Unknown(f"{path.name} changed, restart this check")
+            compiler = ask(self.folder, TOOLS[:1])
+            prover = ask(self.folder, TOOLS[1:])
+            if not compiler or not prover or self.identity() != files:
+                raise Unknown("could not confirm the tools, restart this check")
+            if any(w.settings.get(k) != os.environ.get(k) for k in prover for w in workers):
+                raise Unknown("prover settings changed, restart this check")
+            self.rows = compiler | prover
+            self.observed = key
+
+    def line(self, stored):
+        return report(stored, self.rows, commit(self.folder, self.expected))
 
 
 def begin(folder, stored):

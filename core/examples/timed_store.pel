@@ -9,7 +9,13 @@ struct TreeBuffers { state: &mut [u64], cache: &mut [u8] }
 struct TimedStore { tree: TreeBuffers, scratch: &mut [u8] }
 
 struct Timed { present: bool, kind: usize, deadline: usize, size: usize }
+struct TimedKey { entry: Timed, size: usize }
 layout TimedHeader { tag: u32, size: u32, deadline: u64 }
+
+struct SweepBuffers { next: &mut [u8], keys: &mut [u8] }
+struct SweepPage { size: usize, examined: usize, removed: usize, oversized: usize }
+layout SweptKey { size: u16, key: [KEY_MOST] }
+const SWEEP_LIMIT: usize = 16;
 
 const TIMED_KEY: usize = KEY_MOST - 1;
 const TIMED_PREFIX: usize = TimedHeader::SIZE;
@@ -113,6 +119,23 @@ fn timed_missing() -> Timed
     return Timed { present: false, kind: 0, deadline: 0, size: 0 };
 }
 
+fn timed_header(buf: &[u8], used: usize, now: usize) -> (Timed, error)
+    ensures result.1 == 0 ==> buf.len() >= TIMED_PREFIX && used >= TIMED_PREFIX && used <= VALUE_MOST &&
+            timed_valid(TimedHeader::at(buf).tag) == true && TimedHeader::at(buf).size == used - TIMED_PREFIX,
+        result.1 == 0 ==> result.0.present == timed_live(TimedHeader::at(buf).deadline, now),
+        result.0.present == true ==> result.1 == 0 && result.0.size + TIMED_PREFIX == used &&
+            result.0.deadline == TimedHeader::at(buf).deadline,
+        result.0.present == true ==> result.0.kind == timed_type(TimedHeader::at(buf).tag),
+        result.0.present == false ==> result.0.size == 0 && result.0.deadline == 0 && result.0.kind == 0
+{
+    if used < TIMED_PREFIX || buf.len() < TIMED_PREFIX || used > VALUE_MOST { return (timed_missing(), DAMAGED); }
+    let h = TimedHeader::at(buf);
+    let (kind, valid) = record_kind(h.tag);
+    if !valid || h.size != used - TIMED_PREFIX { return (timed_missing(), DAMAGED); }
+    if h.deadline != 0 && now >= h.deadline { return (timed_missing(), 0); }
+    return (Timed { present: true, kind, deadline: h.deadline, size: h.size }, 0);
+}
+
 fn timed_decode(buf: &[u8], used: usize, now: usize) -> (Timed, error)
     ensures result.1 == 0 ==> timed_record(buf, used) == true,
         result.1 == 0 ==> result.0.present == timed_live(TimedHeader::at(buf).deadline, now),
@@ -121,12 +144,8 @@ fn timed_decode(buf: &[u8], used: usize, now: usize) -> (Timed, error)
         result.0.present == true ==> result.0.kind == timed_type(TimedHeader::at(buf).tag),
         result.0.present == false ==> result.0.size == 0 && result.0.deadline == 0 && result.0.kind == 0
 {
-    if used < TIMED_PREFIX || used > buf.len() || used > VALUE_MOST { return (timed_missing(), DAMAGED); }
-    let h = TimedHeader::at(buf);
-    let (kind, valid) = record_kind(h.tag);
-    if !valid || h.size != used - TIMED_PREFIX { return (timed_missing(), DAMAGED); }
-    if h.deadline != 0 && now >= h.deadline { return (timed_missing(), 0); }
-    return (Timed { present: true, kind, deadline: h.deadline, size: h.size }, 0);
+    if used > buf.len() { return (timed_missing(), DAMAGED); }
+    return timed_header(buf, used, now);
 }
 
 fn timed_get(db: TimedStore, key: &[u8], now: usize) -> (Timed, error) with io
@@ -224,6 +243,95 @@ fn timed_step(tree: TreeBuffers, cursor: &mut [u64]) -> error with io
     let code = btree_step(tree.state, tree.cache, cursor, 0);
     if code == ABSENT { return DAMAGED; }
     return code;
+}
+
+fn timed_seek_after(tree: TreeBuffers, cursor: &mut [u64], encoded: &[u8]) -> error with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME, cursor.len() >= Cursor::SIZE
+{
+    if encoded.len() > KEY_MOST || encoded.len() > 0 && encoded[0] != TIMED_DATA { return LARGE; }
+    let row = Cursor::at(cursor);
+    row.kept = 0;
+    btree_seek(tree.state, tree.cache, cursor, encoded)?;
+    if row.found != 0 { return timed_step(tree, cursor); }
+    if encoded.len() == 0 { return DAMAGED; }
+    return 0;
+}
+
+fn timed_key_step(tree: TreeBuffers, cursor: &mut [u64], encoded: &mut [u8], now: usize) -> (TimedKey, error) with io
+    requires tree.state.len() >= CELLS, tree.cache.len() >= PAGE * FIRST_FRAME,
+        cursor.len() >= Cursor::SIZE, encoded.len() >= KEY_MOST
+    ensures result.0.size <= KEY_MOST, result.0.size != 0 ==> encoded[0] == TIMED_DATA,
+        result.0.size == 0 ==> result.0.entry.present == false
+{
+    let mut header: [u8; TIMED_PREFIX];
+    let empty = TimedKey { entry: timed_missing(), size: 0 };
+    let code = btree_step(tree.state, tree.cache, cursor, 0);
+    if code == ABSENT { return (empty, 0); }
+    if code != 0 { return (empty, code); }
+    let row = Cursor::at(cursor);
+    let n = row.key_size;
+    if n == 0 || n > KEY_MOST || tree.cache[row.key] != TIMED_DATA || row.value_size < TIMED_PREFIX {
+        return (empty, DAMAGED);
+    }
+    copy(encoded, tree.cache[row.key..row.key + n]);
+    let status = btree_prefix(tree.state, tree.cache, cursor, header);
+    if status != 0 { return (empty, status); }
+    let (entry, error) = timed_header(header, row.value_size, now);
+    return (TimedKey { entry, size: n }, error);
+}
+
+spec fn swept_valid(keys: &[u8], i: usize) -> bool {
+    i < keys.len() / SweptKey::SIZE && SweptKey::at(keys, i * SweptKey::SIZE).size > 0 &&
+        SweptKey::at(keys, i * SweptKey::SIZE).size <= KEY_MOST && keys[i * SweptKey::SIZE + SweptKey::key] == TIMED_DATA
+}
+
+fn swept_key(keys: &[u8], i: usize) -> &[u8]
+    requires swept_valid(keys, i) == true
+    ensures result is keys[i * SweptKey::SIZE + SweptKey::key..i * SweptKey::SIZE + SweptKey::key + SweptKey::at(keys, i * SweptKey::SIZE).size]
+{
+    let at = i * SweptKey::SIZE;
+    let first = at + SweptKey::key;
+    return keys[first..first + SweptKey::at(keys, at).size];
+}
+
+fn timed_sweep(db: TimedStore, after: &[u8], now: usize, count: usize, buf: SweepBuffers) -> (SweepPage, error) with io
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
+    ensures result.1 == 0 ==> result.0.examined <= count && count <= SWEEP_LIMIT &&
+            result.0.removed + result.0.oversized <= result.0.examined,
+        result.1 == 0 ==> result.0.size <= KEY_MOST && (result.0.size != 0) == (result.0.examined == count),
+        result.1 == 0 && result.0.size != 0 ==> buf.next[0] == TIMED_DATA,
+        forall i in 0..result.0.removed: result.1 == 0 ==> swept_valid(buf.keys, i) == true
+{
+    let mut cursor: [u64; Cursor::SIZE];
+    let empty = SweepPage { size: 0, examined: 0, removed: 0, oversized: 0 };
+    if count == 0 || count > SWEEP_LIMIT { return (empty, LARGE); }
+    if buf.next.len() < KEY_MOST || buf.keys.len() < count * SweptKey::SIZE || db.scratch.len() < TIMED_PREFIX {
+        return (empty, SMALL);
+    }
+    timed_seek_after(db.tree, cursor, after)?;
+    let mut page = empty;
+    for i in 0..count {
+        let row = timed_key_step(db.tree, cursor, buf.next, now)?;
+        page.size = row.size;
+        if row.size == 0 { break; }
+        page.examined = page.examined + 1;
+        if row.entry.present { continue; }
+        if Cursor::at(cursor).value_size > db.scratch.len() {
+            page.oversized = page.oversized + 1;
+            continue;
+        }
+        btree_value(db.tree.state, db.tree.cache, cursor, db.scratch)?;
+        let at = page.removed * SweptKey::SIZE;
+        SweptKey::at(buf.keys, at).size = row.size;
+        copy(buf.keys[at + SweptKey::key..], buf.next[..row.size]);
+        page.removed = page.removed + 1;
+    }
+    for i in 0..page.removed {
+        let status = btree_delete(db.tree.state, db.tree.cache, swept_key(buf.keys, i));
+        if status == ABSENT { return (empty, DAMAGED); }
+        if status != 0 { return (empty, status); }
+    }
+    return (page, 0);
 }
 
 fn timed_begin(tree: TreeBuffers, cursor: &mut [u64]) -> (usize, error) with io

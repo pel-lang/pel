@@ -177,7 +177,9 @@ fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn focus(name: &str) -> std::io::Result<()> {
+fn focus(name: &str, edits: bool) -> std::io::Result<()> {
+    use pel_core::parse::module;
+    use std::collections::BTreeMap;
     use std::io::{self, BufRead, Read};
 
     fn count(input: &mut impl Read) -> io::Result<u32> {
@@ -201,27 +203,58 @@ fn focus(name: &str) -> std::io::Result<()> {
         .map(|_| text(&mut input))
         .collect::<io::Result<Vec<_>>>()?;
     let used = files.iter().map(String::as_str).collect::<Vec<_>>();
-    let imports = pel_core::parse::module::Imports::new(&used);
-    while !input.fill_buf()?.is_empty() {
-        let source = text(&mut input)?;
-        let (status, body) = match imports.focus(&source, name) {
-            Ok(body) => (0, body),
-            Err(e) => (1, e),
-        };
-        let size = u32::try_from(body.len()).map_err(io::Error::other)?;
-        output.write_all(&[status])?;
-        output.write_all(&size.to_be_bytes())?;
-        output.write_all(body.as_bytes())?;
-        output.flush()?;
+    let original = module::Imports::new(&used);
+    let mut changes = BTreeMap::new();
+    loop {
+        let imports = original.updated(&changes).map_err(io::Error::other)?;
+        loop {
+            if input.fill_buf()?.is_empty() {
+                return Ok(());
+            }
+            let request = if edits { count(&mut input)? } else { 0 };
+            let result = match request {
+                0 => imports.focus(&text(&mut input)?, name),
+                1 => {
+                    let source = text(&mut input)?;
+                    module::names(&source).map_err(|e| {
+                        if source.starts_with(MARK) {
+                            Places::of(&source).told(&e)
+                        } else {
+                            e
+                        }
+                    })
+                }
+                2 => break,
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            };
+            let (status, body) = match result {
+                Ok(body) => (0, body),
+                Err(e) => (1, e),
+            };
+            let size = u32::try_from(body.len()).map_err(io::Error::other)?;
+            output.write_all(&[status])?;
+            output.write_all(&size.to_be_bytes())?;
+            output.write_all(body.as_bytes())?;
+            output.flush()?;
+        }
+        for _ in 0..count(&mut input)? {
+            let index = count(&mut input)? as usize;
+            let base = files.get(index).ok_or(io::ErrorKind::InvalidData)?;
+            let body = text(&mut input)?;
+            if *base == body {
+                changes.remove(&index);
+            } else {
+                changes.insert(index, body);
+            }
+        }
     }
-    Ok(())
 }
 
 fn run() -> Result<(), String> {
     let mut argv = env::args().collect::<Vec<_>>();
     if let [_, action, name] = argv.as_slice() {
-        if action == "focus" {
-            return focus(name).map_err(|e| e.to_string());
+        if matches!(action.as_str(), "focus" | "edits") {
+            return focus(name, action == "edits").map_err(|e| e.to_string());
         }
     }
     if argv.get(1).is_some_and(|word| word == "switches") {
@@ -603,9 +636,12 @@ fn main() -> ExitCode {
             let texts = texts.collect::<Vec<_>>();
             let marked = texts.iter().find(|text| text.starts_with(MARK));
             let places = Places::of(marked.map_or("", String::as_str));
-            let whole = env::args()
-                .nth(1)
-                .is_some_and(|a| matches!(&*a, "select" | "focus" | "lemmas" | "names" | "told"));
+            let whole = env::args().nth(1).is_some_and(|a| {
+                matches!(
+                    &*a,
+                    "select" | "focus" | "edits" | "lemmas" | "names" | "told"
+                )
+            });
             let e = if whole { e } else { placed(&texts, e) };
             let told = places.told(&e);
             eprintln!(

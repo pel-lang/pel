@@ -2170,6 +2170,29 @@ pub fn sweep(seed: usize, n: usize) -> usize stack 8192 {{
             with self.assertRaisesRegex(Rejected, "extended call frames have no machine-code proof"):
                 self.session.check(claimed)
 
+    @unproved
+    def test_private_call_inputs(self):
+        source = (CORE / "tests/call_inputs.pel").read_bytes()
+        names = ("last_window", "step", "change_tail")
+        exe = self.natives(CORE / "tests/call_inputs.c", dict.fromkeys(names, source))
+        subprocess.run([exe], check=True, timeout=20)
+        if self.mode == "compile":
+            claimed = self.session.choose(source, "last_window")
+            body = (self.work / "native-last_window/body.bin").read_bytes()
+            for image in (None, body):
+                with self.assertRaisesRegex(Rejected, "extended call frames have no machine-code proof"):
+                    self.session.check(claimed, image=image)
+            return
+        for case, reason in (
+            ("index", "an index is outside its slice"),
+            ("limit", "the precondition"),
+            ("alias", "two slices of a call overlap"),
+        ):
+            with self.subTest(case=case):
+                run = subprocess.run([exe, case], capture_output=True, text=True, timeout=20)
+                self.assertEqual(run.returncode, 134)
+                self.assertIn(reason, run.stderr)
+
     def test_argument_words(self):
         source = (CORE / "tests/arguments.pel").read_bytes()
         names = ("nine", "five_slices", "narrow_first", "twenty", "with_table", "with_array")
@@ -3736,6 +3759,13 @@ pub fn cleared(out: &mut [u8], s: &mut [u8], m: usize) -> usize
         exe = self.work / "packed"
         program.build(CORE / "tests/packed_driver.pel", "packed_driver", SYSTEM, exe, {})
         contained([sys.executable, "-IB", CORE / "tests/packed.py", exe], 90)
+
+    @unproved
+    def test_packed_batches(self):
+        exe = self.work / "packed_batch"
+        rooms = {"buf": 262160, "edits": 262144, "work": 1310720}
+        program.build(CORE / "tests/packed_batch_driver.pel", "packed_batch_driver", SYSTEM, exe, rooms)
+        contained([sys.executable, "-IB", CORE / "tests/packed_batch.py", exe], 90)
 
     def test_byte_map_contracts(self):
         path = CORE / "lib/byte_map.pel"
@@ -13385,6 +13415,22 @@ pub fn put(s: &mut [u16], x: u16) -> (usize, error)
         self.session.check(source)
         self.refuse(source, source.replace(b"space[1..]", b"space[..]"))
 
+    @unproved
+    def test_borrowed_results_native(self):
+        sources = {
+            "measure": (CORE / "tests/borrowed_token.pel").read_bytes(),
+            "mark": (CORE / "tests/borrowed_split.pel").read_bytes(),
+        }
+        exe = self.natives(CORE / "tests/borrowed_results.c", sources)
+        subprocess.run([exe], check=True)
+
+    def test_split_returns_disjoint_writable_fields(self):
+        text = (CORE / "tests/borrowed_split.pel").read_bytes()
+        source = self.session.choose(text, "mark")
+        self.session.check(source)
+        self.refuse(source, source.replace(b" = 41;", b" = 40;"))
+        self.refuse(source, source.replace(b"right: s[at..]", b"right: s[at..at]"))
+
     def test_a_record_precedes_a_borrowed_result(self):
         source = b"""struct Stats { start: usize, count: usize }
 
@@ -15865,9 +15911,9 @@ pub fn lower(s: &mut [u64], a: i64, b: i64) -> (i64, u64)
         source = self.log_example("read_note")
         self.session.check(source)
         for old, new in (
-            (b"s[17..17 + n]", b"s[16..17 + n]"),
+            (b"s[17..at]", b"s[16..at]"),
             (b"s[at..at + n]", b"s[at..at]"),
-            (b"if !same(name, key)", b"if same(name, key)"),
+            (b"if !same(note.key, key)", b"if same(note.key, key)"),
             (b"value.len() > out.len()", b"value.len() >= out.len()"),
         ):
             with self.subTest(old=old):

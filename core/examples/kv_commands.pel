@@ -14,10 +14,10 @@ fn fetch(out: &mut [u8], buf: &[u8], entry: Timed) -> usize
     return bulk(out, 0, timed_value(buf, entry));
 }
 
-fn set_entry(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
-    let key = s[req.first..req.last];
-    let val = next_arg(s, req.next);
-    let (rules, failure) = put_rules(s, val.next, now, out);
+fn set_entry(writer: Writer, out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+    let key = request_key(req);
+    let val = next_arg(req.frame, req.next);
+    let (rules, failure) = put_rules(req.frame, val.next, now, out);
     if failure != 0 { return (failure, 0); }
     let mut deadline = rules.deadline;
     let mut n = 0;
@@ -34,21 +34,21 @@ fn set_entry(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize)
         }
         if rules.keep { deadline = entry.deadline; }
     }
-    write_string(writer, key, s[val.first..val.last], deadline)?;
+    write_string(writer, key, val.value, deadline)?;
     if rules.previous { return (n, 0); }
     return (okay(out), 0);
 }
 
-fn adjust(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+fn adjust(writer: Writer, out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
     let mut by = ZERO + 1;
     if req.count == 3 {
-        let arg = next_arg(s, req.next);
-        let (valid, amount) = integer(s[arg.first..arg.last]);
+        let arg = next_arg(req.frame, req.next);
+        let (valid, amount) = integer(arg.value);
         if !valid { return (unfit(out), 0); }
         if req.verb == b"decrby" && amount == 0 { return (message(out, b"-ERR decrement would overflow\r\n"), 0); }
         by = amount;
     }
-    let key = s[req.first..req.last];
+    let key = request_key(req);
     let entry = timed_get(writer.db, key, now)?;
     let mut value = ZERO;
     if entry.kind != 0 { return (mistyped(out), 0); }
@@ -64,12 +64,12 @@ fn adjust(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize) ->
     return (n, 0);
 }
 
-fn expiry(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
-    let key = s[req.first..req.last];
+fn expiry(writer: Writer, out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+    let key = request_key(req);
     let mut deadline = 0;
     if req.verb == b"expire" || req.verb == b"pexpire" {
-        let arg = next_arg(s, req.next);
-        let (valid, value) = integer(s[arg.first..arg.last]);
+        let arg = next_arg(req.frame, req.next);
+        let (valid, value) = integer(arg.value);
         if !valid { return (unfit(out), 0); }
         let mut scale = 1;
         if req.verb == b"expire" { scale = 1000; }
@@ -94,11 +94,11 @@ fn expiry(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize) ->
     return (number(out, 1), 0);
 }
 
-fn request_limit(s: &[u8], req: Request, out: &mut [u8]) -> usize
+fn request_limit(req: Request, out: &mut [u8]) -> usize
     requires out.len() >= 1024
     ensures result <= out.len()
 {
-    if req.last - req.first > TIMED_KEY { return message(out, b"-ERR key too long\r\n"); }
+    if request_key(req).len() > TIMED_KEY { return message(out, b"-ERR key too long\r\n"); }
     let pairs = req.verb == b"mset" || req.verb == b"msetnx";
     let single = req.verb == b"set" || req.verb == b"setnx";
     if !single && !pairs && req.verb != b"mget" && req.verb != b"del" && req.verb != b"exists" {
@@ -106,8 +106,8 @@ fn request_limit(s: &[u8], req: Request, out: &mut [u8]) -> usize
     }
     let mut at = req.next;
     for i in 2..req.count {
-        let arg = next_arg(s, at);
-        let size = arg.last - arg.first;
+        let arg = next_arg(req.frame, at);
+        let size = arg.value.len();
         if single || (pairs && i % 2 == 0) {
             if size > MAX_STRING { return message(out, b"-ERR value too large\r\n"); }
             if single { return 0; }
@@ -117,30 +117,32 @@ fn request_limit(s: &[u8], req: Request, out: &mut [u8]) -> usize
     return 0;
 }
 
-fn many_entries(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+fn many_entries(writer: Writer, out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
     let mut n = 0;
     let mut count = req.count - 1;
     let writing = req.verb == b"mset" || req.verb == b"msetnx";
     if writing { count = count / 2; }
     if req.verb == b"msetnx" {
-        let mut check = Argument { first: req.first, last: req.last, next: req.next };
+        let mut at = 0;
         for j in 0..count {
-            let old_entry = timed_get(writer.db, s[check.first..check.last], now)?;
+            let check = argument_at(req, at);
+            let old_entry = timed_get(writer.db, check.value, now)?;
             if old_entry.present { return (number(out, 0), 0); }
             if j + 1 < count {
-                let skip = next_arg(s, check.next);
-                check = next_arg(s, skip.next);
+                let skip = next_arg(req.frame, check.next);
+                at = skip.next;
             }
         }
     }
     if req.verb == b"mget" { n = array_start(out, count); }
-    let mut arg = Argument { first: req.first, last: req.last, next: req.next };
+    let mut at = 0;
     for i in 0..count {
-        let key = s[arg.first..arg.last];
-        let mut at = arg.next;
+        let arg = argument_at(req, at);
+        let key = arg.value[..];
+        at = arg.next;
         if writing {
-            let val = next_arg(s, at);
-            write_string(writer, key, s[val.first..val.last], 0)?;
+            let val = next_arg(req.frame, at);
+            write_string(writer, key, val.value, 0)?;
             at = val.next;
         } else {
             let entry = timed_get(writer.db, key, now)?;
@@ -154,7 +156,6 @@ fn many_entries(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usi
                 n = n + 1;
             }
         }
-        if i + 1 < count { arg = next_arg(s, at); }
     }
     if req.verb == b"mget" { return (n, 0); }
     if req.verb == b"mset" { return (okay(out), 0); }
@@ -162,22 +163,22 @@ fn many_entries(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usi
     return (number(out, n), 0);
 }
 
-fn single_entry(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
-    let key = s[req.first..req.last];
+fn single_entry(writer: Writer, out: &mut [u8], req: Request, now: usize) -> (usize, error) with io {
+    let key = request_key(req);
     let entry = timed_get(writer.db, key, now)?;
     let verb = req.verb;
     if verb == b"type" { return (type_reply(out, entry), 0); }
     if verb == b"setnx" {
         if entry.present { return (number(out, 0), 0); }
-        let value = next_arg(s, req.next);
-        write_string(writer, key, s[value.first..value.last], 0)?;
+        let value = next_arg(req.frame, req.next);
+        write_string(writer, key, value.value, 0)?;
         return (number(out, 1), 0);
     }
     if entry.kind != 0 { return (mistyped(out), 0); }
     if verb == b"strlen" { return (number(out, entry.size), 0); }
     if verb == b"append" {
-        let arg = next_arg(s, req.next);
-        let suffix = s[arg.first..arg.last];
+        let arg = next_arg(req.frame, req.next);
+        let suffix = arg.value[..];
         let end = entry.size + suffix.len();
         if end > MAX_STRING || end > writer.db.scratch.len() - TIMED_PREFIX { return (message(out, b"-ERR value too large\r\n"), 0); }
         copy(writer.db.scratch[TIMED_PREFIX + entry.size..], suffix);
@@ -189,31 +190,31 @@ fn single_entry(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usi
     return (wrote, 0);
 }
 
-fn stored(writer: Writer, s: &[u8], out: &mut [u8], req: Request, now: usize) -> (usize, error) with io
-    requires out.len() >= 1024, s.len() == req.used, req.state == ReadState::Ready, now <= FAR
+fn stored(writer: Writer, out: &mut [u8], req: Request, now: usize) -> (usize, error) with io
+    requires out.len() >= 1024, req.state == ReadState::Ready, now <= FAR
     ensures result.0 <= out.len()
 {
     let verb = req.verb;
     if verb == b"ping" && req.count == 1 { return (message(out, b"+PONG\r\n"), 0); }
-    if verb == b"ping" || verb == b"echo" { return (bulk(out, 0, s[req.first..req.last]), 0); }
+    if verb == b"ping" || verb == b"echo" { return (bulk(out, 0, request_key(req)), 0); }
     if verb == b"dbsize" {
         let total = timed_count(writer.db, now)?;
         return (number(out, total), 0);
     }
-    let failure = request_limit(s, req, out);
+    let failure = request_limit(req, out);
     if failure != 0 { return (failure, 0); }
     let kind = collection_kind(verb);
-    if kind != 0 { return collection(writer, s, out, req, now, kind); }
+    if kind != 0 { return collection(writer, out, req, now, kind); }
     if verb == b"get" || verb == b"getdel" || verb == b"strlen" || verb == b"append" ||
         verb == b"setnx" || verb == b"type" {
-        return single_entry(writer, s, out, req, now);
+        return single_entry(writer, out, req, now);
     }
-    if verb == b"set" { return set_entry(writer, s, out, req, now); }
+    if verb == b"set" { return set_entry(writer, out, req, now); }
     if verb == b"incr" || verb == b"decr" || verb == b"incrby" || verb == b"decrby" {
-        return adjust(writer, s, out, req, now);
+        return adjust(writer, out, req, now);
     }
     if verb == b"ttl" || verb == b"pttl" || verb == b"expire" || verb == b"pexpire" || verb == b"persist" {
-        return expiry(writer, s, out, req, now);
+        return expiry(writer, out, req, now);
     }
-    return many_entries(writer, s, out, req, now);
+    return many_entries(writer, out, req, now);
 }

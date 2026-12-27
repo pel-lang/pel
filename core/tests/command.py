@@ -408,7 +408,7 @@ class Command(unittest.TestCase):
                 session.choose(broken, "run", [left.read_bytes(), right.read_bytes()])
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 main.write_bytes(broken)
-                selected = pel.wanted(args, pel.contents(args))
+                selected = pel.wanted(args, pel.contents(args), session=session)
                 self.assertFalse(pel.proofs(args, session, pel.Word(0, main), *selected))
             main.write_bytes(b"use left: value;\nuse right;\n" + body)
             with self.assertRaisesRegex(verify.Rejected, "postcondition"):
@@ -424,8 +424,17 @@ class Command(unittest.TestCase):
             os.utime(right, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             with self.assertRaisesRegex(verify.Rejected, "postcondition"):
                 session.check(edited())
-            self.assertIsNotNone(worker.process.poll())
+            self.assertIs(worker, session.selector[1])
+            right.write_bytes(first + b"fn unfinished(")
+            with self.assertRaisesRegex(verify.Rejected, "right.pel"):
+                edited()
             right.write_bytes(first.replace(b"= 1;", b"= 2;"))
+            self.assertEqual(edited(), original)
+            self.assertIs(worker, session.selector[1])
+            main.write_bytes(b"use right;\n" + body)
+            self.assertEqual(edited(), session.choose(main.read_bytes(), "run", [right.read_bytes()]))
+            self.assertIsNotNone(worker.process.poll())
+            main.write_bytes(b"use left;\nuse right: value;\n" + body)
             self.assertEqual(edited(), original)
             _, stopped = session.selector
             stopped.process.terminate()
@@ -437,10 +446,54 @@ class Command(unittest.TestCase):
             with mock.patch.dict(os.environ, {"PEL_BLOCKS": "0" if os.environ.get("PEL_BLOCKS") != "0" else "1"}):
                 self.assertEqual(edited(), original)
                 self.assertIsNotNone(clean.process.poll())
+                self.assertEqual("PEL_BLOCKS=0" in session.line(), os.environ["PEL_BLOCKS"] == "0")
                 _, last = session.selector
+            with self.assertRaisesRegex(switches.Unknown, "compiler settings changed"):
+                session.line()
         self.assertEqual(last.process.returncode, 0)
         for options in (["run"], ["--watch"], ["run", "--watch", "--lemmas"]):
             self.assertIn("--focus needs one name", self.pel("check", main, *options, "--focus", status=2))
+
+    def test_focused_status_tracks_the_actual_tools(self):
+        tools = self.work / "tools"
+        tools.mkdir()
+        for name in ("pel-core", "pel-prover", "pel-receive"):
+            shutil.copy2(BIN / name, tools / name)
+        label = tools / "built.txt"
+        label.write_text(f"12345678 {switches.stamp(tools)}\n")
+        src = b"pub fn read() -> usize { return 1; }"
+        with verify.Session(tools, ROOT / "prover/theories", cache=None) as session:
+            def selected():
+                return session.choose(src, "read", focus=True)
+
+            expected = session.choose(src, "read")
+            self.assertEqual(selected(), expected)
+            self.assertIn("compiler 12345678", session.line())
+            label.write_text("87654321 stale\n")
+            self.assertEqual(session.line(), switches.line(tools, "off"))
+            with mock.patch.dict(os.environ, {"PEL_UNKNOWN": "1"}):
+                with self.assertRaisesRegex(switches.Unknown, "unknown setting"):
+                    selected()
+            with mock.patch.dict(os.environ, {"PEL_STATS": "different"}):
+                with self.assertRaisesRegex(switches.Unknown, "prover settings changed"):
+                    selected()
+            self.assertEqual(selected(), expected)
+            for name in ("pel-core", "pel-prover", "pel-receive"):
+                path = tools / name
+                replacement = tools / "new"
+                stamp = path.stat()
+                shutil.copy2(path, replacement)
+                with replacement.open("r+b") as binary:
+                    binary.write(b"changed")
+                os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                replacement.replace(path)
+                with self.assertRaisesRegex(switches.Unknown, f"{name} changed"):
+                    session.line()
+                with self.assertRaisesRegex(switches.Unknown, f"{name} changed"):
+                    selected()
+                shutil.copy2(BIN / name, replacement)
+                replacement.replace(path)
+                self.assertEqual(selected(), expected)
 
     def test_a_concurrent_contract_write_is_preserved(self):
         page = self.work / "claim.peli"
@@ -724,8 +777,8 @@ pub fn copy(w: Batch) -> usize
         self.pel("check", file, "--write-contract", page, "--out", "offer")
         text = page.read_text()
         self.assertIn("s[17..note_start(s)] == key", text)
-        self.assertNotIn("note_key", text)
-        self.assertNotIn("note_value", text)
+        self.assertNotIn("note_fields", text)
+        self.assertNotIn("struct Note", text)
         file.unlink()
         for extra in ((), ("--python",)):
             self.assertIn("accepted", self.pel("verify", "offer", page, *extra))

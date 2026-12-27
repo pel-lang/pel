@@ -4,6 +4,7 @@
 extern uint64_t disk_server(const uint8_t *, uint64_t);
 
 static volatile sig_atomic_t mode;
+static volatile sig_atomic_t seconds = 1;
 
 static void trace(char kind) {
     if (write(STDOUT_FILENO, &kind, 1) != 1) _Exit(70);
@@ -23,8 +24,14 @@ static void event(int sig, siginfo_t *info, void *context) {
     if (!mode) {
         char start;
         ssize_t n = read(STDIN_FILENO, &start, 1);
-        if (n == 1) mode = start;
+        if (n == 1 && start >= '1' && start <= '9') seconds = start - '0';
+        else if (n == 1) mode = start;
         else if (n != -1 || errno != EAGAIN) _Exit(71);
+    }
+    if (call == 116) {
+        uint64_t now[2] = {(uint64_t)seconds, 0};
+        memcpy((void *)REG(c, 0), now, sizeof now);
+        return answer(c, 0, 0);
     }
     if (call == SYNC && REG(c, 1) == F_FULLFSYNC) {
         if (mode == 's') {

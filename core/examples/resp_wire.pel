@@ -8,38 +8,58 @@ const IS_MEMBER: usize = 1;
 enum ReadState { More, Ready, Invalid }
 
 struct Request {
-    state: ReadState, used: usize, count: usize, verb: usize,
+    state: ReadState, frame: &[u8], count: usize, verb: usize,
     first: usize, last: usize, next: usize,
 }
 
-struct Argument { first: usize, last: usize, next: usize }
+struct Argument { value: &[u8], next: usize }
+
+fn incomplete(s: &[u8], state: ReadState) -> Request
+    ensures result.state == state, result.frame is s[..0]
+{
+    return Request { state, frame: s[..0], count: 0, verb: 0, first: 0, last: 0, next: 0 };
+}
 
 fn request(s: &[u8]) -> Request
     requires s.len() <= FAR
-    ensures result.state == ReadState::Ready ==> result.used > 0 && result.used <= s.len(),
-        result.state == ReadState::Ready ==> result.count > 0 && result.next <= result.used,
-        result.first <= result.last, result.last <= s.len()
+    ensures result.state == ReadState::Ready ==> result.frame.len() > 0,
+        result.state == ReadState::Ready ==> result.count > 0 && result.next <= result.frame.len(),
+        result.first <= result.last, result.last <= result.frame.len()
 {
-    let empty = Request { state: ReadState::More, used: 0, count: 0, verb: 0, first: 0, last: 0, next: 0 };
-    if s.len() == 0 { return empty; }
-    if s[0] != b'*' { return Request { state: ReadState::Invalid, ..empty }; }
+    if s.len() == 0 { return incomplete(s, ReadState::More); }
+    if s[0] != b'*' { return incomplete(s, ReadState::Invalid); }
     let (code, used, count, a, b, first, last, next) = parse(s);
-    if code == 0 { return empty; }
-    if code != 1 || count == 0 { return Request { state: ReadState::Invalid, ..empty }; }
+    if code == 0 { return incomplete(s, ReadState::More); }
+    if code != 1 || count == 0 { return incomplete(s, ReadState::Invalid); }
     let mut verb = word(s, a, b);
     if b - a == 9 && word(s, a, a + 8) == b"sismembe" && word(s, a + 8, b) == b'r' {
         verb = IS_MEMBER;
     }
-    return Request { state: ReadState::Ready, used, count, verb, first, last, next };
+    return Request { state: ReadState::Ready, frame: s[..used], count, verb, first, last, next };
+}
+
+fn request_key(req: Request) -> &[u8]
+    requires req.first <= req.last, req.last <= req.frame.len()
+    ensures result is req.frame[req.first..req.last]
+{
+    return req.frame[req.first..req.last];
 }
 
 fn next_arg(s: &[u8], at: usize) -> Argument
     requires at <= s.len(), s.len() > 0, s.len() <= FAR
-    ensures at <= result.first, result.first <= result.last, result.last <= s.len(),
-        at <= result.next, result.next <= s.len()
+    ensures result.value.len() <= s.len() - at, at <= result.next, result.next <= s.len()
 {
     let (next, first, last) = item(s, at);
-    return Argument { first, last, next };
+    return Argument { value: s[first..last], next };
+}
+
+fn argument_at(req: Request, at: usize) -> Argument
+    requires req.first <= req.last, req.last <= req.frame.len(), req.next <= req.frame.len(),
+        at <= req.frame.len(), req.frame.len() > 0, req.frame.len() <= FAR
+    ensures result.next <= req.frame.len()
+{
+    if at == 0 { return Argument { value: request_key(req), next: req.next }; }
+    return next_arg(req.frame, at);
 }
 
 fn message(out: &mut [u8], text: &[u8]) -> usize

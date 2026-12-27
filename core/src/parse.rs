@@ -835,10 +835,7 @@ impl<'a> Parser<'a> {
             } else if let Some(index) = (self.token() == "(").then(|| self.known(&name)).flatten() {
                 self.apply(index, depth)
             } else if self.token() == "(" {
-                if self.ghost {
-                    return Err(format!("a specification cannot call '{name}'"));
-                }
-                self.nested(name)
+                self.nested(name, depth)
             } else if name == "result" && !self.answers.is_empty() {
                 let value = self.answer()?;
                 self.project(value)
@@ -861,79 +858,86 @@ impl<'a> Parser<'a> {
                     .position(|x| x == &label)
                     .ok_or_else(|| format!("unknown variant '{name}::{label}'"))?;
                 Ok(Expr::Variant(Width::Enum(ty), tag as u64))
-            } else if self.eat("[") {
-                let lo = if self.token() == ".." {
-                    Expr::Num(0)
-                } else {
-                    self.expr(depth + 1)?
-                };
-                if !self.eat("..") {
-                    self.expect("]")?;
-                    let value = self.element_of(name, lo);
-                    return self.project(value);
-                }
-                let mark = self.mark();
-                let hi = if self.token() == "]" {
-                    Expr::Length(name.clone())
-                } else {
-                    self.expr(depth + 1)?
-                };
-                let lo = self.held(mark, lo)?;
-                self.expect("]")?;
-                let slice = Expr::Slice(name, Box::new(lo), Box::new(hi));
-                if self.eat(".") {
-                    self.expect("find")?;
-                    return self.find(slice, depth);
-                }
-                Ok(slice)
-            } else if self.wrapping().is_none() && self.laned().is_none() && self.eat(".") {
-                if self.eat("len") {
-                    self.expect("(")?;
-                    self.expect(")")?;
-                    return Ok(Expr::Length(name));
-                }
-                if self.eat("find") {
-                    return self.find(Expr::Name(name), depth);
-                }
-                if matches!(self.token(), "starts_with" | "matches_at") {
-                    let at = self.token() == "matches_at";
-                    self.pos += 1;
-                    self.expect("(")?;
-                    let offset = if at {
-                        let offset = self.expr(depth + 1)?;
-                        self.expect(",")?;
-                        offset
-                    } else {
-                        Expr::Num(0)
-                    };
-                    if !self.token().starts_with("b\"") {
-                        return Err("expected a byte string".into());
-                    }
-                    let pattern = literal::decode(self.token())?;
-                    self.pos += 1;
-                    self.expect(")")?;
-                    return Ok(Expr::Matches(name, Box::new(offset), pattern));
-                }
-                let method = self.token();
-                let found = Self::wide(method).filter(|_| method.starts_with("read"));
-                let lanes = vector::access(method).filter(|_| method.starts_with("read"));
-                if found.is_none() && lanes.is_none() {
-                    return Err(format!("unknown slice method '{method}'"));
-                };
-                self.pos += 1;
-                self.expect("(")?;
-                let index = self.expr(depth + 1)?;
-                self.expect(")")?;
-                Ok(match (found, lanes) {
-                    (Some((size, signed)), _) => Self::signed_part(name, index, size, signed),
-                    (_, Some(part)) => Expr::At(name, Box::new(index), part),
-                    _ => return Err("unknown slice method".into()),
-                })
             } else {
-                Ok(Expr::Name(name))
+                self.suffix(name, depth)
             }
         }
     }
+
+    fn suffix(&mut self, name: String, depth: usize) -> Result<Expr, String> {
+        if self.eat("[") {
+            let lo = if self.token() == ".." {
+                Expr::Num(0)
+            } else {
+                self.expr(depth + 1)?
+            };
+            if !self.eat("..") {
+                self.expect("]")?;
+                let value = self.element_of(name, lo);
+                return self.project(value);
+            }
+            let mark = self.mark();
+            let hi = if self.token() == "]" {
+                Expr::Length(name.clone())
+            } else {
+                self.expr(depth + 1)?
+            };
+            let lo = self.held(mark, lo)?;
+            self.expect("]")?;
+            let slice = Expr::Slice(name, Box::new(lo), Box::new(hi));
+            if self.eat(".") {
+                self.expect("find")?;
+                return self.find(slice, depth);
+            }
+            Ok(slice)
+        } else if self.wrapping().is_none() && self.laned().is_none() && self.eat(".") {
+            if self.eat("len") {
+                self.expect("(")?;
+                self.expect(")")?;
+                return Ok(Expr::Length(name));
+            }
+            if self.eat("find") {
+                return self.find(Expr::Name(name), depth);
+            }
+            if matches!(self.token(), "starts_with" | "matches_at") {
+                let at = self.token() == "matches_at";
+                self.pos += 1;
+                self.expect("(")?;
+                let offset = if at {
+                    let offset = self.expr(depth + 1)?;
+                    self.expect(",")?;
+                    offset
+                } else {
+                    Expr::Num(0)
+                };
+                if !self.token().starts_with("b\"") {
+                    return Err("expected a byte string".into());
+                }
+                let pattern = literal::decode(self.token())?;
+                self.pos += 1;
+                self.expect(")")?;
+                return Ok(Expr::Matches(name, Box::new(offset), pattern));
+            }
+            let method = self.token();
+            let found = Self::wide(method).filter(|_| method.starts_with("read"));
+            let lanes = vector::access(method).filter(|_| method.starts_with("read"));
+            if found.is_none() && lanes.is_none() {
+                return Err(format!("unknown slice method '{method}'"));
+            };
+            self.pos += 1;
+            self.expect("(")?;
+            let index = self.expr(depth + 1)?;
+            self.expect(")")?;
+            Ok(match (found, lanes) {
+                (Some((size, signed)), _) => Self::signed_part(name, index, size, signed),
+                (_, Some(part)) => Expr::At(name, Box::new(index), part),
+                _ => return Err("unknown slice method".into()),
+            })
+        } else {
+            Ok(Expr::Name(name))
+        }
+    }
+
     fn find(&mut self, source: Expr, depth: usize) -> Result<Expr, String> {
         self.expect("(")?;
         let value = self.expr(depth + 1)?;
@@ -1541,7 +1545,7 @@ impl<'a> Parser<'a> {
                     }
                     for ((own, mutable), value) in given.into_iter().zip(values) {
                         if own != "_" {
-                            self.bound(line, &own, None, value, mutable, &mut out)?;
+                            self.bind_output(line, &own, None, value, mutable, &mut out)?;
                         }
                     }
                     self.expect(";")?;
@@ -1551,20 +1555,40 @@ impl<'a> Parser<'a> {
                     return Err("expected a function call".into());
                 };
                 let shapes = record::form(&self.functions, &name);
-                if let Some(form) = shapes.filter(|f| f.loan.is_some()) {
+                if let Some(form) = shapes.filter(|f| !f.loans.is_empty()) {
                     if form.results.len() == 1 {
                         return Err(format!("'{name}' returns one borrowed slice"));
                     }
                     if form.results.len() != given.len() {
                         return Err(format!("'{name}' returns another number of results"));
                     }
-                    let values = self.called(line, name, args, &mut out)?;
+                    let error = if self
+                        .protocols
+                        .get(&name)
+                        .is_some_and(|p| p.conditional_owner())
+                    {
+                        Some(given.pop().ok_or("missing error for an owned result")?)
+                    } else {
+                        None
+                    };
+                    let check = error.is_some();
+                    let call = self.unpack_call(line, name.clone(), args, error, &mut out)?;
+                    self.expect(";")?;
+                    if check {
+                        let at = self.line();
+                        if !self.eat("if") {
+                            return Err(format!(
+                                "check the error from '{name}' immediately or use '?'"
+                            ));
+                        }
+                        self.branch(at, depth, &mut out)?;
+                    }
+                    let values = call.bind(self, line, &mut out)?;
                     for ((own, mutable), value) in given.into_iter().zip(values) {
                         if own != "_" {
-                            self.bound(line, &own, None, value, mutable, &mut out)?;
+                            self.bind_output(line, &own, None, value, mutable, &mut out)?;
                         }
                     }
-                    self.expect(";")?;
                     continue;
                 }
                 let shapes = shapes.map_or(Vec::new(), |f| f.results.clone());
@@ -1602,9 +1626,17 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect("=")?;
+                if let Some(mut values) = self.tried(line, &mut out)? {
+                    let (Some(value), true) = (values.pop(), values.is_empty()) else {
+                        return Err("name each result of this call except the error".into());
+                    };
+                    self.bind_output(line, &n, shape, value, mutable, &mut out)?;
+                    self.expect(";")?;
+                    continue;
+                }
                 let group = match shape {
                     Some(Shape::Group(k)) => Some(k),
-                    None if self.follows("{") => self.group(self.token()),
+                    None => self.group_initializer(),
                     _ => None,
                 };
                 if let Some(k) = group {
@@ -1615,14 +1647,6 @@ impl<'a> Parser<'a> {
                         );
                     }
                     self.bind_group(line, &n, k, &mut out)?;
-                    self.expect(";")?;
-                    continue;
-                }
-                if let Some(mut values) = self.tried(line, &mut out)? {
-                    let (Some(value), true) = (values.pop(), values.is_empty()) else {
-                        return Err("name each result of this call except the error".into());
-                    };
-                    self.bound(line, &n, shape, value, mutable, &mut out)?;
                     self.expect(";")?;
                     continue;
                 }
@@ -1637,7 +1661,7 @@ impl<'a> Parser<'a> {
                 }
                 let form = record::form(&self.functions, self.token());
                 let wide = form.is_some_and(|f| {
-                    f.loan.is_some() || matches!(f.results[..], [Shape::Record(_)])
+                    !f.loans.is_empty() || matches!(f.results[..], [Shape::Record(_)])
                 });
                 let own = match form.map(|f| &f.results[..]) {
                     Some([own @ Shape::Scalar(Width::Signed(_))]) => *own,
@@ -1707,6 +1731,8 @@ impl<'a> Parser<'a> {
                     let same = |a: &Shape, b: &Shape| match (a, b) {
                         (Shape::Slice(a), Shape::Slice(b)) => a == b,
                         (Shape::Slice(_), _) | (_, Shape::Slice(_)) => false,
+                        (Shape::Group(a), Shape::Group(b)) => a == b,
+                        (Shape::Group(_), _) | (_, Shape::Group(_)) => false,
                         (Shape::Record(a), Shape::Record(b)) => a == b,
                         (Shape::Record(_), _) | (_, Shape::Record(_)) => false,
                         (Shape::Scalar(a), Shape::Scalar(b)) => {
@@ -1721,39 +1747,23 @@ impl<'a> Parser<'a> {
                     }) {
                         return Err(format!("'{name}' returns another type"));
                     }
-                    if self.borrowed().is_some() {
+                    if !self.borrowed().is_empty() {
                         if form.is_none() {
                             return Err(format!("expected a borrowed slice from '{name}'"));
                         }
                         let values = self.called(line, name, args, &mut out)?;
-                        Stmt::Give(self.spread(values))
+                        Stmt::Give(
+                            self.spread(
+                                values.into_iter().flat_map(group::Output::fields).collect(),
+                            ),
+                        )
                     } else {
                         Stmt::Call(name, args)
                     }
-                } else if self.answers.len() > 1 || matches!(self.answers[..], [Shape::Record(_)]) {
-                    let several = self.answers.len() > 1;
-                    if several {
-                        self.expect("(")?;
-                    }
-                    let mut values = vec![self.value(0)?];
-                    while several && self.eat(",") {
-                        let mark = self.mark();
-                        let next = self.value(0)?;
-                        values = self.all_held(mark, values)?;
-                        values.push(next);
-                    }
-                    if several {
-                        self.expect(")")?;
-                    }
-                    if values.len() != self.answers.len() {
-                        return Err("incorrect number of results".into());
-                    }
-                    self.check_returns(&values)?;
-                    for (value, &shape) in values.iter().zip(&self.answers) {
-                        self.expects(value, shape)?;
-                    }
-                    let values = self.spread(values);
-                    let mut values = self.fitted(values, &self.widths(&self.answers))?;
+                } else if self.answers.len() > 1
+                    || matches!(self.answers[..], [Shape::Record(_) | Shape::Group(_)])
+                {
+                    let mut values = self.return_list()?;
                     match values.len() {
                         1 => Stmt::Return(values.remove(0)),
                         _ => Stmt::Give(values),
@@ -2077,7 +2087,7 @@ impl<'a> Parser<'a> {
             if let Some(form) = self.functions.last_mut() {
                 form.tables = found.tables.iter().map(|t| t.name.clone()).collect();
             }
-            if last && found.signature.returned.is_some() {
+            if last && !found.signature.returned.is_empty() {
                 return Err(
                     "a borrowed slice is returned by a helper, choose a concrete caller".into(),
                 );
@@ -2311,37 +2321,33 @@ impl<'a> Parser<'a> {
         let mut results = Vec::new();
         let mut fails = false;
         let several = self.eat("(");
-        let mut loan = None;
+        let mut loans = Vec::new();
         loop {
-            if self.token() == "&" {
-                if inline || outside || declaration {
-                    return Err("only a private helper can return a borrowed slice".into());
-                }
-                if loan.is_some() {
-                    return Err("only one result can borrow a slice".into());
-                }
-                if fails {
-                    return Err("'error' is only the type of the last result".into());
-                }
-                let view = self.returning_slice(&mut signature, &results)?;
-                results.push(Shape::Slice(view.unit));
-                loan = Some(view);
-                if several && self.eat(",") {
-                    continue;
-                }
-                break;
-            }
             if fails {
                 return Err("'error' is only the type of the last result".into());
             }
             let from = self.pos;
-            let mode = self.qualifier();
-            let (shape, error) = self.outcome()?;
-            if let Some(mode) = mode {
-                self.track_value(&mut protocol, mode, None, &results, shape)?;
-            }
+            let borrowing = self.token() == "&" || self.group(self.token()).is_some();
+            let (shape, error) = if borrowing {
+                if inline || outside || declaration {
+                    return Err(
+                        "only a private helper can return a borrowed slice or struct".into(),
+                    );
+                }
+                (
+                    self.loan_result(&mut signature, &results, &mut loans)?,
+                    false,
+                )
+            } else {
+                let mode = self.qualifier();
+                let (shape, error) = self.outcome()?;
+                if let Some(mode) = mode {
+                    self.track_value(&mut protocol, mode, None, &results, shape)?;
+                }
+                (shape, error)
+            };
             let part = from..self.pos;
-            let own = head::kinds(self.parts("", shape));
+            let own = head::kinds(self.result_parts(shape));
             self.noted(|head| {
                 head.results.push(part);
                 head.given.push(own);
@@ -2368,7 +2374,7 @@ impl<'a> Parser<'a> {
         self.answers.clone_from(&results);
         self.remember_protocol(&name, protocol, fails);
         self.functions.push(Form {
-            loan,
+            loans,
             groups,
             name: name.clone(),
             params,
@@ -2379,10 +2385,8 @@ impl<'a> Parser<'a> {
             outside,
             fails: fails || outside,
             crew: self.crew.as_ref().and_then(|own| {
-                let slot = signature.buffer(own)?.region.0;
-                let before = signature.real().filter(|b| b.region.0 < slot).count();
-                let words = signature.scalars.iter().filter(|s| s.slot < slot);
-                Some(before + words.count())
+                let b = signature.buffer(own)?;
+                Some(signature.argument_index(b.region))
             }),
             access,
         });
@@ -2442,7 +2446,7 @@ impl<'a> Parser<'a> {
         }
         let frames = ensures.len()..ensures.len() + changes.len();
         ensures.extend(changes);
-        if let Some(loan) = self.borrowed() {
+        for loan in self.borrowed() {
             ensures.extend(loan.bounds().map(|c| (opened, c)));
         }
         spec::settled(&signature, &ensures)?;

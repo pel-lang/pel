@@ -40,6 +40,22 @@ def snapshot(state):
     return archive([MARKER, *rows])
 
 
+def sweep_room(scratch=131072, position=512, keys=16 * 514):
+    return struct.pack("<III", scratch, position, keys)
+
+
+def sweep_page(state, after, now, count, scratch):
+    rows = [k for k in sorted(state) if after is None or k > after][:count]
+    expired = [k for k in rows if 0 < state[k][1] <= now]
+    removed = [k for k in expired if len(state[k][0]) + 16 <= scratch]
+    position = b"\x01" + rows[-1] if len(rows) == count else b""
+    report = struct.pack("<HHHH", len(position), len(rows), len(removed), len(expired) - len(removed))
+    keys = b"".join(struct.pack("<H", len(k) + 1) + b"\x01" + k for k in removed)
+    for key in removed:
+        del state[key]
+    return report + position + keys
+
+
 def session(tool, path, saved, steps):
     current = saved.copy()
     sent, expected = bytearray(), bytearray()
@@ -64,6 +80,11 @@ def session(tool, path, saved, steps):
                 expected.extend(struct.pack("<QQ", len(v) + 1, d) + v)
             else:
                 expected.extend(bytes(16))
+        elif op == b"S":
+            after, now, deadline, room = args
+            key = b"" if after is None else b"\x01" + after
+            value = sweep_room(room, keys=deadline * 514)
+            expected.extend(sweep_page(current, after, now, deadline, room))
         elif op == b"N":
             now, = args
             expected.extend(struct.pack("<Q", sum(d == 0 or now < d for _, d in current.values())))
@@ -167,6 +188,35 @@ def tagged(tool, tree, path):
     check(tree, path, archive([MARKER, *((b"\x01" + k, v) for k, v in zip(keys, values))]))
 
 
+def sweep(tool, tree, path):
+    wide = b"\xff" * 511
+    saved = session(tool, path, {}, [
+        (b"S", None, NOW, 1, 16), (b"P", b"", b"", NOW), (b"P", b"\0", b"x", NOW),
+        (b"P", b"\0\xff", b"a" * 131056, NOW), (b"P", b"next", b"keep", NOW + 1),
+        (b"P", b"persistent", b"stay", 0), (b"P", wide, b"k", MAX), (b"C",),
+        (b"S", None, NOW - 1, 1, 16), (b"S", None, NOW, 1, 16), (b"S", b"", NOW, 2, 17),
+        (b"N", 0), (b"U",), (b"N", 0), (b"V",),
+    ])
+    check(tree, path, snapshot(saved))
+    for after, count, limits, code in (
+        (b"", 0, sweep_room(), LARGE), (b"", 17, sweep_room(), LARGE), (b"", MAX, sweep_room(), LARGE),
+        (b"\0", 1, sweep_room(), LARGE), (b"\x01" * 513, 1, sweep_room(), LARGE),
+        (b"", 1, sweep_room(15), SMALL), (b"", 1, sweep_room(position=511), SMALL),
+        (b"", 1, sweep_room(keys=513), SMALL), (b"", 16, sweep_room(keys=16 * 514 - 1), SMALL),
+    ):
+        execute(tool, path, request(b"S", after, limits, NOW, count), error=code)
+    check(tree, path, snapshot(saved))
+    saved = session(tool, path, saved, [
+        (b"S", None, NOW, 16, 17), (b"C",), (b"V",), (b"G", b"", NOW - 1), (b"G", b"\0", 0),
+        (b"S", b"\0", NOW, 1, 131071), (b"S", b"\0", NOW, 1, 131072), (b"C",), (b"V",),
+        (b"P", b"pending", b"too late", NOW), (b"E", b"next", NOW, 0),
+        (b"S", b"\0\xff", MAX, 4, 128), (b"S", wide, MAX, 16, 16), (b"C",), (b"V",),
+    ])
+    assert saved == {b"next": (b"keep", 0), b"persistent": (b"stay", 0)}
+    check(tree, path, snapshot(saved))
+    print("timed sweep matched size boundaries, pending edits, undo and nine refusals")
+
+
 def format_errors(tool, tree, root):
     foreign = root / "foreign"
     run(tree, foreign, "restore", data=archive([(b"", b"PelTimedStore-v2"), (b"k", b"original")]))
@@ -204,4 +254,5 @@ if __name__ == "__main__":
         survey(tool, tree, root / "survey")
         interrupted(tool, tree, root / "interrupted")
         tagged(tool, tree, root / "typed")
+        sweep(tool, tree, root / "sweep")
         format_errors(tool, tree, root)

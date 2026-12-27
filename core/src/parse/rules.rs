@@ -59,7 +59,7 @@ impl Parser<'_> {
                 outside: false,
                 fails: false,
                 crew: None,
-                loan: None,
+                loans: Vec::new(),
                 access: Vec::new(),
             });
             let mut requires = self.claims("requires")?;

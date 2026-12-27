@@ -1,6 +1,6 @@
 use super::record::Shape;
 use super::{
-    Access, Claim, Cmp, Condition, Expr, Guard, Line, Parser, Signature, Stmt, Unit, Width,
+    group::Member, Access, Claim, Cmp, Condition, Expr, Guard, Line, Parser, Signature, Stmt, Unit,
 };
 use crate::model::Returned;
 
@@ -8,7 +8,6 @@ use crate::model::Returned;
 pub(super) struct Loan {
     pub source: String,
     pub argument: usize,
-    pub result: usize,
     pub slot: usize,
     pub unit: Unit,
     pub input: Access,
@@ -47,28 +46,23 @@ impl Loan {
 }
 
 impl Parser<'_> {
-    pub(super) fn borrowed(&self) -> Option<&Loan> {
-        self.functions.last()?.loan.as_ref()
+    pub(super) fn borrowed(&self) -> &[Loan] {
+        self.functions.last().map_or(&[], |form| &form.loans)
     }
 
-    pub(super) fn returning_slice(
-        &mut self,
+    fn source_loan(
+        &self,
         signature: &mut Signature,
-        results: &[Shape],
+        unit: Unit,
+        access: Access,
+        source: Option<String>,
+        slot: usize,
     ) -> Result<Loan, String> {
-        let from = self.pos;
-        self.expect("&")?;
-        let access = if self.eat("mut") {
-            Access::Write
-        } else {
-            Access::Read
-        };
-        let unit = self.element()?;
         let compatible = |b: &crate::model::Buffer| {
             b.unit == unit && (b.access == Access::Write || access == Access::Read)
         };
-        let source = if self.eat("from") {
-            self.place_name()?
+        let source = if let Some(name) = source {
+            name
         } else {
             let mut possible = signature.real().filter(|b| compatible(b));
             let Some(one) = possible.next() else {
@@ -86,33 +80,15 @@ impl Parser<'_> {
             .find(|b| b.name == source && compatible(b))
             .ok_or_else(|| format!("'{source}' cannot lend a slice of the returned type"))?;
         let input = buffer.access;
-        let mut argument = 0;
-        for (name, shape) in &self.types {
-            if name == &source {
-                break;
-            }
-            if !matches!(shape, Shape::Group(_)) {
-                argument += self.parts(name, *shape).len().max(1);
-            }
-        }
-        let slot = results.iter().map(|&s| self.parts("", s).len()).sum();
-        signature.returned = Some(Returned {
+        let argument = signature.argument_index(buffer.region);
+        signature.returned.push(Returned {
             source: buffer.region,
             access,
             slot,
         });
-        let part = from..self.pos;
-        self.noted(|head| {
-            head.results.push(part);
-            head.given.push(super::head::kinds(vec![
-                ("start".into(), Width::Word),
-                ("end".into(), Width::Word),
-            ]));
-        });
         Ok(Loan {
             source,
             argument,
-            result: results.len(),
             slot,
             unit,
             input,
@@ -120,29 +96,90 @@ impl Parser<'_> {
         })
     }
 
+    pub(super) fn loan_result(
+        &mut self,
+        signature: &mut Signature,
+        results: &[Shape],
+        loans: &mut Vec<Loan>,
+    ) -> Result<Shape, String> {
+        let mut slot = results.iter().map(|&s| self.shape_layout(s).words).sum();
+        if self.eat("&") {
+            let access = if self.eat("mut") {
+                Access::Write
+            } else {
+                Access::Read
+            };
+            let unit = self.element()?;
+            let source = if self.eat("from") {
+                Some(self.place_name()?)
+            } else {
+                None
+            };
+            loans.push(self.source_loan(signature, unit, access, source, slot)?);
+            return Ok(Shape::Slice(unit));
+        }
+        let k = self
+            .group(self.token())
+            .ok_or("expected a borrowed struct")?;
+        self.pos += 1;
+        let fields = self.fields_of("", k);
+        let mut sources = std::collections::BTreeMap::new();
+        let mut common = None;
+        if self.eat("from") {
+            if self.eat("(") {
+                loop {
+                    let mut key = self.ident()?;
+                    while self.eat(".") {
+                        key.push('.');
+                        key.push_str(&self.ident()?);
+                    }
+                    self.expect(":")?;
+                    if sources.insert(key.clone(), self.place_name()?).is_some() {
+                        return Err(format!("repeated source for '{key}'"));
+                    }
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect(")")?;
+            } else {
+                common = Some(self.place_name()?);
+            }
+        }
+        for Member { name, shape, write } in fields {
+            if let Shape::Slice(unit) = shape {
+                let source = sources
+                    .remove(name.trim_start_matches('.'))
+                    .or_else(|| common.clone());
+                let access = if write { Access::Write } else { Access::Read };
+                loans.push(self.source_loan(signature, unit, access, source, slot)?);
+            }
+            slot += self.shape_layout(shape).words;
+        }
+        if let Some(key) = sources.keys().next() {
+            return Err(format!("'{key}' is not a returned slice field"));
+        }
+        Ok(Shape::Group(k))
+    }
+
     pub(super) fn returned_range(&mut self) -> Result<Option<Guard>, String> {
         if !self.ghost || self.token() != "result" {
             return Ok(None);
         }
-        let Some(loan) = self.borrowed() else {
+        if self.borrowed().is_empty() {
             return Ok(None);
-        };
-        let (result, slot) = (loan.result, loan.slot);
-        let source = loan.source.clone();
+        }
         let (line, saved) = (self.line(), self.pos);
         self.pos += 1;
-        let at = if self.answers.len() > 1 && self.eat(".") {
-            self.number()? as usize
-        } else {
-            0
-        };
+        let (at, slot, _) = self.result_position()?;
         if !self.eat("is") {
             self.pos = saved;
             return Ok(None);
         }
-        if at != result {
+        let Some(loan) = self.borrowed().iter().find(|loan| loan.slot == slot) else {
             return Err(format!("result.{at} is not the borrowed slice"));
-        }
+        };
+        let source = loan.source.clone();
         let span = self.expr(0)?;
         let (base, lo, hi) = match span {
             Expr::Name(n) => (n.clone(), Expr::Num(0), Expr::Length(n)),

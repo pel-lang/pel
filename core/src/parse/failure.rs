@@ -18,7 +18,7 @@ impl Parser<'_> {
         &mut self,
         line: usize,
         out: &mut Vec<Line>,
-    ) -> Result<Option<Vec<Expr>>, String> {
+    ) -> Result<Option<Vec<super::group::Output>>, String> {
         if self.behind() != Some("?") {
             return Ok(None);
         }
@@ -34,32 +34,40 @@ impl Parser<'_> {
         }
         let (name, args) = self.call()?.ok_or("expected a function call")?;
         self.expect("?")?;
-        let mut all = self.called(line, name, args, out)?;
-        let error = all.pop().ok_or("expected an error")?;
+        let mut call = self.unpack_call(line, name, args, None, out)?;
+        let error = call.values.pop().ok_or("expected an error")?.single()?;
         let test = Guard::Test(line, Condition(error.clone(), Cmp::Ne, Expr::Num(0)));
         let failure = self.failed_exit(self.cleanups.len(), line, error)?;
         self.searches
             .expand(line, Stmt::If(test, failure, Vec::new()), out)?;
-        Ok(Some(all))
+        Ok(Some(call.bind(self, line, out)?))
     }
 
     pub(super) fn failure(&self, error: Expr) -> Result<Stmt, String> {
-        let widths = self.answers.iter().flat_map(|&s| self.parts("", s));
-        let widths = widths.map(|p| p.1).collect::<Vec<_>>();
-        if widths.iter().any(|w| matches!(w, Width::Vector(_))) {
-            return Err("'?' cannot leave a function with a vector as a result".into());
+        let mut loans = self.borrowed().iter();
+        let mut given = Vec::new();
+        for &result in &self.answers {
+            for shape in self.result_fields(result) {
+                if matches!(shape, Shape::Slice(_)) {
+                    let loan = loans.next().ok_or("missing source for empty result")?;
+                    let zero = || Box::new(Expr::Num(0));
+                    given.push(Expr::Slice(loan.source.clone(), zero(), zero()));
+                    continue;
+                }
+                for (_, width) in self.parts("", shape) {
+                    given.push(match width {
+                        Width::Vector(_) => {
+                            return Err(
+                                "'?' cannot leave a function with a vector as a result".into()
+                            )
+                        }
+                        Width::Bool | Width::Enum(_) => Expr::Variant(width, 0),
+                        _ => Expr::Num(0),
+                    });
+                }
+            }
         }
-        let zeros = widths.iter().map(|&width| match width {
-            Width::Bool | Width::Enum(_) => Expr::Variant(width, 0),
-            _ => Expr::Num(0),
-        });
-        let mut given = zeros.collect::<Vec<_>>();
-        given.pop();
-        if let Some(loan) = self.borrowed() {
-            let zero = || Box::new(Expr::Num(0));
-            let empty = Expr::Slice(loan.source.clone(), zero(), zero());
-            given.insert(loan.slot, empty);
-        }
+        given.pop().ok_or("missing error result")?;
         Ok(match given.is_empty() {
             true => Stmt::Return(error),
             false => {

@@ -206,8 +206,10 @@ You can also prove code that your C compiler made: [proving your C function](c.m
    window. It checks again after every save. In a large project, add `--focus`
    to check just that function or lemma and the definitions it uses. You can keep
    working while an unrelated function has an unfinished body. Pel still needs
-   to read the imports and find the end of each definition. Run `pel check FILE`
-   to check the file's public functions.
+   to read the imports and find the end of each definition. It can reuse the index
+   of unchanged imports and resolves names again on every edit. If the inputs
+   differ when a check ends, Pel withholds the result and checks again. Restart the command
+   after rebuilding the tools. Run `pel check FILE` to check the file's public functions.
 5. `pel run FILE --checks` tests the same conditions while the program runs, and
    names the line that breaks. A wrong contract shows up fast this way.
 

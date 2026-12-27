@@ -69,7 +69,10 @@ class Declarations(NamedTuple):
 
 
 def declarations(text):
-    rows = ask("names", text)
+    return declaration_rows(ask("names", text))
+
+
+def declaration_rows(rows):
     return Declarations(
         tuple(row for row in rows if row["kind"] == "fn"),
         tuple(row["name"] for row in rows if row["kind"] == "lemma"),

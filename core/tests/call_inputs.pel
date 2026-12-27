@@ -1,0 +1,53 @@
+struct Windows {
+    a: &[u8], b: &[u8], c: &[u8], d: &[u8], e: &[u8],
+    f: &[u8], g: &[u8], h: &[u8], i: &[u8], j: &[u8]
+}
+
+fn pick(w: Windows, k: usize) -> usize { return w.j[k]; }
+
+pub fn last_window(data: &[u8], k: usize) -> usize {
+    let w = Windows { a: data, b: data, c: data, d: data, e: data,
+        f: data, g: data, h: data, i: data, j: data[1..] };
+    return pick(w, k);
+}
+
+struct Step {
+    after: usize, unused: usize, views: Windows, before: usize, limit: usize, out: &mut [u8]
+}
+
+fn remember(pos: &mut [u8], next: u8) -> usize {
+    let value = pos[0];
+    pos[0] = next;
+    return value;
+}
+
+fn apply(s: Step) -> usize
+    requires s.limit < 4
+{
+    s.out[1] = (s.views.j[0] + s.after * 2 + s.before * 3) % 256;
+    return s.views.j.len() + s.out[1];
+}
+
+pub fn step(data: &[u8], pos: &mut [u8], out: &mut [u8], k: usize) -> usize stack 4096 {
+    return apply(Step {
+        before: pos[0], unused: remember(pos, 3),
+        views: Windows { a: data, j: data[pos[0]..], b: data, i: data, c: data, h: data,
+            d: data, g: data, e: data, f: data },
+        limit: data[k], after: remember(pos, 5), out
+    });
+}
+
+struct Target { side: &mut [u8], views: Windows, dst: &mut [u8] }
+
+fn tail(t: Target) -> &mut [u8] from t.dst {
+    return t.dst[1..3];
+}
+
+pub fn change_tail(data: &[u8], area: &mut [u8], k: usize) -> usize stack 4096 {
+    let v = Windows { a: data, b: data, c: data, d: data, e: data,
+        f: data, g: data, h: data, i: data, j: data };
+    let mut out = tail(Target { dst: area[4..], views: v, side: area[..k] });
+    let previous = out[0];
+    out[0] = data[0];
+    return previous;
+}

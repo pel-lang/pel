@@ -392,10 +392,77 @@ fn a_view_cannot_be_forged_from_numbers() {
     assert!(compile(&body).is_err());
     refuses(
         &PAIR.replace("from a, error)", "from a, &mut [u16] from b, error)"),
-        "only one result",
+        "returns another type",
     );
     refuses(
         &PAIR.replace("from a, error)", "from a, error) ensures result.1 is a"),
         "not the borrowed slice",
     );
+}
+
+const PARTS: &str = "
+fn split(s: &mut [u8], at: usize) -> (&mut [u8], &mut [u8])
+    requires at <= s.len()
+    ensures result.0 is s[..at], result.1 is s[at..]
+{
+    return (s[..at], s[at..]);
+}
+
+pub fn read(s: &mut [u8], at: usize) -> usize
+    stack 512
+    requires at > 0, at < s.len()
+    ensures s[0] == 35, s[at] == 41, result == 76
+{
+    let (mut left, mut right) = split(s, at);
+    left[0] = 35;
+    right[0] = 41;
+    return left[0] + right[0];
+}";
+
+#[test]
+fn lends_independent_ranges_of_one_buffer() {
+    compile(PARTS).unwrap();
+    let same = "
+fn chunks(s: &mut [u8]) -> (&mut [u8], &mut [u8])
+    requires s.len() >= 1
+{
+    return (s[0..1], s[0..1]);
+}
+pub fn read(s: &mut [u8]) -> usize
+    requires s.len() >= 1
+{
+    let (left, right) = chunks(s);
+    return left.len() + right.len();
+}";
+    refuses(same, "two returned slices overlap");
+    let mixed = same.replace("(&mut [u8], &mut [u8])", "(&[u8], &mut [u8])");
+    refuses(&mixed, "overlap");
+    compile(&same.replace("&mut [u8]", "&[u8]")).unwrap();
+    let empty = same.replace("s[0..1], s[0..1]", "s[1..1], s[..]");
+    compile(&empty).unwrap();
+}
+
+#[test]
+fn two_loans_with_values_and_an_error() {
+    let source = "
+fn validate(n: usize) -> error { if n == 0 { return 1; } return 0; }
+fn select(a: &[u16], b: &mut [u16], n: usize) -> (usize, &[u16] from a, usize, &mut [u16] from b, error) {
+    validate(n)?;
+    return (4, a[..n], 12, b[..n], 0);
+}
+fn pass(a: &[u16], b: &mut [u16], n: usize) -> (usize, &[u16] from a, usize, &mut [u16] from b, error) {
+    return select(a, b, n);
+}
+pub fn read(s: &[u16], t: &mut [u16], n: usize) -> (usize, error) {
+    let (first, from_s, other, mut to_t) = pass(s, t, n)?;
+    if n > 0 { to_t[0] = from_s[0]; }
+    return (first + other + from_s.len() + to_t.len(), 0);
+}";
+    compile(source).unwrap();
+    refuses(&source.replace("4, a[..n]", "4, b[..n]"), "declared input");
+    refuses(
+        &source.replace("other, mut to_t", "other, to_t"),
+        "writable",
+    );
+    refuses(&source.replace("from a", "from b"), "declared input");
 }

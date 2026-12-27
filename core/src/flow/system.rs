@@ -61,6 +61,7 @@ pub(super) fn code(system: &System) -> Code {
         touched: written.filter(|&r| r < 16).chain([0, 1]).collect(),
         kept: Vec::new(),
         left: BTreeMap::new(),
+        inputs: None,
         frame: 0,
         cells: 0,
         spots: BTreeMap::new(),

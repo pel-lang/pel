@@ -394,6 +394,32 @@ fn a_resident_selection_resolves_names_again_on_each_edit() {
 }
 
 #[test]
+fn changed_imports_reserve_names_and_keep_the_current_origin() {
+    let data = "const offset: usize = 7;\npub fn plus() -> usize { return offset; }\n";
+    let idle = "fn idle() -> usize { return 0; }\n";
+    let index = parse::module::Imports::new(&[data, idle]);
+    for extra in [
+        idle,
+        "fn idle(offset_in_data: usize) -> usize { return offset_in_data; }",
+        "pub fn unfinished(",
+        idle,
+    ] {
+        let changes = [(1, extra.to_string())].into_iter().collect();
+        let files = index.updated(&changes).unwrap();
+        for name in ["data", "other", "data"] {
+            let src = format!("use {name}; use unused;\npub fn run(offset: usize) -> usize {{ let a = plus(); return a + offset; }}");
+            let selected = files.focus(&src, "run");
+            assert_eq!(selected, parse::module::select(&src, "run", &[data, extra]));
+            if extra.contains("offset_in_data") && name == "data" {
+                assert!(selected.unwrap().contains("const offset_in_data_:"));
+            }
+        }
+    }
+    let changes = [(2, idle.to_string())].into_iter().collect();
+    assert!(index.updated(&changes).is_err());
+}
+
+#[test]
 fn the_other_functions_still_have_to_be_readable() {
     let main = "pub fn run(n: usize) -> usize { return n; }\n";
     let broken = format!("{main}fn broken() -> usize {{ return ; }}");

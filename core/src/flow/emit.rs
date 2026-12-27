@@ -56,6 +56,12 @@ pub(super) enum Joined {
 }
 
 #[derive(Clone)]
+pub(super) struct Input {
+    slot: usize,
+    place: usize,
+}
+
+#[derive(Clone)]
 pub(super) struct Code {
     pub placed: Vec<usize>,
     pub segments: BTreeMap<usize, Segment>,
@@ -66,6 +72,7 @@ pub(super) struct Code {
     pub touched: BTreeSet<Reg>,
     pub kept: Vec<Reg>,
     pub left: BTreeMap<usize, Reg>,
+    pub inputs: Option<Vec<Input>>,
     pub frame: u16,
     pub cells: u16,
     pub spots: BTreeMap<usize, u16>,
@@ -76,6 +83,14 @@ pub(super) struct Code {
 }
 
 impl Code {
+    fn argument(&self, index: usize) -> Reg {
+        argument(
+            self.inputs
+                .as_ref()
+                .map_or(index, |given| given[index].place),
+        )
+    }
+
     pub fn places(&self) -> BTreeSet<Reg> {
         self.touched.range(SLOT..FRAME).copied().collect()
     }
@@ -121,6 +136,7 @@ impl Code {
             touched,
             kept: Vec::new(),
             left: BTreeMap::new(),
+            inputs: None,
             frame: 0,
             cells: 0,
             spots: BTreeMap::new(),
@@ -155,6 +171,7 @@ mod rooms;
 pub(super) use rooms::{Table, LEAST};
 
 struct Near<'a> {
+    callees: &'a [&'a Code],
     next: Option<usize>,
     spots: &'a BTreeMap<usize, usize>,
 }
@@ -275,8 +292,10 @@ fn returned(code: &Code, args: &[Term], x: Term) -> Option<(usize, Reg)> {
 }
 
 fn intact(code: &Code, args: &[Term], x: Term, r: Reg) -> bool {
-    let taken =
-        |(j, &y): (usize, &Term)| argument(j) == r && y != x || lost(argument(j)) == Some(r);
+    let taken = |(j, &y): (usize, &Term)| {
+        let place = code.argument(j);
+        place == r && y != x || lost(place) == Some(r)
+    };
     !code.touched.contains(&r) && !args.iter().enumerate().any(taken)
 }
 
@@ -1131,7 +1150,7 @@ impl Flow {
                 if let Some((_, back)) = returned(code, args, x) {
                     let far = |r: &Reg| (SLOT..HIGH).contains(r) && *r != back;
                     let taken = args.iter().enumerate().filter(|(_, &y)| y != x);
-                    own.extend(taken.map(|(j, _)| argument(j)).filter(far));
+                    own.extend(taken.map(|(j, _)| code.argument(j)).filter(far));
                     own.extend(code.touched.iter().copied().filter(far));
                     own.extend(0..self.blocks[to].params.len() as Reg);
                     continue;
@@ -1142,9 +1161,9 @@ impl Flow {
                 }
                 own.extend(&code.touched);
                 own.insert(30);
-                own.extend((0..args.len()).filter_map(|j| lost(argument(j))));
+                own.extend((0..args.len()).filter_map(|j| lost(code.argument(j))));
                 let taken = args.iter().enumerate().filter(|(_, &y)| y != x);
-                let taken = taken.map(|(j, _)| argument(j));
+                let taken = taken.map(|(j, _)| code.argument(j));
                 own.extend(taken.flat_map(|r| [Some(r), lost(r)]).flatten());
             }
         }
@@ -1443,7 +1462,38 @@ impl Flow {
         let more = [&again];
         let more = more.iter().filter(|_| mode.recursive);
         let callees = &callees.iter().chain(more).copied().collect::<Vec<_>>();
-        self.resources.plan(&self.blocks)?;
+        let mut original = Vec::new();
+        let mut largest = 0;
+        for (k, block) in self.blocks.iter_mut().enumerate() {
+            let End::Call(index, args, _) = &mut block.end else {
+                continue;
+            };
+            let words = match &callees[*index].inputs {
+                None => args.len(),
+                Some(inputs) => {
+                    let passed = inputs.iter().map(|word| args[word.slot]).collect();
+                    original.push((k, std::mem::replace(args, passed)));
+                    inputs.last().map_or(0, |word| word.place + 1)
+                }
+            };
+            largest = largest.max(words);
+        }
+        let found = self.emit_calls(callees, mode, largest);
+        for (k, saved) in original {
+            if let End::Call(_, args, _) = &mut self.blocks[k].end {
+                *args = saved;
+            }
+        }
+        found
+    }
+
+    fn emit_calls(
+        &mut self,
+        callees: &[&Code],
+        mode: Mode,
+        largest: usize,
+    ) -> Result<Code, String> {
+        self.resources.plan(largest)?;
         for slot in 0..self.entry_slots {
             self.term(Node::Arg(slot));
         }
@@ -1494,6 +1544,37 @@ impl Flow {
         out
     }
 
+    fn stack_inputs(
+        &self,
+        mode: Mode,
+        live: &BTreeSet<Term>,
+        avoid: &BTreeMap<Term, BTreeSet<Reg>>,
+        spilled: &BTreeSet<Term>,
+    ) -> Option<Vec<Input>> {
+        let count = usize::from(self.resources.inputs);
+        if count <= INPUTS || !mode.private || mode.recursive || self.resources.wrapped() {
+            return None;
+        }
+        let mut words = Vec::with_capacity(count);
+        let mut place = 0;
+        for slot in 0..count {
+            let x = self.ids[&Node::Arg(slot)];
+            if !live.contains(&x) {
+                continue;
+            }
+            if place < INPUTS
+                && slot >= INPUTS
+                && (spilled.contains(&x)
+                    || avoid.get(&x).is_some_and(|set| set.contains(&input(place))))
+            {
+                place = INPUTS;
+            }
+            words.push(Input { slot, place });
+            place += 1;
+        }
+        (words.len() < count).then_some(words)
+    }
+
     fn allocate(&mut self, callees: &[&Code], mode: Mode) -> Result<Code, String> {
         let private = mode.private;
         let slots = slots(mode, self.resources.words());
@@ -1541,7 +1622,8 @@ impl Flow {
                 waits: &waits,
                 at: std::cell::Cell::new(self.order[0]),
             };
-            let found = match self.assign(callees, &plans, &avoid, &limits) {
+            let inputs = self.stack_inputs(mode, &plans[&self.order[0]].live, &avoid, &spilled);
+            let found = match self.assign(callees, &plans, &avoid, &limits, inputs) {
                 Ok(code) => return Ok(code),
                 Err(Stop::Other(text)) if text != PRESSURE => return Err(text),
                 Err(Stop::Other(_)) if !early.is_empty() => {
@@ -1678,7 +1760,8 @@ impl Flow {
         shut.extend(code.touched.iter().copied());
         shut.extend(
             (0..args)
-                .flat_map(|j| [Some(argument(j)), lost(argument(j))])
+                .map(|j| code.argument(j))
+                .flat_map(|r| [Some(r), lost(r)])
                 .flatten(),
         );
         let clear = |r: &Reg| !shut.contains(r) && lost(*r).is_none_or(|h| !shut.contains(&h));
@@ -1686,13 +1769,16 @@ impl Flow {
         order.find(clear).ok_or_else(|| PRESSURE.into())
     }
 
-    fn ahead(&self, k: usize, homes: &BTreeMap<usize, Reg>) -> Wishes {
+    fn ahead(&self, k: usize, homes: &BTreeMap<usize, Reg>, callees: &[&Code]) -> Wishes {
         let mut out = Wishes::new();
         let mut add = |x: Term, r: Reg| out.entry(x).or_default().insert(r);
         match &self.blocks[k].end {
-            End::Call(_, args, _) => {
+            End::Call(index, args, _) => {
                 for (j, &x) in args.iter().enumerate().take(DIRECT) {
-                    add(x, argument(j));
+                    let place = callees[*index].argument(j);
+                    if place < SLOT {
+                        add(x, place);
+                    }
                 }
             }
             End::Return(_, all) => {
@@ -1713,10 +1799,10 @@ impl Flow {
         out
     }
 
-    fn wishes(&self) -> Wishes {
+    fn wishes(&self, callees: &[&Code]) -> Wishes {
         let mut out = Wishes::new();
         for &k in &self.order {
-            for (x, all) in self.ahead(k, &BTreeMap::new()) {
+            for (x, all) in self.ahead(k, &BTreeMap::new(), callees) {
                 out.entry(x).or_default().extend(all);
             }
         }
@@ -1863,6 +1949,7 @@ impl Flow {
         plans: &BTreeMap<usize, Plan>,
         avoid: &BTreeMap<Term, BTreeSet<Reg>>,
         limits: &Limits,
+        inputs: Option<Vec<Input>>,
     ) -> Result<Code, Stop> {
         let linked = self.ids.contains_key(&Node::Link);
         let landing = self.landing();
@@ -1874,7 +1961,7 @@ impl Flow {
         let mut stored = BTreeMap::<usize, BTreeMap<Term, Reg>>::new();
         let mut chains = BTreeMap::new();
         let mut fused = BTreeSet::new();
-        let mut wishes = self.wishes();
+        let mut wishes = self.wishes(callees);
         let mut jumps = BTreeMap::<usize, Vec<&Vec<Term>>>::new();
         for &k in &self.order {
             if let End::Jump(to, args) = &self.blocks[k].end {
@@ -1942,7 +2029,16 @@ impl Flow {
                 let reg = match self.node(x) {
                     Node::Param(p) if self.blocks[k].params.contains(&p) => homes.get(&p),
                     Node::Arg(slot) if self.blocks[k].above.is_none() => {
-                        entry.insert(x, self.resources.input(slot));
+                        let at = match &inputs {
+                            Some(words) if slot < usize::from(self.resources.inputs) => {
+                                let j = words
+                                    .binary_search_by_key(&slot, |w| w.slot)
+                                    .map_err(|_| "missing live input")?;
+                                words[j].place
+                            }
+                            _ => slot,
+                        };
+                        entry.insert(x, self.resources.input(at));
                         continue;
                     }
                     Node::Link if self.blocks[k].above.is_none() => {
@@ -1973,7 +2069,7 @@ impl Flow {
             }
             let mut m = Machine {
                 wishes: &wishes,
-                first: self.ahead(k, &homes),
+                first: self.ahead(k, &homes, callees),
                 held: entry.clone(),
                 uses: BTreeMap::new(),
                 limits,
@@ -2073,6 +2169,7 @@ impl Flow {
             }
             let mut rest = placed[spots[&k] + 1..].iter();
             let near = Near {
+                callees,
                 next: rest
                     .find(|k| !fused.contains(k))
                     .copied()
@@ -2320,7 +2417,15 @@ impl Flow {
             linked,
             touched,
             kept: Vec::new(),
-            left,
+            left: match &inputs {
+                Some(words) => words
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, w)| Some((j, *left.get(&w.slot)?)))
+                    .collect(),
+                None => left,
+            },
+            inputs,
             frame,
             cells,
             spots,
@@ -2741,7 +2846,7 @@ impl Flow {
                 let mut pending = Vec::new();
                 let mut constants = Vec::new();
                 for (j, &x) in args.iter().enumerate() {
-                    let j = argument(j);
+                    let j = near.callees[*index].argument(j);
                     taken.insert(j);
                     match self.number(x) {
                         Some(n) => constants.push((j, n)),

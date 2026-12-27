@@ -7,6 +7,32 @@ use btree_check;
 use timed_store;
 use bytes: copy;
 
+fn sweep_case(db: TimedStore, after: &[u8], now: usize, count: usize, limits: &[u8], space: &mut [u8]) -> error with io {
+    let mut next: [u8; KEY_MOST];
+    let mut report: [u8; 8];
+    if limits.len() != 12 { return DAMAGED; }
+    let room = limits.read_u32_le(0);
+    let pos = limits.read_u32_le(4);
+    let keys = limits.read_u32_le(8);
+    if room > db.scratch.len() || pos > next.len() || keys > space.len() { return DAMAGED; }
+    let small = TimedStore { tree: db.tree, scratch: db.scratch[..room] };
+    let buf = SweepBuffers { next: next[..pos], keys: space[..keys] };
+    let page = timed_sweep(small, after, now, count, buf)?;
+    report.write_u16_le(0, page.size);
+    report.write_u16_le(2, page.examined);
+    report.write_u16_le(4, page.removed);
+    report.write_u16_le(6, page.oversized);
+    write_all(OUTPUT, report)?;
+    write_all(OUTPUT, buf.next[..page.size])?;
+    for i in 0..page.removed {
+        let key = swept_key(buf.keys, i);
+        report.write_u16_le(0, key.len());
+        write_all(OUTPUT, report[..2])?;
+        write_all(OUTPUT, key)?;
+    }
+    return 0;
+}
+
 fn timed_steps(db: TimedStore, input: &mut [u8]) -> error with io
     requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
 {
@@ -47,6 +73,8 @@ fn timed_steps(db: TimedStore, input: &mut [u8]) -> error with io
                 write_all(OUTPUT, op[..16])?;
                 if entry.present { write_all(OUTPUT, timed_value(db.scratch, entry))?; }
             }
+        } else if op[0] == b'S' {
+            sweep_case(db, key, now, deadline, input[k..k + v], input[k + v..])?;
         } else if op[0] == b'N' {
             let count = timed_count(db, now)?;
             op.write_u64_le(0, count);

@@ -5,11 +5,13 @@ use resp_wire;
 use server: okay;
 
 struct Watches { activity: &mut [u64], states: &mut [u8], names: &mut [u8] }
-struct Writer { db: TimedStore, watches: Watches }
+struct Writer { db: TimedStore, watches: Watches, edits: &mut [u8] }
 
 layout Activity: u64 { active, pending }
 layout Watch { deadline: u64, count: u16, dirty: u8, pending: u8 }
-layout WatchedKey { size: u16, key: [511] }
+layout WatchedKey { size: u16, present: u8, key: [TIMED_KEY] }
+
+enum WatchChange { Write, Sweep }
 
 const WATCH_LIMIT: usize = 16;
 const WATCH_STATE: usize = Watch::SIZE;
@@ -35,12 +37,14 @@ fn conflict(w: Watches, slot: usize, now: usize) -> bool
     return state.dirty != 0 || state.deadline != 0 && state.deadline <= now;
 }
 
-fn watches_key(names: &[u8], slot: usize, count: usize, key: &[u8]) -> bool
+fn watches_key(names: &[u8], slot: usize, count: usize, key: &[u8], change: WatchChange) -> bool
     requires slot < names.len() / WATCH_NAMES, count <= WATCH_LIMIT
 {
     for i in 0..count {
         let at = slot * WATCH_NAMES + i * WatchedKey::SIZE;
-        let size = WatchedKey::at(names, at).size;
+        let name = WatchedKey::at(names, at);
+        if change == WatchChange::Sweep && name.present == 0 { continue; }
+        let size = name.size;
         if size != key.len() { continue; }
         let first = at + WatchedKey::key;
         if same(names[first..first + size], key) { return true; }
@@ -48,23 +52,25 @@ fn watches_key(names: &[u8], slot: usize, count: usize, key: &[u8]) -> bool
     return false;
 }
 
-fn watch_keys(writer: Writer, slot: usize, s: &[u8], req: Request, now: usize, out: &mut [u8]) -> (usize, error) with io
+fn watch_keys(writer: Writer, slot: usize, req: Request, now: usize, out: &mut [u8]) -> (usize, error) with io
     requires writer.watches.activity.len() >= Activity::SIZE, slot < writer.watches.states.len() / WATCH_STATE,
         slot < writer.watches.names.len() / WATCH_NAMES,
-        req.count > 1, req.state == ReadState::Ready, req.used == s.len(), out.len() >= 1024
+        req.count > 1, req.state == ReadState::Ready, out.len() >= 1024
     ensures result.0 <= out.len()
 {
     let state = Watch::at(writer.watches.states, slot * WATCH_STATE);
     let mut count = state.count;
     let mut deadline = state.deadline;
-    let mut arg = Argument { first: req.first, last: req.last, next: req.next };
+    let mut at = 0;
     for i in 1..req.count {
-        let key = s[arg.first..arg.last];
+        let arg = argument_at(req, at);
+        at = arg.next;
+        let key = arg.value[..];
         if key.len() > TIMED_KEY {
             state.dirty = 1;
             return (message(out, b"-ERR key too long\r\n"), 0);
         }
-        if !watches_key(writer.watches.names, slot, count, key) {
+        if !watches_key(writer.watches.names, slot, count, key, WatchChange::Write) {
             if count == WATCH_LIMIT {
                 state.dirty = 1;
                 return (message(out, b"-ERR too many watched keys\r\n"), 0);
@@ -73,13 +79,13 @@ fn watch_keys(writer: Writer, slot: usize, s: &[u8], req: Request, now: usize, o
             if entry.deadline != 0 && (deadline == 0 || entry.deadline < deadline) {
                 deadline = entry.deadline;
             }
-            let at = slot * WATCH_NAMES + count * WatchedKey::SIZE;
-            let name = WatchedKey::at(writer.watches.names, at);
+            let pos = slot * WATCH_NAMES + count * WatchedKey::SIZE;
+            let name = WatchedKey::at(writer.watches.names, pos);
             name.size = key.len();
-            copy(writer.watches.names[at + WatchedKey::key..at + WatchedKey::SIZE], key);
+            if entry.present { name.present = 1; } else { name.present = 0; }
+            copy(writer.watches.names[pos + WatchedKey::key..pos + WatchedKey::SIZE], key);
             count = count + 1;
         }
-        if i + 1 < req.count { arg = next_arg(s, arg.next); }
     }
     let activity = Activity::at(writer.watches.activity);
     if state.count == 0 { activity.active = activity.active + 1; }
@@ -88,7 +94,7 @@ fn watch_keys(writer: Writer, slot: usize, s: &[u8], req: Request, now: usize, o
     return (okay(out), 0);
 }
 
-fn stage_change(w: Watches, key: &[u8]) -> usize
+fn stage_change(w: Watches, key: &[u8], change: WatchChange) -> usize
     requires w.activity.len() >= Activity::SIZE, w.states.len() / WATCH_STATE == w.names.len() / WATCH_NAMES,
         key.len() <= TIMED_KEY
 {
@@ -97,7 +103,7 @@ fn stage_change(w: Watches, key: &[u8]) -> usize
     for slot in 0..w.states.len() / WATCH_STATE {
         let state = Watch::at(w.states, slot * WATCH_STATE);
         if state.count == 0 || state.dirty != 0 || state.pending != 0 { continue; }
-        if watches_key(w.names, slot, state.count, key) {
+        if watches_key(w.names, slot, state.count, key, change) {
             state.pending = 1;
             activity.pending = 1;
         }
@@ -128,20 +134,20 @@ fn finish_batch(writer: Writer, commit: bool) -> error with io
 
 fn write_string(writer: Writer, key: &[u8], value: &[u8], deadline: usize) -> error with io {
     timed_put(writer.db, key, value, deadline)?;
-    return stage_change(writer.watches, key);
+    return stage_change(writer.watches, key, WatchChange::Write);
 }
 
 fn write_record(writer: Writer, key: &[u8], kind: usize, deadline: usize, size: usize) -> error with io {
     timed_save(writer.db, key, kind, deadline, size)?;
-    return stage_change(writer.watches, key);
+    return stage_change(writer.watches, key, WatchChange::Write);
 }
 
 fn write_deadline(writer: Writer, key: &[u8], deadline: usize) -> error with io {
     timed_expire(writer.db, key, deadline)?;
-    return stage_change(writer.watches, key);
+    return stage_change(writer.watches, key, WatchChange::Write);
 }
 
 fn erase_key(writer: Writer, key: &[u8]) -> error with io {
     timed_delete(writer.db.tree, key)?;
-    return stage_change(writer.watches, key);
+    return stage_change(writer.watches, key, WatchChange::Write);
 }

@@ -1,8 +1,28 @@
 use super::array::{owner, path};
+use super::group::Output;
 use super::{Definitions, Expr, Guard, Line, Parser, Stmt};
 use crate::model::{Cmp, Part, Size, Unit, Width};
 use std::ops::Range;
 use std::sync::Arc;
+
+pub(super) struct CallResults {
+    pub values: Vec<Output>,
+    views: Vec<Stmt>,
+}
+
+impl CallResults {
+    pub fn bind(
+        self,
+        parser: &mut Parser<'_>,
+        line: usize,
+        out: &mut Vec<Line>,
+    ) -> Result<Vec<Output>, String> {
+        for view in self.views {
+            parser.searches.expand(line, view, out)?;
+        }
+        Ok(self.values)
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -57,7 +77,7 @@ impl Record {
 
 #[derive(Clone)]
 pub(super) struct Form {
-    pub loan: Option<super::borrow::Loan>,
+    pub loans: Vec<super::borrow::Loan>,
     pub name: String,
     pub params: Vec<Shape>,
     pub groups: Vec<(usize, usize)>,
@@ -269,7 +289,7 @@ impl Parser<'_> {
     pub(super) fn shape(&mut self) -> Result<Shape, String> {
         if self.group(self.token()).is_some() {
             return Err(format!(
-                "borrowed struct '{}' is only for parameters and local bindings",
+                "borrowed struct '{}' is only for parameters, local bindings and private results",
                 self.token()
             ));
         }
@@ -544,32 +564,34 @@ impl Parser<'_> {
     pub(super) fn result_parts(&self, shape: Shape) -> Vec<(String, Width)> {
         match shape {
             Shape::Slice(_) => vec![("start".into(), Width::Word), ("end".into(), Width::Word)],
+            Shape::Group(k) => {
+                let mut parts = Vec::new();
+                for member in self.fields_of("", k) {
+                    if let Shape::Slice(_) = member.shape {
+                        for endpoint in ["start", "end"] {
+                            parts.push((path(&member.name, endpoint), Width::Word));
+                        }
+                    } else {
+                        parts.extend(self.parts(&member.name, member.shape));
+                    }
+                }
+                parts
+            }
             _ => self.parts("", shape),
         }
     }
 
     pub(super) fn answer(&mut self) -> Result<Expr, String> {
         let total = self.answers.iter();
-        let total = total.map(|&s| self.result_parts(s).len()).sum::<usize>();
+        let total = total.map(|&s| self.shape_layout(s).words).sum::<usize>();
         let name = |k: usize| match total {
             1 => "result".into(),
             _ => format!("result.{k}"),
         };
-        let mut from = 0;
-        let mut at = 0;
-        if self.answers.len() != 1 && self.token() == "." {
-            self.pos += 1;
-            at = self.number()? as usize;
-            if at >= self.answers.len() {
-                return Err(format!("unknown result {at}"));
-            }
-            for &shape in &self.answers[..at] {
-                from += self.result_parts(shape).len();
-            }
-        }
-        match self.answers.get(at) {
-            Some(Shape::Slice(_)) => self.borrowed_length(from),
-            Some(&Shape::Record(k)) => {
+        let (at, from, shape) = self.result_position()?;
+        match shape {
+            Shape::Slice(_) => self.borrowed_length(from),
+            Shape::Record(k) => {
                 let all = 0..self.records[k].leaves.len();
                 let all = all.map(|i| Expr::Name(name(from + i))).collect();
                 Ok(Expr::Record(k, all))
@@ -788,51 +810,79 @@ impl Parser<'_> {
         &mut self,
         line: usize,
         function: String,
-        mut args: Vec<Expr>,
+        args: Vec<Expr>,
         out: &mut Vec<Line>,
-    ) -> Result<Vec<Expr>, String> {
-        let (results, loan) = match form(&self.functions, &function) {
-            Some(form) => (form.results.clone(), form.loan.clone()),
-            None => (vec![Shape::Scalar(Width::Word)], None),
+    ) -> Result<Vec<Output>, String> {
+        self.unpack_call(line, function, args, None, out)?
+            .bind(self, line, out)
+    }
+
+    pub(super) fn unpack_call(
+        &mut self,
+        line: usize,
+        function: String,
+        mut args: Vec<Expr>,
+        error: Option<(String, bool)>,
+        out: &mut Vec<Line>,
+    ) -> Result<CallResults, String> {
+        let (mut results, loans) = match form(&self.functions, &function) {
+            Some(form) => (form.results.clone(), form.loans.clone()),
+            None => (vec![Shape::Scalar(Width::Word)], Vec::new()),
         };
+        if error.is_some() && results.pop() != Some(Shape::Scalar(Width::Word)) {
+            return Err("expected a final error result".into());
+        }
         self.flush(out);
         let mut all = Vec::new();
         let mut names = Vec::new();
-        let mut bind = None;
-        for (index, shape) in results.into_iter().enumerate() {
-            if let Shape::Slice(_) = shape {
-                let loan = loan.as_ref().ok_or("missing source of a returned slice")?;
-                let lent = self.lend(loan, line, &mut args, out)?;
-                all.push(lent.value);
-                names.extend(lent.names);
-                bind = Some(lent.bind);
-                continue;
-            }
-            let name = self.hidden();
-            self.track_return(&function, index, &name);
-            let own = self.parts(&name, shape).into_iter().map(|p| p.0);
-            let own = own.collect::<Vec<_>>();
-            all.push(match shape {
-                Shape::Record(k) => {
-                    let own = own.iter().cloned().zip(self.parts("", shape));
-                    let own = own.map(|(n, (_, width))| {
-                        Self::known_sign(Expr::Name(n), matches!(width, Width::Signed(_)))
-                    });
-                    Expr::Record(k, own.collect())
+        let mut views = Vec::new();
+        for (index, outer) in results.into_iter().enumerate() {
+            let count = self.shape_layout(outer).fields;
+            let mut fields = Vec::with_capacity(count);
+            for i in 0..count {
+                let shape = self.result_field(outer, i);
+                if let Shape::Slice(_) = shape {
+                    let loan = loans
+                        .iter()
+                        .find(|v| v.slot == names.len())
+                        .ok_or("missing source of a returned slice")?;
+                    let lent = self.lend(loan, line, &mut args, out)?;
+                    fields.push(lent.value);
+                    names.extend(lent.names);
+                    views.push(lent.bind);
+                    continue;
                 }
-                Shape::Scalar(Width::Signed(_)) => Self::known_sign(Expr::Name(name), true),
-                _ => Expr::Name(name),
+                let name = self.hidden();
+                self.track_return(&function, index, &name);
+                let own = self.parts(&name, shape).into_iter().map(|p| p.0);
+                let own = own.collect::<Vec<_>>();
+                fields.push(match shape {
+                    Shape::Record(k) => {
+                        let own = own.iter().cloned().zip(self.parts("", shape));
+                        let own = own.map(|(n, (_, width))| {
+                            Self::known_sign(Expr::Name(n), matches!(width, Width::Signed(_)))
+                        });
+                        Expr::Record(k, own.collect())
+                    }
+                    Shape::Scalar(Width::Signed(_)) => Self::known_sign(Expr::Name(name), true),
+                    _ => Expr::Name(name),
+                });
+                names.extend(own.into_iter().map(|n| (n, false)));
+            }
+            all.push(match outer {
+                Shape::Group(k) => Output::Group(k, fields),
+                _ => Output::Single(fields.pop().ok_or("missing result")?),
             });
-            names.extend(own.into_iter().map(|n| (n, false)));
+        }
+        if let Some((flag, mutable)) = error {
+            self.declare(&flag, Shape::Scalar(Width::Word))?;
+            names.push((flag, mutable));
         }
         let stmt = match names.as_slice() {
             [(name, _)] => Stmt::BindCall(name.clone(), function, args, false),
             _ => Stmt::Unpack(names, function, args),
         };
         self.searches.expand(line, stmt, out)?;
-        if let Some(view) = bind {
-            self.searches.expand(line, view, out)?;
-        }
-        Ok(all)
+        Ok(CallResults { values: all, views })
     }
 }

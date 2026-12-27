@@ -5,9 +5,11 @@ use btree_store: DAMAGED, SMALL, FULL, CROWDED;
 use server: okay, FAR;
 use resp_wire;
 use kv_protocol;
+use kv_scan: ScanSession, SCAN_STATE, SCAN_LIMIT, clear_scan, copy_scan, scan_command;
+use kv_sweep: sweep_command;
 use kv_commands: stored;
 
-struct Client { slot: usize, queue: &mut [u8] }
+struct Client { slot: usize, queue: &mut [u8], scan: ScanSession }
 
 layout Pending { active: u8, bad: u8, count: u32, used: u32 }
 
@@ -51,21 +53,27 @@ fn enqueue(queue: &mut [u8], s: &[u8], out: &mut [u8]) -> usize
     return message(out, b"+QUEUED\r\n");
 }
 
-fn execute(writer: Writer, s: &[u8], count: usize, out: &mut [u8], now: usize) -> (usize, error) with io
+fn execute(writer: Writer, scan: ScanSession, s: &[u8], count: usize, out: &mut [u8], now: usize) -> (usize, error) with io
     requires out.len() >= 1024, s.len() <= FAR, now <= FAR
     ensures result.0 <= out.len()
 {
     let mut n = array_start(out, count);
+    let mut budget = SCAN_LIMIT;
     let mut at = 0;
     for i in 0..count {
         if out.len() - n < 1024 { return (0, 0); }
         let req = request(s[at..]);
         if req.state != ReadState::Ready { return (0, DAMAGED); }
-        let end = at + req.used;
+        let end = at + req.frame.len();
         if req.verb == b"unwatch" {
             n = n + okay(out[n..]);
+        } else if req.verb == b"scan" {
+            let (wrote, spent, status) = scan_command(writer.db.tree, scan, out[n..], req, now, budget);
+            if status != 0 || wrote == 0 { return (0, status); }
+            budget = budget - spent;
+            n = n + wrote;
         } else {
-            let wrote = stored(writer, s[at..end], out[n..], req, now)?;
+            let wrote = stored(writer, out[n..], req, now)?;
             if wrote == 0 { return (0, 0); }
             n = n + wrote;
         }
@@ -91,8 +99,21 @@ fn resolve(writer: Writer, out: &mut [u8], n: usize, status: usize) -> (usize, e
     return (n, 0);
 }
 
-fn session(writer: Writer, client: Client, s: &[u8], out: &mut [u8], req: Request) -> (usize, error) with io
-    requires out.len() >= 1024, client.queue.len() >= Pending::SIZE, req.state == ReadState::Ready, s.len() == req.used
+fn run_batch(writer: Writer, scan: ScanSession, s: &[u8], count: usize, out: &mut [u8], now: usize) -> (usize, error) with io
+    requires scan.saved.len() == SCAN_STATE, out.len() >= 1024, s.len() <= FAR, now <= FAR
+    ensures result.0 <= out.len()
+{
+    let mut saved: [u8; SCAN_STATE];
+    copy_scan(saved, scan.saved);
+    let staged = ScanSession { tickets: scan.tickets, saved };
+    let (written, status) = execute(writer, staged, s, count, out, now);
+    let n = resolve(writer, out, written, status)?;
+    if written != 0 && status == 0 { copy_scan(scan.saved, staged.saved); }
+    return (n, 0);
+}
+
+fn session(writer: Writer, client: Client, out: &mut [u8], req: Request) -> (usize, error) with io
+    requires out.len() >= 1024, client.queue.len() >= Pending::SIZE, req.state == ReadState::Ready
     ensures result.0 <= out.len()
 {
     let p = Pending::at(client.queue);
@@ -107,13 +128,14 @@ fn session(writer: Writer, client: Client, s: &[u8], out: &mut [u8], req: Reques
         return (failure, 0);
     }
     if req.verb == b"quit" {
+        clear_scan(client.scan.saved);
         clear_watches(writer.watches, client.slot);
         return (okay(out), 0);
     }
     if req.verb == b"watch" {
         if p.active == 1 { return (message(out, b"-ERR WATCH inside MULTI is not allowed\r\n"), 0); }
         let now = clock_ms()?;
-        return watch_keys(writer, client.slot, s, req, now, out);
+        return watch_keys(writer, client.slot, req, now, out);
     }
     if req.verb == b"multi" {
         if p.active == 1 { return (message(out, b"-ERR MULTI calls can not be nested\r\n"), 0); }
@@ -141,15 +163,26 @@ fn session(writer: Writer, client: Client, s: &[u8], out: &mut [u8], req: Reques
         let stale = conflict(writer.watches, client.slot, moment);
         clear_watches(writer.watches, client.slot);
         if stale { return (message(out, b"*-1\r\n"), 0); }
-        let (written, error) = execute(writer, client.queue[Pending::SIZE..end], count, out, moment);
-        return resolve(writer, out, written, error);
+        return run_batch(writer, client.scan, client.queue[Pending::SIZE..end], count, out, moment);
     }
-    if p.active == 1 { return (enqueue(client.queue, s, out), 0); }
+    if req.verb == b"pelsweep" {
+        if p.active == 1 {
+            return (message(out, b"-ERR PELSWEEP inside MULTI is not allowed\r\n"), 0);
+        }
+        let now = clock_ms()?;
+        let (written, status) = sweep_command(writer, out, req, now);
+        return resolve(writer, out, written, status);
+    }
+    if p.active == 1 { return (enqueue(client.queue, req.frame, out), 0); }
     if req.verb == b"unwatch" {
         clear_watches(writer.watches, client.slot);
         return (okay(out), 0);
     }
     let now = clock_ms()?;
-    let (n, code) = stored(writer, s, out, req, now);
+    if req.verb == b"scan" {
+        let (written, _, status) = scan_command(writer.db.tree, client.scan, out, req, now, SCAN_LIMIT);
+        return resolve(writer, out, written, status);
+    }
+    let (n, code) = stored(writer, out, req, now);
     return resolve(writer, out, n, code);
 }

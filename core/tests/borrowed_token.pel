@@ -1,0 +1,32 @@
+struct Token { cut: usize, size: usize }
+struct Header { bytes: &[u8], tag: usize }
+struct Message { header: Header, payload: &[u8] }
+
+fn release(t: consume Token) -> error {
+    return 0;
+}
+
+fn valid(n: usize, at: usize) -> error {
+    if at > n { return 3; }
+    return 0;
+}
+
+fn acquire(s: &[u8], at: usize) -> (Message, own Token, error) {
+    valid(s.len(), at)?;
+    let header = Header { bytes: s[..at], tag: 7 };
+    let m = Message { header, payload: s[at..] };
+    return (m, Token { cut: at, size: s.len() }, 0);
+}
+
+fn forward(s: &[u8], at: usize) -> (own Token, Message, error) {
+    let (m, t) = acquire(s, at)?;
+    return (t, m, 0);
+}
+
+pub fn measure(s: &[u8], at: usize) -> (usize, error) {
+    let (t, m, code) = forward(s, at);
+    if code != 0 { return (0, code); }
+    defer release(t)?;
+    let size = m.header.bytes.len() + 2 * m.payload.len();
+    return (m.header.tag + size + 4 * t.cut + 8 * t.size, 0);
+}

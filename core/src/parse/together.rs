@@ -801,7 +801,7 @@ impl Parser<'_> {
                     outside: false,
                     fails: false,
                     crew: Some(0),
-                    loan: None,
+                    loans: Vec::new(),
                     access: Vec::new(),
                 },
             );

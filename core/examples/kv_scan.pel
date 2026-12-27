@@ -1,0 +1,182 @@
+use system;
+use bytes: copy;
+use btree_page: KEY_MOST;
+use btree: Cursor;
+use packed: packed_move;
+use timed_store: TreeBuffers, timed_seek_after, timed_key_step;
+use server: integer, word, unfit, syntax, digits, bulk, ZERO, FAR;
+use resp_wire;
+use kv_protocol: HASH, MEMBERS, LIST, ORDERED;
+
+layout Walk { ticket: u64, stamp: u64, size: u16, key: [KEY_MOST] }
+struct ScanSession { tickets: &mut [u64], saved: &mut [u8] }
+struct ScanOptions { ticket: usize, count: usize, kind: usize }
+
+const SCAN_STATE: usize = Walk::SIZE;
+const SCAN_LIMIT: usize = 64;
+const SCAN_IDLE: usize = 60000;
+const ALL_KINDS: usize = 256;
+const SCAN_HEAD: usize = 64;
+
+fn start_tickets(tickets: &mut [u64]) -> error with io
+    requires tickets.len() > 0
+    ensures result == 0 ==> tickets[0] < FAR
+{
+    let mut seed: [u8; 8];
+    loop {
+        let (n, code) = random(seed);
+        if code == INTERRUPTED { continue; }
+        if code != 0 { return code; }
+        if n == 0 || n == seed.len() {
+            tickets[0] = seed.read_u64_le(0) & (FAR >> 1);
+            return 0;
+        }
+    }
+}
+
+fn clear_scan(saved: &mut [u8]) -> usize
+    requires saved.len() >= SCAN_STATE
+    ensures Walk::at(saved).ticket == 0, Walk::at(saved).size == 0
+{
+    let w = Walk::at(saved);
+    w.ticket = 0;
+    w.stamp = 0;
+    w.size = 0;
+    return 0;
+}
+
+fn copy_scan(dest: &mut [u8], source: &[u8]) -> usize
+    requires dest.len() >= SCAN_STATE, source.len() >= SCAN_STATE
+{
+    let size = Walk::at(source).size;
+    if size > KEY_MOST { return clear_scan(dest); }
+    return copy(dest, source[..Walk::key + size]);
+}
+
+fn scan_position(saved: &mut [u8], ticket: usize, now: usize) -> (usize, bool)
+    requires saved.len() >= SCAN_STATE
+    ensures result.0 <= KEY_MOST, result.1 == true && ticket != 0 ==> result.0 > 0,
+        ticket == 0 ==> result.0 == 0 && result.1 == true
+{
+    if ticket == 0 { return (0, true); }
+    let w = Walk::at(saved);
+    if w.ticket != ticket { return (0, false); }
+    if now < w.stamp || now - w.stamp >= SCAN_IDLE || w.size == 0 || w.size > KEY_MOST {
+        clear_scan(saved);
+        return (0, false);
+    }
+    return (w.size, true);
+}
+
+fn scan_kind(name: usize) -> usize {
+    if name == b"string" { return 0; }
+    if name == b"hash" { return HASH; }
+    if name == b"set" { return MEMBERS; }
+    if name == b"list" { return LIST; }
+    if name == b"zset" { return ORDERED; }
+    return ALL_KINDS;
+}
+
+fn scan_options(req: Request, out: &mut [u8]) -> (ScanOptions, usize)
+    requires req.frame.len() > 0, req.frame.len() <= FAR, req.first <= req.last, req.last <= req.frame.len(),
+        req.next <= req.frame.len(), out.len() >= 1024
+    ensures result.1 <= out.len(), result.1 == 0 ==> result.0.count > 0 && result.0.count <= SCAN_LIMIT
+{
+    let mut opts = ScanOptions { ticket: 0, count: 0, kind: ALL_KINDS };
+    let (ok, n) = integer(request_key(req));
+    if !ok || n < ZERO { return (opts, message(out, b"-ERR invalid cursor\r\n")); }
+    opts.ticket = n - ZERO;
+    if req.count > 6 || req.count % 2 != 0 { return (opts, syntax(out)); }
+    let mut at = req.next;
+    while at < req.frame.len() {
+        let option = next_arg(req.frame, at);
+        if option.next <= at || option.next == req.frame.len() { return (opts, syntax(out)); }
+        let arg = next_arg(req.frame, option.next);
+        if arg.next <= option.next { return (opts, syntax(out)); }
+        let flag = word(option.value, 0, option.value.len());
+        if flag == b"count" && opts.count == 0 {
+            let (valid, count) = integer(arg.value);
+            if !valid { return (opts, unfit(out)); }
+            if count <= ZERO { return (opts, syntax(out)); }
+            opts.count = count - ZERO;
+            if opts.count > SCAN_LIMIT { opts.count = SCAN_LIMIT; }
+        } else if flag == b"type" && opts.kind == ALL_KINDS {
+            opts.kind = scan_kind(word(arg.value, 0, arg.value.len()));
+            if opts.kind == ALL_KINDS { return (opts, syntax(out)); }
+        } else { return (opts, syntax(out)); }
+        at = arg.next;
+    }
+    if opts.count == 0 { opts.count = 10; }
+    return (opts, 0);
+}
+
+fn scan_reply(out: &mut [u8], end: usize, ticket: usize, hits: usize) -> usize
+    requires out.len() >= 1024, SCAN_HEAD <= end, end <= out.len(), hits <= SCAN_LIMIT
+    ensures result <= out.len()
+{
+    let mut text: [u8; 20];
+    let len = digits(text, 0, ticket);
+    let pair = array_start(out, 2);
+    let at = bulk(out, pair, text[..len]);
+    let head = at + array_start(out[at..], hits);
+    if head > SCAN_HEAD { return 0; }
+    return packed_move(out, SCAN_HEAD, head, end - SCAN_HEAD);
+}
+
+fn scan_page(tree: TreeBuffers, scan: ScanSession, out: &mut [u8], opts: ScanOptions, now: usize) -> (usize, error) with io
+    requires scan.tickets.len() > 0, scan.saved.len() >= SCAN_STATE, out.len() >= 1024,
+        opts.count > 0, opts.count <= SCAN_LIMIT
+    ensures result.0 <= out.len()
+{
+    let mut cursor: [u64; Cursor::SIZE];
+    let mut key: [u8; KEY_MOST];
+    let (size, valid) = scan_position(scan.saved, opts.ticket, now);
+    if !valid { return (message(out, b"-ERR stale cursor\r\n"), 0); }
+    timed_seek_after(tree, cursor, scan.saved[Walk::key..Walk::key + size])?;
+    let mut at = SCAN_HEAD;
+    let mut hits = 0;
+    let mut last = 0;
+    for i in 0..opts.count {
+        let row = timed_key_step(tree, cursor, key, now)?;
+        last = row.size;
+        if last == 0 { break; }
+        if row.entry.present && (opts.kind == ALL_KINDS || row.entry.kind == opts.kind) {
+            at = bulk(out, at, key[1..last]);
+            if at == 0 { return (0, 0); }
+            hits = hits + 1;
+        }
+    }
+    let mut ticket = 0;
+    if last != 0 {
+        if scan.tickets[0] >= FAR { return (message(out, b"-ERR cursor limit reached\r\n"), 0); }
+        ticket = scan.tickets[0] + 1;
+    }
+    let written = scan_reply(out, at, ticket, hits);
+    if written != 0 {
+        if ticket == 0 {
+            clear_scan(scan.saved);
+        } else {
+            scan.tickets[0] = ticket;
+            let w = Walk::at(scan.saved);
+            w.ticket = ticket;
+            w.stamp = now;
+            w.size = last;
+            copy(scan.saved[Walk::key..], key[..last]);
+        }
+    }
+    return (written, 0);
+}
+
+fn scan_command(tree: TreeBuffers, scan: ScanSession, out: &mut [u8], req: Request, now: usize, budget: usize) -> (usize, usize, error) with io
+    requires scan.tickets.len() > 0, scan.saved.len() >= SCAN_STATE, out.len() >= 1024, budget <= SCAN_LIMIT
+    ensures result.0 <= out.len(), result.1 <= budget
+{
+    let (opts, error) = scan_options(req, out);
+    if error != 0 { return (error, 0, 0); }
+    if budget == 0 { return (message(out, b"-ERR SCAN budget exhausted\r\n"), 0, 0); }
+    let mut count = opts.count;
+    if count > budget { count = budget; }
+    let page = ScanOptions { count, ..opts };
+    let (n, status) = scan_page(tree, scan, out, page, now);
+    return (n, count, status);
+}

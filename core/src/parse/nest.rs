@@ -221,7 +221,20 @@ impl Parser<'_> {
         self.given(form(&self.functions, name), args)
     }
 
-    pub(super) fn nested(&mut self, name: String) -> Result<Expr, String> {
+    pub(super) fn nested(&mut self, name: String, depth: usize) -> Result<Expr, String> {
+        let value = self.nested_output(name)?.single()?;
+        if let Expr::Slice(base, ..) = &value {
+            if matches!(self.token(), "." | "[") {
+                return self.suffix(base.clone(), depth);
+            }
+        }
+        self.project(value)
+    }
+
+    pub(super) fn nested_output(&mut self, name: String) -> Result<super::group::Output, String> {
+        if self.ghost {
+            return Err(format!("a specification cannot call '{name}'"));
+        }
         if self.proved(&name).is_some() {
             return Err(format!("'{name}' is a lemma, use it as a statement"));
         }
@@ -235,7 +248,7 @@ impl Parser<'_> {
         }
         let mut found = found?;
         match (found.pop(), found.is_empty()) {
-            (Some(value), true) => self.project(value),
+            (Some(value), true) => self.project_output(value),
             _ => Err(format!("unpack the results of '{name}'")),
         }
     }
@@ -244,9 +257,9 @@ impl Parser<'_> {
         self.behind() == Some(";")
     }
 
-    pub(super) fn behind(&self) -> Option<&str> {
+    pub(super) fn after_call(&self) -> Option<usize> {
         let mut depth = 0;
-        for token in &self.tokens[(self.pos + 1).min(self.tokens.len())..] {
+        for (at, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
             match token.1 {
                 "(" => depth += 1,
                 ")" => depth -= 1,
@@ -254,14 +267,14 @@ impl Parser<'_> {
                 _ => {}
             }
             if depth == 0 {
-                let next = self.pos + 1;
-                let end = self.tokens[next..]
-                    .iter()
-                    .position(|t| std::ptr::eq(t, token));
-                return Some(self.tokens.get(next + end? + 1)?.1);
+                return Some(at + 1);
             }
         }
         None
+    }
+
+    pub(super) fn behind(&self) -> Option<&str> {
+        Some(self.tokens.get(self.after_call()?)?.1)
     }
 
     pub(super) fn combined(

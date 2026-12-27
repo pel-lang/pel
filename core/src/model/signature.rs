@@ -153,7 +153,7 @@ pub struct Returned {
 
 #[derive(Clone, Debug, Default)]
 pub struct Signature {
-    pub returned: Option<Returned>,
+    pub returned: Vec<Returned>,
     pub buffers: Vec<Buffer>,
     pub scalars: Vec<Scalar>,
     pub stack: Option<u64>,
@@ -169,6 +169,12 @@ impl Signature {
     pub fn has_writes(&self) -> bool {
         self.buffers.iter().any(|b| b.access == Access::Write)
     }
+    pub(crate) fn argument_index(&self, region: Region) -> usize {
+        let slices = self.real().filter(|b| b.region.0 < region.0).count();
+        let scalars = self.scalars.iter().filter(|s| s.slot < region.0).count();
+        slices + scalars
+    }
+
     pub fn slots(&self) -> usize {
         let scalars = self.scalars.iter().filter(|s| !s.shade());
         let words = self.real().map(Buffer::words);
