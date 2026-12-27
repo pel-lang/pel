@@ -262,6 +262,77 @@ def check(args):
     return 1 if failed else 0
 
 
+def check_component(args):
+    application.validate_options(args)
+    if args.file.suffix != ".pel" or not (args.component.isascii() and args.component.isidentifier()):
+        raise Told("--component needs a program and a module name without the .peli suffix")
+    if args.seconds is not None and args.seconds < 0:
+        raise Told("--seconds takes a number from 0 on")
+    if args.out and (args.out.exists() or args.out.is_symlink()):
+        raise Told(f"choose a new directory for the proof: {args.out}")
+    if args.watch:
+        with contextlib.suppress(KeyboardInterrupt):
+            component_results(args)
+        return 0
+    with limited(3600 if args.seconds is None else args.seconds, args.file):
+        return component_results(args)
+
+
+def component_results(args):
+    with contextlib.ExitStack() as stack:
+        builds = stack.enter_context(contextlib.closing(application.generations(args)))
+        proof = component.LinkedProof(stack.enter_context(tempfile.TemporaryDirectory()))
+        session = None
+        for state in builds:
+            report = {"scope": "component", "module": args.component, "program_status": "open"}
+            try:
+                if isinstance(state, str):
+                    raise Rejected(state)
+                if args.component not in state.components:
+                    raise Rejected(f"no linked component for module '{args.component}'")
+                policy, obj = state.components[args.component]
+                text, data = policy.read_bytes(), obj.read_bytes()
+                if session is None:
+                    checker = ROOT / "hol/check.py" if args.python else None
+                    session = stack.enter_context(Session(BIN, ROOT / "prover/theories", checker))
+                if args.watch:
+                    session.observe()
+
+                def produce(page, image, output):
+                    declaration = text.decode("ascii")
+                    def fallback():
+                        return session.choose(hollow(page, declaration), page.name)
+                    prove_object(session, page, args.component + ".peli", page, image, text, output, declaration, fallback)
+
+                answer, program = proof.check(session, text, data, lambda: state.program().read_bytes(), produce)
+                report["component"] = answer
+            except (Rejected, Unsaid, Told) as error:
+                report["component"] = {"accepted": False, "reason": str(error)}
+            if not isinstance(state, str) and not state.current():
+                if args.watch:
+                    continue
+                raise Refused("inputs changed while checking the component")
+            result = report["component"]
+            if result["accepted"] and args.out:
+                proof.export(args.out, data, program)
+            if args.json:
+                print(json.dumps(report, indent=None if args.watch else 2), flush=True)
+            elif result["accepted"]:
+                receipt = result["receipt"]
+                label = "rechecked" if result["proof_reused"] else "proved"
+                print(f"{label} {receipt['Symbol']} in the executable ({size(receipt['Bytes'])})")
+                print(f"contract {receipt['Interface']}")
+                print(f"program {receipt['Linked']}")
+                if args.out:
+                    print(f"wrote {args.out} with component.o and program")
+                print("the rest of the program remains open", flush=True)
+            else:
+                print(f"{args.component}: not proved\n{result['reason']}", flush=True)
+            if not args.watch:
+                return 0 if result["accepted"] else 1
+            print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
+
+
 def contents(args):
     if not args.watch:
         return sources(args.file, read=read), sources(args.contract, read=read) if args.contract else None
@@ -495,21 +566,26 @@ def constants(source, name):
 
 
 def from_object(args, session, source, name, row, image, client):
-    page = args.selection
-    fitting(page, args.contract or args.file)
+    return prove_object(session, args.selection, args.contract or args.file, row, image,
+                        client.source, args.out, args.pages.get(name), lambda: source)
+
+
+def prove_object(session, page, path, row, image, interface, out, declaration, fallback):
+    name = page.name
+    fitting(page, path)
     extended = {key.strip(): kind.strip() for key, kind in (field.split(":") for field in page.macos)}
 
     def prove(chosen):
         if lowers(image) and not row.stack:
             chosen = roomy(chosen, name)
         made = whole(chosen, name, row, extended)
-        receipt = session.check(made, image, args.out, interface=client.source, compact=bool(args.out))
-        if receipt.get("Image") != digest(image) or receipt.get("Interface") != digest(client.source):
+        receipt = session.check(made, image, out, interface=interface, compact=bool(out))
+        if receipt.get("Image") != digest(image) or receipt.get("Interface") != digest(interface):
             raise Rejected("the proof does not match the requested object and declaration")
-        return receipt, client.source, page
+        return receipt, interface, page
 
-    if args.pages:
-        guide = witness(row, args.pages[name])
+    if declaration:
+        guide = witness(row, declaration)
         if guide:
             try:
                 return prove(session.choose(guide, name))
@@ -517,12 +593,12 @@ def from_object(args, session, source, name, row, image, client):
                 if failed.internal:
                     raise
                 try:
-                    return prove(source)
+                    return prove(fallback())
                 except Rejected as other:
                     if other.internal:
                         raise
                     raise failed from None
-    return prove(source)
+    return prove(fallback())
 
 
 def adopted(args, session, source, name, row, image, client=None):
@@ -1384,7 +1460,7 @@ def parser():
         if name in ("build", "run", "check"):
             made.add_argument("--link", nargs=2, type=Path, action="append", default=[], metavar=("FILE.peli", "FILE.o"),
                               help="use the specified component for a module imported by fn main()")
-        if name in ("build", "run"):
+        if name in ("build", "run", "check"):
             made.add_argument("--host", type=Path, action="append", default=[], metavar="FILE.c",
                               help="compile a C adapter for extern functions in a program with fn main()")
         made.set_defaults(work=work)
@@ -1394,7 +1470,8 @@ def parser():
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="?")
     p.add_argument("-o", "--out", type=Path, help="the name of the executable")
-    p.add_argument("--objects", type=Path, metavar="DIR", help="save the component objects linked into a program with fn main() in a new directory")
+    p.add_argument("--watch", action="store_true", help="rebuild a program with fn main() after each edit, keeping the last successful executable")
+    p.add_argument("--objects", type=Path, metavar="DIR", help="save program, platform and component objects in a new directory")
     p.add_argument("--obligations", type=Path, metavar="FILE", help="write open obligations as JSON, using new paths for FILE and the executable")
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="with --library, compile an impl body under this declaration")
     p.add_argument("--assume-inputs", action="store_true", help="with --contract, require the caller to establish the entry conditions")
@@ -1422,6 +1499,7 @@ def parser():
     p.add_argument("function", nargs="*", help="only these functions")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
     p.add_argument("--types", action="store_true", help="check a program with fn main() for type and ownership errors only")
+    p.add_argument("--component", metavar="MODULE", help="build the program and prove just the linked function declared by MODULE.peli")
     p.add_argument("--object", type=Path, metavar="FILE.o", help="prove the complete relocation-free function in this object file")
     p.add_argument("--code", type=Path, metavar="FILE.o", help="prove the function of this name in an object file or program from another compiler, not our own code for it")
     p.set_defaults(images={})
@@ -1474,6 +1552,12 @@ def main():
         if args.command in ("build", "run", "check"):
             if args.file.is_dir() and (args.file / "main.pel").is_file():
                 args.file = args.file / "main.pel"
+            if args.command == "check" and args.component is not None:
+                return check_component(args)
+            if args.command == "build" and args.watch:
+                if args.file.suffix != ".pel":
+                    raise Told("build --watch needs a .pel program or a directory with main.pel")
+                return application.watch_build(args)
             if args.file.suffix == ".pel" and not (args.command == "build" and args.contract):
                 if args.command == "check" and args.types and args.watch:
                     return application.watch(args)

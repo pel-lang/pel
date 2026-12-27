@@ -10,8 +10,8 @@ fn run() -> Result<(), String> {
         args.next().ok_or_else(|| String::from("missing argument"))
     };
     let mode = next(&mut args)?;
-    if mode == "watch" {
-        return application::watch(args);
+    if mode == "watch" || mode == "watch-build" {
+        return application::watch(args, mode == "watch-build");
     }
     if mode == "project" {
         return application::run(args);

@@ -376,3 +376,66 @@ fn link_changed_objects_with_the_previous_generation() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn reused_functions_match_a_fresh_object_after_inlining_and_relocation() {
+    let program = r#"
+        fn mix(a:usize) -> usize { return a ^ 7; }
+        pub fn first(a:usize) -> usize { return mix(a); }
+        pub fn second(a:usize) -> usize { return mix(a) ^ a; }
+        pub fn literal(n:usize) -> usize { return "data"[n]; }
+        pub fn allocate_rows(n:usize) -> error with alloc {
+            let rows = allocate[u16](n)?;
+            return 0;
+        }
+        pub fn write_line() -> error with io {
+            let n = write(1, "data")?;
+            return 0;
+        }
+    "#;
+    let mut cache = arm64::Cache::default();
+    for linux in [false, true] {
+        let options = arm64::Options {
+            linux,
+            ranges: true,
+            abi: Abi::Mixed,
+            ..Default::default()
+        };
+        let cold = build(program).unwrap();
+        let initial = cache.emit(&cold, &options).unwrap();
+        assert_eq!(initial.object, arm64::emit(&cold, &options).unwrap());
+        assert!(initial.total >= 5);
+        let same = cache.emit(&cold, &options).unwrap();
+        assert_eq!(same.object, initial.object);
+        assert_eq!(same.reused, same.total);
+        let changed = build(&program.replace("a ^ 7", "(a ^ 237) * 13")).unwrap();
+        let delta = cache.emit(&changed, &options).unwrap();
+        assert_eq!(delta.object, arm64::emit(&changed, &options).unwrap());
+        assert!(delta.reused > 0 && delta.reused + 2 <= delta.total);
+        assert_ne!(delta.object, same.object);
+        for edit in [
+            program.replace("data", "code"),
+            program.replacen("data", "other", 1),
+            program.replace("a ^ 7", "a"),
+            program.replace("u16", "u64"),
+            program.replace("write_line", "different"),
+            program.replace("mix(a);", "literal(a);"),
+            program.to_string(),
+        ] {
+            let m = build(&edit).unwrap();
+            let cached = cache.emit(&m, &options).unwrap();
+            assert_eq!(cached.object, arm64::emit(&m, &options).unwrap());
+            assert_ne!(cached.reused, 0);
+        }
+        let options = arm64::Options {
+            linux,
+            hooks: true,
+            abi: Abi::Fields,
+            ..Default::default()
+        };
+        assert_eq!(
+            cache.emit(&cold, &options).unwrap().object,
+            arm64::emit(&cold, &options).unwrap()
+        );
+    }
+}

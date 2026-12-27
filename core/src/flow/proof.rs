@@ -8,6 +8,7 @@ mod fields;
 mod foreign;
 mod frame;
 mod glide;
+mod library;
 mod local;
 mod manner;
 mod rooms;
@@ -46,6 +47,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const FOREIGN: &str = include_str!("../../proof/foreign.thy");
+const BATCHES: &str = concat!(include_str!("../../proof/batches.thy"), "\n");
 const NUMBERS: usize = 1_000_000;
 
 const CROWD: usize = 32;
@@ -393,6 +395,34 @@ proof
 qed
 "#;
 
+const PRODUCTS: &str = r#"
+theorem scaled_product_below: !x y d. 0 < x ==> y < d ==> DIV (x * y) d < x
+proof
+  intro
+  have one "x * 1 = x" { arith }
+  have step "x * (y + 1) <= x * d" { apply arith_le_mul; arith }
+  have expanded "x * (y + 1) = x * y + x" { rewrite [arith_mult_add, one] }
+  have positive "0 < d" { arith }
+  have parts "x * y = d * DIV (x * y) d + MOD (x * y) d /\ MOD (x * y) d < d" { apply div_mod; assumption }
+  have turn "x * d = d * x" { apply arith_mult_comm }
+  cases "DIV (x * y) d < x"
+  { assumption }
+  { have more "d * x <= d * DIV (x * y) d" { apply arith_le_mul; arith }; arith }
+qed
+
+theorem high_left_strict: !x y. 0 < x ==> y < WORD ==> DIV (DIV (x * y) 4294967296) 4294967296 < x
+proof
+  intro; rewrite [high_halves]; apply scaled_product_below >> assumption
+qed
+
+theorem high_right_strict: !x y. 0 < y ==> x < WORD ==> DIV (DIV (x * y) 4294967296) 4294967296 < y
+proof
+  intro
+  have turn "x * y = y * x" { apply arith_mult_comm }
+  rewrite [turn]; apply high_left_strict >> assumption
+qed
+"#;
+
 const GAP: &str = r#"
 define gap a b = if b <= a then DIFF a b else 0;
 theorem gap_less: !a b c d. b < a ==> c + b < a + d ==> gap c d < gap a b
@@ -722,6 +752,12 @@ pub(super) fn unit(
     if parts.iter().any(|p| p.flow.worded()) {
         out.push_str(WORDS);
     }
+    if parts
+        .iter()
+        .any(|p| p.flow.ids.values().any(|&x| p.flow.upper(x).is_some()))
+    {
+        out.push_str(PRODUCTS);
+    }
     if parts.iter().any(|p| p.flow.turned_twice()) {
         out.push_str(turn::TURNS);
     }
@@ -1043,14 +1079,12 @@ pub(super) fn unit(
             (still && stack.is_some()).then_some(parts[last].flow.answers),
         ));
     }
-    let (mut files, mut out) = split::split(out, parts.len(), apart);
     if parts.iter().any(|p| !p.code.flat.is_empty()) {
-        let all = files.first_mut().map_or(&mut out, |f| &mut f.text);
-        if super::adopt::batched() {
-            all.insert_str(0, concat!(include_str!("../../proof/batches.thy"), "\n"));
-        }
-        all.insert_str(0, FOREIGN);
+        let batches = if super::adopt::batched() { BATCHES } else { "" };
+        let imports = library::imports(&[FOREIGN, batches], [out.as_str()]);
+        out.insert_str(0, &imports);
     }
+    let (files, out) = split::split(out, parts.len(), apart);
     let pair = parts[last].flow.answers > 1;
     let (mut before, mut extra) = (law.library.definitions.clone(), "");
     let mut expected = "promises 16 agreed r h t";

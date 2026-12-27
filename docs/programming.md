@@ -31,7 +31,9 @@ A zero result from `main` gives the process exit code 0. An error gives exit cod
 | --- | --- |
 | `pel check --types .` | Checks the selected source, including types, ownership, borrowing and declared effects. |
 | `pel check --types --watch .` | Keeps the compiler running and reports source errors as you edit the program. |
+| `pel check examples/packet --component load16` | Builds the program and checks a proof for the selected function in the executable. |
 | `pel check . --json` | Lists the open machine obligations. Exits with status 1 while the program is unproved. |
+| `pel build --watch . -o app` | Rebuilds the executable after each edit. Machine obligations stay open. |
 | `pel build . -o app --obligations open.json` | Writes a native executable and a [report](build-obligations.md). Use two new paths. |
 | `pel run . -- first second` | Builds and runs the program with two arguments. |
 
@@ -46,7 +48,16 @@ Save the entry file, a local or standard module, or the `.pel` body or
 `.peli` declaration of a selected component. The compiler follows changes to
 `use` declarations and checks again when a missing file appears. It compares
 the inputs again before showing each result, so quick saves can produce one
-report. Fix errors and save again in the same session. Press Ctrl-C to stop.
+report. File notifications wake the compiler between periodic checks. It
+compares contents even when timestamps stay the same. Fix errors and save
+again in the same session. Press Ctrl-C to stop.
+
+To try a program as you edit, run `pel build --watch . -o app`. Run `./app` in
+another terminal. The compiler reuses machine code for functions that remain
+identical after inlining. It checks the inputs again after linking, including
+objects passed with `--link` and C files passed with `--host`. A failed build
+leaves the previous executable in place. Use a single build without `--watch`
+to save objects or an obligations report.
 
 With `--link`, the supplied declaration determines how calls are checked.
 A successful source check leaves the machine obligations open, including the
@@ -94,6 +105,12 @@ fn positions(data: &[u8], marker: u8) -> (Vector[usize], error) with alloc {
   Out-of-range narrowing and indexing fail with status 34. Overflow fails with 75.
   In an infallible function a failed check traps. `data[i: le u16]` reads two
   little-endian bytes at byte offset `i`. Use `be` for big-endian.
+- Use `x.wrapping_add(y)`, `x.wrapping_sub(y)` or `x.wrapping_mul(y)` for the low
+  64 bits. `x.add_high(y)` returns the carry bit and `x.mul_high(y)` returns the
+  upper 64 bits of a full product. These operations also work in constants and
+  contracts.
+- An element or field of type `bool` takes one byte. New storage starts at
+  `false`. Use `u8` when every bit of a byte matters.
 - `"text"` is a byte slice with static lifetime. Use `\n`, `\0` or `\xFF` to
   include specific bytes. There is no implicit terminator.
 
@@ -107,9 +124,42 @@ for passing implementations to a generic function.
 
 [The vector module](../lib/vector.pel) defines `Vector[T]` in Pel. Use `items(v)`
 to read its elements, `items_mut(v)` to edit them, and `reserve(v, n)?` to make
-room for at least `n` elements. `pop(v)?` transfers the last element to the caller.
+room for at least `n` elements. `extend(v, data)?` appends a slice of copyable
+elements. `pop(v)?` transfers the last element to the caller.
 An empty vector gives status 34. A failed `append(v, move(x))` leaves the vector
 unchanged and releases the transferred value.
+
+[`ByteMap[T]`](../lib/byte_map.pel) owns a copy of each byte key and the value you
+give it. Keys can be empty or contain zero bytes. `get` and `get_mut` return a
+slice of length one for a hit or zero for a miss.
+
+```pel
+use byte_map: byte_map, insert, get_mut, remove;
+
+fn count() -> (usize, error) with alloc {
+    let mut counts = byte_map[usize]()?;
+    insert(counts, "red", 1)?;
+    let mut hit = get_mut(counts, "red");
+    if hit.len() > 0 { hit[0] = hit[0] + 1; }
+    return (remove(counts, "red")?, 0);
+}
+```
+
+Replacing a value releases the old one. Failed insertion consumes the supplied
+value and leaves existing entries intact. `remove` transfers the stored value
+or returns status 2. The table retains capacity and reuses vacated slots.
+Its deterministic hash can give linear lookup time for adversarial inputs.
+
+[Stable sorting](../lib/ordering.pel) takes a context slice, a mutable slice of
+copyable values and a strict ordering function. A call such as
+`stable_sort[Row, u8, fn earlier](data, rows)?` keeps ties in their input order.
+Allocation failure leaves the rows untouched.
+
+[Integer conversion](../lib/digits.pel) works in bases 2 through 36.
+`parse_uint(text, base)?` reads ASCII digits in either case. It rejects signs,
+whitespace and invalid digits with status 22. Overflow gives 75.
+`format_uint(out, value, base)?` writes lowercase digits, returns the length
+and leaves the output untouched if the space is insufficient (status 28).
 
 A buffer or vector can own other buffers. For example,
 `let mut rows = allocate[Buffer[u8]](n)?;` creates `n` empty rows.
@@ -185,6 +235,32 @@ result for indices with two readable bytes left. [The body](../examples/packet/l
 implements it. Both files use the same module stem. A component has one `impl`
 and can use helpers and other modules.
 
+To check the linked function as you edit, run
+`pel check examples/packet --component load16 --watch`. The name after
+`--component` is the module stem. The declaration selects the function.
+When the declaration and the function bytes stay identical, Pel can submit
+the previous proof again. Without external objects or C files the session can
+also keep the previous executable if every linker input is identical.
+The verifier checks the named bytes in the selected executable each time.
+A successful result covers that function under its preconditions.
+The caller and the complete program remain open.
+
+To keep the proof and the exact files that were checked, use a new directory.
+
+```sh
+work=$(mktemp -d)
+page=examples/packet/load16.peli
+pel check examples/packet --component load16 --out "$work/proof"
+pel verify "$work/proof" "$page" --object "$work/proof/component.o" --program "$work/proof/program"
+```
+
+A recipient supplies their own copy of the declaration. Add `--python` for a
+second checker. With `--json`, read `component.accepted` for the function and
+`program_status` for the whole program. In watch mode each result occupies
+one line. Use `--out` with a single check.
+
+You can also check an object from an existing build.
+
 ```sh
 work=$(mktemp -d)
 page=examples/packet/load16.peli
@@ -194,12 +270,15 @@ pel check "$page" --object "$work/parts/load16.o" --out "$work/proof"
 pel verify "$work/proof" "$page" --object "$work/parts/load16.o" --program "$work/packet"
 ```
 
+The objects directory contains `pel.program.o` and one object per separately
+compiled or supplied component. A program with host calls also has
+`pel.platform.o`. The [size comparison tool](../examples/size_diff)
+reads two of these objects and reports function sizes in bytes.
+
 The program prints `hello`. The caller checks the preconditions before the call.
 The separately compiled component can assume those preconditions. The object
-in `parts` is the one passed to the linker. A recipient chooses their own copy
-of the declaration, checks the proof against the entire function in the object,
-and checks those bytes at the named symbol in the executable. Add `--python`
-to replay with a second checker.
+in `parts` is the one passed to the linker. The check covers the entire
+function in the object and those bytes at the named symbol in the executable.
 
 The proof covers the function under its stated conditions. The input loop,
 caller, allocation, linking process and behavior of the program as a whole
@@ -234,5 +313,10 @@ Host code must respect the slice bounds and access mode and must not retain
 borrowed pointers. Use only adapters and objects you trust. The compiler checks
 the Pel calls and includes the C prototypes when compiling adapters. Neither
 that type check nor a component receipt establishes any native operation's
-memory safety or behavior. [The platform adapter](../lib/platform.c) supplies
-the system operations used by the standard library.
+memory safety or behavior.
+
+Pel emits the program and its [platform support](../compiler/src/arm64/platform.rs)
+as AArch64 objects. File and process operations use the system C library.
+Only `--host` adds a C source compilation step. On macOS the driver invokes
+`ld` directly. On Linux it uses the system link driver to select the startup
+objects and libraries.

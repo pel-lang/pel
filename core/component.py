@@ -1,3 +1,6 @@
+from copy import deepcopy
+from functools import lru_cache
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -6,7 +9,7 @@ from pathlib import Path
 import objects
 from check import linked, still
 from contract import declarations, functions
-from verify import Rejected, digest
+from verify import Rejected, destination, digest
 
 
 def declared(text):
@@ -93,7 +96,10 @@ def selected(data, page):
 
 
 def receive(session, bundle, text, data, program):
-    page = declared(text)
+    return _receive(session, bundle, text, data, program, declared(text))
+
+
+def _receive(session, bundle, text, data, program, page):
     offset, image = selected(data, page)
     if (bundle / "body.bin").read_bytes() != image:
         raise Rejected(f"the bundle must contain the entire object symbol '{page.name}'")
@@ -113,3 +119,35 @@ def receive(session, bundle, text, data, program):
     if program is not None and (receipt.get("Linked") != digest(program) or receipt.get("Symbol") != page.name or receipt.get("Platform") != result["program"]["platform"]):
         raise Rejected("the receipt does not match the selected executable and name")
     return {"accepted": True, "receipt": receipt, **result}
+
+
+class LinkedProof:
+    def __init__(self, directory):
+        self.bundle = Path(directory) / "proof"
+        self.declaration = lru_cache(maxsize=1)(declared)
+        self.last = None
+
+    def check(self, session, text, data, linked, produce):
+        page = self.declaration(text)
+        _, image = selected(data, page)
+        key = text, image
+        reused = self.last == key
+        self.last = None
+        if not reused:
+            self.bundle.parent.mkdir(parents=True, exist_ok=True)
+            if self.bundle.exists():
+                shutil.rmtree(self.bundle)
+            produce(deepcopy(page), image, self.bundle)
+        program = linked()
+        answer = _receive(session, self.bundle, text, data, program, page)
+        self.last = key
+        return dict(answer, proof_reused=reused), program
+
+    def export(self, output, data, program):
+        path = destination(output)
+        with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+            target = Path(temp) / "bundle"
+            shutil.copytree(self.bundle, target)
+            (target / "component.o").write_bytes(data)
+            (target / "program").write_bytes(program)
+            target.rename(path)

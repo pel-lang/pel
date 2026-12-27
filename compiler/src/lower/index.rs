@@ -19,15 +19,11 @@ impl Element {
         }
     }
     fn scalar(&self) -> Option<Lane> {
-        if let Type::Number(unit) = self.ty {
-            Some(Lane {
-                unit,
-                offset: self.fields[0].2,
-                order: self.encoding.map(|w| w.order),
-            })
-        } else {
-            None
-        }
+        self.ty.scalar_unit().map(|unit| Lane {
+            unit,
+            offset: self.fields[0].2,
+            order: self.encoding.map(|w| w.order),
+        })
     }
 }
 
@@ -103,7 +99,7 @@ impl Build<'_, '_> {
         let leaf = match ty {
             Type::Buffer(u) if writable => Type::Edit(u),
             Type::Buffer(u) => Type::View(u, false),
-            Type::Number(_) => ty,
+            Type::Number(_) | Type::Bool => ty,
             _ => return Err(self.error("expected a stored field")),
         };
         let p = self.bind(name, leaf, writable, self.graph.regs[cell].from)?;
@@ -171,7 +167,7 @@ impl Build<'_, '_> {
         }
         for (suffix, ty, offset) in &access.fields {
             let dest = format!("{name}{suffix}");
-            if let Type::Number(unit) = *ty {
+            if let Some(unit) = ty.scalar_unit() {
                 let lane = Lane {
                     unit,
                     offset: *offset,
@@ -281,8 +277,8 @@ impl Build<'_, '_> {
         let mut owners = Vec::new();
         for (suffix, ty, offset) in &access.fields {
             let p = self.slot(&format!("{base}{suffix}"))?;
-            match *ty {
-                Type::Number(unit) => {
+            match ty.scalar_unit() {
+                Some(unit) => {
                     let v = self.load(p);
                     let value = self.fit(v, *ty)?;
                     numbers.push((
@@ -294,7 +290,9 @@ impl Build<'_, '_> {
                         value,
                     ));
                 }
-                Type::Buffer(_) if self.graph.places[p].ty == *ty => owners.push((*offset, *ty, p)),
+                None if ty.owned() && self.graph.places[p].ty == *ty => {
+                    owners.push((*offset, *ty, p))
+                }
                 _ => return Err(self.error("cannot move a borrowed field")),
             }
         }

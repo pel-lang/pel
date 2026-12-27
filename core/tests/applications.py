@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -6,10 +7,15 @@ import signal
 import shutil
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "core"))
+import application
+import objects
+
 PEL = ROOT / "bin/pel"
 EXAMPLE = ROOT / "examples/reverse_lines"
 
@@ -30,28 +36,28 @@ class Applications(unittest.TestCase):
         self.assertEqual(result.returncode, status, (args, result.stderr[-700:]))
         return result
 
-    def assert_edits(self, path, edits, *options):
-        command = [PEL, "check", "--types", path, *options]
+    @contextmanager
+    def watching(self, *command, timeout=10):
         with subprocess.Popen([*command, "--watch"], cwd=self.work, start_new_session=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+            def edit(source=None, text=None):
+                if source:
+                    if text is None:
+                        source.unlink()
+                    else:
+                        staged = source.with_suffix(".saving")
+                        staged.write_bytes(text.encode() if isinstance(text, str) else text)
+                        staged.replace(source)
+                report = b""
+                while b"waiting for a change" not in report:
+                    self.assertTrue(select.select([child.stdout], [], [], timeout)[0], (source, report))
+                    data = os.read(child.stdout.fileno(), 65536)
+                    self.assertTrue(data, report)
+                    report += data
+                return report.split(b" changed\n")[-1].split(b"waiting for a change")[0]
+
             try:
-                for source, text, status in edits:
-                    if source:
-                        if text is None:
-                            source.unlink()
-                        else:
-                            staged = source.with_suffix(".saving")
-                            staged.write_text(text)
-                            staged.replace(source)
-                    report = b""
-                    while b"waiting for a change" not in report:
-                        self.assertTrue(select.select([child.stdout], [], [], 10)[0], (source, text, report))
-                        data = os.read(child.stdout.fileno(), 65536)
-                        self.assertTrue(data, report)
-                        report += data
-                    actual = report.split(b" changed\n")[-1].split(b"waiting for a change")[0]
-                    fresh = self.invoke(*command, status=status)
-                    self.assertEqual(actual, fresh.stdout + fresh.stderr, (source, text))
+                yield edit
             finally:
                 if child.poll() is None:
                     child.send_signal(signal.SIGINT)
@@ -61,6 +67,164 @@ class Applications(unittest.TestCase):
                     child.kill()
                     raise
             self.assertEqual(child.returncode, 0)
+
+    def assert_edits(self, path, edits, *options):
+        command = [PEL, "check", "--types", path, *options]
+        with self.watching(*command) as edit:
+            for source, text, status in edits:
+                actual = edit(source, text)
+                fresh = self.invoke(*command, status=status)
+                self.assertEqual(actual, fresh.stdout + fresh.stderr, source)
+
+    def assert_fresh(self, result, *args):
+        fresh = self.work / "fresh"
+        self.invoke(PEL, "build", *args, "-o", fresh)
+
+        def instructions(path):
+            return [(name, data[lo:hi]) for _, data, name, lo, hi, _ in objects.rows(path)]
+
+        code = instructions(result)
+        self.assertTrue(code)
+        self.assertEqual(code, instructions(fresh))
+
+    def test_edit_during_link_and_immediate_undo(self):
+        app = self.work / "main.pel"
+        frame = self.work / "frame"
+        original = "fn main() -> error { return 0; }"
+        app.write_text(original)
+        command = [application.compiler(), "watch-build", app, ROOT / "lib", application.SYSTEM, frame]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
+            self.assertEqual(application.request(server, b"?")[0], b"built")
+            code = (frame / "unit.o").read_bytes()
+            self.assertIn(os.fsencode(app), application.request(server, b"@")[1].split(b"\0"))
+            app.write_text(original.replace("0", "1"))
+            self.assertEqual(application.request(server, b"!"), (b"dirty", ""))
+            shutil.rmtree(frame)
+            app.write_text(original)
+            self.assertEqual(application.request(server, b"?")[0], b"built")
+            self.assertEqual(code, (frame / "unit.o").read_bytes())
+            self.assertEqual(application.request(server, b"!"), (b"same", ""))
+            self.assertEqual(application.request(server, b"?"), (b"same", ""))
+        self.assertEqual(server.returncode, 0)
+
+    def test_build_watch_components_and_errors(self):
+        packet = self.work / "packet"
+        shutil.copytree(ROOT / "examples/packet", packet)
+        body = packet / "load16.pel"
+        policy = packet / "load16.peli"
+        version = body.read_text()
+        declaration = policy.read_text()
+        out = self.work / "decode"
+        frame = b"\3\0abc"
+        with self.watching(PEL, "build", packet, "-o", out) as edit:
+            self.assertIn(b"machine obligations open", edit())
+            self.assertEqual(self.invoke(out, data=frame).stdout, b"abc")
+            self.assert_fresh(out, packet)
+            original = identity(out)
+            self.assertNotIn(b"wrote ", edit(policy, None))
+            self.assertEqual(identity(out), original)
+            self.assertIn(b"wrote ", edit(policy, declaration))
+            self.assertRegex(edit(body, "impl load16 { return 0; }"), rb"reused [1-9][0-9]* of")
+            self.invoke(out, data=frame, status=1)
+            self.assert_fresh(out, packet)
+            previous = identity(out)
+            self.assertNotIn(b"wrote ", edit(body, "impl load16 { return true; }"))
+            self.assertEqual(identity(out), previous)
+            self.assertIn(b"wrote ", edit(body, version))
+            self.assertEqual(self.invoke(out, data=frame).stdout, b"abc")
+        for option in ("--objects", "--obligations"):
+            self.invoke(PEL, "build", packet, "--watch", option, out, status=2)
+        self.invoke(PEL, "build", packet, "--watch", "-o", body, status=2)
+        self.assertEqual(body.read_text(), version)
+
+    def test_build_watch_replaced_object(self):
+        packet = self.work / "packet"
+        shutil.copytree(ROOT / "examples/packet", packet)
+        body = packet / "load16.pel"
+        policy = packet / "load16.peli"
+        code = self.work / "reader.o"
+        alternate = self.work / "second.o"
+        out = self.work / "decode"
+        frame = b"\3\0abc"
+        self.invoke(PEL, "build", body, "--contract", policy, "--library", "-o", code)
+        body.write_text("impl load16 { return 0; }")
+        self.invoke(PEL, "build", body, "--contract", policy, "--library", "-o", alternate)
+        args = [packet, "--link", policy, code]
+        with self.watching(PEL, "build", *args, "-o", out) as edit:
+            self.assertIn(b"wrote ", edit())
+            self.assertEqual(self.invoke(out, data=frame).stdout, b"abc")
+            original = identity(out)
+            self.assertIn(b"link failed", edit(code, b"not an object"))
+            self.assertEqual(identity(out), original)
+            self.assertIn(b"wrote ", edit(code, alternate.read_bytes()))
+            self.invoke(out, data=frame, status=1)
+            self.assert_fresh(out, *args)
+
+    def test_build_watch_host(self):
+        app = self.work / "main.pel"
+        host = self.work / "host.c"
+        app.write_text("""seal {
+    private extern fn respond() -> error with io;
+    fn call() -> error with io { respond()?; return 0; }
+}
+fn main() -> error with io { call()?; return 0; }""")
+        source = "uint64_t pel_host_respond(void) { return 0; }"
+        host.write_text(source)
+        out = self.work / "program"
+        args = [app, "--host", host]
+        with self.watching(PEL, "build", *args, "-o", out) as edit:
+            self.assertIn(b"wrote ", edit())
+            self.invoke(out)
+            previous = identity(out)
+            self.assertNotIn(b"wrote ", edit(host, None))
+            self.assertEqual(identity(out), previous)
+            self.assertIn(b"wrote ", edit(host, source.replace("0;", "1;")))
+            self.invoke(out, status=1)
+            self.assert_fresh(out, *args)
+
+    def test_component_feedback(self):
+        packet = self.work / "packet"
+        shutil.copytree(ROOT / "examples/packet", packet)
+        body = packet / "load16.pel"
+        policy = packet / "load16.peli"
+        main = packet / "main.pel"
+        original = body.read_text()
+        page = policy.read_text()
+        command = [PEL, "check", packet, "--component", "load16", "--json"]
+        with self.watching(*command, timeout=90) as edit:
+            def check(*change, accepted=True, reused=False):
+                report = json.loads(edit(*change))
+                self.assertEqual(report["scope"], "component")
+                self.assertEqual(report["program_status"], "open")
+                answer = report["component"]
+                self.assertEqual(answer["accepted"], accepted, answer)
+                if not accepted:
+                    self.assertNotIn("receipt", answer)
+                    return answer["reason"]
+                receipt = answer["receipt"]
+                self.assertEqual(answer["proof_reused"], reused)
+                self.assertEqual(receipt["Symbol"], "load16")
+                self.assertEqual(receipt["Interface"], identity(policy)["sha256"])
+                self.assertEqual(receipt["Linked"], answer["program"]["sha256"])
+                return receipt
+
+            first = check()
+            spaced = check(body, "  " + original, reused=True)
+            self.assertEqual(first["Linked"], spaced["Linked"])
+            revised = check(policy, page + "\n")
+            self.assertEqual(first["Image"], revised["Image"])
+            self.assertNotEqual(first["Interface"], revised["Interface"])
+            caller = check(main, main.read_text().replace("return 0;", "return 1;"), reused=True)
+            self.assertNotEqual(first["Linked"], caller["Linked"])
+            self.assertEqual(first["Image"], caller["Image"])
+            self.assertIn("postcondition", check(body, "impl load16 { return 0; }", accepted=False))
+            self.assertEqual(check(body, original)["Image"], first["Image"])
+            self.assertIn("postcondition", check(policy, page.replace("le u16", "be u16"), accepted=False))
+            changed = check(body, original.replace("le u16", "be u16"))
+            self.assertNotEqual(first["Image"], changed["Image"])
+            self.assertIn("no linked component", check(main, "fn main() -> error { return 0; }", accepted=False))
+        self.invoke(*command, "--types", status=2)
+        self.invoke(*command, "--watch", "--out", self.work / "proof", status=2)
 
     def test_watch_program_and_selected_dependencies(self):
         entry = self.work / "main.pel"
@@ -138,6 +302,7 @@ fn main() -> error with io {
         self.assertEqual(model["functions"]["load16"], {
             "kind": "component", "module": "load16", "status": "open", "calls": [],
         })
+        self.assertEqual(model["object"], identity(parts / "pel.program.o"))
         self.assertEqual(model["components"]["load16"], {"object": identity(code), "policy": identity(page)})
         self.assertEqual(model["inputs"]["load16.peli"], identity(page))
         for data in [b"", b"ab\xff", bytes(range(256)) * 255]:
@@ -176,6 +341,55 @@ fn main() -> error { if transform(3) == 11 { return 0; } return 1; }
         self.assertEqual(model["functions"]["transform"]["status"], "open")
         self.assertEqual(model["components"]["inner"]["object"], identity(self.work / "parts/inner.o"))
         self.assertEqual(model["components"]["outer"]["object"], identity(self.work / "parts/outer.o"))
+
+    def test_program_object_and_size_diff(self):
+        tool = self.work / "size_diff"
+        parts = self.work / "parts"
+        report = self.work / "open.json"
+        self.invoke(PEL, "build", ROOT / "examples/size_diff", "-o", tool,
+                    "--objects", parts, "--obligations", report)
+        program = parts / "pel.program.o"
+        manifest = json.loads(report.read_bytes())
+        self.assertEqual(manifest["status"], "open")
+        self.assertEqual(manifest["object"], identity(program))
+        self.assertEqual(manifest["components"], {})
+        self.assertGreater(len(objects.rows(program)), 1)
+
+        source = ROOT / "examples/packet/load16.pel"
+        page = source.with_suffix(".peli")
+        mac = self.work / "apple.o"
+        linux = self.work / "linux.o"
+        for target, output in (("macos", mac), ("linux", linux)):
+            self.invoke(PEL, "build", source, "--contract", page, "--library",
+                        "--system", target, "-o", output)
+
+        def sizes(path):
+            result = {}
+            for _, _, name, lo, hi, _ in objects.rows(path):
+                result[name] = result.get(name, 0) + hi - lo
+            return result
+
+        for a, b in ((program, program), (mac, linux), (program, linux), (mac, program)):
+            before, after = sizes(a), sizes(b)
+            expected = {k: (before.get(k, 0), after.get(k, 0)) for k in before.keys() | after.keys()}
+            header, *lines = self.invoke(tool, a, b).stdout.decode().splitlines()
+            self.assertEqual(header, "before\tafter\tname")
+            seen, changes = {}, []
+            for line in lines:
+                x, y, name = line.split("\t")
+                self.assertNotIn(name, seen)
+                seen[name] = (int(x), int(y))
+                changes.append(abs(int(x) - int(y)))
+            self.assertEqual(seen, expected)
+            self.assertEqual(changes, sorted(changes, reverse=True))
+
+        bad = self.work / "short.o"
+        for path in (mac, linux):
+            data = path.read_bytes()
+            for prefix in (b"", data[:3], data[:24], data[:len(data) // 2]):
+                bad.write_bytes(prefix)
+                self.assertEqual(self.invoke(tool, program, bad, status=1).stdout, b"")
+        self.assertEqual(self.invoke(tool, program, status=1).stdout, b"")
 
     def test_run_binary_stream(self):
         result = self.invoke(PEL, "run", EXAMPLE, data=b"first\n\n\xff\x00\r\nlast")

@@ -187,6 +187,7 @@ fn evaluate(x: &Expr, scope: &Scope) -> Result<Value> {
             match (evaluate(a, scope)?, evaluate(b, scope)?) {
                 (Number(a), Number(b)) => {
                     let result = match op {
+                        Word(op) => Some(op.evaluate(a, b)),
                         Add => a.checked_add(b),
                         Sub => a.checked_sub(b),
                         Mul => a.checked_mul(b),

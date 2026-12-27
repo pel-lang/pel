@@ -17,7 +17,35 @@ fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<(), String> {
     fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn header(module: &Module) -> Result<String, String> {
+struct Host {
+    header: String,
+    platform: arm64::Platform,
+}
+
+impl Host {
+    fn save(
+        self,
+        project: &Project,
+        graph: &Module,
+        folder: &Path,
+        linux: bool,
+    ) -> Result<(), String> {
+        let exports = graph
+            .graphs
+            .iter()
+            .filter(|g| g.sig.public)
+            .map(Graph::symbol);
+        let imports = std::iter::once(&project.request)
+            .chain(project.components.values())
+            .flat_map(|s| s.policies())
+            .map(|p| p.name.as_str());
+        let code = self.platform.emit(linux, exports.chain(imports))?;
+        write(&folder.join("pel_host.h"), &self.header)?;
+        write(&folder.join("pel.platform.o"), code)
+    }
+}
+
+fn header(module: &Module) -> Result<Host, String> {
     let mut text = String::from("#ifndef PEL_HOST_H\n#define PEL_HOST_H\n#include <stdint.h>\ntypedef struct { uint64_t value, error; } pel_result;\n");
     for (g, name) in module.host_functions() {
         let result = match g.sig.result {
@@ -40,7 +68,10 @@ fn header(module: &Module) -> Result<String, String> {
         writeln!(&mut text, "{result} {name}({});", args.join(", ")).unwrap();
     }
     text.push_str("#endif\n");
-    Ok(text)
+    Ok(Host {
+        header: text,
+        platform: arm64::Platform::select(module)?,
+    })
 }
 
 fn argument(it: &mut impl Iterator<Item = String>) -> Result<String, String> {
@@ -48,11 +79,7 @@ fn argument(it: &mut impl Iterator<Item = String>) -> Result<String, String> {
 }
 
 pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
-    let linux = match argument(&mut args)?.as_str() {
-        "linux" => true,
-        "macos" => false,
-        _ => return Err("expected linux or macos".into()),
-    };
+    let linux = target(&argument(&mut args)?)?;
     let path = PathBuf::from(argument(&mut args)?);
     let library = PathBuf::from(argument(&mut args)?);
     let folder = PathBuf::from(argument(&mut args)?);
@@ -90,28 +117,33 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
         .as_ref()
         .map(|(name, text)| (name.as_str(), text.as_str()));
     let project = Project::load(&path, source, &library, imports, selected)?;
-    let inputs = folder.join("inputs");
-    fs::create_dir(&inputs).map_err(|e| e.to_string())?;
-    for (name, _, text) in project.inputs() {
-        write(&inputs.join(format!("{name}.pel")), text)?;
-    }
+    save_inputs(&project, &folder)?;
     let settings = Settings { types, linux };
     let root = selected.map_or(Unit::Program, |(name, _)| {
         Unit::Library(name, assume_inputs)
     });
     let listing = inventory(&project, root, |request, unit, listing| {
-        let mut part = folder.clone();
-        if let Unit::Component(module, _) = unit {
-            write(
-                &inputs.join(format!("{module}.peli")),
-                request.contracts()[0].text.as_bytes(),
-            )?;
-            part = folder.join("parts").join(module);
-            fs::create_dir_all(&part).map_err(|e| e.to_string())?;
-        }
+        let part = unit.folder(&folder, request)?;
         settings.emit(&project, request, &part, unit, listing)
     })?;
     write(&folder.join("units"), &listing)
+}
+
+fn target(name: &str) -> Result<bool, String> {
+    match name {
+        "linux" => Ok(true),
+        "macos" => Ok(false),
+        _ => Err("expected linux or macos".into()),
+    }
+}
+
+fn save_inputs(project: &Project, folder: &Path) -> Result<(), String> {
+    let inputs = folder.join("inputs");
+    fs::create_dir(&inputs).map_err(|e| e.to_string())?;
+    for (name, _, text) in project.inputs() {
+        write(&inputs.join(format!("{name}.pel")), text)?;
+    }
+    Ok(())
 }
 
 fn inventory(
@@ -163,6 +195,30 @@ enum Unit<'a> {
 }
 
 impl Unit<'_> {
+    fn folder(self, root: &Path, request: &Snapshot) -> Result<PathBuf, String> {
+        let Unit::Component(module, _) = self else {
+            return Ok(root.into());
+        };
+        write(
+            &root.join("inputs").join(format!("{module}.peli")),
+            request.contracts()[0].text.as_bytes(),
+        )?;
+        let part = root.join("parts").join(module);
+        fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        Ok(part)
+    }
+
+    fn options(self, linux: bool) -> arm64::Options<'static> {
+        arm64::Options {
+            entry: matches!(self, Unit::Program).then_some("main"),
+            linux,
+            assume_inputs: matches!(self, Unit::Library(_, true) | Unit::Component(..)),
+            ranges: true,
+            abi: arm64::Abi::Mixed,
+            ..Default::default()
+        }
+    }
+
     fn symbol(&self, g: &Graph) -> String {
         if let Some(external) = &g.interface {
             return external.name.clone();
@@ -175,7 +231,7 @@ impl Unit<'_> {
         g.symbol().to_string()
     }
 
-    fn inspect(&self, graph: &Module, listing: &mut String) -> Result<Option<String>, String> {
+    fn inspect(&self, graph: &Module, listing: &mut String) -> Result<Option<Host>, String> {
         let mut host = None;
         match *self {
             Unit::Program => {
@@ -232,23 +288,12 @@ impl Settings {
         let graph = request
             .compile(true)
             .map_err(|e| project.diagnostic(request, e))?;
-        if let Some(host) = unit.inspect(&graph, listing)? {
-            write(&folder.join("pel_host.h"), &host)?;
-        }
+        let host = unit.inspect(&graph, listing)?;
         if !self.types {
-            let entry = matches!(unit, Unit::Program).then_some("main");
-            let assume_inputs = matches!(unit, Unit::Library(_, true) | Unit::Component(..));
-            let object = arm64::emit(
-                &graph,
-                &arm64::Options {
-                    entry,
-                    linux: self.linux,
-                    assume_inputs,
-                    ranges: true,
-                    abi: arm64::Abi::Mixed,
-                    ..Default::default()
-                },
-            )?;
+            if let Some(host) = host {
+                host.save(project, &graph, folder, self.linux)?;
+            }
+            let object = arm64::emit(&graph, &unit.options(self.linux))?;
             write(&folder.join("unit.o"), object)?;
         }
         Ok(())

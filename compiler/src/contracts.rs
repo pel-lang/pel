@@ -289,7 +289,7 @@ impl<'a> Scope<'a> {
                 if !i.ty.number() {
                     return Err(error("index must be a number"));
                 }
-                if !u.integer() {
+                if !u.value_type().scalar() {
                     return Err(error(
                         "record projections are not yet supported in contracts",
                     ));
@@ -307,7 +307,7 @@ impl<'a> Scope<'a> {
                     }
                     return Ok(Term::integer(v, i, *field, x.line));
                 }
-                (Type::Number(u), Node::Index(Box::new(v), Box::new(i)))
+                (u.value_type(), Node::Index(Box::new(v), Box::new(i)))
             }
             Kind::Not(child) => {
                 let a = self.term(child, entry)?;
@@ -326,7 +326,11 @@ impl<'a> Scope<'a> {
                     Eq | Ne if nums || bools => Type::Bool,
                     Lt | Le | Gt | Ge if nums => Type::Bool,
                     And | Or if bools => Type::Bool,
-                    Add | Sub | Mul | Div | Mod | Shl | Shr | Band | Bor | Xor if nums => WORD,
+                    Word(_) | Add | Sub | Mul | Div | Mod | Shl | Shr | Band | Bor | Xor
+                        if nums =>
+                    {
+                        WORD
+                    }
                     _ => return Err(error("ill-typed contract operands")),
                 };
                 (ty, Node::Binary(*op, Box::new(a), Box::new(b)))
@@ -391,6 +395,7 @@ fn operation(op: Binary) -> (&'static str, u8) {
         Mul => ("*", 9),
         Div => ("/", 9),
         Mod => ("%", 9),
+        Word(method) => (method.name(), 11),
     }
 }
 
@@ -450,11 +455,11 @@ impl Term {
             Node::Old(v) => format!("old({})", v.render(g, bindings, 0)),
             Node::Binary(op, l, r) => {
                 let (name, prec) = operation(*op);
-                let text = format!(
-                    "{} {name} {}",
-                    l.render(g, bindings, prec),
-                    r.render(g, bindings, prec + 1)
-                );
+                let receiver = l.render(g, bindings, prec);
+                let text = match op {
+                    Binary::Word(_) => format!("{receiver}.{name}({})", r.render(g, bindings, 0)),
+                    _ => format!("{receiver} {name} {}", r.render(g, bindings, prec + 1)),
+                };
                 if prec < floor {
                     format!("({text})")
                 } else {

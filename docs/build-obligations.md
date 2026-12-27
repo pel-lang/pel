@@ -18,6 +18,15 @@ A generic function can appear as several instances. A seal can contribute
 members unused by the entry. A host binding identifies a native call. These
 identities describe the build and grant no verification authority.
 
+`--objects` saves `pel.program.o` and each component object. Programs with
+host calls also have a `pel.platform.o` for startup and the selected system
+operations. Its identity appears under `host` in the report. These objects
+are inputs to the linker. The report identifies the linked executable separately.
+
+To check a single component in a fresh build, run
+`pel check examples/packet --component load16`. This leaves the report
+from the earlier build unchanged.
+
 Use the [linked function workflow](programming.md#checking-a-linked-function)
 to check an object in `parts` against an independently chosen declaration.
 The original report remains open even after that check. Proof receipts have

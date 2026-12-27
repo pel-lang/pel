@@ -1,0 +1,69 @@
+use process: argument, argument_count;
+use file: open_file, contents;
+use io: write_all;
+use vector: Vector, vector, items, items_mut, extend;
+use digits: format_uint;
+use table: Table, Row, table;
+use macho: read_macho;
+use elf: read_elf;
+use ordering: stable_sort;
+
+fn load(index: usize, t: &mut Table, second: bool) -> (Buffer[u8], error) with io {
+    let path = argument(index)?;
+    using input = open_file(path)?;
+    let file = contents(input)?;
+    if file[0: le u32] == 0xfeedfacf {
+        read_macho(file, t, second)?;
+    } else {
+        read_elf(file, t, second)?;
+    }
+    return (move(file), 0);
+}
+
+fn difference(a: usize, b: usize) -> usize {
+    if a > b { return a - b; }
+    return b - a;
+}
+
+fn larger_change(data: &[u8], a: Row, b: Row) -> bool {
+    return difference(a.before, a.after) > difference(b.before, b.after);
+}
+
+fn number(output: &mut Vector[u8], buffer: &mut [u8], value: usize) -> error with alloc {
+    let n = format_uint(buffer, value, 10)?;
+    extend(output, buffer[..n])?;
+    extend(output, "\t")?;
+    return 0;
+}
+
+fn report(rows: &[Row], before: &[u8], after: &[u8]) -> error with io {
+    let mut digits = allocate[u8](20)?;
+    let mut output = vector[u8]()?;
+    extend(output, "before\tafter\tname\n")?;
+    for i in 0..rows.len() {
+        let row = rows[i];
+        number(output, digits, row.before)?;
+        number(output, digits, row.after)?;
+        if row.added {
+            extend(output, after[row.start..row.end])?;
+        } else {
+            extend(output, before[row.start..row.end])?;
+        }
+        extend(output, "\n")?;
+    }
+    write_all(1, items(output))?;
+    return 0;
+}
+
+fn main() -> error with io {
+    if argument_count() != 2 {
+        write_all(2, "usage: size_diff BEFORE.o AFTER.o\n")?;
+        return 22;
+    }
+    let mut t = table()?;
+    let before = load(0, t, false)?;
+    let after = load(1, t, true)?;
+    stable_sort[Row, u8, fn larger_change]("", items_mut(t.rows))?;
+    report(items(t.rows), before, after)?;
+    return 0;
+}

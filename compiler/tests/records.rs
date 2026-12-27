@@ -59,7 +59,7 @@ fn whole_elements_share_a_single_index_obligation() {
 
 #[test]
 fn references_are_not_plain_data() {
-    for field in ["&[u8]", "&mut [u64]", "bool", "Buffer[B]", "&[A]", "B"] {
+    for field in ["&[u8]", "&mut [u64]", "&[bool]", "Buffer[B]", "&[A]", "B"] {
         let src = format!(
             "struct B {{payload:&[u8]}} struct A {{x:{field}}}
             pub fn get(n:usize)->(usize,error) with alloc {{

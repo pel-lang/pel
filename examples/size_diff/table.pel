@@ -1,0 +1,44 @@
+use byte_map: ByteMap, byte_map, get, insert;
+use vector: Vector, vector, items, items_mut, append;
+
+struct Row {
+    start: usize,
+    end: usize,
+    added: bool,
+    before: usize,
+    after: usize,
+}
+
+struct Table {
+    slots: ByteMap[usize],
+    rows: Vector[Row],
+}
+
+fn table() -> (Table, error) with alloc {
+    return (Table { slots: byte_map[usize]()?, rows: vector[Row]()? }, 0);
+}
+
+fn record(t: &mut Table, data: &[u8], start: usize, limit: usize, size: usize, second: bool) -> error with alloc {
+    let mut end = start;
+    while end < limit && data[end] != 0 {
+        if data[end] < 32 || data[end] > 126 { return 22; }
+        end = end + 1;
+    }
+    if end >= limit || start == end { return 22; }
+    let name = data[start..end];
+    let found = get(t.slots, name);
+    let mut i = items(t.rows).len();
+    if found.len() != 0 {
+        i = found[0];
+    } else {
+        insert(t.slots, name, i)?;
+        append(t.rows, Row { start: start, end: end, added: second, before: 0, after: 0 })?;
+    }
+    let mut rows = items_mut(t.rows);
+    if second {
+        rows[i].after = rows[i].after + size;
+    } else {
+        rows[i].before = rows[i].before + size;
+    }
+    return 0;
+}

@@ -244,13 +244,16 @@ fn symbols(units: &[Unit]) -> Result<BTreeMap<Key, String>> {
 struct Scope<'a> {
     documents: &'a BTreeMap<String, Document>,
     contracts: &'a BTreeMap<String, Contracts>,
+    body: Option<(&'a str, &'a Document)>,
 }
 
 impl<'a> Scope<'a> {
     fn get(&self, name: &str) -> Result<&'a Document> {
         let file = self
-            .documents
-            .get(name)
+            .body
+            .filter(|(module, _)| *module == name)
+            .map(|(_, doc)| doc)
+            .or_else(|| self.documents.get(name))
             .ok_or_else(|| format!("no module '{name}'"))?;
         file.status().map_err(|err| format!("{name}: {err}"))?;
         Ok(file)
@@ -408,7 +411,23 @@ pub(super) fn capture(
     Scope {
         documents,
         contracts,
+        body: None,
     }
     .visit(module, name)
+    .map(Arc::new)
+}
+
+pub(super) fn component(
+    documents: &BTreeMap<String, Document>,
+    body: &Document,
+    page: &Policy,
+) -> Result<Arc<Selection>> {
+    let binding = Contracts::from([(page.name.clone(), page.text.clone())]);
+    Scope {
+        documents,
+        contracts: &BTreeMap::from([(page.module.clone(), binding)]),
+        body: Some((&page.module, body)),
+    }
+    .visit(&page.module, &page.name)
     .map(Arc::new)
 }

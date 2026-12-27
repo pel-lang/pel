@@ -290,6 +290,11 @@ impl Emit<'_> {
                     Alu::Sub => 0xcb000000,
                     Alu::Mul => 0x9b007c00,
                     Alu::High => 0x9bc07c00,
+                    Alu::Carry => {
+                        self.put(0xab00001f | y << 16 | x << 5);
+                        self.put(0x9a9f37e0 | d);
+                        return;
+                    }
                     Alu::Div => 0x9ac00800,
                     Alu::Lsl => 0x9ac02000,
                     Alu::Lsr => 0x9ac02400,
@@ -360,6 +365,55 @@ impl Emit<'_> {
         }
     }
 
+    fn adjacent(&self, first: &Inst, second: &Inst) -> Option<u32> {
+        let transfer = |op: &Inst| match *op {
+            Inst::Set(r, Expr::Load(Offset(base, offset), width)) => {
+                Some((true, base, offset, width, Var(r)))
+            }
+            Inst::Store(Offset(base, offset), width, value) => {
+                Some((false, base, offset, width, value))
+            }
+            _ => None,
+        };
+        let (load, ptr, off, width, a) = transfer(first)?;
+        let (read, base, next, w, b) = transfer(second)?;
+        if (read, base, w) != (load, ptr, width) || next != off.checked_add(width)? {
+            return None;
+        }
+        let word = match width {
+            4 => 0x29000000,
+            8 => 0xa9000000,
+            _ => return None,
+        };
+        let data = |v| match self.source(v) {
+            Source::Literal(0) if !load => Some(ZERO),
+            Source::Cpu(r) => Some(r),
+            _ => None,
+        };
+        let (x, y) = (data(a)?, data(b)?);
+        let (n, offset) = match self.source(ptr) {
+            Source::Cpu(r) => (r, off),
+            Source::Address(k) => (SP, k.checked_add(off)?),
+            _ => return None,
+        };
+        if load && (x == y || x == n) || offset % width != 0 || offset / width > 63 {
+            return None;
+        }
+        Some(word | u32::from(load) << 22 | ((offset / width) as u32) << 15 | y << 10 | n << 5 | x)
+    }
+
+    fn sequence(&mut self, mut ops: &[Inst]) {
+        while let Some((first, tail)) = ops.split_first() {
+            if let Some(word) = tail.first().and_then(|next| self.adjacent(first, next)) {
+                self.put(word);
+                ops = &tail[1..];
+            } else {
+                self.step(first);
+                ops = tail;
+            }
+        }
+    }
+
     fn step(&mut self, inst: &Inst) {
         match inst {
             Inst::Set(r, op) => match self.home(*r) {
@@ -390,42 +444,63 @@ impl Emit<'_> {
         self.put(word);
     }
 
-    fn conditional(&mut self, test: Test, to: Label) {
+    fn conditional(
+        &mut self,
+        test: Test,
+        to: Label,
+        flags: Option<(Arg, Arg)>,
+    ) -> Option<(Arg, Arg)> {
         let Test(cc, a, b) = test;
+        if let Some((x, y)) = flags {
+            if (a, b) == (x, y) || (a, b) == (y, x) {
+                let cond = if a == x { cc } else { cc.swap() };
+                self.jump(to, 0x54000000 | bits(cond), true);
+                return flags;
+            }
+        }
         if b == Num(0) && matches!(cc, Cc::Eq | Cc::Ne) {
             let r = self.read(a, 12);
             self.jump(to, 0xb4000000 | u32::from(cc == Cc::Ne) << 24 | r, true);
+            None
         } else {
             self.compare(a, b);
             self.jump(to, 0x54000000 | bits(cc), true);
+            Some((a, b))
         }
     }
 
-    fn exit(&mut self, term: &Exit, next: Option<Label>) {
+    fn exit(
+        &mut self,
+        term: &Exit,
+        next: Option<Label>,
+        flags: Option<(Arg, Arg)>,
+    ) -> Option<(Arg, Arg)> {
         let to = match *term {
+            Exit::Jump(to) if Some(to) == next => return flags,
             Exit::Jump(to) => to,
             Exit::If(Test(cc, a, b), yes, no) => {
                 if Some(yes) == next {
-                    self.conditional(Test(cc.invert(), a, b), no);
-                    return;
+                    return self.conditional(Test(cc.invert(), a, b), no, flags);
                 }
-                self.conditional(Test(cc, a, b), yes);
+                let compared = self.conditional(Test(cc, a, b), yes, flags);
+                if Some(no) == next {
+                    return compared;
+                }
                 no
             }
             Exit::Trap => {
                 self.put(0xd4200000);
-                return;
+                return None;
             }
             Exit::Return(ref args) => {
                 self.outputs(args);
                 self.saves(true);
                 self.put(0xd65f03c0);
-                return;
+                return None;
             }
         };
-        if Some(to) != next {
-            self.jump(to, 0x14000000, false);
-        }
+        self.jump(to, 0x14000000, false);
+        None
     }
 
     fn resolve(&mut self, labels: &[usize]) -> Result<(), String> {
@@ -447,6 +522,7 @@ impl Emit<'_> {
 
 pub fn function(image: &mut Object, mut body: Body) -> Result<(), String> {
     super::simplify::run(&mut body);
+    super::thread::run(&mut body);
     let order = body.order();
     let frame = Frame::allocate(&mut body, &order);
     let offset = image.text.len();
@@ -458,13 +534,21 @@ pub fn function(image: &mut Object, mut body: Body) -> Result<(), String> {
     output.saves(false);
     output.inputs(&body.params);
     let mut labels = vec![0; body.blocks.len()];
+    let mut incoming = vec![0; body.blocks.len()];
+    for &i in &order {
+        for j in body.blocks[i].end.targets() {
+            incoming[j] += 1;
+        }
+    }
+    let mut flags = None;
     for (i, &id) in order.iter().enumerate() {
         labels[id] = output.image.text.len();
         let b = &body.blocks[id];
-        for step in &b.ops {
-            output.step(step);
+        if incoming[id] != 1 || !b.ops.is_empty() {
+            flags = None;
         }
-        output.exit(&b.end, order.get(i + 1).copied());
+        output.sequence(&b.ops);
+        flags = output.exit(&b.end, order.get(i + 1).copied(), flags);
     }
     output.resolve(&labels)?;
     image.functions.push(Symbol {

@@ -39,6 +39,7 @@ impl Ty {
                         .collect();
                     Self::Record(a.record, args)
                 }
+                Atom::Bool => Self::Bool,
                 n => Self::Number(Unit::leaf(n)),
             };
             for _ in 0..u.layers {

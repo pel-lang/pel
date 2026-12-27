@@ -1127,6 +1127,11 @@ impl Flow {
             );
             for (a, rule) in [(a, "high_left"), (b, "high_right")] {
                 add(None, Fact(x, Cmp::Le, a), format!("apply {rule}; {SMALL}"));
+                add(
+                    Some(Fact(zero, Cmp::Lt, a)),
+                    Fact(x, Cmp::Lt, a),
+                    format!("apply {rule}_strict {POSITIVE} {SMALL}"),
+                );
             }
             return out;
         }

@@ -5,7 +5,10 @@ and components with a separate contract. Start with [Writing a program](../docs/
 The compiler resolves the entry and its dependencies, specializes generic
 functions and builds a control flow graph with explicit loans and cleanup.
 It selects AArch64 instructions, assigns registers and writes Mach-O or ELF
-objects. The system C driver links executables and builds any C adapters.
+objects. Pel also emits the standard startup and file operations. The
+`pel build` command links with `ld` on macOS and the system link driver on
+Linux. Only explicit `--host` files need C compilation. The development
+`exe` command below uses the system C driver to link an object.
 The [independent verifier](../core/check/README.md)
 checks machine-code claims against the recipient's declaration.
 
@@ -40,6 +43,8 @@ A request that changes the size of heap storage is an observable operation, even
 Declare a value at module scope with `const MASK: u32 = (1 << 31) | 0x400;`. Use `use flags: MASK as ACTIVE;` in a named project. The declared scalar type may be `bool`, `u8`, `u16`, `u32`, `u64` or `usize`. A decimal or hexadecimal numeral must fit a 64-bit word. Hexadecimal uses `0x` or `0X` followed by digits without separators. An initializer may use other constants in any order, grouping, logical negation and scalar binary operators. Arithmetic promotes to a word and the result must fit the declaration. Both sides of a logical initializer must be well defined. Cycles, calls, reads from runtime storage and failed arithmetic reject the selected program.
 
 Scalar constants need no storage. They retain their declared type in a function, including inferred local types. A local binding hides a same-named constant for the binding's scope, starting after initialization. Contracts resolve names in the same way. The exported page prints literal values in decimal or as truth values. A standalone receiver declaration has no ambient constant scope and still uses decimal numbers. See `tests/values.pel` for an example.
+
+The five word methods accept two unsigned integers and return a 64-bit word. The wrapping methods keep the low 64 bits of a sum, difference or product. `add_high` and `mul_high` divide the full sum or product by 2⁶⁴ and round down. This lets `x.mul_high(n)` select an index below any positive `n`. The optimizer uses this bound only when the positivity condition holds. The producer can prove the bound for the receiver from natural-number arithmetic.
 
 ## Static byte views
 
@@ -124,7 +129,9 @@ These choices do not discharge a machine-code obligation. A proof for one object
 
 ## Record elements
 
-An element type can name a concrete record containing unsigned fields and nested plain records. Field order is declaration order. The offset of each field is aligned to its own alignment. The alignment of a record is the maximum of these alignments. The stride includes tail padding, including that of each nested record. A public slice uses aligned storage with a count in whole elements. The caller supplies valid memory of that size, disjoint from any other argument if writable. Integer widths are 1, 2, 4 and 8 bytes. Newly allocated and grown storage is zeroed. A typed read or update observes only the declared fields. Padding remains outside the value and writes preserve its original bytes.
+Boolean fields and slice elements use one byte with alignment one. A memory read interprets zero as false and any nonzero byte as true. A write stores zero or one. This applies to typed field updates, whole-record copies and mutable loans. A boolean has its own type in generic instances. A byte field with an explicit byte order must use an unsigned integer. The component interface currently excludes boolean slices.
+
+An element type can name a concrete record containing unsigned integers, booleans and nested plain records. Field order is declaration order. The offset of each field is aligned to its own alignment. The alignment of a record is the maximum of these alignments. The stride includes tail padding, including that of each nested record. A public slice uses aligned storage with a count in whole elements. The caller supplies valid memory of that size, disjoint from any other argument if writable. Integer widths are 1, 2, 4 and 8 bytes. Newly allocated and grown storage is zeroed. A typed read or update observes only the declared fields. Padding remains outside the value and writes preserve its original bytes.
 
 An indexed assignment captures the destination view and index exactly once in that order. Evaluate and convert the right side before the bounds check on the destination. Materialize all source fields before the first store. A mutation that would relocate an active view is rejected. For a fallible operation, earlier successful statements are still visible on later failure. The compiler emits a single checked address per accessed element, with field operations using displacements from that address. An invalid index reaches the error exit without dereferencing a pointer. Plain elements can be passed by value or through shared arguments. A mutable record parameter currently needs a named editable place.
 

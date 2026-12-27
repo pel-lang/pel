@@ -178,6 +178,8 @@ impl Family<'_> {
                 if let Some(r) = unit.base_record() {
                     symbol.push_str(&self.rows[r].name);
                     brands.extend(&self.rows[r].brands);
+                } else if unit.atom == Atom::Bool {
+                    symbol.push_str("bool");
                 } else {
                     symbol.push_str(&(Unit::leaf(unit.atom).width() * 8).to_string());
                 }

@@ -1,13 +1,18 @@
 mod allocate;
+mod cache;
 mod encode;
+mod files;
 mod heap;
 mod inline;
 mod lower;
 mod machine;
+mod platform;
+mod process;
 mod promote;
 mod runtime;
 mod simplify;
 mod ssa;
+mod thread;
 
 pub use crate::calling::Abi;
 use crate::{
@@ -17,7 +22,9 @@ use crate::{
     range::Selection,
     tree::ResultType,
 };
+pub use cache::{Cache, Emitted};
 use machine::{Body, Cc, Exit, Expr, Num, Test};
+pub use platform::Platform;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -54,7 +61,14 @@ pub fn emit(module: &Module, options: &Options<'_>) -> Result<Vec<u8>, String> {
 }
 
 pub fn compile(module: &Module, options: &Options<'_>) -> Result<Object, String> {
-    Encoding::new(module, options)?.group(module, options, 0..module.graphs.len())
+    Encoding::new(module, options)?.group(module, options, 0..module.graphs.len(), generate)
+}
+
+fn generate(image: &mut Object, mut body: Body, optimize: bool) -> Result<(), String> {
+    if optimize {
+        ssa::run(&mut body);
+    }
+    encode::function(image, body)
 }
 
 pub(crate) struct Encoding {
@@ -103,7 +117,7 @@ impl Encoding {
         } else {
             range.len()
         };
-        self.group(module, options, range)?
+        self.group(module, options, range, generate)?
             .encode_group(options.linux, shared)
     }
 
@@ -112,6 +126,7 @@ impl Encoding {
         module: &Module,
         options: &Options<'_>,
         range: std::ops::Range<usize>,
+        mut emit: impl FnMut(&mut Object, Body, bool) -> Result<(), String>,
     ) -> Result<Object, String> {
         let mut image = Object::default();
         let mut support = Support {
@@ -162,23 +177,23 @@ impl Encoding {
         }
         let shared = range.len() != module.graphs.len();
         let root = self.entry.map(|id| module.graphs[id].symbol());
-        for mut body in inline::run(bodies, shared, root) {
-            ssa::run(&mut body);
-            encode::function(&mut image, body)?;
+        for body in inline::run(bodies, shared, root) {
+            emit(&mut image, body, true)?;
         }
         for name in support.io {
-            encode::function(&mut image, runtime::io(name, options))?;
+            emit(&mut image, runtime::io(name, options), false)?;
         }
         for target in support.disposals {
-            encode::function(&mut image, runtime::dispose(&target))?;
+            emit(&mut image, runtime::dispose(&target), false)?;
         }
         for f in support.heap.finish() {
-            encode::function(&mut image, f)?;
+            emit(&mut image, f, false)?;
         }
         if let Some(id) = self.entry.filter(|id| range.contains(id)) {
-            encode::function(
+            emit(
                 &mut image,
                 entry(&module.graphs[id], module.host_functions().next().is_some()),
+                false,
             )?;
         }
         Ok(image)

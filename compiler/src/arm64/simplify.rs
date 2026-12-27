@@ -5,6 +5,7 @@ fn literal(op: Alu, a: u64, b: u64) -> u64 {
         Alu::Add => a.wrapping_add(b),
         Alu::Sub => a.wrapping_sub(b),
         Alu::Mul => a.wrapping_mul(b),
+        Alu::Carry => u64::from(a.overflowing_add(b).1),
         Alu::High => ((u128::from(a) * u128::from(b)) >> 64) as u64,
         Alu::Div => a.checked_div(b).unwrap_or(0),
         Alu::And => a & b,
@@ -128,10 +129,16 @@ impl Defs {
             Math(Add | Sub | Or | Xor | Lsl | Lsr, a, Num(0)) | Math(Mul | Div, a, Num(1)) => {
                 Copy(a)
             }
-            Math(And | Mul | High, _, Num(0)) => Copy(Num(0)),
-            Math(kind @ (Add | Mul | High | And | Or | Xor), Num(a), b) => Math(kind, b, Num(a)),
+            Math(And | Mul | High | Carry, _, Num(0)) => Copy(Num(0)),
+            Math(kind @ (Add | Mul | High | Carry | And | Or | Xor), Num(a), b) => {
+                Math(kind, b, Num(a))
+            }
             Math(Mul, a, Num(n)) if n.is_power_of_two() => {
                 Math(Lsl, a, Num(n.trailing_zeros() as u64))
+            }
+            Math(High, _, Num(1)) => Copy(Num(0)),
+            Math(High, a, Num(n)) if n.is_power_of_two() => {
+                Math(Lsr, a, Num(64 - n.trailing_zeros() as u64))
             }
             Math(Div, a, Num(n)) if n.is_power_of_two() => {
                 Math(Lsr, a, Num(n.trailing_zeros() as u64))

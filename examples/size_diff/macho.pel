@@ -1,0 +1,98 @@
+use table: Table, record;
+use ordering: stable_sort;
+use vector: Vector, vector, append, items, items_mut;
+
+struct Section {
+    start: usize,
+    size: usize,
+    code: bool,
+}
+
+struct Label {
+    section: usize,
+    offset: usize,
+    name: usize,
+}
+
+fn sections(file: &[u8], command: &[u8], out: &mut Vector[Section]) -> error with alloc {
+    let count = command[64: le u32];
+    if 72 + count * 80 != command.len() { return 22; }
+    for i in 0..count {
+        let at = 72 + i * 80;
+        let start = command[at + 32: le u64];
+        let size = command[at + 40: le u64];
+        let offset = command[at + 48: le u32];
+        let code = (command[at + 64: le u32] & 0x80000400) != 0;
+        if code && offset + size > file.len() { return 22; }
+        append(out, Section { start: start, size: size, code: code })?;
+    }
+    return 0;
+}
+
+fn earlier(data: &[u8], a: Label, b: Label) -> bool {
+    return a.section < b.section || a.section == b.section && a.offset < b.offset;
+}
+
+fn symbols(file: &[u8], cmd: &[u8], regions: &[Section], t: &mut Table, second: bool) -> error with alloc {
+    let first = cmd[8: le u32];
+    let count = cmd[12: le u32];
+    let names = cmd[16: le u32];
+    let limit = names + cmd[20: le u32];
+    if first + count * 16 > file.len() || limit > file.len() { return 22; }
+
+    let mut labels = vector[Label]()?;
+    for i in 0..count {
+        let at = first + i * 16;
+        if (file[at + 4] & 0xee) != 0x0e { continue; }
+        let section = file[at + 5] - 1;
+        let region = regions[section];
+        if !region.code { continue; }
+        let offset = file[at + 8: le u64] - region.start;
+        if offset > region.size { return 22; }
+        let mut name = names + file[at: le u32];
+        if name >= limit { return 22; }
+        if file[name] == 95 { name = name + 1; }
+        append(labels, Label { section: section, offset: offset, name: name })?;
+    }
+
+    stable_sort[Label, u8, fn earlier](file, items_mut(labels))?;
+    let rows = items(labels);
+    let mut i = 0;
+    while i < rows.len() {
+        let label = rows[i];
+        let mut next = i + 1;
+        while next < rows.len() && rows[next].section == label.section && rows[next].offset == label.offset {
+            next = next + 1;
+        }
+        let mut end = regions[label.section].size;
+        if next < rows.len() && rows[next].section == label.section { end = rows[next].offset; }
+        for j in i..next {
+            record(t, file, rows[j].name, limit, end - label.offset, second)?;
+        }
+        i = next;
+    }
+    return 0;
+}
+
+fn read_macho(file: &[u8], t: &mut Table, second: bool) -> error with alloc {
+    if file[0: le u32] != 0xfeedfacf || file[4: le u32] != 0x100000c || file[12: le u32] != 1 { return 22; }
+    let commands = file[32..32 + file[20: le u32]];
+    let mut regions = vector[Section]()?;
+    let mut offset = 0;
+    let mut names = 0;
+    for i in 0..file[16: le u32] {
+        let kind = commands[offset: le u32];
+        let size = commands[offset + 4: le u32];
+        if size < 8 || size % 8 != 0 { return 22; }
+        let command = commands[offset..offset + size];
+        if kind == 0x19 { sections(file, command, regions)?; }
+        if kind == 2 {
+            if names != 0 || size != 24 { return 22; }
+            names = offset + size;
+        }
+        offset = offset + size;
+    }
+    if offset != commands.len() || names == 0 { return 22; }
+    symbols(file, commands[names - 24..names], items(regions), t, second)?;
+    return 0;
+}

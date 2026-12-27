@@ -18,6 +18,7 @@ pub enum Alu {
     Sub,
     Mul,
     High,
+    Carry,
     Div,
     And,
     Or,
@@ -93,14 +94,14 @@ pub enum Expr {
     Reverse(Arg, usize),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Inst {
     Set(Reg, Expr),
     Store(Address, usize, Arg),
     Call(String, Vec<Arg>, Vec<Option<Reg>>),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Exit {
     #[default]
     Trap,
@@ -109,13 +110,13 @@ pub enum Exit {
     Return(Vec<Arg>),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
     pub ops: Vec<Inst>,
     pub end: Exit,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Body {
     pub name: String,
     pub public: bool,

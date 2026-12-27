@@ -1,0 +1,46 @@
+const DIGITS: &[u8] = "0123456789abcdefghijklmnopqrstuvwxyz";
+const MAX_RADIX: usize = DIGITS.len();
+const ZERO: u8 = DIGITS[0];
+const NINE: u8 = DIGITS[9];
+const LOWER_A: u8 = DIGITS[10];
+const LOWER_Z: u8 = DIGITS[35];
+const INVALID_NUMBER: usize = 22;
+const NO_SPACE: usize = 28;
+
+pub fn parse_uint(text: &[u8], radix: usize) -> (usize, error) {
+    if radix < 2 || radix > MAX_RADIX || text.len() == 0 { fail INVALID_NUMBER; }
+    let mut value = 0;
+    for i in 0..text.len() {
+        let byte = text[i];
+        let mut digit = 0;
+        if byte >= ZERO && byte <= NINE {
+            digit = byte - ZERO;
+        } else {
+            let lower = byte | 0x20;
+            if lower < LOWER_A || lower > LOWER_Z { fail INVALID_NUMBER; }
+            digit = lower - LOWER_A + 10;
+        }
+        if digit >= radix { fail INVALID_NUMBER; }
+        value = value * radix + digit;
+    }
+    return (value, 0);
+}
+
+pub fn format_uint(out: &mut [u8], value: usize, radix: usize) -> (usize, error) {
+    if radix < 2 || radix > MAX_RADIX { fail INVALID_NUMBER; }
+    let mut n = value;
+    let mut width = 1;
+    while n >= radix {
+        n = n / radix;
+        width = width + 1;
+    }
+    if out.len() < width { fail NO_SPACE; }
+    n = value;
+    let mut pos = width;
+    while pos > 0 {
+        pos = pos - 1;
+        out[pos] = DIGITS[n % radix];
+        n = n / radix;
+    }
+    return (width, 0);
+}

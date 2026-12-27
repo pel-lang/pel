@@ -120,11 +120,12 @@ class HostCalls(unittest.TestCase):
 
     def test_create_append_sync_and_reopen(self):
         self.entry.write_text(STORE)
-        self.invoke(PEL, "build", self.entry, "-o", self.exe, "--obligations", self.report)
+        parts = self.root / "parts"
+        self.invoke(PEL, "build", self.entry, "-o", self.exe, "--obligations", self.report, "--objects", parts)
         model = json.loads(self.report.read_bytes())
         self.assertEqual(model["status"], "open")
-        self.assertEqual(model["host"]["platform.c"]["sha256"],
-                         sha256((ROOT / "lib/platform.c").read_bytes()).hexdigest())
+        self.assertEqual(model["host"]["pel.platform.o"]["sha256"],
+                         sha256((parts / "pel.platform.o").read_bytes()).hexdigest())
         self.assertEqual(model["functions"]["pel_host_os_sync"]["kind"], "host")
         name = "saved records"
         self.invoke(self.exe, name, "", status=1)
@@ -136,6 +137,35 @@ class HostCalls(unittest.TestCase):
         self.entry.write_text(STORE.replace("argument(0)?", '"short\\0suffix"'))
         self.invoke(PEL, "run", self.entry, "--", "ignored", "new", status=1)
         self.assertFalse((self.root / "short").exists())
+
+    def test_wrong_platform_signature(self):
+        for declaration, call in [
+            ("os_arg_count(index: usize) -> usize", "let n = os_arg_count(0);"),
+            ("os_argument(i: usize, out: &[u8]) -> (usize, error)", 'let n = os_argument(0, "")?;'),
+            ("os_open(path: &[u8], mode: usize) -> usize", 'let n = os_open("", 1);'),
+            ("os_close(fd: usize) -> usize", "let n = os_close(1);"),
+            ("os_sync() -> error", "os_sync()?;"),
+        ]:
+            self.entry.write_text(f"""extern fn {declaration} with io;
+fn main() -> error with io {{ {call} return 0; }}""")
+            failed = self.invoke(PEL, "check", "--types", self.entry, status=1)
+            self.assertIn(b"incompatible platform declaration", failed.stderr)
+
+    def test_platform_symbol_overlap(self):
+        self.entry.write_text("""use file: open_file;
+pub fn open(x: usize) -> usize { return x; }
+fn main() -> error with io {
+    using file = open_file("data")?;
+    return open(0);
+}
+""")
+        failed = self.invoke(PEL, "build", self.entry, "-o", self.exe, status=1)
+        self.assertIn(b"conflicts with a platform call", failed.stderr)
+        source = self.entry.read_text().replace("pub fn open(", "fn open(")
+        self.entry.write_text(source)
+        self.invoke(PEL, "build", self.entry, "-o", self.exe)
+        (self.root / "data").write_bytes(b"")
+        self.invoke(self.exe)
 
     def test_host_calls_and_cleanup_status(self):
         self.entry.write_text(TASK)

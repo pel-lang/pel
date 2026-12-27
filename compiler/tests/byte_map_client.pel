@@ -1,0 +1,57 @@
+use byte_map: byte_map, length, insert, get, get_mut, remove;
+
+fn collisions() -> error with alloc {
+    let mut map = byte_map[usize]()?;
+    insert(map, "", 3)?;
+    insert(map, "costarring", 5)?;
+    insert(map, "liquid", 7)?;
+    insert(map, "liquid", 11)?;
+    if length(map) != 3 || remove(map, "costarring")? != 5 { fail 1; }
+    if get(map, "liquid")[0] != 11 || get(map, "")[0] != 3 { fail 1; }
+    if get_mut(map, "costarring").len() != 0 { fail 1; }
+    match try remove(map, "costarring") {
+        ok(_) { fail 1; }
+        error(code) { if code != 2 { fail 1; } }
+    }
+    insert(map, "\0", 13)?;
+    if length(map) != 3 || get(map, "\0")[0] != 13 { fail 1; }
+    return 0;
+}
+
+pub fn rows(n: usize) -> (usize, error) with alloc {
+    collisions()?;
+    let mut map = byte_map[Buffer[u8]]()?;
+    insert(map, "", allocate[u8](9)?)?;
+    insert(map, "", allocate[u8](0)?)?;
+    let empty = remove(map, "")?;
+    if empty.len() != 0 || length(map) != 0 { fail 1; }
+
+    let mut key = allocate[u8](3)?;
+    key[2] = 255;
+    for i in 0..n {
+        key[0] = i;
+        let row = allocate[u8](i + 1)?;
+        match try insert(map, key, move(row)) {
+            ok {}
+            error(code) {
+                if length(map) != i || get(map, key).len() != 0 { fail 1; }
+                for j in 0..i {
+                    key[0] = j;
+                    if get(map, key)[0].len() != j + 1 { fail 1; }
+                }
+                fail code;
+            }
+        }
+    }
+    let mut sum = 0;
+    for i in 0..n {
+        key[0] = i;
+        let mut hit = get_mut(map, key);
+        if hit.len() != 1 { fail 1; }
+        hit[0][0] = i;
+        let row = remove(map, key)?;
+        sum = sum + row.len() + row[0];
+    }
+    if length(map) != 0 { fail 1; }
+    return (sum, 0);
+}

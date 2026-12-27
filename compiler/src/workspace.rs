@@ -188,14 +188,17 @@ impl Workspace {
         {
             return Ok(Change::default());
         }
-        let file = Document::new(text, policy);
+        Ok(self.install(name, Document::new(text, policy)))
+    }
+
+    fn install(&mut self, name: &str, file: Document) -> Change {
         let change = Change {
             changed: true,
             reindexed: file.count(),
-            bytes: text.len(),
+            bytes: file.size(),
         };
         self.files.insert(name.to_owned(), file);
-        Ok(self.complete(change))
+        self.complete(change)
     }
 
     pub fn edit(

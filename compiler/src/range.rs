@@ -283,6 +283,27 @@ impl State {
                 }
             }
             Op::Len(view) => self.put(v(), self.get(*view)),
+            Op::Binary(Binary::Word(WordOp::Carry), _, _) => {
+                if let Some(limit) = self.get(v()).fits(1) {
+                    self.bound(limit);
+                }
+            }
+            Op::Binary(Binary::Word(WordOp::High), x, y) => {
+                let product = self.get(v());
+                for operand in [self.get(*x), self.get(*y)] {
+                    let positive = operand
+                        .greater(&Form::lit(0))
+                        .is_some_and(|goal| derive(&self.facts, &goal).is_some());
+                    let limit = if positive {
+                        operand.greater(&product)
+                    } else {
+                        operand.minus(&product)
+                    };
+                    if let Some(limit) = limit {
+                        self.bound(limit);
+                    }
+                }
+            }
             Op::Binary(op, x, y) if s.error.is_none() => {
                 let cond = Condition(*op, self.get(*x), self.get(*y));
                 self.conditions.insert(v(), (cond, true));
