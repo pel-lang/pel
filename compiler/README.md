@@ -7,9 +7,10 @@ functions and builds a control flow graph with explicit loans and cleanup.
 It selects AArch64 instructions, assigns registers and writes Mach-O or ELF
 objects. Pel also emits the standard startup and file operations. The
 `pel build` command and the development `exe` command use the same
-linker arguments. On macOS, `ld` links against the system SDK. Linux
-uses the system link driver for startup objects and libc. Only explicit
-`--host` files need C compilation.
+linker arguments. Both invoke `ld` directly. macOS links against the
+system SDK. Linux uses the startup objects and libc from the system
+development package. Only explicit `--host` sources use the C driver
+to compile and link.
 The [independent verifier](../core/check/README.md)
 checks machine-code claims against the recipient's declaration.
 
@@ -96,7 +97,7 @@ Multiple possible argument sources and ownership or allocation facts in public m
 
 ## Arithmetic facts
 
-Use `ranges` to inspect proposed eliminations and `--ranges` on a build to enable them. The graph stores the first point after all precondition checks. The analysis starts there. It uses immutable argument sizes, affine comparisons, branch outcomes and facts established along successful checked edges. At a join it keeps comparisons between unaliased scalars and slice lengths only when they hold on every incoming edge. Assignments replace old bounds. Passing a place by address excludes it from this analysis. For a slice the compiler can check the endpoint and the order of the bounds separately. It cannot use a postcondition as an assumption. Each elimination has a nonnegative linear combination of the available inequalities followed by an interval check on the residual expression. Unsupported arithmetic or an exhausted search keeps the check.
+Use `ranges` to inspect proposed eliminations and `--ranges` on a build to enable them. The graph stores the first point after all precondition checks. The analysis starts there. It uses immutable argument sizes, affine comparisons, branch outcomes and facts established along successful checked edges. After the entry checks, it carries order relations between immutable arguments through branches. For example, when a contract bounds both possible indices, a read at the selected index needs no further check. A `for` loop saves its upper bound on entry. At a join, comparisons between that snapshot, scalars, slice lengths and local buffer lengths must hold on every incoming edge. A successful slice constrains the endpoint. A successful resize establishes the new length. Assignment, movement and calls that can replace an owner discard any stale bounds on its storage. Indirect fields remain outside this analysis. For a slice the compiler can check the endpoint and the order of the bounds separately. It cannot use a postcondition as an assumption. Each elimination has a nonnegative linear combination of the available inequalities followed by an interval check on the residual expression. Unsupported arithmetic or an exhausted search keeps the check.
 
 The analysis tracks empty buffer descriptors. A private function can use this fact when all possible call sites supply an empty owner or a loan of one. A change of a caller can invalidate an assumption in a callee even when its source is unchanged. The resident generator includes those assumptions in code identity.
 

@@ -307,8 +307,12 @@ fn main() -> error {
         self.assertEqual(image, (self.proof / "body.bin").read_bytes())
         self.assertIn((0xd4200000).to_bytes(4, "little"), image)
         self.assertEqual(checked["Image"], digest(image))
+        self.page.write_text(report["declaration"].replace("    requires", "  requires"))
         replay = ["verify", self.proof, self.page, "--object", obj, "--program", exe, "--json"]
         receipt = json.loads(self.pel(*replay))["receipt"]
+        self.assertEqual(receipt["Policy"], checked["Policy"])
+        self.assertNotEqual(receipt["Interface"], checked["Interface"])
+        self.assertEqual(receipt["Interface"], digest(self.page.read_bytes()))
         self.assertEqual(receipt["Replayed"], receipt["Steps"])
         self.assertEqual(receipt["Hits"], 0)
         self.assertEqual(receipt["Symbol"], "at")

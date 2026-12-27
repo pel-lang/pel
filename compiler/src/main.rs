@@ -4,9 +4,43 @@ use std::env;
 use std::fs;
 use std::process::{Command, ExitCode};
 
-fn linker() -> Result<Vec<String>, String> {
+struct Linker {
+    before: Vec<String>,
+    after: &'static [&'static str],
+}
+
+fn linker() -> Result<Linker, String> {
+    if cfg!(target_os = "linux") {
+        let interpreter = if cfg!(target_env = "musl") {
+            "/lib/ld-musl-aarch64.so.1"
+        } else {
+            "/lib/ld-linux-aarch64.so.1"
+        };
+        return Ok(Linker {
+            before: [
+                "ld",
+                "-pie",
+                "--dynamic-linker",
+                interpreter,
+                "--build-id",
+                "--eh-frame-hdr",
+                "-z",
+                "relro",
+                "-z",
+                "now",
+                "-z",
+                "noexecstack",
+                "-l:Scrt1.o",
+                "-l:crti.o",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            after: &["-lc", "-l:crtn.o"],
+        });
+    }
     if !cfg!(target_os = "macos") {
-        return Ok(vec!["cc".into()]);
+        return Err("linking requires macOS or Linux".into());
     }
     let sdk = |property: &str| -> Result<String, String> {
         let output = Command::new("xcrun")
@@ -24,18 +58,20 @@ fn linker() -> Result<Vec<String>, String> {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "11.0".into());
-    Ok(vec![
-        "ld".into(),
-        "-arch".into(),
-        "arm64".into(),
-        "-syslibroot".into(),
-        sdk("path")?,
-        "-platform_version".into(),
-        "macos".into(),
-        minimum,
-        sdk("version")?,
-        "-lSystem".into(),
-    ])
+    Ok(Linker {
+        before: vec![
+            "ld".into(),
+            "-arch".into(),
+            "arm64".into(),
+            "-syslibroot".into(),
+            sdk("path")?,
+            "-platform_version".into(),
+            "macos".into(),
+            minimum,
+            sdk("version")?,
+        ],
+        after: &["-lSystem"],
+    })
 }
 
 fn run() -> Result<(), String> {
@@ -48,7 +84,8 @@ fn run() -> Result<(), String> {
         if args.next().is_some() {
             return Err("linker takes no arguments".into());
         }
-        print!("{}", linker()?.join("\0"));
+        let plan = linker()?;
+        print!("{}\0\0{}", plan.before.join("\0"), plan.after.join("\0"));
         return Ok(());
     }
     if mode == "watch" || mode == "watch-build" {
@@ -315,9 +352,10 @@ fn run() -> Result<(), String> {
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let object = dir.join("unit.o");
     let status = fs::write(&object, bytes).and_then(|_| {
-        Command::new(&command[0])
-            .args(&command[1..])
+        Command::new(&command.before[0])
+            .args(&command.before[1..])
             .arg(&object)
+            .args(command.after)
             .arg("-o")
             .arg(path)
             .status()

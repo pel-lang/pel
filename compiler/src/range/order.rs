@@ -3,8 +3,15 @@ use crate::ir::*;
 use crate::tree::{Binary, Type};
 use std::collections::{BTreeMap, VecDeque};
 
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+enum Key {
+    Local(Slot),
+    Saved(Value),
+}
+use Key::{Local, Saved};
+
 #[derive(Default, Clone)]
-pub(super) struct Bounds(BTreeMap<(Slot, Slot), bool>);
+pub(super) struct Bounds(BTreeMap<(Key, Key), bool>);
 
 impl Bounds {
     fn restrict(&mut self, other: &Self) -> bool {
@@ -21,7 +28,7 @@ impl Bounds {
         change
     }
 
-    fn relate(&mut self, a: Slot, b: Slot, strict: bool) {
+    fn relate(&mut self, a: Key, b: Key, strict: bool) {
         if a == b {
             return;
         }
@@ -47,7 +54,7 @@ impl Bounds {
         }
     }
 
-    fn assume(&mut self, op: Binary, a: Slot, b: Slot, taken: bool) {
+    fn assume(&mut self, op: Binary, a: Key, b: Key, taken: bool) {
         use Binary::*;
         match (op, taken) {
             (Lt, true) | (Ge, false) => self.relate(a, b, true),
@@ -62,56 +69,30 @@ impl Bounds {
         }
     }
 
-    fn transfer(&mut self, block: &Block, track: &[bool]) -> Option<(Binary, Slot, Slot)> {
-        let mut aliases = BTreeMap::<Value, Slot>::new();
-        for s in &block.steps {
-            match s.op {
-                Op::Load(p) if track[p] => {
-                    aliases.insert(s.value?, p);
-                }
-                Op::Len(v) => {
-                    if let Some(&p) = aliases.get(&v) {
-                        aliases.insert(s.value?, p);
-                    }
-                }
-                Op::Bind(p, v) if track[p] => {
-                    let source = aliases.get(&v).copied();
-                    if source == Some(p) {
-                        continue;
-                    }
-                    self.0.retain(|&(a, b), _| a != p && b != p);
-                    aliases.retain(|_, q| *q != p);
-                    if let Some(q) = source {
-                        self.relate(p, q, false);
-                        self.relate(q, p, false);
-                    } else {
-                        aliases.insert(v, p);
-                    }
-                }
-                _ => {}
-            }
+    fn forget(&mut self, key: Key) {
+        self.0.retain(|&(x, y), _| x != key && y != key);
+    }
+
+    fn bind(&mut self, key: Key, from: Option<Key>) {
+        if from == Some(key) {
+            return;
         }
-        let End::Branch(test, _, _) = block.end else {
-            return None;
-        };
-        let s = block.steps.last()?;
-        let Op::Binary(op, x, y) = s.op else {
-            return None;
-        };
-        if s.value != Some(test) {
-            return None;
+        self.forget(key);
+        if let Some(other) = from {
+            self.relate(key, other, false);
+            self.relate(other, key, false);
         }
-        Some((op, *aliases.get(&x)?, *aliases.get(&y)?))
     }
 
     pub(super) fn seed(&self, state: &mut State) {
         for (&(a, b), &strict) in &self.0 {
-            let mut term = |p| {
-                state
+            let mut term = |key| match key {
+                Saved(v) => state.get(v),
+                Local(p) => state
                     .places
                     .entry(p)
                     .or_insert_with(|| Form::argument(Atom::Place(p)))
-                    .clone()
+                    .clone(),
             };
             let (x, y) = (term(a), term(b));
             if let Some(f) = if strict { y.greater(&x) } else { y.minus(&x) } {
@@ -121,24 +102,56 @@ impl Bounds {
     }
 }
 
-fn direct(g: &Graph) -> Vec<bool> {
-    let mut track = g
-        .places
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            matches!(p.ty, Type::Number(_) | Type::View(..))
-                && p.address.is_none()
-                && p.home.is_none()
-                && !g.sig.by_address.get(i).copied().unwrap_or(false)
-        })
-        .collect::<Vec<_>>();
-    for s in g.blocks.iter().flat_map(|b| &b.steps) {
-        match &s.op {
+type Test = (Binary, Key, Key);
+
+#[derive(Default)]
+struct Transfer {
+    changes: Vec<(Key, Option<Key>)>,
+    branch: Option<Test>,
+    success: Vec<Test>,
+}
+
+struct Names<'a> {
+    direct: &'a [bool],
+    saved: &'a [bool],
+    reads: BTreeMap<Value, Key>,
+    transfer: Transfer,
+}
+
+impl Names<'_> {
+    fn key(&self, v: Value) -> Option<Key> {
+        if self.saved[v] {
+            Some(Saved(v))
+        } else {
+            self.reads.get(&v).copied()
+        }
+    }
+
+    fn modify(&mut self, p: Slot, value: Option<Value>) {
+        if !self.direct[p] {
+            return;
+        }
+        let source = value.and_then(|v| self.key(v));
+        if source == Some(Local(p)) {
+            return;
+        }
+        self.transfer.changes.push((Local(p), source));
+        self.reads.retain(|_, k| *k != Local(p));
+        if let Some(v) = value {
+            self.reads.entry(v).or_insert(Local(p));
+        }
+    }
+
+    fn apply(&mut self, step: &Step) {
+        let mut source = None;
+        match &step.op {
+            Op::Load(p) if self.direct[*p] => source = Some(Local(*p)),
+            Op::Len(v) => source = self.key(*v),
+            Op::Bind(p, v) => self.modify(*p, Some(*v)),
             Op::Call(_, args) | Op::Foreign(args) => {
                 for arg in args {
                     if let Actual::Edit(p) | Actual::Transfer(p) | Actual::Out(p) = *arg {
-                        track[p] = false;
+                        self.modify(p, None)
                     }
                 }
             }
@@ -148,30 +161,141 @@ fn direct(g: &Graph) -> Vec<bool> {
             | Op::Resize(p, _)
             | Op::Project(p)
             | Op::Vacant(p)
-            | Op::Adopt(p) => track[*p] = false,
+            | Op::Adopt(p) => self.modify(*p, None),
             Op::Move(a, b) | Op::Install(a, b) => {
-                track[*a] = false;
-                track[*b] = false;
+                self.modify(*a, None);
+                self.modify(*b, None);
             }
             _ => {}
         }
+        if let Some(v) = step.value {
+            if self.saved[v] {
+                self.transfer.changes.push((Saved(v), source));
+            } else if let Some(key) = source {
+                self.reads.insert(v, key);
+            }
+        }
     }
-    track
+
+    fn assume(&mut self, op: Binary, a: Value, b: Value) {
+        if let (Some(a), Some(b)) = (self.key(a), self.key(b)) {
+            self.transfer.success.push((op, a, b))
+        }
+    }
+
+    fn finish(mut self, block: &Block) -> Transfer {
+        for step in &block.steps {
+            self.apply(step)
+        }
+        let End::Branch(test, _, _) = block.end else {
+            return self.transfer;
+        };
+        if let Some(step) = super::checked_success(block, test) {
+            match step.op {
+                Op::Resize(p, n) if self.direct[p] => {
+                    if let Some(x) = self.key(n) {
+                        self.transfer.success.push((Binary::Eq, Local(p), x));
+                    }
+                }
+                Op::Part(view, low, high) => {
+                    self.assume(Binary::Le, low, high);
+                    self.assume(Binary::Le, high, view);
+                }
+                Op::Locate(view, i, access) if access.extent > 0 => {
+                    self.assume(Binary::Lt, i, view)
+                }
+                Op::Binary(Binary::Sub, a, b) => self.assume(Binary::Le, b, a),
+                _ => {}
+            }
+        } else if let Some(Step {
+            op: Op::Binary(op, x, y),
+            value: Some(v),
+            ..
+        }) = block.steps.last()
+        {
+            if *v == test {
+                self.transfer.branch = self.key(*x).zip(self.key(*y)).map(|(a, b)| (*op, a, b));
+            }
+        }
+        self.transfer
+    }
 }
 
-pub(super) fn incoming(g: &Graph) -> Vec<Option<Bounds>> {
+fn transfers(g: &Graph) -> Vec<Transfer> {
+    let direct = g
+        .places
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            matches!(p.ty, Type::Number(_) | Type::View(..) | Type::Buffer(_))
+                && p.address.is_none()
+                && p.home.is_none()
+                && !g.sig.by_address.get(i).copied().unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    let mut saved = vec![false; g.regs.len()];
+    for it in &g.iterations {
+        saved[it.high] = true;
+    }
+    g.blocks
+        .iter()
+        .map(|b| {
+            Names {
+                direct: &direct,
+                saved: &saved,
+                reads: BTreeMap::new(),
+                transfer: Transfer::default(),
+            }
+            .finish(b)
+        })
+        .collect()
+}
+
+fn input_order(f: &Form) -> Option<(Slot, Slot, bool)> {
+    if f.factors.len() != 2 || f.constant > 0 {
+        return None;
+    }
+    let mut low = None;
+    let mut high = None;
+    for (&atom, &coefficient) in &f.factors {
+        let Atom::Input(i) = atom else { return None };
+        match coefficient {
+            -1 => low = Some(i),
+            1 => high = Some(i),
+            _ => return None,
+        }
+    }
+    Some((low?, high?, f.constant < 0))
+}
+
+pub(super) fn incoming(g: &Graph, body: &State) -> Vec<Option<Bounds>> {
     let mut entries = vec![None; g.blocks.len()];
     entries[0] = Some(Bounds::default());
-    let track = direct(g);
+    let transfers = transfers(g);
     let mut pending = VecDeque::from([0]);
     while let Some(i) = pending.pop_front() {
         let block = &g.blocks[i];
         let mut state = entries[i].clone().unwrap();
-        let test = state.transfer(block, &track);
+        let transfer = &transfers[i];
+        for &(key, from) in &transfer.changes {
+            state.bind(key, from);
+        }
+        if i == g.body.0 {
+            for (a, b, strict) in body.facts.iter().filter_map(input_order) {
+                if body.places.contains_key(&a) && body.places.contains_key(&b) {
+                    state.relate(Local(a), Local(b), strict);
+                }
+            }
+        }
         for (edge, j) in outgoing(block.end).into_iter().enumerate() {
             let mut next = state.clone();
-            if let Some((op, a, b)) = test {
+            if let Some((op, a, b)) = transfer.branch {
                 next.assume(op, a, b, edge == 0);
+            }
+            if edge == 0 {
+                for &(op, a, b) in &transfer.success {
+                    next.assume(op, a, b, true);
+                }
             }
             if let Some(prior) = &mut entries[j] {
                 if !prior.restrict(&next) {

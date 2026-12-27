@@ -395,16 +395,21 @@ fn main() -> error { if transform(3) == 11 { return 0; } return 1; }
     def test_native_linking(self):
         disabled = self.work / "disabled"
         disabled.mkdir()
-        names = ["clang", "clang++", "llc", "opt", "llvm-as", "llvm-config"]
-        if sys.platform == "darwin":
-            names.extend(["cc", "c++"])
+        names = ["cc", "c++", "gcc", "g++", "clang", "clang++", "llc", "opt", "llvm-as", "llvm-config"]
         for name in names:
             (disabled / name).symlink_to(shutil.which("false"))
         env = dict(os.environ, PATH=str(disabled) + os.pathsep + os.environ["PATH"])
         compiler = application.compiler()
         command = self.invoke(compiler, "linker", env=env).stdout.split(b"\0")
-        self.assertEqual(command[0], b"ld" if sys.platform == "darwin" else b"cc")
-        self.assertNotIn(b"", command)
+        self.assertEqual(command[0], b"ld")
+        self.assertEqual(command.count(b""), 1)
+        split = command.index(b"")
+        if sys.platform == "darwin":
+            self.assertIn(b"-lSystem", command[split + 1:])
+        else:
+            self.assertIn(b"-l:Scrt1.o", command[:split])
+            self.assertIn(b"-lc", command[split + 1:])
+            self.assertEqual(command[-1], b"-l:crtn.o")
         tools = ROOT / "compiler/programs"
         out = self.work / "two words"
         self.invoke(compiler, "exe", "--entry", "reverse", tools / "array.pel",

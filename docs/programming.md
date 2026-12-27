@@ -269,9 +269,10 @@ EOF
 pel verify "$work/proof" "$work/expected.peli" --object "$work/proof/component.o" --program "$work/proof/program" --python
 ```
 
-This command checks the exact declaration, including its spelling.
-If you store receipts, keep the symbol, interface, machine image and
-linked program together. Different symbols can have the same behavior
+The verifier checks the proof against the declaration you supply. Two
+declarations that differ only in whitespace can name the same proposition.
+The receipt records the hash of your exact declaration. Keep the symbol,
+interface, machine image and linked program together. Different symbols can have the same behavior
 and even the same bytes.
 
 For this form of `pel check`, choose a pure `pub fn` with an explicit
@@ -372,6 +373,7 @@ memory safety or behavior.
 
 Pel emits the program and its [platform support](../compiler/src/arm64/platform.rs)
 as AArch64 objects. File and process operations use the system C library.
-Only `--host` adds a C source compilation step. On macOS the driver invokes
-`ld` directly. On Linux it uses the system link driver to select the startup
-objects and libraries.
+Both macOS and Linux use `ld` to link ordinary programs. On macOS, install
+the command line tools for the SDK. On Linux, install binutils and the
+development files for libc, including the startup objects. A program
+with `--host` uses the system C compiler to compile and link the adapter.

@@ -91,10 +91,13 @@ def inventory(listing):
 
 @functools.cache
 def linker():
-    command = subprocess.check_output([compiler(), "linker"]).split(b"\0")
-    if any(not word for word in command):
+    plan = subprocess.check_output([compiler(), "linker"])
+    head, _, tail = plan.partition(b"\0\0")
+    before = os.fsdecode(head).split("\0")
+    after = os.fsdecode(tail).split("\0")
+    if not all(before) or not all(after):
         raise Usage("invalid link command from the compiler")
-    return [os.fsdecode(word) for word in command]
+    return before, after
 
 
 def start_link(folder, output, *files):
@@ -106,7 +109,10 @@ def start_link(folder, output, *files):
                 subprocess.run(["cc", "-O3", "-include", folder / "pel_host.h", "-c", path, "-o", obj], check=True)
                 path = obj
             objects.append(path)
-        return subprocess.Popen([*linker(), *objects, "-o", output])
+        if any(path.suffix == ".c" for path in files):
+            return subprocess.Popen(["cc", *objects, "-o", output])
+        before, after = linker()
+        return subprocess.Popen([*before, *objects, *after, "-o", output])
     except FileNotFoundError as error:
         raise Usage(f"install the system build tools to run {error.filename}") from None
 

@@ -422,11 +422,19 @@ pub fn plan(g: &Graph) -> Plan {
             predecessors[k] += 1;
         }
     }
-    let incoming = order::incoming(g);
+    let body = State::entry(g, Phase::Body);
+    let incoming = order::incoming(g, &body);
     if !g.contract.pre.is_empty() {
-        visit(g, &predecessors, &incoming, Phase::Preconditions, &mut plan);
+        visit(
+            g,
+            &predecessors,
+            &incoming,
+            Phase::Preconditions,
+            State::entry(g, Phase::Preconditions),
+            &mut plan,
+        );
     }
-    visit(g, &predecessors, &incoming, Phase::Body, &mut plan);
+    visit(g, &predecessors, &incoming, Phase::Body, body, &mut plan);
     plan
 }
 
@@ -435,13 +443,13 @@ fn visit(
     predecessors: &[usize],
     incoming: &[Option<order::Bounds>],
     phase: Phase,
+    seed: State,
     plan: &mut Plan,
 ) {
     let start = match phase {
         Phase::Preconditions => (0, 0),
         Phase::Body => g.body,
     };
-    let seed = State::entry(g, phase);
     let mut queue = vec![(start.0, seed.clone())];
     let mut visited = BTreeSet::new();
     while let Some((k, mut state)) = queue.pop() {
