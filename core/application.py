@@ -26,21 +26,22 @@ def main_source(text):
     return re.search(rb"\bfn\s+main\s*\(\s*\)", cleaned) is not None
 
 
-def checked_symbol(args):
+def checked_symbols(args):
     if args.command != "check" or not args.function or args.function == ["main"]:
-        return None
-    if len(args.function) != 1:
-        raise Usage("choose one public function of the program")
-    return args.function[0]
+        return ()
+    names = tuple(args.function)
+    if len(set(names)) != len(names) or "main" in names:
+        raise Usage("choose distinct public functions of the program")
+    return names
 
 
 def validate_options(args):
-    symbol = checked_symbol(args)
-    if args.function and args.function not in ("main", ["main"]) and symbol is None:
+    symbols = checked_symbols(args)
+    if args.function and args.function not in ("main", ["main"]) and not symbols:
         raise Usage("a program with fn main() starts at main")
     common = {"work", "command", "file", "function", "link"}
     allowed = {"build": {"system", "out", "obligations", "host", "objects", "watch"}, "run": {"args", "host"}, "check": {"types", "json"}}
-    if args.command == "check" and (args.component is not None or symbol is not None):
+    if args.command == "check" and (args.component is not None or symbols):
         allowed["check"] = {"component", "json", "python", "watch", "host", "out", "seconds"}
         if args.component is not None and args.function:
             raise Usage("--component takes its function name from the declaration")
@@ -334,6 +335,25 @@ class Generation:
             raise Rejected("link failed")
         return self.folder / "program"
 
+    @functools.cached_property
+    def executable(self):
+        return self.program().read_bytes()
+
+    @functools.cached_property
+    def object(self):
+        return (self.folder / "unit.o").read_bytes()
+
+    def claim(self, index, symbol, name):
+        if symbol:
+            error = self.folder / f"claim-{index}.error"
+            if error.exists():
+                raise Rejected(error.read_text())
+            return (self.folder / f"claim-{index}.peli").read_bytes(), self.object
+        if name not in self.components:
+            raise Rejected(f"no linked component for module '{name}'")
+        policy, obj = self.components[name]
+        return policy.read_bytes(), obj.read_bytes()
+
     def current(self):
         if self.job:
             self.job.wait()
@@ -349,9 +369,8 @@ def generations(args, out=None):
     with tempfile.TemporaryDirectory() as temp:
         frame = Path(temp) / "frame"
         command = [compiler(), "watch-build", args.file, ROOT / "lib", SYSTEM, frame]
-        symbol = checked_symbol(args)
-        if symbol is not None:
-            command.extend(["--claim", symbol])
+        for name in checked_symbols(args):
+            command.extend(["--claim", name])
         for files in links:
             command.extend(files)
         for path in args.host:

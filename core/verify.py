@@ -1578,51 +1578,7 @@ class Session(contextlib.ExitStack):
             folder = Path(name)
             raw = artifact(bundle / "body.bin", 1 << 20) if image is None else image
             (folder / "body.bin").write_bytes(raw)
-            proofs = list(self.base)
-
-            def supplied(role):
-                target = folder / (role + ".holproof")
-                content = artifact(bundle / target.name, 1 << 31)
-                target.write_bytes(content)
-                return Proof(target, digest(content), "")
-
-            if source is None:
-                proofs.extend(supplied(k) for k in ("reference", "demands"))
-            else:
-                text = folder / "input.pel"
-                text.write_bytes(source)
-                reference, _ = self.select(text)
-                proofs.append(reference)
-                demands, _ = self.demands.build(
-                    "demands", proofs, [(folder / "demands.thy").read_bytes()]
-                )
-                proofs.append(demands)
-            proofs.append(supplied("source"))
-            pieces = []
-            while (bundle / f"{PIECE.format(len(pieces))}.holproof").exists():
-                pieces.append(supplied(PIECE.format(len(pieces))))
-            pieces = tuple(replace(p, piece=True) for p in pieces)
-            proofs.append(replace(supplied("candidate"), pieces=pieces))
-            proofs.append(supplied("delivery"))
-            if interface is not None:
-                policy = self.declaration(interface, callee or bool(callers))[0]
-            if relation is not None:
-                policy, _ = self.compiler.relation(relation)
-            if policy is not None:
-                chosen, _ = self.policies.build("policy", self.base, [policy])
-                proofs.extend([chosen, supplied("client")])
-            for i, decl in enumerate(callers, 1):
-                saved = CALLER
-                hint = bundle / f"saved{i}"
-                if i < len(callers) and hint.exists():
-                    saved = artifact(hint, 3).decode("ascii", "replace")
-                    if saved not in (LEAF, CALLER):
-                        raise Rejected(f"invalid register convention for caller {i}")
-                (selected,) = self.compiler.render(
-                    ("policy.thy",), "caller", str(i), decl, OUTPUT, saved
-                )
-                node, _ = self.policies.build(f"policy{i}", self.base, [selected])
-                proofs.extend([node, supplied(f"caller{i}"), supplied(f"assembly{i}")])
+            proofs = self.submission(bundle, folder, source, policy, relation, interface, callers, callee)
             return self.accept(
                 folder,
                 proofs,
@@ -1634,6 +1590,77 @@ class Session(contextlib.ExitStack):
                 **({"Interface": digest(interface)} if interface is not None else {}),
                 **({"CallerInputs": [digest(c) for c in callers]} if callers else {}),
             )
+
+    def submission(self, bundle, folder, source, policy, relation, interface, callers, callee):
+        proofs = list(self.base)
+
+        def supplied(role):
+            target = folder / (role + ".holproof")
+            content = artifact(bundle / target.name, 1 << 31)
+            if folder != bundle:
+                target.write_bytes(content)
+            return Proof(target, digest(content), "")
+
+        if source is None:
+            proofs.extend(supplied(k) for k in ("reference", "demands"))
+        else:
+            text = folder / "input.pel"
+            text.write_bytes(source)
+            reference, _ = self.select(text)
+            proofs.append(reference)
+            demands, _ = self.demands.build(
+                "demands", proofs, [(folder / "demands.thy").read_bytes()]
+            )
+            proofs.append(demands)
+        proofs.append(supplied("source"))
+        pieces = []
+        while (bundle / f"{PIECE.format(len(pieces))}.holproof").exists():
+            pieces.append(supplied(PIECE.format(len(pieces))))
+        pieces = tuple(replace(p, piece=True) for p in pieces)
+        proofs.append(replace(supplied("candidate"), pieces=pieces))
+        proofs.append(supplied("delivery"))
+        if interface is not None:
+            policy = self.declaration(interface, callee or bool(callers))[0]
+        if relation is not None:
+            policy, _ = self.compiler.relation(relation)
+        if policy is not None:
+            chosen, _ = self.policies.build("policy", self.base, [policy])
+            proofs.extend([chosen, supplied("client")])
+        for i, decl in enumerate(callers, 1):
+            saved = CALLER
+            hint = bundle / f"saved{i}"
+            if i < len(callers) and hint.exists():
+                saved = artifact(hint, 3).decode("ascii", "replace")
+                if saved not in (LEAF, CALLER):
+                    raise Rejected(f"invalid register convention for caller {i}")
+            (selected,) = self.compiler.render(
+                ("policy.thy",), "caller", str(i), decl, OUTPUT, saved
+            )
+            node, _ = self.policies.build(f"policy{i}", self.base, [selected])
+            proofs.extend([node, supplied(f"caller{i}"), supplied(f"assembly{i}")])
+        return proofs
+
+    def linked_claim(self, bundle, interface, image):
+        with self.lock:
+            proofs = self.submission(bundle, bundle, None, None, None, interface, (), False)
+            policy = proofs[-2]
+            target = bundle / "policy.holproof"
+            shutil.copyfile(policy.path, target)
+            proofs[-2] = replace(policy, path=target)
+        signature = digest(interface)
+        image_id = digest(image)
+
+        def place(linked):
+            with self.lock:
+                if digest((bundle / "body.bin").read_bytes()) != image_id:
+                    raise Rejected("the selected image changed")
+                try:
+                    return self.accept(bundle, proofs, None, time.perf_counter(), "received",
+                                       linked=linked, Interface=signature)
+                except Refused as error:
+                    raise broken(error, DAMAGED) from error
+
+        return place
 
     def layer(self, folder, level, source, dependency, saved, place):
         (folder / f"caller{level}.pel").write_bytes(source)

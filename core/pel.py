@@ -45,6 +45,7 @@ ABOUT = """Pel builds ARM64 programs and checks proofs about machine code.
   pel run FILE -- ARGS      build and run a program
   pel check --types FILE    check types and ownership for a program with fn main()
   pel check FILE            check machine obligations and report open claims
+  pel check FILE NAME...    prove public functions in the linked executable
   pel verify BUNDLE FILE    check a proof against your own declaration or source
 
 FILE can be a directory containing main.pel.
@@ -264,11 +265,11 @@ def check(args):
 
 def check_component(args):
     application.validate_options(args)
-    symbol = application.checked_symbol(args)
-    name = args.component if symbol is None else symbol
-    if args.file.suffix != ".pel" or not (name.isascii() and name.isidentifier()):
-        if symbol is not None:
-            raise Told("choose a program and a public function name")
+    symbols = application.checked_symbols(args)
+    names = symbols or (args.component,)
+    if args.file.suffix != ".pel" or not all(name.isascii() and name.isidentifier() for name in names):
+        if symbols:
+            raise Told("choose a program and public function names")
         raise Told("--component needs a program and a module name without the .peli suffix")
     if args.seconds is not None and args.seconds < 0:
         raise Told("--seconds takes a number from 0 on")
@@ -276,74 +277,94 @@ def check_component(args):
         raise Told(f"choose a new directory for the proof: {args.out}")
     if args.watch:
         with contextlib.suppress(KeyboardInterrupt):
-            component_results(args, symbol, name)
+            component_results(args, names, bool(symbols))
         return 0
     with limited(3600 if args.seconds is None else args.seconds, args.file):
-        return component_results(args, symbol, name)
+        return component_results(args, names, bool(symbols))
 
 
-def component_results(args, symbol, name):
-    key = "module" if symbol is None else "symbol"
+def linked_result(session, state, proof, name, text, data, symbol):
+    def produce(page, image, output):
+        declaration = text.decode("ascii")
+        def fallback():
+            return session.choose(hollow(page, declaration), page.name)
+        prove_object(session, page, name + ".peli", page, image, text, output, declaration, fallback)
+
+    answer, _ = proof.check(session, text, data, lambda: state.executable, produce,
+                            symbol=symbol, path=state.folder / "program")
+    return answer
+
+
+def show_components(args, reports, accepted):
+    if args.json:
+        answer = reports[0] if len(reports) == 1 else {
+            "scope": "components", "program_status": "open", "components": reports,
+        }
+        print(json.dumps(answer, indent=None if args.watch else 2), flush=True)
+        return
+    for report in reports:
+        if "declaration" in report:
+            print(report["declaration"], end="")
+        result = report["component"]
+        if result["accepted"]:
+            receipt = result["receipt"]
+            label = "rechecked" if result["proof_reused"] else "proved"
+            if result.get("receipt_reused"):
+                label = "unchanged"
+            print(f"{label} {receipt['Symbol']} in the executable ({size(receipt['Bytes'])})")
+            print(f"contract {receipt['Interface']}")
+            print(f"program {receipt['Linked']}")
+        else:
+            name = report.get("symbol") or report["module"]
+            print(f"{name}: not proved\n{result['reason']}", flush=True)
+    if accepted and args.out:
+        print(f"wrote {args.out} with component.o and program")
+    if any(report["component"]["accepted"] for report in reports):
+        print("the rest of the program remains open", flush=True)
+
+
+def component_results(args, names, symbols):
+    key = "symbol" if symbols else "module"
     with contextlib.ExitStack() as stack:
         builds = stack.enter_context(contextlib.closing(application.generations(args)))
-        proof = component.LinkedProof(stack.enter_context(tempfile.TemporaryDirectory()))
+        folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        proofs = [component.LinkedProof(folder / str(i), watch=args.watch and not args.python) for i in range(len(names))]
         session = None
         for state in builds:
-            report = {"scope": "component", key: name, "program_status": "open"}
-            try:
-                if isinstance(state, str):
-                    raise Rejected(state)
-                if symbol is not None:
-                    policy, obj = state.folder / "contract.peli", state.folder / "unit.o"
-                elif name in state.components:
-                    policy, obj = state.components[name]
-                else:
-                    raise Rejected(f"no linked component for module '{name}'")
-                text, data = policy.read_bytes(), obj.read_bytes()
-                if symbol is not None:
-                    if not text.isascii():
-                        raise Rejected("the proposed declaration must be ASCII")
-                    report["declaration"] = text.decode("ascii")
-                if session is None:
-                    checker = ROOT / "hol/check.py" if args.python else None
-                    session = stack.enter_context(Session(BIN, ROOT / "prover/theories", checker))
-                if args.watch:
-                    session.observe()
-
-                def produce(page, image, output):
-                    declaration = text.decode("ascii")
-                    def fallback():
-                        return session.choose(hollow(page, declaration), page.name)
-                    prove_object(session, page, name + ".peli", page, image, text, output, declaration, fallback)
-
-                answer, program = proof.check(session, text, data, lambda: state.program().read_bytes(), produce, symbol=symbol)
-                report["component"] = answer
-            except (Rejected, Unsaid, Told) as error:
-                report["component"] = {"accepted": False, "reason": str(error)}
+            reports, exports = [], []
+            observed = False
+            for index, (name, proof) in enumerate(zip(names, proofs)):
+                report = {"scope": "component", key: name, "program_status": "open"}
+                try:
+                    if isinstance(state, str):
+                        raise Rejected(state)
+                    text, data = state.claim(index, symbols, name)
+                    if symbols:
+                        if not text.isascii():
+                            raise Rejected("the proposed declaration must be ASCII")
+                        report["declaration"] = text.decode("ascii")
+                    if session is None:
+                        checker = ROOT / "hol/check.py" if args.python else None
+                        session = stack.enter_context(Session(BIN, ROOT / "prover/theories", checker))
+                    if args.watch and not observed:
+                        session.observe()
+                        observed = True
+                    report["component"] = linked_result(session, state, proof, name, text, data, name if symbols else None)
+                    if args.out:
+                        exports.append((name, proof.bundle, text if symbols else None))
+                except (Rejected, Unsaid, Told) as error:
+                    report["component"] = {"accepted": False, "reason": str(error)}
+                reports.append(report)
             if not isinstance(state, str) and not state.current():
                 if args.watch:
                     continue
                 raise Refused("inputs changed while checking the component")
-            result = report["component"]
-            if result["accepted"] and args.out:
-                proof.export(args.out, data, program, declaration=text if symbol is not None else None)
-            if not args.json and "declaration" in report:
-                print(report["declaration"], end="")
-            if args.json:
-                print(json.dumps(report, indent=None if args.watch else 2), flush=True)
-            elif result["accepted"]:
-                receipt = result["receipt"]
-                label = "rechecked" if result["proof_reused"] else "proved"
-                print(f"{label} {receipt['Symbol']} in the executable ({size(receipt['Bytes'])})")
-                print(f"contract {receipt['Interface']}")
-                print(f"program {receipt['Linked']}")
-                if args.out:
-                    print(f"wrote {args.out} with component.o and program")
-                print("the rest of the program remains open", flush=True)
-            else:
-                print(f"{name}: not proved\n{result['reason']}", flush=True)
+            accepted = all(report["component"]["accepted"] for report in reports)
+            if accepted and args.out:
+                component.export(args.out, exports, data, state.executable)
+            show_components(args, reports, accepted)
             if not args.watch:
-                return 0 if result["accepted"] else 1
+                return 0 if accepted else 1
             print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
 
 
@@ -1508,9 +1529,9 @@ def parser():
     p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
     p.set_defaults(args=[])
 
-    p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", ["pel check --types examples/cat", "pel check --types --watch examples/packet", "pel check examples/packet/load16.peli --object parts/load16.o", "pel check core/examples/find_from.pel"])
+    p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", ["pel check --types examples/cat", "pel check examples/tail_bytes advance contiguous --watch", "pel check --types --watch examples/packet", "pel check examples/packet/load16.peli --object parts/load16.o", "pel check core/examples/find_from.pel"])
     p.add_argument("file", type=Path)
-    p.add_argument("function", nargs="*", help="only these functions, or one public function in a program with fn main()")
+    p.add_argument("function", nargs="*", help="only these functions, or public functions in a program with fn main()")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
     p.add_argument("--types", action="store_true", help="check a program with fn main() for type and ownership errors only")
     p.add_argument("--component", metavar="MODULE", help="build the program and prove just the linked function declared by MODULE.peli")
@@ -1566,7 +1587,7 @@ def main():
         if args.command in ("build", "run", "check"):
             if args.file.is_dir() and (args.file / "main.pel").is_file():
                 args.file = args.file / "main.pel"
-                if application.checked_symbol(args) is not None:
+                if application.checked_symbols(args):
                     return check_component(args)
             if args.command == "check" and args.component is not None:
                 return check_component(args)
@@ -1579,7 +1600,7 @@ def main():
                     return application.watch(args)
                 source = read(args.file)
                 if application.main_source(source):
-                    if application.checked_symbol(args) is not None:
+                    if application.checked_symbols(args):
                         return check_component(args)
                     return application.application(args, source)
             if args.link or any(getattr(args, key, None) for key in ("types", "host", "objects")):

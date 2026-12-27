@@ -20,7 +20,7 @@ struct Build {
     linux: bool,
     folder: PathBuf,
     imports: Vec<String>,
-    claim: Option<String>,
+    claims: Vec<String>,
     hosts: Vec<PathBuf>,
 }
 
@@ -67,15 +67,21 @@ impl Program {
             let host = unit.inspect(graph, listing)?;
             if let Some(build) = &self.build {
                 let part = unit.folder(&build.folder, request)?;
-                if let (Unit::Program, Some(name)) = (unit, &build.claim) {
-                    let id = graph
-                        .find(name)
-                        .filter(|&id| graph.graphs[id].interface.is_none())
-                        .ok_or_else(|| {
-                            format!("no public function '{name}' in the program object")
-                        })?;
-                    let text = contracts::page(&graph.graphs[id], 0)?;
-                    write(&part.join("contract.peli"), text)?;
+                if matches!(unit, Unit::Program) {
+                    for (index, name) in build.claims.iter().enumerate() {
+                        let page = graph
+                            .find(name)
+                            .filter(|&id| graph.graphs[id].interface.is_none())
+                            .ok_or_else(|| {
+                                format!("no public function '{name}' in the program object")
+                            })
+                            .and_then(|id| contracts::page(&graph.graphs[id], 0));
+                        let (suffix, text) = match page {
+                            Ok(text) => ("peli", text),
+                            Err(error) => ("error", error),
+                        };
+                        write(&part.join(format!("claim-{index}.{suffix}")), text)?;
+                    }
                 }
                 if let Some(host) = host {
                     host.save(&project, graph, &part, build.linux)?;
@@ -164,7 +170,7 @@ pub(crate) fn watch(
             folder: PathBuf::from(argument(&mut args)?),
             hosts: Vec::new(),
             imports: Vec::new(),
-            claim: None,
+            claims: Vec::new(),
         })
     } else {
         None
@@ -172,8 +178,8 @@ pub(crate) fn watch(
     let mut links = BTreeMap::new();
     while let Some(name) = args.next() {
         if let Some(job) = &mut build {
-            if name == "--claim" && job.claim.is_none() {
-                job.claim = Some(argument(&mut args)?);
+            if name == "--claim" {
+                job.claims.push(argument(&mut args)?);
                 continue;
             }
             if name == "--host" {

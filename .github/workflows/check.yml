@@ -29,6 +29,7 @@ jobs:
           python3 -IB core/tests/applications.py
           python3 -IB core/tests/host_calls.py
           python3 -IB core/tests/indexed_file.py
+          python3 -IB core/tests/tail_bytes.py
           python3 -IB core/tests/component_guards.py
           python3 -IB core/tests/components.py \
             Components.test_complete_named_machine_image Components.test_implicit_loop_relation \

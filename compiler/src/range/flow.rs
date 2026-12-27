@@ -75,6 +75,7 @@ pub(crate) enum SliceCheck {
 #[derive(Default)]
 pub(crate) struct Choices {
     pub removed: BTreeSet<Value>,
+    pub quotients: BTreeMap<Value, super::Quotient>,
     pub transfers: BTreeMap<Label, super::transfer::Transfer>,
     pub slices: BTreeMap<Value, SliceCheck>,
     pub local: BTreeSet<Value>,
@@ -87,6 +88,11 @@ impl Choices {
         let p = plan(g);
         Self {
             removed: p.removable(),
+            quotients: p
+                .decisions
+                .iter()
+                .filter_map(|d| Some((d.status, d.quotient?)))
+                .collect(),
             transfers: p.transfers,
             slices: p
                 .decisions

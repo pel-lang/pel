@@ -123,8 +123,40 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    fn bounded(&mut self, goal: &Form) -> Option<()> {
+        let mut value = goal.constant;
+        let mut steps = Vec::new();
+        for (atom, &factor) in &goal.factors {
+            if factor >= 0 {
+                continue;
+            }
+            let limit = self
+                .facts
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| {
+                    f.factors.len() == 1
+                        && f.factors.get(atom) == Some(&-1)
+                        && (0..MAX).contains(&f.constant)
+                })
+                .min_by_key(|(_, f)| f.constant);
+            let high = if let Some((i, fact)) = limit {
+                steps.push((i, factor.checked_neg()?));
+                fact.constant
+            } else {
+                MAX
+            };
+            value = value.checked_add(factor.checked_mul(high)?)?;
+        }
+        if value < 0 {
+            return None;
+        }
+        self.used.extend(steps);
+        Some(())
+    }
+
     fn visit(&mut self, goal: &Form, depth: usize) -> bool {
-        if goal.trivial() {
+        if goal.trivial() || self.bounded(goal).is_some() {
             return true;
         }
         if depth == 0 || self.spent >= BUDGET {

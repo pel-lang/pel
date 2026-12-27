@@ -1,3 +1,4 @@
+from bisect import bisect_left
 import contextlib
 import struct
 
@@ -23,6 +24,10 @@ def table(data, at, form, count):
     return [struct.unpack_from(form, data, at + k * struct.calcsize(form)) for k in range(count)]
 
 
+def relative(marks, start, end):
+    return [m - start for m in marks[bisect_left(marks, start):bisect_left(marks, end)]]
+
+
 def linux(data):
     machine = struct.unpack_from("<H", data, 18)[0]
     if machine != 183:
@@ -34,6 +39,8 @@ def linux(data):
     for row in rows:
         if row[1] == 4:
             marks.setdefault(row[7], []).extend(r[0] for r in table(data, row[4], "<QQq", row[5] // 24))
+    for entries in marks.values():
+        entries.sort()
     found = []
     for kind, place, size, link in ((r[1], r[4], r[5], r[6]) for r in rows if r[1] in (2, 11)):
         names = rows[link][4]
@@ -41,7 +48,7 @@ def linux(data):
             if info & 15 == 2 and 0 < section < count and rows[section][2] & 4:
                 own = rows[section]
                 begin = value - own[3] if moved else value
-                spots = [m - value for m in marks.get(section, ())]
+                spots = relative(marks.get(section, ()), value, value + length)
                 found.append((word(data[names + name :]), own[4] + begin, own[4] + begin + length, spots))
     return found
 
@@ -62,15 +69,18 @@ def apple(data):
     place, total, names, _ = symbols
     rows = [r for r in table(data, place, "<IBBHQ", total) if r[1] & 0xEE == 0x0E and 0 < r[2] <= len(sections)]
     starts = sorted({(r[2], r[4]) for r in rows})
+    ends = {left: right[1] for left, right in zip(starts, starts[1:]) if left[0] == right[0]}
+    relocations = {}
     found = []
     for name, _, section, _, value in rows:
         own = sections[section - 1]
         if not own[8] & 0x80000400:
             continue
-        end = min((v for s, v in starts if s == section and v > value), default=own[2] + own[3])
-        marks = [r[0] for r in table(data, own[6], "<iI", own[7])] if own[7] else []
+        end = ends.get((section, value), own[2] + own[3])
+        if section not in relocations:
+            relocations[section] = sorted(own[2] + r[0] for r in table(data, own[6], "<iI", own[7]))
         begin = own[4] + value - own[2]
-        spots = [own[2] + m - value for m in marks]
+        spots = relative(relocations[section], value, end)
         found.append((word(data[names + name :]).removeprefix("_"), begin, begin + end - value, spots))
     return found
 

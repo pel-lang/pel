@@ -101,6 +101,21 @@ Multiple possible argument sources and ownership or allocation facts in public m
 
 Use `ranges` to inspect proposed eliminations and `--ranges` on a build to enable them. The graph stores the first point after all precondition checks. The analysis starts there. It uses immutable argument sizes, affine comparisons, branch outcomes and facts established along successful checked edges. After the entry checks, it carries order relations between immutable arguments through branches. For example, when a contract bounds both possible indices, a read at the selected index needs no further check. A `for` loop saves its upper bound on entry. At a join, comparisons between that snapshot, scalars, slice lengths and local buffer lengths must hold on every incoming edge. A successful slice constrains the endpoint. A successful resize establishes the new length. Assignment, movement and calls that can replace an owner discard any stale bounds on its storage. Indirect fields remain outside this analysis. For a slice the compiler can check the endpoint and the order of the bounds separately. It cannot use a postcondition as an assumption. Each elimination has a nonnegative linear combination of the available inequalities followed by an interval check on the residual expression. Unsupported arithmetic or an exhausted search keeps the check.
 
+The same facts can change the computation. For a positive divisor `d`,
+a dividend in `[k*d, (k+1)*d)` has quotient `k`. When a second quotient
+is possible, a comparison with `d` after subtracting the base selects the
+answer. The bound is over mathematical integers. Neither the calculation
+of a bound nor the code for a comparison requires a machine word for
+`(k+2)*d`.
+
+The base can come from an earlier checked product. Given `r < d`, the
+return value of `(q*d + r) / d` is `q` whenever the multiplication and
+addition succeed. Their failure paths remain observable. A pair of
+independently established upper bounds can also prove a product fits.
+Facts from the success path of an operation do not license changing
+the outcome of its own check. The [arithmetic benchmark](../core/benchmarks/arithmetic/)
+compares checked and caller-guaranteed entry conditions.
+
 The analysis tracks empty buffer descriptors. A private function can use this fact when all possible call sites supply an empty owner or a loan of one. A change of a caller can invalidate an assumption in a callee even when its source is unchanged. The resident generator includes those assumptions in code identity.
 
 This optimization pass is an untrusted producer. Its local derivation only justifies a choice of code generation within the compiler. It confers no authority to execute an image as verified code. The machine verifier does not consume these derivations. The original preconditions and the exact final machine bytes remain the two inputs to independent reception.

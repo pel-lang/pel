@@ -1,4 +1,6 @@
 mod affine;
+mod division;
+pub(crate) use division::{Origin, Quotient, Residue};
 mod flow;
 mod order;
 pub(crate) mod transfer;
@@ -25,6 +27,7 @@ pub struct Decision {
     pub status: Value,
     premises: Vec<Form>,
     reasons: Vec<Reason>,
+    quotient: Option<Quotient>,
 }
 
 impl Decision {
@@ -94,6 +97,12 @@ impl Plan {
                 }
             )
             .unwrap();
+            if let Some(q) = d.quotient {
+                match q.origin {
+                    Origin::Constant(k) => writeln!(&mut out, "    quotient in {k}..={}", u128::from(k) + u128::from(q.adjacent)),
+                    Origin::Product { factor, term, residue } => writeln!(&mut out, "    quotient from value {factor} plus at most {}, product {term}, residue {residue:?}", u8::from(q.adjacent)),
+                }.unwrap();
+            }
             for r in &d.reasons {
                 writeln!(&mut out, "    {:?} >= 0 {:?}", r.goal, r.proof).unwrap();
                 if let Some(w) = &r.proof {
@@ -183,6 +192,8 @@ struct State {
     regs: BTreeMap<Value, Form>,
     places: BTreeMap<Slot, Form>,
     conditions: BTreeMap<Value, (Condition, bool)>,
+    products: Vec<(Value, Value, Value)>,
+    summands: Vec<Value>,
 }
 
 impl State {
@@ -318,6 +329,27 @@ impl State {
         }
     }
 
+    fn ceiling(&self, term: &Form) -> u64 {
+        if term.factors.is_empty() {
+            return term.constant.try_into().unwrap_or(u64::MAX);
+        }
+        let Some(negative) = term.scale(-1) else {
+            return u64::MAX;
+        };
+        self.facts
+            .iter()
+            .filter(|fact| fact.factors == negative.factors)
+            .filter_map(|fact| fact.constant.checked_add(term.constant)?.try_into().ok())
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
+    fn product_limits(&self, left: &Form, right: &Form) -> Option<(u64, u64, u64)> {
+        let a = self.ceiling(left);
+        let b = self.ceiling(right);
+        Some((a, b, a.checked_mul(b)?))
+    }
+
     fn checks(&self, g: &Graph, s: &Step) -> Option<Vec<Form>> {
         match s.op {
             Op::Locate(a, i, access) => Some(vec![self
@@ -335,6 +367,10 @@ impl State {
                 let l = self.get(a);
                 let r = self.get(b);
                 match op {
+                    Binary::Mul if !l.factors.is_empty() && !r.factors.is_empty() => {
+                        let (a, b, _) = self.product_limits(&l, &r)?;
+                        Some(vec![l.fits(a.into())?, r.fits(b.into())?])
+                    }
                     Binary::Add | Binary::Mul => Some(vec![operation(op, &l, &r)?.fits(MAX)?]),
                     Binary::Sub => Some(vec![l.minus(&r)?]),
                     Binary::Div | Binary::Mod => Some(vec![r.greater(&Form::lit(0))?]),
@@ -371,8 +407,32 @@ impl State {
         }
         if let Some(r) = step.value {
             let value = self.get(r);
+            match step.op {
+                Op::Binary(Binary::Mul, x, y) => {
+                    if let Some((_, _, max)) = self.product_limits(&self.get(x), &self.get(y)) {
+                        if let Some(limit) = value.fits(max.into()) {
+                            self.bound(limit);
+                        }
+                    }
+                    self.products.push((r, x, y));
+                }
+                Op::Binary(Binary::Add, x, y) if !self.products.is_empty() => {
+                    self.summands.extend([x, y])
+                }
+                _ => {}
+            }
             if let Some(f) = value.fits(g.regs[r].ty.maximum().into()) {
                 self.bound(f);
+            }
+            if let Op::Binary(op @ (Binary::Mod | Binary::Div), a, b) = step.op {
+                if let Some(max) = self.get(a).minus(&value) {
+                    self.bound(max);
+                }
+                if op == Binary::Mod {
+                    if let Some(max) = self.get(b).greater(&value) {
+                        self.bound(max);
+                    }
+                }
             }
             self.bound(value);
         }
@@ -485,13 +545,18 @@ fn visit(
                             Reason { goal, proof }
                         })
                         .collect();
-                    plan.decisions.push(Decision {
+                    let mut decision = Decision {
                         block: k,
                         line: s.line,
                         status,
                         premises: state.facts.clone(),
                         reasons,
-                    });
+                        quotient: None,
+                    };
+                    if phase == Phase::Body {
+                        decision.division(&state, s);
+                    }
+                    plan.decisions.push(decision);
                 }
             }
             state.simple(s);
