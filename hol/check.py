@@ -614,6 +614,16 @@ def rule_types(n):
     return table
 
 
+def check_builtin_types():
+    known = "num" in arity
+    number = ta("num") if known else IND
+    for name, ty in rule_types(number).items():
+        if name in consts and reserved(name):
+            numeric = name not in ("T", "F", "COND", "/\\", "\\/", "~")
+            same = instance(consts[name], ty) and instance(ty, consts[name])
+            need(same and (known or not numeric), f"COMPUTE: {name} has another type than its laws")
+
+
 def rule_term(text):
     if "num" not in arity:
         return None
@@ -811,6 +821,7 @@ class Code:
 def compute(args, thms, term_ids):
     rest = [num(a) for a in args]
     need(len(rest) >= 1, "COMPUTE: too few arguments")
+    check_builtin_types()
     t = closed(term_ids[rest.pop(0)])
     code = Code()
     if Stream.characteristic is None:
