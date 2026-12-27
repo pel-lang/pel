@@ -127,8 +127,10 @@ class LinkedProof:
         self.declaration = lru_cache(maxsize=1)(declared)
         self.last = None
 
-    def check(self, session, text, data, linked, produce):
+    def check(self, session, text, data, linked, produce, *, symbol=None):
         page = self.declaration(text)
+        if symbol is not None and page.name != symbol:
+            raise Rejected(f"expected a contract for '{symbol}', received '{page.name}'")
         _, image = selected(data, page)
         key = text, image
         reused = self.last == key
@@ -143,11 +145,13 @@ class LinkedProof:
         self.last = key
         return dict(answer, proof_reused=reused), program
 
-    def export(self, output, data, program):
+    def export(self, output, data, program, *, declaration=None):
         path = destination(output)
         with tempfile.TemporaryDirectory(dir=path.parent) as temp:
             target = Path(temp) / "bundle"
             shutil.copytree(self.bundle, target)
+            if declaration is not None:
+                (target / "contract.peli").write_bytes(declaration)
             (target / "component.o").write_bytes(data)
             (target / "program").write_bytes(program)
             target.rename(path)

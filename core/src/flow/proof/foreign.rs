@@ -1609,7 +1609,19 @@ impl Writer<'_> {
                     z,
                 )
             }
-            _ => return Err(OPEN.into()),
+            (_, true, true) => {
+                let out = if wide {
+                    format!("(WSUB 0 {y})")
+                } else {
+                    format!("(MOD (DIFF 4294967296 {y}) 4294967296)")
+                };
+                settled(
+                    &format!("MOD (acs {sf} 1 1 {y}) (alim {sf})"),
+                    &out,
+                    "simp [acs_def, alim_def, WSUB_def]",
+                    z,
+                )
+            }
         };
         let rule = if holds { "pick_first" } else { "pick_second" };
         let read = self.holding(m, test, holds)?;

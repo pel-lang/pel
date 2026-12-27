@@ -6,9 +6,10 @@ The compiler resolves the entry and its dependencies, specializes generic
 functions and builds a control flow graph with explicit loans and cleanup.
 It selects AArch64 instructions, assigns registers and writes Mach-O or ELF
 objects. Pel also emits the standard startup and file operations. The
-`pel build` command links with `ld` on macOS and the system link driver on
-Linux. Only explicit `--host` files need C compilation. The development
-`exe` command below uses the system C driver to link an object.
+`pel build` command and the development `exe` command use the same
+linker arguments. On macOS, `ld` links against the system SDK. Linux
+uses the system link driver for startup objects and libc. Only explicit
+`--host` files need C compilation.
 The [independent verifier](../core/check/README.md)
 checks machine-code claims against the recipient's declaration.
 
@@ -71,6 +72,8 @@ Views enter as a pointer and a count of naturally aligned elements in valid stor
 
 Preconditions are checked on entry by default. `--assume-inputs` permits the backend to rely on declared preconditions at external boundaries with no internal callers. It is unsuitable for an unchecked call. Internal guards remain. Typed postconditions store intended obligations, including entry snapshots and bounded quantifiers. None is fed to the optimizer as an assumption. The `page` command projects a small pure fragment with an explicit stack claim. A receiver must choose and understand the resulting proposition. An accepted proof speaks about the supplied machine bytes under that proposition. It does not certify the compiler, the source translation, library calls, the linker, unproved callers or the rest of an executable.
 
+For a public function in a program, [check the linked symbol](../docs/programming.md#checking-a-linked-function) by name. The compiler proposes a declaration from the same typed terms it used to build the program. It writes a pair of cases with complementary tests as two implications. Each condition stays with the expression whose arithmetic or memory accesses depend on it. A selected external declaration keeps its original bytes.
+
 ## One declaration and a separate implementation
 
 Use `--contract` with one or more ordered source files. In a named project use `--bind MODULE FUNCTION FILE` with `--select`. Each declaration supplies the name, parameters, return type and contract of one public function. Its body has the form `impl load16 { return data[i: le u16]; }`. Every supplied declaration must have exactly one implementation. Use `--import` for declarations implemented elsewhere. The current machine interface for this form takes word or slice arguments and returns one word.
@@ -122,6 +125,8 @@ The candidate writer generates the iteration order and invariant from typed term
 ## AArch64 code generation
 
 The compiler keeps the typed graph available for range analysis and ownership checks. It then lowers functions to a machine graph with explicit branches for failures. It promotes private storage to registers when no address escapes, inlines small private callees within an object, and uses static single assignment to track values at joins. A value live across a call needs a preserved register or a stack slot. The encoder resolves local branches and emits relocations for calls and static data.
+
+The backend can replace short branches that yield one value with a conditional select. It follows copies to a shared destination or a return. It can calculate both alternatives using register arithmetic when neither path needs a load, store, call or trap. A subtraction can set the flags for the following select. Reversing the operands of a word subtraction negates the difference modulo 2⁶⁴, so one subtraction can supply both alternatives. Signed negation here is a machine operation on bit patterns. Checked source expressions retain their overflow and bounds checks.
 
 With `--ranges`, a counted loop that copies or fills consecutive integers can process 32 bytes per iteration. Before the first wide access, the generated code checks that the full span fits and that no write can change an upcoming read in the same group. Otherwise it enters the original loop, preserving the order of writes and failures. The original loop also handles the tail.
 

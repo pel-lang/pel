@@ -307,15 +307,38 @@ impl Emit<'_> {
         }
     }
 
-    fn compare(&mut self, a: Arg, b: Arg) {
+    fn subtract_flags(&mut self, d: u32, a: Arg, b: Arg) {
         let x = self.read(a, 12);
         match b {
-            Num(i) if i < 4096 => self.put(0xf100001f | (i as u32) << 10 | x << 5),
+            Num(i) if i < 4096 => self.put(0xf1000000 | (i as u32) << 10 | x << 5 | d),
             _ => {
                 let y = self.read(b, 13);
-                self.put(0xeb00001f | y << 16 | x << 5);
+                self.put(0xeb000000 | y << 16 | x << 5 | d);
             }
         }
+    }
+
+    fn compare(&mut self, a: Arg, b: Arg) {
+        self.subtract_flags(ZERO, a, b);
+    }
+
+    fn select(&mut self, d: u32, cc: Cc, left: Arg, right: Arg, op: Alternative) {
+        let x = if left == Num(0) {
+            ZERO
+        } else {
+            self.read(left, 12)
+        };
+        let y = if right == Num(0) {
+            ZERO
+        } else {
+            self.read(right, 13)
+        };
+        let word = match op {
+            Alternative::Same => 0x9a800000,
+            Alternative::Increment => 0x9a800400,
+            Alternative::Negate => 0xda800400,
+        };
+        self.put(word | y << 16 | bits(cc) << 12 | x << 5 | d);
     }
 
     fn expr(&mut self, d: u32, op: Expr) {
@@ -332,6 +355,10 @@ impl Emit<'_> {
                 let y = self.read(b, 13);
                 let z = self.read(c, 14);
                 self.put(0x9b008000 | y << 16 | z << 10 | x << 5 | d);
+            }
+            Expr::Select(Test(cc, a, b), left, right, alternate) => {
+                self.compare(a, b);
+                self.select(d, cc, left, right, alternate);
             }
             Expr::Flag(Test(cc, a, b), n) => {
                 self.compare(a, b);
@@ -402,10 +429,40 @@ impl Emit<'_> {
         Some(word | u32::from(load) << 22 | ((offset / width) as u32) << 15 | y << 10 | n << 5 | x)
     }
 
+    fn reuse_flags(&mut self, first: &Inst, second: &Inst) -> bool {
+        let Inst::Set(r, Expr::Math(Alu::Sub, a, b)) = *first else {
+            return false;
+        };
+        let Inst::Set(s, Expr::Select(Test(cc, l, h), left, right, op)) = *second else {
+            return false;
+        };
+        if Var(r) == l || Var(r) == h {
+            return false;
+        }
+        let cond = if (a, b) == (l, h) {
+            cc
+        } else if (a, b) == (h, l) {
+            cc.swap()
+        } else {
+            return false;
+        };
+        let (Home::Cpu(x), Home::Cpu(d)) = (self.home(r), self.home(s)) else {
+            return false;
+        };
+        self.subtract_flags(x, a, b);
+        self.select(d, cond, left, right, op);
+        true
+    }
+
     fn sequence(&mut self, mut ops: &[Inst]) {
         while let Some((first, tail)) = ops.split_first() {
             if let Some(word) = tail.first().and_then(|next| self.adjacent(first, next)) {
                 self.put(word);
+                ops = &tail[1..];
+            } else if tail
+                .first()
+                .is_some_and(|next| self.reuse_flags(first, next))
+            {
                 ops = &tail[1..];
             } else {
                 self.step(first);
@@ -523,6 +580,7 @@ impl Emit<'_> {
 pub fn function(image: &mut Object, mut body: Body) -> Result<(), String> {
     super::simplify::run(&mut body);
     super::thread::run(&mut body);
+    super::choose::run(&mut body);
     let order = body.order();
     let frame = Frame::allocate(&mut body, &order);
     let offset = image.text.len();

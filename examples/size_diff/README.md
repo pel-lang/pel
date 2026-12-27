@@ -20,6 +20,10 @@ symbol address in the same code section, or the end of that section, determines
 the size. Aliases can therefore cover the same bytes. Names must be printable
 ASCII. Mach-O names lose one leading underscore.
 
+Run `pel check examples/size_diff difference` to check the absolute difference
+of two sizes in the linked code. See [the declaration and independent replay](../../docs/programming.md#checking-a-linked-function).
+This checks the arithmetic used for ordering. The parsers, sorting and I/O remain open.
+
 The tool reads both files before writing to standard output. Its size report
 describes the objects before linking. It makes no claim about execution time
 or the correctness of a function.

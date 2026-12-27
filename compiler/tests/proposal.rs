@@ -134,3 +134,59 @@ int main(void) {
         );
     }
 }
+
+#[test]
+fn output_cases_preserve_the_condition_on_each_expression() {
+    let cases = ["<", "<=", "==", "!=", ">=", ">"];
+    let compare = |op, x: usize, y: usize| match op {
+        "<" => x < y,
+        "<=" => x <= y,
+        "==" => x == y,
+        "!=" => x != y,
+        ">=" => x >= y,
+        ">" => x > y,
+        _ => unreachable!(),
+    };
+    let page = |post: &str| {
+        let module = build(&format!(
+            "pub fn pick(x:usize,y:usize,z:usize)->usize ensures {post} {{return z;}}"
+        ))
+        .unwrap();
+        pel_compiler::contracts::page(&module.graphs[0], 0).unwrap()
+    };
+    for a in cases {
+        for b in cases {
+            for reverse in [false, true] {
+                let (p, q) = if reverse { ("y", "x") } else { ("x", "y") };
+                let first = format!("x {a} y");
+                let second = format!("{p} {b} {q}");
+                let expected = [(0, 1), (1, 0), (0, 0)].into_iter().all(|(x, y)| {
+                    compare(a, x, y)
+                        != if reverse {
+                            compare(b, y, x)
+                        } else {
+                            compare(b, x, y)
+                        }
+                });
+                let policy = page(&format!(
+                    "{first} && result == x || {second} && result == z"
+                ));
+                assert_eq!(
+                    policy.matches("==>").count(),
+                    if expected { 2 } else { 0 },
+                    "{policy}"
+                );
+                if expected {
+                    assert_eq!(
+                        policy,
+                        page(&format!(
+                            "{first} ==> result == x, {second} ==> result == z"
+                        ))
+                    );
+                }
+            }
+        }
+    }
+    assert!(page("x < y && result == x || x >= z && result == z").contains("||"));
+    assert!(page("x < y && result == x || !(x < y) && result == z").contains("==>"));
+}

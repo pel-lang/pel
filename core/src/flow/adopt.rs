@@ -371,11 +371,17 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), Str
         .enumerate()
         .map(|(i, word)| {
             let word = word.map_err(|_| "the code does not end with a whole word".to_string())?;
+            if word & 0xffe0_001f == 0xd420_0000 {
+                return Ok(Insn::Word(word));
+            }
             let op = Insn::read(word).filter(|op| op.scalar().is_some());
             op.ok_or_else(|| format!("the word {word:08x} at byte {} {}", 4 * i, kind(word)))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let steps = code.iter().map(|op| op.scalar());
+    let steps = code.iter().map(|op| match op {
+        Insn::Word(_) => Some(Scalar::Break),
+        _ => op.scalar(),
+    });
     let steps = steps.collect::<Option<Vec<_>>>();
     let mut steps = steps.ok_or("a word has no reading here".to_string())?;
     carries(&mut code, &mut steps);
@@ -667,7 +673,7 @@ fn nexts(steps: &[Scalar], i: usize) -> impl Iterator<Item = usize> {
     };
     let (far, near) = match lands(steps, i).or(sure.map(|to| (to, true))) {
         Some((to, always)) => (Some(to), !always),
-        None => (None, step != Scalar::Ret),
+        None => (None, !matches!(step, Scalar::Ret | Scalar::Break)),
     };
     let size = steps.len();
     let all = far.into_iter().chain(near.then_some(i + 1));
@@ -1376,7 +1382,12 @@ impl Walk<'_> {
                 let most = self.flow.constant(if wide { u64::MAX } else { HALF - 1 });
                 self.flow.term(Node::Sub(most, y))
             }
-            _ => return Err("a choice that changes the sign has no reading here".into()),
+            (true, true) if wide => self.flow.term(Node::Bits(Logic::Minus, zero, y)),
+            (true, true) => {
+                let limit = self.flow.constant(HALF);
+                let value = self.flow.term(Node::Sub(limit, y));
+                self.low(false, value)
+            }
         };
         Ok([x, y, other])
     }
@@ -1974,6 +1985,12 @@ impl Walk<'_> {
             let Some(&step) = self.steps.get(at) else {
                 return Err(Wrong::Not("the code runs over its end".into()));
             };
+            if step == Scalar::Break {
+                return Err(Wrong::Not(format!(
+                    "cannot exclude a trap at byte {}",
+                    4 * at
+                )));
+            }
             if done(at, step) || step == Scalar::Ret {
                 return Ok(Stop {
                     at,

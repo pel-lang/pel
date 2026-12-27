@@ -345,6 +345,28 @@ proof
   { apply arith_mod "a + DIFF 18446744073709551616 b" "18446744073709551616" "0" "a + DIFF 18446744073709551616 b" >> { arith | { diffs; arith } } }
   rewrite [whole]; diffs; arith
 qed
+theorem minus_reverse: !a b. a <= 18446744073709551615 ==> b <= 18446744073709551615 ==>
+  WSUB 0 (WSUB a b) = WSUB b a
+proof
+  intro
+  by_cases "a = b"
+  { have ab "WSUB a b = DIFF a b" { apply minus_plain >> arith }
+    have ba "WSUB b a = DIFF b a" { apply minus_plain >> arith }
+    have zero "WSUB 0 (WSUB a b) = DIFF 0 (WSUB a b)" { apply minus_plain >> { diffs; arith } }
+    diffs; arith }
+  { have sum "WSUB a b + WSUB b a = 18446744073709551616"
+    { by_cases "a < b"
+      { have first "WSUB a b + b = a + 18446744073709551615 + 1" { apply minus_round >> arith }
+        have second "WSUB b a = DIFF b a" { apply minus_plain >> arith }
+        diffs; arith }
+      { have first "WSUB b a + a = b + 18446744073709551615 + 1" { apply minus_round >> arith }
+        have second "WSUB a b = DIFF a b" { apply minus_plain >> arith }
+        diffs; arith } }
+    note left minus_bounds "a" "b"
+    note right minus_bounds "b" "a"
+    have back "WSUB 0 (WSUB a b) + WSUB a b = 0 + 18446744073709551615 + 1" { apply minus_round >> arith }
+    arith }
+qed
 theorem minus_short: !m a b. m = 256 \/ m = 65536 \/ m = 4294967296 ==> a < b ==> b < m ==> MOD (WSUB a b) m + b = a + m
 proof
   intro; unfold [WSUB_def, WORD_def]

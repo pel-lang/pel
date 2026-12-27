@@ -84,3 +84,97 @@ int main(void) {
         );
     }
 }
+
+#[test]
+fn select_register_values_and_leave_guarded_reads_on_their_path() {
+    let source = r#"
+        pub fn min_word(x:usize,y:usize) -> usize {
+            if x<y { return x; }
+            return y;
+        }
+        pub fn max_word(x:usize,y:usize) -> usize {
+            let mut best=x;
+            if y>x { best=y; }
+            return best;
+        }
+        pub fn distance(x:usize,y:usize) -> usize {
+            if x>y { return x-y; }
+            return y-x;
+        }
+        pub fn remaining(x:usize,y:usize) -> usize {
+            if y>x { return 0; }
+            return x-y;
+        }
+        pub fn step(x:usize,y:usize) -> usize {
+            if x<y { return x+1; }
+            return y;
+        }
+        pub fn offset(x:usize,y:usize) -> usize {
+            let mut n=x;
+            if n>=y { n=n-y; }
+            return n.wrapping_add(1);
+        }
+        pub fn change(x:usize,y:usize,limit:usize) -> usize {
+            if x < limit { return x.wrapping_sub(y); }
+            return y.wrapping_sub(x);
+        }
+        pub fn first(data:&[u8], otherwise:usize) -> usize {
+            if data.len()==0 { return otherwise; }
+            return data[0];
+        }
+    "#;
+    let module = build(source).unwrap();
+    for ranges in [true, false] {
+        let image = arm64::compile(
+            &module,
+            &arm64::Options {
+                ranges,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        if ranges {
+            for name in ["min_word", "max_word", "distance", "remaining"] {
+                support::function(&image, name, false, &[]);
+                let f = image.functions.iter().find(|f| f.name == name).unwrap();
+                assert_eq!(f.size, 12, "{name}");
+            }
+        }
+        support::run(
+            &image,
+            r#"
+W min_word(W,W), max_word(W,W), distance(W,W), remaining(W,W), step(W,W), offset(W,W);
+W change(W,W,W), first(const uint8_t*,W,W);
+static int test(W a,W b,W limit) {
+    if (min_word(a,b)!=(a<b?a:b) || max_word(a,b)!=(a>b?a:b)) return 1;
+    if (distance(a,b)!=(a>b?a-b:b-a)) return 2;
+    if (remaining(a,b)!=(b>a?0:a-b)) return 3;
+    if (step(a,b)!=(a<b?a+1:b)) return 4;
+    if (offset(a,b)!=(a>=b?a-b:a)+1) return 5;
+    if (change(a,b,limit)!=(a<limit?a-b:b-a)) return 6;
+    return 0;
+}
+int main(void) {
+    W edges[]={0,1,2,255,4095,4096,UINT32_MAX,INT64_MAX,UINT64_C(1)<<63,UINT64_MAX-1,UINT64_MAX};
+    W count=sizeof edges / sizeof *edges;
+    uint8_t data[]={255};
+    for (W i=0;i<count;i++) {
+        if (first(NULL,0,edges[i])!=edges[i] || first(data,1,edges[i])!=255) return 7;
+        for (W j=0;j<count;j++) for (W k=0;k<count;k++) {
+            int err=test(edges[i],edges[j],edges[k]);
+            if (err) return err;
+        }
+    }
+    W x=407;
+    for (W i=0;i<100000;i++) {
+        W y=x*UINT64_C(6364136223846793005)+1;
+        int err=test(x,y,x^y);
+        if (err) return err;
+        x=y;
+    }
+    return 0;
+}
+"#,
+        );
+    }
+}

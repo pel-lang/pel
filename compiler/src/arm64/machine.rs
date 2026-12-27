@@ -83,11 +83,19 @@ pub enum Address {
 pub use Address::{Index, Offset};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Alternative {
+    Same,
+    Increment,
+    Negate,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Expr {
     Copy(Arg),
     Static(usize),
     Math(Alu, Arg, Arg),
     Flag(Test, u64),
+    Select(Test, Arg, Arg, Alternative),
     SubProduct(Arg, Arg, Arg),
     Pointer(Address),
     Load(Address, usize),
@@ -147,6 +155,12 @@ impl Expr {
             Self::Math(_, a, b) | Self::Flag(Test(_, a, b), _) => {
                 f(a);
                 f(b);
+            }
+            Self::Select(Test(_, a, b), x, y, _) => {
+                f(a);
+                f(b);
+                f(x);
+                f(y);
             }
             Self::SubProduct(a, b, c) => {
                 f(a);

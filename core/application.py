@@ -26,14 +26,23 @@ def main_source(text):
     return re.search(rb"\bfn\s+main\s*\(\s*\)", cleaned) is not None
 
 
+def checked_symbol(args):
+    if args.command != "check" or not args.function or args.function == ["main"]:
+        return None
+    if len(args.function) != 1:
+        raise Usage("choose one public function of the program")
+    return args.function[0]
+
+
 def validate_options(args):
-    if args.function and args.function not in ("main", ["main"]):
+    symbol = checked_symbol(args)
+    if args.function and args.function not in ("main", ["main"]) and symbol is None:
         raise Usage("a program with fn main() starts at main")
     common = {"work", "command", "file", "function", "link"}
     allowed = {"build": {"system", "out", "obligations", "host", "objects", "watch"}, "run": {"args", "host"}, "check": {"types", "json"}}
-    if args.command == "check" and args.component is not None:
+    if args.command == "check" and (args.component is not None or symbol is not None):
         allowed["check"] = {"component", "json", "python", "watch", "host", "out", "seconds"}
-        if args.function:
+        if args.component is not None and args.function:
             raise Usage("--component takes its function name from the declaration")
         if args.watch and (args.out or args.seconds is not None):
             raise Usage("use --out and --seconds without --watch")
@@ -82,15 +91,10 @@ def inventory(listing):
 
 @functools.cache
 def linker():
-    if SYSTEM == "linux":
-        return ["cc"]
-
-    def sdk(info):
-        return subprocess.check_output(["xcrun", "--sdk", "macosx", f"--show-sdk-{info}"], text=True).strip()
-
-    minimum = os.environ.get("MACOSX_DEPLOYMENT_TARGET") or "11.0"
-    return ["ld", "-arch", "arm64", "-syslibroot", sdk("path"),
-            "-platform_version", "macos", minimum, sdk("version"), "-lSystem"]
+    command = subprocess.check_output([compiler(), "linker"]).split(b"\0")
+    if any(not word for word in command):
+        raise Usage("invalid link command from the compiler")
+    return [os.fsdecode(word) for word in command]
 
 
 def start_link(folder, output, *files):
@@ -322,6 +326,9 @@ def generations(args, out=None):
     with tempfile.TemporaryDirectory() as temp:
         frame = Path(temp) / "frame"
         command = [compiler(), "watch-build", args.file, ROOT / "lib", SYSTEM, frame]
+        symbol = checked_symbol(args)
+        if symbol is not None:
+            command.extend(["--claim", symbol])
         for files in links:
             command.extend(files)
         for path in args.host:

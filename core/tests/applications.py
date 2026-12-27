@@ -11,11 +11,11 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "core"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import application
 import objects
 
+ROOT = Path(__file__).resolve().parents[2]
 PEL = ROOT / "bin/pel"
 EXAMPLE = ROOT / "examples/reverse_lines"
 
@@ -31,8 +31,8 @@ class Applications(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.work = Path(directory.name)
 
-    def invoke(self, *args, data=b"", status=0):
-        result = subprocess.run(args, input=data, capture_output=True, cwd=self.work, timeout=60)
+    def invoke(self, *args, data=b"", status=0, env=None):
+        result = subprocess.run(args, input=data, capture_output=True, cwd=self.work, timeout=60, env=env)
         self.assertEqual(result.returncode, status, (args, result.stderr[-700:]))
         return result
 
@@ -226,6 +226,56 @@ fn main() -> error with io { call()?; return 0; }""")
         self.invoke(*command, "--types", status=2)
         self.invoke(*command, "--watch", "--out", self.work / "proof", status=2)
 
+    def test_program_function_feedback(self):
+        caller = self.work / "main.pel"
+        module = self.work / "data.pel"
+        start = """use data: at;
+fn main() -> error {
+    if at("abc", 1) == 98 { return 0; }
+    return 1;
+}
+"""
+        source = """pub fn at(table: &[u8], i: usize) -> usize
+    requires i < table.len()
+    ensures result == table[i]
+{
+    return table[i];
+}
+"""
+        caller.write_text(start)
+        module.write_text(source)
+        command = [PEL, "check", self.work, "at", "--json"]
+        with self.watching(*command, timeout=90) as edit:
+            def check(*change, accepted=True, reused=False):
+                report = json.loads(edit(*change))
+                self.assertEqual(report["symbol"], "at")
+                self.assertEqual(report["program_status"], "open")
+                answer = report["component"]
+                self.assertEqual(answer["accepted"], accepted, answer)
+                if not accepted:
+                    self.assertNotIn("receipt", answer)
+                    return answer["reason"]
+                receipt = answer["receipt"]
+                self.assertEqual(answer["proof_reused"], reused)
+                self.assertEqual(receipt["Symbol"], "at")
+                self.assertEqual(receipt["Interface"], sha256(report["declaration"].encode()).hexdigest())
+                self.assertEqual(receipt["Linked"], answer["program"]["sha256"])
+                return receipt
+
+            original = check()
+            self.assertEqual(original["Linked"], check(module, source + "\n", reused=True)["Linked"])
+            caller_only = check(caller, start.replace("98", "97"), reused=True)
+            self.assertNotEqual(original["Linked"], caller_only["Linked"])
+            self.assertEqual(original["Image"], caller_only["Image"])
+            self.assertIn("trap", check(module, source.replace("requires i < table.len()", ""), accepted=False))
+            self.assertIn("postcondition", check(module, source.replace("== table[i]", "== 0"), accepted=False))
+            self.assertIn("postcondition", check(module, source.replace("return table[i]", "return 0"), accepted=False))
+            self.assertIn("public function", check(module, source.replace("pub ", ""), accepted=False))
+            self.assertEqual(check(module, source)["Interface"], original["Interface"])
+        self.invoke(*command, "--types", status=2)
+        self.invoke(*command, "--component", "data", status=2)
+        self.invoke(PEL, "check", caller, "at", "second", status=2)
+
     def test_watch_program_and_selected_dependencies(self):
         entry = self.work / "main.pel"
         rows = self.work / "rows.pel"
@@ -341,6 +391,30 @@ fn main() -> error { if transform(3) == 11 { return 0; } return 1; }
         self.assertEqual(model["functions"]["transform"]["status"], "open")
         self.assertEqual(model["components"]["inner"]["object"], identity(self.work / "parts/inner.o"))
         self.assertEqual(model["components"]["outer"]["object"], identity(self.work / "parts/outer.o"))
+
+    def test_native_linking(self):
+        disabled = self.work / "disabled"
+        disabled.mkdir()
+        names = ["clang", "clang++", "llc", "opt", "llvm-as", "llvm-config"]
+        if sys.platform == "darwin":
+            names.extend(["cc", "c++"])
+        for name in names:
+            (disabled / name).symlink_to(shutil.which("false"))
+        env = dict(os.environ, PATH=str(disabled) + os.pathsep + os.environ["PATH"])
+        compiler = application.compiler()
+        command = self.invoke(compiler, "linker", env=env).stdout.split(b"\0")
+        self.assertEqual(command[0], b"ld" if sys.platform == "darwin" else b"cc")
+        self.assertNotIn(b"", command)
+        tools = ROOT / "compiler/programs"
+        out = self.work / "two words"
+        self.invoke(compiler, "exe", "--entry", "reverse", tools / "array.pel",
+                    tools / "reverse.pel", "-o", out, env=env)
+        data = b"one\0\ntwo\n"
+        self.assertEqual(self.invoke(out, data=data, env=env).stdout, b"two\none\0\n")
+        sample = self.work / "data file"
+        sample.write_bytes(data)
+        copied = self.invoke(PEL, "run", ROOT / "examples/cat", "--", sample, env=env)
+        self.assertEqual(copied.stdout, data)
 
     def test_program_object_and_size_diff(self):
         tool = self.work / "size_diff"

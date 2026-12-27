@@ -31,6 +31,7 @@ A zero result from `main` gives the process exit code 0. An error gives exit cod
 | --- | --- |
 | `pel check --types .` | Checks the selected source, including types, ownership, borrowing and declared effects. |
 | `pel check --types --watch .` | Keeps the compiler running and reports source errors as you edit the program. |
+| `pel check examples/size_diff difference` | Checks one public function under its proposed contract in the executable. |
 | `pel check examples/packet --component load16` | Builds the program and checks a proof for the selected function in the executable. |
 | `pel check . --json` | Lists the open machine obligations. Exits with status 1 while the program is unproved. |
 | `pel build --watch . -o app` | Rebuilds the executable after each edit. Machine obligations stay open. |
@@ -227,6 +228,60 @@ An OS error can occur after a partial read or write. Propagating the error
 does not undo earlier effects.
 
 ## Checking a linked function
+
+A program can carry a contract on a public function. The
+[size comparison tool](../examples/size_diff/main.pel) uses this one.
+
+```pel
+pub fn difference(a: usize, b: usize) -> usize
+    ensures a >= b ==> result == a - b,
+        a < b ==> result == b - a
+{
+    if a > b { return a - b; }
+    return b - a;
+}
+```
+
+Run `pel check examples/size_diff difference`. Pel builds the program,
+prints the proposed machine contract and checks the complete symbol in the
+object and executable. Use `--watch` to repeat on each edit. A JSON response
+includes the proposed `declaration` and the selected `symbol`.
+
+To keep the proof, use a new directory.
+
+```sh
+work=$(mktemp -d)
+pel check examples/size_diff difference --out "$work/proof"
+cat "$work/proof/contract.peli"
+```
+
+Review the declaration before accepting it. The proof establishes what
+the machine code does under that declaration. It does not certify the
+compiler's translation of the source contract. A recipient can specify
+the expected declaration independently.
+
+```sh
+cat > "$work/expected.peli" <<'EOF'
+fn difference(a: usize, b: usize) -> usize
+    stack 0
+    ensures a >= b ==> result == a - b, a < b ==> result == b - a;
+EOF
+pel verify "$work/proof" "$work/expected.peli" --object "$work/proof/component.o" --program "$work/proof/program" --python
+```
+
+This command checks the exact declaration, including its spelling.
+If you store receipts, keep the symbol, interface, machine image and
+linked program together. Different symbols can have the same behavior
+and even the same bytes.
+
+For this form of `pel check`, choose a pure `pub fn` with an explicit
+postcondition. The receiver must support the argument and result types.
+The default claim requires a fixed stack pointer and a symbol with no
+relocations. A bounds check and its trap stay in the proof. The prover
+must show that the trap is unreachable under the stated conditions.
+The caller and the rest of the program remain open.
+
+### A separate declaration
 
 A component has a contract and a separate implementation. The
 [packet reader](../examples/packet/main.pel) imports `load16` to read a

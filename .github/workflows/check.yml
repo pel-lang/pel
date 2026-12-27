@@ -31,4 +31,5 @@ jobs:
           python3 -IB core/tests/component_guards.py
           python3 -IB core/tests/components.py \
             Components.test_complete_named_machine_image Components.test_implicit_loop_relation \
-            Components.test_carry_flag Components.test_scaled_index Components.test_component_export
+            Components.test_carry_flag Components.test_scaled_index Components.test_component_export \
+            Components.test_program_symbol Components.test_condition_in_a_program

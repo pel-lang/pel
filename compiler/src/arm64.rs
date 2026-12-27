@@ -1,5 +1,6 @@
 mod allocate;
 mod cache;
+mod choose;
 mod encode;
 mod files;
 mod heap;

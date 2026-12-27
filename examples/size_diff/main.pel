@@ -20,7 +20,10 @@ fn load(index: usize, t: &mut Table, second: bool) -> (Buffer[u8], error) with i
     return (move(file), 0);
 }
 
-fn difference(a: usize, b: usize) -> usize {
+pub fn difference(a: usize, b: usize) -> usize
+    ensures a >= b ==> result == a - b,
+        a < b ==> result == b - a
+{
     if a > b { return a - b; }
     return b - a;
 }

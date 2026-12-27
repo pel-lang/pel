@@ -100,6 +100,7 @@ pub(crate) enum Scalar {
     Test(u8, i64),
     Sure(i64),
     Jump(i64),
+    Break,
     Ret,
 }
 

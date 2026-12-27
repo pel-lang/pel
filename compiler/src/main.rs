@@ -4,12 +4,53 @@ use std::env;
 use std::fs;
 use std::process::{Command, ExitCode};
 
+fn linker() -> Result<Vec<String>, String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(vec!["cc".into()]);
+    }
+    let sdk = |property: &str| -> Result<String, String> {
+        let output = Command::new("xcrun")
+            .args(["--sdk", "macosx", &format!("--show-sdk-{property}")])
+            .output()
+            .map_err(|e| format!("cannot run xcrun: {e}"))?;
+        let text = String::from_utf8(output.stdout)
+            .map_err(|_| format!("invalid macOS SDK {property}"))?;
+        if !output.status.success() || text.trim().is_empty() || text.contains('\0') {
+            return Err(format!("cannot find the macOS SDK {property}"));
+        }
+        Ok(text.trim().into())
+    };
+    let minimum = env::var("MACOSX_DEPLOYMENT_TARGET")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "11.0".into());
+    Ok(vec![
+        "ld".into(),
+        "-arch".into(),
+        "arm64".into(),
+        "-syslibroot".into(),
+        sdk("path")?,
+        "-platform_version".into(),
+        "macos".into(),
+        minimum,
+        sdk("version")?,
+        "-lSystem".into(),
+    ])
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let next = |args: &mut std::iter::Skip<std::env::Args>| {
         args.next().ok_or_else(|| String::from("missing argument"))
     };
     let mode = next(&mut args)?;
+    if mode == "linker" {
+        if args.next().is_some() {
+            return Err("linker takes no arguments".into());
+        }
+        print!("{}", linker()?.join("\0"));
+        return Ok(());
+    }
     if mode == "watch" || mode == "watch-build" {
         return application::watch(args, mode == "watch-build");
     }
@@ -269,11 +310,18 @@ fn run() -> Result<(), String> {
     if mode == "object" {
         return fs::write(path, bytes).map_err(|e| e.to_string());
     }
+    let command = linker()?;
     let dir = env::temp_dir().join(format!("pel-link-{}", std::process::id()));
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let object = dir.join("unit.o");
-    let status = fs::write(&object, bytes)
-        .and_then(|_| Command::new("cc").arg(&object).arg("-o").arg(path).status());
+    let status = fs::write(&object, bytes).and_then(|_| {
+        Command::new(&command[0])
+            .args(&command[1..])
+            .arg(&object)
+            .arg("-o")
+            .arg(path)
+            .status()
+    });
     let _ = fs::remove_file(&object);
     let _ = fs::remove_dir(&dir);
     let status = status.map_err(|e| e.to_string())?;

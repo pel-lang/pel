@@ -167,4 +167,22 @@ pub(super) fn run(body: &mut Body) {
     for (i, end) in edits {
         body.blocks[i].end = end;
     }
+    let order = body.order();
+    let mut incoming = vec![0usize; body.blocks.len()];
+    incoming[0] = 1;
+    for &i in &order {
+        for to in body.blocks[i].end.targets() {
+            incoming[to] += 1;
+        }
+    }
+    for i in order {
+        while let Exit::Jump(to) = body.blocks[i].end {
+            if to == i || incoming[to] != 1 {
+                break;
+            }
+            let next = std::mem::take(&mut body.blocks[to]);
+            body.blocks[i].ops.extend(next.ops);
+            body.blocks[i].end = next.end;
+        }
+    }
 }

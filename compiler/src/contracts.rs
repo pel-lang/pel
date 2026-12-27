@@ -374,6 +374,68 @@ impl<'a> Scope<'a> {
     }
 }
 
+pub(crate) fn same(a: &Term, b: &Term) -> bool {
+    if a.ty != b.ty {
+        return false;
+    }
+    match (&a.node, &b.node) {
+        (Node::Literal(i), Node::Literal(j)) => i == j,
+        (Node::Input(i), Node::Input(j)) => i == j,
+        (Node::Length(a), Node::Length(b)) => same(a, b),
+        (Node::Index(v, i), Node::Index(w, j)) => same(v, w) && same(i, j),
+        (Node::Binary(op, x, y), Node::Binary(other, u, v)) => {
+            op == other && same(x, u) && same(y, v)
+        }
+        _ => false,
+    }
+}
+
+fn complementary(a: &Term, b: &Term) -> bool {
+    use Binary::*;
+    match (&a.node, &b.node) {
+        (Node::Not(v), _) => same(v, b),
+        (_, Node::Not(v)) => same(a, v),
+        (Node::Binary(x, l, r), Node::Binary(y, u, v)) => {
+            let (direct, reversed) = match x {
+                Eq => (Ne, Ne),
+                Ne => (Eq, Eq),
+                Lt => (Ge, Le),
+                Le => (Gt, Lt),
+                Gt => (Le, Ge),
+                Ge => (Lt, Gt),
+                _ => return false,
+            };
+            *y == direct && same(l, u) && same(r, v) || *y == reversed && same(l, v) && same(r, u)
+        }
+        _ => false,
+    }
+}
+
+fn consequences(term: &Term, contract: &Contract) -> Vec<String> {
+    let implication = |test: &Term, clause: &Term| {
+        format!(
+            "{} ==> {}",
+            test.display(contract),
+            clause.display(contract)
+        )
+    };
+    if let Node::Binary(Binary::Or, a, b) = &term.node {
+        if let Node::Not(test) = &a.node {
+            if !matches!(test.node, Node::Forall(..)) {
+                return vec![implication(test, b)];
+            }
+        }
+        if let (Node::Binary(Binary::And, x, yes), Node::Binary(Binary::And, y, no)) =
+            (&a.node, &b.node)
+        {
+            if complementary(x, y) {
+                return vec![implication(x, yes), implication(y, no)];
+            }
+        }
+    }
+    vec![term.display(contract)]
+}
+
 fn operation(op: Binary) -> (&'static str, u8) {
     use Binary::*;
     match op {
@@ -503,6 +565,26 @@ pub(crate) fn page_type(t: Type) -> Result<String> {
     }
 }
 
+fn write_clauses(decl: &mut String, kind: &str, terms: impl Iterator<Item = String>) {
+    let mut column = 0;
+    for (i, text) in terms.enumerate() {
+        let head = if i == 0 {
+            format!("\n    {kind} ")
+        } else if column + text.len() + 2 > 75 || text.starts_with("forall ") {
+            ",\n        ".into()
+        } else {
+            ", ".into()
+        };
+        if let Some((_, rest)) = head.split_once('\n') {
+            column = rest.len();
+        } else {
+            column += head.len();
+        }
+        write!(decl, "{head}{text}").unwrap();
+        column += text.len();
+    }
+}
+
 pub fn page(g: &Graph, stack: u64) -> Result<String> {
     g.require_plain_image()?;
     if let Some(claim) = &g.contract.selected {
@@ -530,26 +612,14 @@ pub fn page(g: &Graph, stack: u64) -> Result<String> {
         args.join(", "),
         page_type(ty)?
     );
-    for (kind, terms) in [("requires", &g.contract.pre), ("ensures", &g.contract.post)] {
-        let mut column = 0;
-        for (i, t) in terms.iter().enumerate() {
-            let text = t.display(&g.contract);
-            let head = if i == 0 {
-                format!("\n    {kind} ")
-            } else if column + text.len() + 2 > 75 || matches!(t.node, Node::Forall(..)) {
-                ",\n        ".into()
-            } else {
-                ", ".into()
-            };
-            if let Some((_, rest)) = head.split_once('\n') {
-                column = rest.len();
-            } else {
-                column += head.len();
-            }
-            write!(&mut decl, "{head}{text}").unwrap();
-            column += text.len();
-        }
-    }
+    let pre = g.contract.pre.iter().map(|term| term.display(&g.contract));
+    let post = g
+        .contract
+        .post
+        .iter()
+        .flat_map(|term| consequences(term, &g.contract));
+    write_clauses(&mut decl, "requires", pre);
+    write_clauses(&mut decl, "ensures", post);
     decl.push_str(";\n");
     Ok(decl)
 }
