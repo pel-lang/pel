@@ -1,0 +1,62 @@
+struct Cell {
+    revision: usize,
+    position: u16,
+    writer: u8,
+}
+
+struct Edit {
+    slot: usize,
+    length: usize,
+}
+
+fn paint[B](pool: &mut Arena[B,Cell], h: &mut Extent[B,Cell], change: Edit, revision: usize) -> (usize, error) {
+    reshape[B,Cell](pool, h, change.length)?;
+    let mut data = access[B,Cell](pool, h)?;
+    let mut sum = 0;
+    for i in 0..data.len() {
+        sum = sum + (data[i].revision + data[i].position * 8192 + data[i].writer) * (i + 1);
+        data[i] = Cell { revision: revision, position: i + 1, writer: change.slot + 1 };
+    }
+    return (sum, 0);
+}
+
+pub fn trace(cells: &mut [Cell], tags: &mut [u8], edits: &[Edit], log: &mut [usize]) -> error {
+    let mut p = brand B in arena[Cell](cells, tags)?;
+    using a = claim[B,Cell](p, 0)?;
+    using b = claim[B,Cell](p, 0)?;
+    using c = claim[B,Cell](p, 0)?;
+    using d = claim[B,Cell](p, 0)?;
+    for i in 0..edits.len() {
+        let change = edits[i];
+        if change.slot == 0 {
+            log[i] = paint[B](p, a, change, i + 1)?;
+        } else if change.slot == 1 {
+            log[i] = paint[B](p, b, change, i + 1)?;
+        } else if change.slot == 2 {
+            log[i] = paint[B](p, c, change, i + 1)?;
+        } else if change.slot == 3 {
+            log[i] = paint[B](p, d, change, i + 1)?;
+        } else {
+            return 22;
+        }
+    }
+    return 0;
+}
+
+pub fn turnover(cells: &mut [usize], tags: &mut [u8]) -> (usize, error) {
+    let mut p = brand B in arena[usize](cells, tags)?;
+    using anchor = claim[B,usize](p, 3)?;
+    access[B,usize](p, anchor)?[2] = 100;
+    let mut total = 0;
+    for i in 0..30 {
+        using item = claim[B,usize](p, 4)?;
+        if i == 24 { break; }
+        if i % 2 == 0 { continue; }
+        let mut data = access[B,usize](p, item)?;
+        if data[1] != 0 { fail 31; }
+        data[1] = i;
+        total = total + data[1];
+    }
+    using more = claim[B,usize](p, 4)?;
+    return (total + access[B,usize](p, anchor)?[2] + access[B,usize](p, more)?[1], 0);
+}

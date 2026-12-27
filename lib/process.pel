@@ -1,0 +1,18 @@
+seal {
+    private extern fn os_arg_count() -> usize with io;
+    private extern fn os_argument(index: usize, out: &mut [u8]) -> (usize, error) with io;
+
+    fn argument_count() -> usize with io {
+        return os_arg_count();
+    }
+
+    fn argument(index: usize) -> (Buffer[u8], error) with io {
+        let mut buffer = allocate[u8](0)?;
+        let n = os_argument(index, buffer)?;
+        if n > 0 {
+            resize(buffer, n)?;
+            if os_argument(index, buffer)? != n { fail 5; }
+        }
+        return (move(buffer), 0);
+    }
+}

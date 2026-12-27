@@ -1,0 +1,71 @@
+struct Envelope[K] {
+    key: Handle[K,usize],
+}
+
+fn deliver[K](p: &mut Pool[K,usize], value: usize) -> (Envelope[K], error) with alloc {
+    let h = insert[K,usize](p, value)?;
+    return (Envelope[K] { key: move(h) }, 0);
+}
+
+pub fn recycle(n: usize, mode: usize) -> (usize, error) with alloc {
+    let mut p = brand Store in pool[usize]()?;
+    let first = deliver[Store](p, 1)?;
+    if mode == 1 {
+        let empty = allocate[Envelope[Store]](1)?;
+        let rejected = lookup[Store,usize](p, empty[0].key)?;
+        return (rejected[0], 0);
+    }
+    let mut current = missing[Store,usize]();
+    set_handle[Store,usize](current, first.key)?;
+    for i in 0..n {
+        let value = remove[Store,usize](p, current)?;
+        if value != i+1 || present[Store,usize](p, current) { fail 91; }
+        let h = deliver[Store](p, value+1)?;
+        if present[Store,usize](p, first.key) || present[Store,usize](p, current) { fail 92; }
+        set_handle[Store,usize](current, h.key)?;
+    }
+    if mode == 2 { return (remove[Store,usize](p, first.key)?, 0); }
+    if mode == 3 {
+        let mut empty = allocate[Envelope[Store]](1)?;
+        empty[0].key = current;
+        let copied = take(empty[0]);
+        if !present[Store,usize](p, copied.key) { fail 93; }
+        let mut zero = edit[Store,usize](p, empty[0].key)?;
+        zero[0] = 4;
+    }
+    let result_page = lookup[Store,usize](p, current)?;
+    return (result_page[0], 0);
+}
+
+pub fn transport(n: usize, length: usize) -> (usize, error) with alloc {
+    let mut p = brand Source in pool[Vector[u8]]()?;
+    let mut q = brand Target in pool[Vector[u8]]()?;
+    let h = insert[Source,Vector[u8]](p, vector[u8]()?)?;
+    let mut item = edit[Source,Vector[u8]](p, h)?;
+    for i in 0..length {
+        append[u8](item[0], i%256)?;
+    }
+    for i in 0..n {
+        let other = insert[Source,Vector[u8]](p, vector[u8]()?)?;
+        if same_handle[Source,Vector[u8]](h, other) { fail 94; }
+    }
+    let next = relocate[Source,Target,Vector[u8]](p, q, h)?;
+    if present[Source,Vector[u8]](p, h) { fail 95; }
+    let data = remove[Target,Vector[u8]](q, next)?;
+    for i in 0..length {
+        if data.data[i] != i%256 { fail 96; }
+    }
+    return (data.count, 0);
+}
+
+pub fn pending_frames(n: usize, consume: usize) -> (usize, error) with alloc {
+    let mut output = brand Target in tape()?;
+    let reservation = book[Target](output, n)?;
+    if consume == 0 {
+        let refused = completed[Target](output)?;
+        return (refused.len(), 0);
+    }
+    commit[Target](output, move(reservation))?;
+    let ready = completed[Target](output)?;
+    return (ready.len(), 0);
+}

@@ -1,0 +1,32 @@
+fn ascending(rank: &[u8], x: u64, y: u64) -> bool {
+    return (x >> 32) < (y >> 32);
+}
+
+fn descending(rank: &[u8], x: u64, y: u64) -> bool {
+    return (x >> 32) > (y >> 32);
+}
+
+fn by_rank(rank: &[u8], x: u64, y: u64) -> bool {
+    return rank[x >> 32] < rank[y >> 32];
+}
+
+pub fn reorder(rank: &[u8], work: &mut [u64], n: usize, policy: usize) -> (usize, error) {
+    if n > work.len()/2 { return (0, 28); }
+    if policy > 2 { return (0, 22); }
+    if policy == 2 {
+        for i in 0..n {
+            if (work[i] >> 32) >= rank.len() { return (0, 34); }
+        }
+    }
+    let parts = cut[u64](work[..2*n], n)?;
+    if policy == 0 {
+        stable_sort[u64,u8,fn ascending](rank, parts.first, parts.second)?;
+    } else {
+        if policy == 1 {
+            stable_sort[u64,u8,fn descending](rank, parts.first, parts.second)?;
+        } else {
+            stable_sort[u64,u8,fn by_rank](rank, parts.first, parts.second)?;
+        }
+    }
+    return (n, 0);
+}

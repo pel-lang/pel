@@ -1,0 +1,7 @@
+pub fn bounded(cells: &mut [usize], tags: &mut [u8], offsets: &[usize],
+    edges: &[usize], start: usize, distance: &mut [usize]) -> (usize, error) with alloc {
+    let mut pool = brand B in arena[usize](cells, tags)?;
+    return (breadth[Arena[B,usize], Extent[B,usize],
+        fn claim[B,usize], fn reshape[B,usize], fn access[B,usize]
+    ](pool, offsets, edges, start, distance)?, 0);
+}

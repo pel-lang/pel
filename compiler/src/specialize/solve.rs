@@ -1,0 +1,330 @@
+use super::syntax::Call;
+use super::types::{Declarations, Invocation, Selection, Shell, Symbol, Ty, WORD};
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Context {
+    Body,
+    Fresh,
+    Cleanup,
+    Contract,
+}
+
+#[derive(Clone, Copy)]
+enum Site {
+    Input(usize),
+    OperationInput(usize, usize),
+    OperationResult(usize),
+}
+impl std::fmt::Display for Site {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input(i) => write!(f, "input {}", i + 1),
+            Self::OperationInput(i, j) => write!(f, "operation {} input {}", i + 1, j + 1),
+            Self::OperationResult(i) => write!(f, "operation {} result", i + 1),
+        }
+    }
+}
+
+struct Hole {
+    function: usize,
+    index: usize,
+    binding: Option<(Ty, Site)>,
+}
+
+struct Equations<'a> {
+    names: &'a Declarations,
+    variables: Vec<Hole>,
+}
+
+impl Equations<'_> {
+    fn fresh(&mut self, function: usize, index: usize) -> Ty {
+        let id = self.variables.len();
+        self.variables.push(Hole {
+            function,
+            index,
+            binding: None,
+        });
+        Ty::Hole(id)
+    }
+
+    fn hint(&self, i: usize) -> String {
+        let v = &self.variables[i];
+        format!(
+            "type argument {} of '{}'",
+            v.index + 1,
+            self.names.functions[v.function].name
+        )
+    }
+
+    fn check_occurs(&self, v: usize, t: &Ty) -> Result<()> {
+        let mut stack = vec![t];
+        let mut seen = BTreeSet::new();
+        let mut budget = 65535;
+        while let Some(node) = stack.pop() {
+            if budget == 0 {
+                return Err("inferred type exceeds type expression limits".into());
+            }
+            budget -= 1;
+            match node {
+                Ty::Hole(id) if *id == v => {
+                    return Err(format!("infinite type for {}", self.hint(v)))
+                }
+                Ty::Hole(id) if seen.insert(*id) => {
+                    if let Some((bound, _)) = &self.variables[*id].binding {
+                        stack.push(bound);
+                    }
+                }
+                Ty::Record(_, args) => stack.extend(args.iter()),
+                Ty::Layer(_, inner) => stack.push(inner),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn root<'a>(&'a self, mut node: &'a Ty) -> (&'a Ty, Option<usize>) {
+        let mut origin = None;
+        while let Ty::Hole(i) = node {
+            let Some((next, _)) = &self.variables[*i].binding else {
+                break;
+            };
+            origin = Some(*i);
+            node = next;
+        }
+        (node, origin)
+    }
+
+    fn equal(&mut self, a: &Ty, b: &Ty, site: Site) -> Result<()> {
+        let mut work = vec![(a.clone(), b.clone(), None)];
+        let mut budget = 65535;
+        while let Some((x, y, parent)) = work.pop() {
+            if budget == 0 {
+                return Err("inferred type exceeds type expression limits".into());
+            }
+            budget -= 1;
+            let (x, p) = self.root(&x);
+            let (y, q) = self.root(&y);
+            let origin = p.or(q).or(parent);
+            match (x, y) {
+                (Ty::Hole(i), Ty::Hole(j)) if i == j => {}
+                (Ty::Hole(i), value) | (value, Ty::Hole(i)) => {
+                    self.check_occurs(*i, value)?;
+                    let index = *i;
+                    let binding = value.clone();
+                    self.variables[index].binding = Some((binding, site));
+                }
+                (Ty::Record(a, left), Ty::Record(b, right))
+                    if a == b && left.len() == right.len() =>
+                {
+                    work.extend(
+                        left.iter()
+                            .zip(right.iter())
+                            .rev()
+                            .map(|(x, y)| (x.clone(), y.clone(), origin)),
+                    );
+                }
+                (Ty::Layer(k, x), Ty::Layer(l, y)) if k == l => {
+                    work.push(((**x).clone(), (**y).clone(), origin))
+                }
+                _ if x == y => {}
+                _ => {
+                    if let Some(i) = origin {
+                        let first = self.variables[i].binding.as_ref().unwrap().1;
+                        return Err(format!(
+                            "conflicting types for {} from {first} and {site}",
+                            self.hint(i)
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn input(&mut self, formal: &Ty, actual: &Ty, site: Site) -> Result<()> {
+        match formal {
+            Ty::Layer(Shell::Borrow(_), t) => match actual.value() {
+                value @ (Ty::Record(..) | Ty::Param(_)) => self.equal(t, value, site),
+                _ => Ok(()),
+            },
+            Ty::Layer(_, t) => match actual.element() {
+                Some(value) => self.equal(t, value, site),
+                None => Ok(()),
+            },
+            _ if matches!(actual, Ty::Layer(Shell::Edit, _)) => Ok(()),
+            _ => self.equal(formal, actual.value(), site),
+        }
+    }
+
+    fn freeze(&self, ty: &Ty, depth: usize, left: &mut usize) -> Result<Ty> {
+        if depth > 96 || *left == 0 {
+            return Err("inferred type exceeds type expression limits".into());
+        }
+        *left -= 1;
+        Ok(match self.root(ty).0 {
+            Ty::Hole(i) => {
+                return Err(format!(
+                    "cannot infer {} from inputs and operations. Supply explicit types",
+                    self.hint(if let Ty::Hole(slot) = ty { *slot } else { *i })
+                ))
+            }
+            Ty::Record(id, args) => Ty::Record(
+                *id,
+                args.iter()
+                    .map(|t| self.freeze(t, depth + 1, left))
+                    .collect::<Result<_>>()?,
+            ),
+            Ty::Layer(k, inner) => self.freeze(inner, depth + 1, left)?.wrap(*k),
+            v => v.clone(),
+        })
+    }
+
+    fn finish(&self, selection: &mut Selection) -> Result<()> {
+        for t in &mut selection.parameters {
+            if matches!(t, Ty::Hole(_)) {
+                *t = self.freeze(t, 0, &mut 65535)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Declarations {
+    pub fn resolve(
+        &self,
+        caller: usize,
+        apps: &[Application],
+        call: &Call<'_>,
+        inputs: &[Option<Ty>],
+    ) -> Result<Option<Invocation>> {
+        let name = call.name.as_str();
+        let arguments = &call.arguments;
+        let context = call.context;
+        let fresh = context == Context::Fresh;
+        let infer = matches!(context, Context::Body | Context::Fresh);
+        let Some(symbol) = self.lookup(caller, name)? else {
+            return Ok(None);
+        };
+        if context != Context::Cleanup && inputs.len() != self.signature(symbol).inputs.len() {
+            return Err(format!("wrong number of inputs to '{name}'"));
+        }
+        let Symbol::Function(id) = symbol else {
+            if !arguments.is_empty() || fresh {
+                return Err(format!("operation '{name}' is already specialized"));
+            }
+            return Ok(Some(Invocation {
+                callee: Selection {
+                    symbol,
+                    parameters: Vec::new(),
+                },
+                operations: Vec::new(),
+            }));
+        };
+        let header = &self.functions[id];
+        if header.generative != fresh {
+            return Err("a brand and a generative function require each other".into());
+        }
+        if arguments.operations.len() != header.operations.len() {
+            return Err(format!(
+                "'{name}' expects {} operation arguments, got {}",
+                header.operations.len(),
+                arguments.operations.len()
+            ));
+        }
+        let read = |&ty: &Type| Ty::read(Item::Function(caller), apps, ty);
+        let mut eq = Equations {
+            names: self,
+            variables: Vec::new(),
+        };
+        let mut callee = Selection {
+            symbol,
+            parameters: arguments.types.iter().map(read).collect(),
+        };
+        let mut literals = Vec::new();
+        let given = callee.parameters.len();
+        if given != header.arity {
+            if !infer || given != usize::from(fresh) || given > header.arity {
+                return Err(format!(
+                    "'{name}' expects {} type arguments, got {given}",
+                    header.arity
+                ));
+            }
+            callee
+                .parameters
+                .extend((given..header.arity).map(|i| eq.fresh(id, i)));
+            let signature = callee.signature(self);
+            for (i, (formal, actual)) in signature.inputs.iter().zip(inputs).enumerate() {
+                if let Some(ty) = actual {
+                    if matches!(formal, Ty::Hole(_))
+                        && matches!(
+                            call.operands[i].kind,
+                            Kind::Number(_, _, NumberSource::Literal)
+                        )
+                    {
+                        literals.push((formal.clone(), Site::Input(i)));
+                    } else {
+                        eq.input(formal, ty, Site::Input(i))?;
+                    }
+                }
+            }
+            if eq.variables.iter().all(|slot| slot.binding.is_some()) {
+                eq.finish(&mut callee)?;
+            }
+        }
+        let mut operations = Vec::new();
+        for (i, (arg, (_, expected))) in arguments
+            .operations
+            .iter()
+            .zip(&header.operations)
+            .enumerate()
+        {
+            let symbol = self
+                .lookup(caller, &arg.name)?
+                .ok_or_else(|| format!("unknown operation '{}'", arg.name))?;
+            let mut selection = Selection {
+                symbol,
+                parameters: arg.types.iter().map(read).collect(),
+            };
+            match symbol {
+                Symbol::Slot { .. } if !arg.types.is_empty() => {
+                    return Err(format!("operation '{}' is already specialized", arg.name))
+                }
+                Symbol::Slot { .. } => {}
+                Symbol::Function(target) => {
+                    let f = &self.functions[target];
+                    if !f.operations.is_empty()
+                        || f.generative
+                        || (f.arity != arg.types.len() && (!infer || !arg.types.is_empty()))
+                    {
+                        return Err(format!("expected a concrete operation for '{}'", arg.name));
+                    }
+                    if selection.parameters.is_empty() {
+                        selection
+                            .parameters
+                            .extend((0..f.arity).map(|j| eq.fresh(target, j)));
+                    }
+                }
+            }
+            let wanted = expected.instance(Item::Function(id), &callee.parameters);
+            let actual = selection.signature(self);
+            for (j, (a, b)) in wanted.inputs.iter().zip(&actual.inputs).enumerate() {
+                eq.equal(a, b, Site::OperationInput(i, j))?;
+            }
+            if let (Some(a), Some(b)) = (&wanted.result, &actual.result) {
+                eq.equal(a, b, Site::OperationResult(i))?;
+            }
+            operations.push(selection);
+        }
+        for (formal, site) in literals {
+            if !matches!(eq.root(&formal).0, Ty::Number(_) | Ty::Param(_)) {
+                eq.equal(&formal, &WORD, site)?;
+            }
+        }
+        eq.finish(&mut callee)?;
+        for op in &mut operations {
+            eq.finish(op)?;
+        }
+        Ok(Some(Invocation { callee, operations }))
+    }
+}

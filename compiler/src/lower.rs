@@ -1,0 +1,895 @@
+use crate::ir::*;
+use crate::layout::Layout;
+mod index;
+mod instances;
+mod product;
+mod rights;
+mod scoped;
+mod sums;
+use crate::tree::*;
+use scoped::{Exit, Guard};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Result<T> = std::result::Result<T, String>;
+
+pub(crate) use instances::Instances;
+
+pub fn lower(source: &crate::specialize::Concrete) -> Result<Module> {
+    make(source).map(|(module, _)| module)
+}
+
+pub(crate) fn make(source: &crate::specialize::Concrete) -> Result<(Module, Instances)> {
+    let affine = crate::layout::classify(&source.records)?;
+    let memory = crate::storage::Memory::new(&source.records)?;
+    let instances = instances::Instances::new(source, affine)?;
+    let mut graphs = Vec::new();
+    for (id, f) in source.functions.iter().enumerate() {
+        graphs.push(emit(&source.records, &memory, &instances, id, f)?);
+    }
+    static_dependencies(&mut graphs);
+    Ok((Module { graphs, memory }, instances))
+}
+
+fn static_dependencies(graphs: &mut [Graph]) {
+    let mut pending = (0..graphs.len())
+        .filter(|&i| graphs[i].data != StaticData::Absent)
+        .collect::<Vec<_>>();
+    if pending.is_empty() {
+        return;
+    }
+    let mut callers = vec![Vec::new(); graphs.len()];
+    for (id, graph) in graphs.iter().enumerate() {
+        for callee in graph.calls() {
+            callers[callee].push(id);
+        }
+    }
+    while let Some(callee) = pending.pop() {
+        for &caller in &callers[callee] {
+            if graphs[caller].data == StaticData::Absent {
+                graphs[caller].data = StaticData::Callee;
+                pending.push(caller);
+            }
+        }
+    }
+}
+
+pub(crate) fn rebuild(
+    records: &[Record],
+    module: &Module,
+    instances: &Instances,
+    id: usize,
+    f: &Function,
+) -> Option<Result<Graph>> {
+    if Instances::layout(f, records).ok()? != module.graphs[id].sig {
+        return None;
+    }
+    let mut graph = match emit(records, &module.memory, instances, id, f) {
+        Ok(graph) => graph,
+        Err(error) => return Some(Err(error)),
+    };
+    match (graph.data, module.graphs[id].data) {
+        (StaticData::Local(_), StaticData::Local(_)) => {}
+        (StaticData::Local(_), _) | (_, StaticData::Local(_)) => return None,
+        (_, before) => graph.data = before,
+    }
+    Some(Ok(graph))
+}
+
+fn emit(
+    records: &[Record],
+    memory: &crate::storage::Memory,
+    instances: &Instances,
+    id: usize,
+    f: &Function,
+) -> Result<Graph> {
+    let decl = instances.signature(id);
+    let sig = (*decl).clone();
+    if sig.public
+        && sig
+            .inputs
+            .iter()
+            .any(|ty| matches!(ty, Type::View(u, _) if memory.sealed(*u)))
+    {
+        return Err(format!(
+            "line {}: public slices cannot convey sealed values",
+            f.line
+        ));
+    }
+    if sig.public
+        && sig
+            .inputs
+            .iter()
+            .any(|ty| matches!(ty,Type::View(unit,_) if memory.managed(*unit).is_some()))
+    {
+        return Err(format!(
+            "line {}: public slices cannot contain owned allocations",
+            f.line
+        ));
+    }
+    let graph = Graph {
+        data: StaticData::Absent,
+        interface: match &f.specification {
+            Specification::Imported(text) => Some(Interface {
+                name: f.name.clone(),
+                policy: Some(text.clone()),
+                stack: f.stack,
+            }),
+            Specification::Host => Some(Interface {
+                name: format!("pel_host_{}", f.name),
+                policy: None,
+                stack: None,
+            }),
+            _ => None,
+        },
+        sig,
+        file_line: f.line,
+        body: (0, 0),
+        places: Vec::new(),
+        regs: Vec::new(),
+        blocks: Vec::new(),
+        cleanup: BTreeMap::new(),
+        obligations: Default::default(),
+        captures: Default::default(),
+        contract: crate::contracts::validate(f, &decl, records)?,
+    };
+    let mut build = Build {
+        graph,
+        seal: f.seal,
+        records,
+        instances,
+        memory,
+        names: Vec::new(),
+        rights: Default::default(),
+        heads: Vec::new(),
+        loops: Vec::new(),
+        guards: Vec::new(),
+        staged: Vec::new(),
+        failure_code: None,
+        next_temporary: 0,
+        recover: None,
+        at: Some(0),
+        line: f.line,
+    };
+    build.block();
+    let params = &decl.parameters;
+    for ((name, _), layout) in f.inputs.iter().zip(params) {
+        for leaf in &layout.leaves {
+            let p = build.bind(&format!("{name}{}", leaf.path), leaf.ty, leaf.address, None)?;
+            if leaf.ty.owned() {
+                build.push(Op::Adopt(p), None, None);
+            }
+        }
+    }
+    for ((name, _), layout) in f.inputs.iter().zip(params) {
+        build.groups(
+            name,
+            layout,
+            matches!(layout.ty, Type::Record(_, Mode::Unique)),
+        )?;
+        if instances.affine(layout.ty) {
+            build.link_value(build.slot(name)?)?;
+        }
+    }
+    build.stage_result(&f.body)?;
+    for guard in &f.requires {
+        build.line = guard.line;
+        let pred = build.truth(guard)?;
+        build.emit(Op::Guard(pred), None, None, false)?;
+    }
+    let entry = build.at.unwrap();
+    build.graph.body = (entry, build.graph.blocks[entry].steps.len());
+    if build.graph.interface.is_some() {
+        let args = (0..params.len())
+            .map(|i| Actual::Value(build.load(i)))
+            .collect();
+        let value = f.result.value().map(|ty| build.reg(ty, None));
+        let error = f.result.fails().then(|| build.reg(WORD, None));
+        build.push(Op::Foreign(args), value, error);
+        build.close(End::Return(value, error));
+    } else {
+        build.scope(&f.body)?;
+    }
+    if build.at.is_some() {
+        return Err(build.error("missing return"));
+    }
+    build.rights.verify(&build.graph)?;
+    Ok(build.graph)
+}
+
+#[derive(Clone, Copy)]
+struct Loop {
+    next: Label,
+    exit: Label,
+    scope: usize,
+}
+
+struct Build<'a, 'b> {
+    graph: Graph,
+    seal: Option<usize>,
+    records: &'a [Record],
+    instances: &'b Instances,
+    memory: &'b crate::storage::Memory,
+    names: Vec<Slot>,
+    rights: rights::Rights,
+    heads: Vec<Option<Slot>>,
+    loops: Vec<Loop>,
+    guards: Vec<Guard>,
+    staged: Vec<Slot>,
+    failure_code: Option<Slot>,
+    next_temporary: usize,
+    recover: Option<sums::Handler>,
+    at: Option<Label>,
+    line: usize,
+}
+
+impl Build<'_, '_> {
+    fn error(&self, s: impl std::fmt::Display) -> String {
+        format!("line {}: {s}", self.line)
+    }
+    fn need(&self, effect: Effects) -> Result<()> {
+        if self.graph.sig.effects < effect {
+            return Err(self.error(format!("operation needs {effect:?} effects")));
+        }
+        Ok(())
+    }
+    fn block(&mut self) -> Label {
+        let id = self.graph.blocks.len();
+        self.graph.blocks.push(Block {
+            steps: Vec::new(),
+            end: End::Open,
+            unwind: None,
+        });
+        id
+    }
+    fn head(&self) -> Option<Slot> {
+        self.names.last().and_then(|&p| self.heads[p])
+    }
+    fn close(&mut self, end: End) {
+        let id = self.at.take().unwrap();
+        if matches!(end, End::Return(..) | End::Fail(_)) {
+            self.graph.blocks[id].unwind = self.head();
+        }
+        self.graph.blocks[id].end = end;
+    }
+    fn reg(&mut self, ty: Type, from: Option<Slot>) -> Value {
+        let id = self.graph.regs.len();
+        self.graph.regs.push(Register { ty, from });
+        id
+    }
+    fn push(&mut self, op: Op, value: Option<Value>, error: Option<Value>) {
+        let call = matches!(op, Op::Call(..));
+        self.graph.blocks[self.at.unwrap()].steps.push(Step {
+            op,
+            value,
+            error,
+            line: self.line,
+        });
+        if call {
+            self.complete_call();
+        }
+    }
+    fn raw(&mut self, op: Op, ty: Type, from: Option<Slot>) -> Value {
+        let id = self.reg(ty, from);
+        self.push(op, Some(id), None);
+        id
+    }
+    fn num(&mut self, n: u64) -> Value {
+        self.raw(Op::Constant(n), WORD, None)
+    }
+    fn emit(
+        &mut self,
+        op: Op,
+        ty: Option<Type>,
+        from: Option<Slot>,
+        fails: bool,
+    ) -> Result<Option<Value>> {
+        let value = ty.map(|t| self.reg(t, from));
+        let status = fails.then(|| self.reg(WORD, None));
+        self.push(op, value, status);
+        if let Some(code) = status {
+            let good = self.block();
+            let bad = self.block();
+            let zero = self.num(0);
+            let test = self.raw(Op::Binary(Binary::Eq, code, zero), Type::Bool, None);
+            self.close(End::Branch(test, good, bad));
+            self.at = Some(bad);
+            self.propagate(code)?;
+            self.at = Some(good);
+        }
+        Ok(value)
+    }
+    fn checked(&mut self, op: Op, ty: Type, from: Option<Slot>) -> Result<Value> {
+        self.emit(op, Some(ty), from, true)?
+            .ok_or_else(|| self.error("expected operation result"))
+    }
+    fn bind(&mut self, name: &str, ty: Type, mutable: bool, parent: Option<Slot>) -> Result<Slot> {
+        self.memory.validate(ty).map_err(|e| self.error(e))?;
+        if !name.is_empty() && (self.lookup_name(name).is_some() || name == "result") {
+            return Err(self.error(format!("duplicate or reserved binding '{name}'")));
+        }
+        let id = self.graph.places.len();
+        self.graph.places.push(Place {
+            name: name.into(),
+            ty,
+            mutable,
+            parent,
+            reborrow: None,
+            address: None,
+            home: None,
+        });
+        let mut head = self.head();
+        if ty.owned() {
+            self.graph.cleanup.insert(id, head);
+            head = Some(id);
+        }
+        self.heads.push(head);
+        self.names.push(id);
+        self.start_value(id);
+        Ok(id)
+    }
+    fn lookup_name(&self, n: &str) -> Option<Slot> {
+        self.names
+            .iter()
+            .rev()
+            .copied()
+            .find(|&p| self.graph.places[p].name == n)
+    }
+    fn slot(&self, n: &str) -> Result<Slot> {
+        self.lookup_name(n)
+            .ok_or_else(|| self.error(format!("unknown binding '{n}'")))
+    }
+    fn temporary(&mut self) -> String {
+        let id = self.next_temporary;
+        self.next_temporary += 1;
+        format!("$temporary{id}")
+    }
+    fn inspect(&self, ty: Type) -> Result<()> {
+        if let Type::Record(id, _) = ty {
+            let r = &self.records[id];
+            if !r.representation.visible(self.seal) {
+                return Err(self.error(format!("representation of '{}' is sealed", r.name)));
+            }
+        }
+        Ok(())
+    }
+    fn describe(&self, ty: Type) -> String {
+        if let Type::Record(id, access) = ty {
+            format!("{access:?} {}", self.records[id].name)
+        } else {
+            format!("{ty:?}")
+        }
+    }
+    fn member(&self, p: Slot, name: &str) -> Result<Slot> {
+        let record = &self.graph.places[p];
+        self.inspect(record.ty)?;
+        self.slot(&format!("{}.{name}", record.name))
+    }
+    fn operand(&mut self, x: &Expr) -> Result<Slot> {
+        if x.path().is_some() {
+            return self.place(x);
+        }
+        match &x.kind {
+            Kind::Field(base, name) => {
+                let p = self.operand(base)?;
+                self.member(p, name)
+            }
+            Kind::Record(..) | Kind::Variant(..) | Kind::Call(..) => {
+                let name = self.temporary();
+                self.declaration(&name, false, None, x)?;
+                self.slot(&name)
+            }
+            _ => Err(self.error("expected a record operand")),
+        }
+    }
+    fn trim(&mut self, mark: usize) {
+        self.cleanup(mark);
+        self.names.truncate(mark);
+    }
+    fn condition(&mut self, x: &Expr) -> Result<Value> {
+        let mark = self.names.len();
+        let value = self.truth(x)?;
+        self.trim(mark);
+        Ok(value)
+    }
+    fn place(&mut self, x: &Expr) -> Result<Slot> {
+        let p = self.resolve_place(x)?;
+        self.observe(p);
+        Ok(p)
+    }
+    fn resolve_place(&self, x: &Expr) -> Result<Slot> {
+        match &x.kind {
+            Kind::Name(name) => self.slot(name),
+            Kind::Field(base, name) => self.member(self.resolve_place(base)?, name),
+            _ => Err(self.error("expected a named binding or field")),
+        }
+    }
+    fn load(&mut self, p: Slot) -> Value {
+        let ty = self.graph.view(p);
+        self.raw(Op::Load(p), ty, (!ty.scalar()).then_some(p))
+    }
+    fn ty(&self, v: Value) -> Type {
+        self.graph.regs[v].ty
+    }
+    fn fit(&mut self, v: Value, to: Type) -> Result<Value> {
+        let actual = self.ty(v);
+        if actual == to {
+            return Ok(v);
+        }
+        if actual.number() && to.number() {
+            if to.maximum() >= actual.maximum() {
+                return Ok(v);
+            }
+            return self.checked(Op::Fits(v), to, None);
+        }
+        if let (Type::View(a, true), Type::View(b, false)) = (actual, to) {
+            if a == b {
+                return Ok(v);
+            }
+        }
+        Err(self.error(format!("expected {to:?}, found {actual:?}")))
+    }
+    fn truth(&mut self, x: &Expr) -> Result<Value> {
+        let v = self.eval(x)?;
+        self.fit(v, Type::Bool)
+    }
+    fn word(&mut self, x: &Expr) -> Result<Value> {
+        let v = self.eval(x)?;
+        self.fit(v, WORD)
+    }
+    fn slice(&mut self, x: &Expr) -> Result<(Value, Unit, bool)> {
+        let v = self.eval(x)?;
+        match self.ty(v) {
+            Type::View(u, w) => Ok((v, u, w)),
+            _ => Err(self.error("expected a slice")),
+        }
+    }
+    fn eval(&mut self, x: &Expr) -> Result<Value> {
+        self.line = x.line;
+        if let Some(access) = self.indexed(x)? {
+            return self.read_value(&access);
+        }
+        match &x.kind {
+            Kind::Bytes(bytes) => {
+                let ty = Type::View(Unit::Byte, false);
+                let root = if let StaticData::Local(slot) = self.graph.data {
+                    slot
+                } else {
+                    let slot = self.bind("", ty, false, None)?;
+                    self.graph.data = StaticData::Local(slot);
+                    slot
+                };
+                Ok(self.raw(Op::Bytes(bytes.clone()), ty, Some(root)))
+            }
+            Kind::Number(n, unit, _) => Ok(self.raw(Op::Constant(*n), Type::Number(*unit), None)),
+            Kind::Forall(..) => Err(self.error("quantifiers are only available in postconditions")),
+            Kind::Truth(b) => Ok(self.raw(Op::Constant(u64::from(*b)), Type::Bool, None)),
+            Kind::Name(_) | Kind::Field(..) => {
+                let p = self.operand(x)?;
+                if matches!(self.graph.places[p].ty, Type::Record(..)) {
+                    return Err(self.error("expected a field or scalar value"));
+                }
+                Ok(self.load(p))
+            }
+            Kind::Record(..) | Kind::Variant(..) => Err(self.error("expected a scalar expression")),
+            Kind::Length(view) => {
+                let (v, _, _) = self.slice(view)?;
+                Ok(self.raw(Op::Len(v), WORD, None))
+            }
+            Kind::Index(..) => unreachable!(),
+            Kind::Range(view, first, last) => {
+                let (v, _, _) = self.slice(view)?;
+                let lo = if let Some(e) = first {
+                    self.word(e)?
+                } else {
+                    self.num(0)
+                };
+                let hi = if let Some(e) = last {
+                    self.word(e)?
+                } else {
+                    self.raw(Op::Len(v), WORD, None)
+                };
+                self.checked(Op::Part(v, lo, hi), self.ty(v), self.graph.regs[v].from)
+            }
+            Kind::Not(e) => {
+                let a = self.truth(e)?;
+                Ok(self.raw(Op::Not(a), Type::Bool, None))
+            }
+            Kind::Binary(Binary::And | Binary::Or, l, r) => {
+                let or = matches!(x.kind, Kind::Binary(Binary::Or, ..));
+                let a = self.truth(l)?;
+                let dest = self.bind("", Type::Bool, true, None)?;
+                self.push(Op::Bind(dest, a), None, None);
+                let right = self.block();
+                let join = self.block();
+                self.close(if or {
+                    End::Branch(a, join, right)
+                } else {
+                    End::Branch(a, right, join)
+                });
+                self.at = Some(right);
+                let b = self.condition(r)?;
+                self.push(Op::Bind(dest, b), None, None);
+                self.close(End::Jump(join));
+                self.at = Some(join);
+                Ok(self.load(dest))
+            }
+            Kind::Binary(op, l, r) => {
+                use Binary::*;
+                let a = self.eval(l)?;
+                let b = self.eval(r)?;
+                let numeric = self.ty(a).number() && self.ty(b).number();
+                if !numeric
+                    && !(matches!(op, Eq | Ne)
+                        && self.ty(a) == Type::Bool
+                        && self.ty(b) == Type::Bool)
+                {
+                    return Err(self.error("incompatible operands"));
+                }
+                let node = Op::Binary(*op, a, b);
+                match op {
+                    Eq | Ne | Lt | Gt | Le | Ge => Ok(self.raw(node, Type::Bool, None)),
+                    Xor | Band | Bor => Ok(self.raw(node, WORD, None)),
+                    _ => self.checked(node, WORD, None),
+                }
+            }
+            Kind::Call(n, _, args, q) => self
+                .call(n, args, *q)?
+                .ok_or_else(|| self.error("expected a result")),
+        }
+    }
+    fn buffer(&mut self, e: &Expr) -> Result<(Slot, Unit)> {
+        let p = self.buffer_place(e)?;
+        let b = &self.graph.places[p];
+        match b.ty {
+            Type::Buffer(u) if b.mutable => Ok((p, u)),
+            Type::Edit(u) => Ok((p, u)),
+            _ => Err(self.error(format!("'{}' needs to own a mutable buffer", b.name))),
+        }
+    }
+    fn call(&mut self, name: &str, args: &[Expr], q: bool) -> Result<Option<Value>> {
+        if q && !self.can_propagate() {
+            return Err(self.error("propagating an error needs a fallible result"));
+        }
+        match (name, args, q) {
+            ("move", [x], false) => {
+                let p = self.place(x)?;
+                if !self.graph.places[p].ty.scalar() {
+                    return Err(self.error("expected a scalar value"));
+                }
+                Ok(Some(self.load(p)))
+            }
+            ("resize", [x, size], true) => {
+                self.need(Effects::Alloc)?;
+                let (p, _) = self.buffer(x)?;
+                let n = self.word(size)?;
+                self.observe(p);
+                self.emit(Op::Resize(p, n), None, None, true)
+            }
+            ("drop", [x], false) => {
+                let p = self.place(x)?;
+                if !self.graph.places[p].ty.owned() {
+                    return Err(self.error("only an owner can release a buffer"));
+                }
+                self.push(Op::Drop(p), None, None);
+                Ok(None)
+            }
+            ("read" | "write", [fd, s], true) => {
+                self.need(Effects::Io)?;
+                let f = self.word(fd)?;
+                let v = self.eval(s)?;
+                let v = self.fit(v, Type::View(Unit::Byte, name == "read"))?;
+                let op = if name == "read" {
+                    Op::Input(f, v)
+                } else {
+                    Op::Output(f, v)
+                };
+                self.emit(op, Some(WORD), None, true)
+            }
+            _ => {
+                let id = self
+                    .instances
+                    .get(name)
+                    .ok_or_else(|| self.error(format!("unknown call to '{name}'")))?;
+                let sig = self.instances.signature(id);
+                if sig.output.is_some() {
+                    if matches!(sig.result.value(), Some(Type::Record(..))) {
+                        return Err(self.error("expected a field or scalar value"));
+                    }
+                    let name = self.temporary();
+                    self.project_call(id, &name, false, args, q, false)?;
+                    let p = self.slot(&name)?;
+                    return Ok(Some(self.load(p)));
+                }
+                let inputs = self.actuals(id, args, q, false)?;
+                self.emit(Op::Call(id, inputs), sig.result.value(), None, q)
+            }
+        }
+    }
+    fn cleanup(&mut self, n: usize) {
+        for i in (n..self.names.len()).rev() {
+            let p = self.names[i];
+            if self.graph.places[p].ty.owned() {
+                self.push(Op::Release(p), None, None);
+            }
+        }
+    }
+    fn scope(&mut self, stmts: &[Stmt]) -> Result<()> {
+        let start = self.names.len();
+        let registered = self.guards.len();
+        for s in stmts {
+            self.line = s.line;
+            if self.at.is_none() {
+                return Err(self.error("unreachable statement"));
+            }
+            let mark = self.names.len();
+            self.stmt(&s.kind)?;
+            if self.at.is_some() && matches!(s.kind, Action::Put(..) | Action::Do(_)) {
+                self.trim(mark);
+            }
+        }
+        if self.at.is_some() {
+            self.leave(start, Exit::Next)?;
+        }
+        self.guards.truncate(registered);
+        self.names.truncate(start);
+        Ok(())
+    }
+    fn declaration(
+        &mut self,
+        name: &str,
+        mutable: bool,
+        annotation: Option<Type>,
+        x: &Expr,
+    ) -> Result<()> {
+        self.initialize(name, mutable, annotation, x)?;
+        self.home(name)
+    }
+    fn home(&mut self, name: &str) -> Result<()> {
+        let root = self.slot(name)?;
+        self.link_value(root)?;
+        if let Type::Record(id, _) = self.graph.places[root].ty {
+            for (i, (path, _, _)) in self.memory.frames[id].fields.iter().enumerate() {
+                let field = self.slot(&format!("{name}{path}"))?;
+                self.graph.places[field].home = Some((root, i));
+            }
+        }
+        Ok(())
+    }
+    fn initialize(
+        &mut self,
+        name: &str,
+        mutable: bool,
+        annotation: Option<Type>,
+        x: &Expr,
+    ) -> Result<()> {
+        if let Some(access) = self.indexed(x)? {
+            return self.read_element(&access, name, mutable, annotation, false);
+        }
+        if let Kind::Call(f, _, args, false) = &x.kind {
+            if f == "take" && args.len() == 1 {
+                let access = self
+                    .indexed(&args[0])?
+                    .ok_or_else(|| self.error("take needs an indexed place"))?;
+                return self.read_element(&access, name, mutable, annotation, true);
+            }
+        }
+        if self.product_binding(name, mutable, annotation, x)? {
+            return Ok(());
+        }
+        if let Kind::Call(f, u, args, q) = &x.kind {
+            if let ("allocate", [t], [size], true) =
+                (f.as_str(), u.types.as_slice(), args.as_slice(), *q)
+            {
+                self.need(Effects::Alloc)?;
+                if !self.can_propagate() {
+                    return Err(self.error("allocation needs a fallible result"));
+                }
+                let ty = Type::Buffer(t.element().map_err(|e| self.error(e))?);
+                if annotation.is_some_and(|a| a != ty) {
+                    return Err(self.error("different buffer type"));
+                }
+                let n = self.word(size)?;
+                let p = self.bind(name, ty, mutable, None)?;
+                self.push(Op::New(p), None, None);
+                self.emit(Op::Resize(p, n), None, None, true)?;
+                return Ok(());
+            }
+            if let ("move", [], [src], false) =
+                (f.as_str(), u.types.as_slice(), args.as_slice(), *q)
+            {
+                let from = self.place(src)?;
+                let ty = self.graph.places[from].ty;
+                if ty.scalar() {
+                    let value = self.load(from);
+                    return self.bind_value(name, mutable, annotation, value);
+                }
+                if !ty.owned() || annotation.is_some_and(|t| t != ty) {
+                    return Err(self.error("move needs an owner of the same type"));
+                }
+                let to = self.bind(name, ty, mutable, None)?;
+                self.push(Op::Move(from, to), None, None);
+                return Ok(());
+            }
+        }
+        let id = self.eval(x)?;
+        self.bind_value(name, mutable, annotation, id)
+    }
+
+    fn bind_value(
+        &mut self,
+        name: &str,
+        mutable: bool,
+        annotation: Option<Type>,
+        id: Value,
+    ) -> Result<()> {
+        let ty = annotation.unwrap_or_else(|| match self.ty(id) {
+            Type::View(u, _) => Type::View(u, mutable),
+            other => other,
+        });
+        let v = self.fit(id, ty)?;
+        let parent = self.graph.regs[v].from;
+        let p = self.bind(name, ty, mutable, parent)?;
+        self.push(Op::Bind(p, v), None, None);
+        Ok(())
+    }
+
+    fn stmt(&mut self, action: &Action) -> Result<()> {
+        match action {
+            Action::Match(kind, subject, arms) => self.matching(*kind, subject, arms)?,
+            Action::Using(name, acquisition) => self.acquire(name, acquisition)?,
+            Action::Let {
+                name,
+                mutable,
+                annotation,
+                init,
+                ..
+            } => self.declaration(name, *mutable, *annotation, init)?,
+            Action::Put(place, x) => {
+                if let Some(access) = self.indexed(place)? {
+                    return self.write_element(&access, x);
+                }
+                match &place.kind {
+                    Kind::Name(_) | Kind::Field(..) => {
+                        let p = self.place(place)?;
+                        let ty = self.graph.places[p].ty;
+                        if !self.graph.places[p].mutable || !ty.scalar() {
+                            return Err(
+                                self.error("only mutable numbers and booleans can be reassigned")
+                            );
+                        }
+                        let v = self.eval(x)?;
+                        let v = self.fit(v, ty)?;
+                        self.observe(p);
+                        self.push(Op::Bind(p, v), None, None);
+                    }
+                    _ => return Err(self.error("expected an assignable place")),
+                }
+            }
+            Action::Do(x) => {
+                let Kind::Call(name, _, args, q) = &x.kind else {
+                    return Err(self.error("expected a call"));
+                };
+                if self.call(name, args, *q)?.is_some() {
+                    return Err(self.error("unused result"));
+                }
+            }
+            Action::Fail(x) => {
+                if !self.graph.sig.result.fails() {
+                    return Err(self.error("fail needs a fallible result"));
+                }
+                let code = self.word(x)?;
+                let zero = self.num(0);
+                let ok = self.raw(Op::Binary(Binary::Ne, code, zero), Type::Bool, None);
+                self.push(Op::Assert(ok), None, None);
+                self.failure(code, self.guards.len())?;
+            }
+            Action::Return(xs) if self.graph.sig.output.is_some() => self.publish(xs)?,
+            Action::Return(xs) => {
+                let pair = match (self.graph.sig.result, xs.as_slice()) {
+                    (ResultType::Value(t), [x]) => {
+                        let v = self.eval(x)?;
+                        (Some(self.fit(v, t)?), None)
+                    }
+                    (ResultType::Status, [e]) => (None, Some(self.word(e)?)),
+                    (ResultType::Fallible(t), [x, e]) => {
+                        let v = self.eval(x)?;
+                        (Some(self.fit(v, t)?), Some(self.word(e)?))
+                    }
+                    _ => return Err(self.error("wrong return shape")),
+                };
+                self.leave(0, Exit::Return(pair.0, pair.1))?;
+            }
+            Action::Branch(test, a, b) => {
+                let cond = self.condition(test)?;
+                let yes = self.block();
+                let no = self.block();
+                self.close(End::Branch(cond, yes, no));
+                self.at = Some(yes);
+                self.scope(a)?;
+                let one = self.at.take();
+                self.at = Some(no);
+                self.scope(b)?;
+                let two = self.at.take();
+                let next = match (one, two) {
+                    (Some(i), Some(j)) => {
+                        let k = self.block();
+                        self.graph.blocks[i].end = End::Jump(k);
+                        self.graph.blocks[j].end = End::Jump(k);
+                        Some(k)
+                    }
+                    _ => one.or(two),
+                };
+                self.at = next;
+            }
+            Action::While(test, body) => {
+                let head = self.block();
+                let entry = self.block();
+                let exit = self.block();
+                self.close(End::Jump(head));
+                self.at = Some(head);
+                let cond = self.condition(test)?;
+                self.close(End::Branch(cond, entry, exit));
+                self.at = Some(entry);
+                self.loops.push(Loop {
+                    next: head,
+                    exit,
+                    scope: self.names.len(),
+                });
+                self.scope(body)?;
+                self.loops.pop();
+                if self.at.is_some() {
+                    self.close(End::Jump(head));
+                }
+                self.at = Some(exit);
+            }
+            Action::For(name, start, end, body) => {
+                let before = self.names.len();
+                let lo = self.word(start)?;
+                let hi = self.word(end)?;
+                self.trim(before);
+                let i = self.bind(name, WORD, false, None)?;
+                self.push(Op::Bind(i, lo), None, None);
+                let head = self.block();
+                let entry = self.block();
+                let next = self.block();
+                let exit = self.block();
+                self.close(End::Jump(head));
+                self.at = Some(head);
+                let cursor = self.load(i);
+                let cond = self.raw(Op::Binary(Binary::Lt, cursor, hi), Type::Bool, None);
+                self.close(End::Branch(cond, entry, exit));
+                self.at = Some(entry);
+                self.loops.push(Loop {
+                    next,
+                    exit,
+                    scope: self.names.len(),
+                });
+                self.scope(body)?;
+                self.loops.pop();
+                if self.at.is_some() {
+                    self.close(End::Jump(next));
+                }
+                self.at = Some(next);
+                let one = self.num(1);
+                let inc = self.raw(Op::Binary(Binary::Add, cursor, one), WORD, None);
+                self.push(Op::Bind(i, inc), None, None);
+                self.close(End::Jump(head));
+                self.at = Some(exit);
+                self.names.truncate(before);
+            }
+            Action::Break | Action::Continue => {
+                let block = *self
+                    .loops
+                    .last()
+                    .ok_or_else(|| self.error("outside a loop"))?;
+                let target = if matches!(action, Action::Continue) {
+                    block.next
+                } else {
+                    block.exit
+                };
+                self.leave(block.scope, Exit::Jump(target))?;
+            }
+        }
+        Ok(())
+    }
+}

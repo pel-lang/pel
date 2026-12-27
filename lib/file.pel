@@ -1,0 +1,46 @@
+use io: write_all, read_all;
+
+seal {
+    affine struct File {
+        fd: usize,
+    }
+
+    private extern fn os_open(path: &[u8], mode: usize) -> (usize, error) with io;
+    private extern fn os_close(fd: usize) -> error with io;
+    private extern fn os_sync(fd: usize) -> error with io;
+
+    private fn close_file(file: &mut File) -> error with io {
+        os_close(file.fd)?;
+        return 0;
+    }
+
+    fn open_file(path: &[u8]) -> (File, error) with io finally close_file {
+        return (File { fd: os_open(path, 0)? }, 0);
+    }
+
+    fn create_file(path: &[u8]) -> (File, error) with io finally close_file {
+        return (File { fd: os_open(path, 1)? }, 0);
+    }
+
+    fn append_file(path: &[u8]) -> (File, error) with io finally close_file {
+        return (File { fd: os_open(path, 2)? }, 0);
+    }
+
+    fn read_file(file: &mut File, out: &mut [u8]) -> (usize, error) with io {
+        return (read(file.fd, out)?, 0);
+    }
+
+    fn contents(file: &mut File) -> (Buffer[u8], error) with io {
+        return (read_all(file.fd)?, 0);
+    }
+
+    fn write_file(file: &mut File, data: &[u8]) -> error with io {
+        write_all(file.fd, data)?;
+        return 0;
+    }
+
+    fn sync_file(file: &mut File) -> error with io {
+        os_sync(file.fd)?;
+        return 0;
+    }
+}

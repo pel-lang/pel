@@ -11,15 +11,16 @@ export PATH="$PWD/bin:$PATH"
 pel --version
 ```
 
-It needs Rust, Go 1.24 or later, Python 3.10 or later and a C compiler. If one is
-missing, the build names it and says where to get it.
+Install Rust, Go 1.24 or later, Python 3.10 or later and Clang. Both `clang` and
+`cc` must be on your path. Pel uses Clang to compile and link programs with
+`fn main()`.
 
 Everything stays in this folder, except a cache of proofs in `~/.cache/pel`. To
 use `pel` in new terminals, add the `export` line with the full path to your shell
 profile. To update, run `git pull` and `sh core/build.sh`. To remove Pel, delete
 the folder.
 
-Next: [the first function and the first program](start.md).
+Now [write a program](programming.md) or [check a whole program](start.md).
 
 ## The earlier releases
 

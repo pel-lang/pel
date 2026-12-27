@@ -1,0 +1,74 @@
+struct Code { key:u8, seq:u16, group:u8 }
+struct Entry { saved:u64, data:Code, active:u8, count:usize }
+
+fn tiny() -> Code {
+    return Code { group:7, seq:300, key:11 };
+}
+
+fn empty() -> Entry {
+    return Entry {active:12, data:tiny(), count:31, saved:5};
+}
+
+fn again(n:&mut Entry) -> usize {
+    n.count = n.count + 9;
+    return n.count;
+}
+
+fn before(n:&Entry, next:usize) -> usize {
+    return n.count + 3 * next;
+}
+
+fn pair(x:&Entry, y:&mut Entry) -> usize {
+    y.count = y.count + 13;
+    return x.count;
+}
+
+fn change(leaf:&mut Code, k:usize) -> error {
+    leaf.key = k;
+    if k == 14 { fail 39; }
+    leaf.group = 9;
+    return 0;
+}
+
+fn inspect(e:Entry) -> usize {
+    return e.saved + e.data.key + e.data.seq + e.data.group + e.active + e.count;
+}
+
+pub fn evaluation(mode:usize) -> (usize,error) {
+    let mut item = empty();
+    if mode == 0 { return (before(item, again(item)) + item.count, 0); }
+    if mode == 1 { return (pair(item,item) + item.count, 0); }
+    if mode == 2 { return (inspect(item),0); }
+    change(item.data, mode)?;
+    return (inspect(item),0);
+}
+
+pub fn project_entry(rows:&mut [Entry], k:usize) -> (usize,error) {
+    change(rows[0].data, k)?;
+    return (inspect(rows[0]),0);
+}
+
+struct Log { ready:bool, length:u32, row:&[u64] }
+
+fn records(words:&[u64]) -> Log {
+    return Log { row:words, ready:true, length:words.len() };
+}
+
+fn pass_record(page:Log) -> Log {
+    return move(page);
+}
+
+fn present(page:&mut Log) -> usize {
+    if page.ready {
+        page.ready = false;
+        return page.row[page.length-1];
+    }
+    return 0;
+}
+
+pub fn trigger(values:&[u64]) -> usize {
+    let mut a = pass_record(records(values));
+    if a.length == 0 { return 5; }
+    let x = present(a);
+    return x + present(a);
+}

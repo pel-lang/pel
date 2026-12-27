@@ -8,8 +8,10 @@ use crate::parse::{Condition, Expr, Function, Guard, Line, Stmt};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
+mod batches;
 mod sure;
 mod vector;
+mod versions;
 
 const HALF: u64 = 1 << 32;
 
@@ -32,11 +34,25 @@ pub(crate) fn raw() -> bool {
     RAW.load(Ordering::Relaxed)
 }
 
-pub const SHAPES: [usize; 5] = [WRITTEN + 1, 0, 1, 2, WRITTEN];
+pub const SHAPES: [usize; 6] = [ALONE, 0, 1, 2, WRITTEN, VERSIONS];
 const WRITTEN: usize = 3;
+const ALONE: usize = 4;
+const VERSIONS: usize = 5;
+const BATCHED: usize = 6;
+const ALIGNED: usize = 7;
 const WAYS: usize = 64;
 const HOPS: usize = 256;
 const TURNS: u64 = 64;
+
+pub fn shapes(function: &Function) -> impl Iterator<Item = usize> + '_ {
+    let count = if function.hollow() {
+        1
+    } else {
+        SHAPES.len() + 1
+    };
+    let group = std::iter::once_with(|| batches::schedule(function).map(|s| s.shape));
+    SHAPES.into_iter().chain(group.flatten()).take(count)
+}
 
 pub fn turn(shape: usize) {
     TURNED.store(shape, Ordering::Relaxed);
@@ -47,7 +63,19 @@ pub(super) fn written_out() -> bool {
 }
 
 pub(super) fn alone() -> bool {
-    TURNED.load(Ordering::Relaxed) > WRITTEN
+    TURNED.load(Ordering::Relaxed) == ALONE
+}
+
+fn versioned() -> bool {
+    TURNED.load(Ordering::Relaxed) == VERSIONS || batched()
+}
+
+pub(super) fn batched() -> bool {
+    matches!(TURNED.load(Ordering::Relaxed), BATCHED | ALIGNED)
+}
+
+pub(super) fn aligned() -> bool {
+    TURNED.load(Ordering::Relaxed) == ALIGNED
 }
 
 pub fn reached() -> usize {
@@ -57,7 +85,12 @@ pub fn reached() -> usize {
 pub(super) fn turned(function: &mut Function) {
     match TURNED.load(Ordering::Relaxed) {
         0 => {}
-        1 => turn_all(&mut function.body, &foot),
+        1 | VERSIONS => turn_all(&mut function.body, &foot),
+        BATCHED | ALIGNED => {
+            if let Some(body) = batches::schedule(function).and_then(|s| s.grouped()) {
+                function.body = body;
+            }
+        }
         2 => turn_all(&mut function.body, &ahead),
         WRITTEN => function.body = write_out(&function.body, &mut 0),
         _ => {
@@ -212,9 +245,15 @@ fn foot(
     line: usize,
     first: Condition,
     test: Condition,
-    mut body: Vec<Line>,
+    body: Vec<Line>,
     start: Option<Stmt>,
 ) -> Stmt {
+    let inner = start.into_iter().chain([bottom(line, test, body)]);
+    let inner = inner.map(|s| Line(line, s)).collect();
+    Stmt::If(Guard::Test(line, first), inner, Vec::new())
+}
+
+fn bottom(line: usize, test: Condition, mut body: Vec<Line>) -> Stmt {
     let mut all = match body.first() {
         Some(Line(_, Stmt::Invariant(all))) => all.clone(),
         _ => Vec::new(),
@@ -229,9 +268,7 @@ fn foot(
     let stop = vec![Line(line, Stmt::Break)];
     let again = Guard::Test(line, test.clone());
     body.push(Line(line, Stmt::If(again, Vec::new(), stop)));
-    let inner = start.into_iter().chain([Stmt::While(test, body)]);
-    let inner = inner.map(|s| Line(line, s)).collect();
-    Stmt::If(Guard::Test(line, first), inner, Vec::new())
+    Stmt::While(test, body)
 }
 
 fn plainly(test: &crate::parse::Condition) -> crate::parse::Claim {
@@ -366,7 +403,7 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), Str
         base: frame.into(),
     };
     let mut starts = heads(&steps);
-    let mut speeds = paces(&steps);
+    let mut speeds = paces(steps.iter().copied());
     let mut start = State::new();
     for (&x, &r) in &part.code.segments[&part.flow.order[0]].entry {
         start.insert(r, x);
@@ -407,6 +444,7 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), Str
     let mut needed = live(&steps);
     let mut guesses = vec![Vec::new()];
     let mut tried = 0;
+    let limit = part.flow.blocks.len() + WAYS;
     let mut last = (0, "the code has no reading".to_string());
     while let Some(guess) = guesses.pop() {
         tried += 1;
@@ -436,6 +474,10 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), Str
             turns: 0,
         };
         match walk.whole(start.clone(), &guess) {
+            Err(Wrong::Dispatch(k, test)) => {
+                part.flow.version(k, test, limit)?;
+                guesses = vec![Vec::new()];
+            }
             Ok(()) => {
                 REACHED.store(usize::MAX, Ordering::Relaxed);
                 let segments = walk.segments;
@@ -457,12 +499,12 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), Str
                 return Ok(());
             }
             Err(Wrong::Sure(at)) => {
-                let Scalar::Test(_, far) = steps[at] else {
+                let (Scalar::Test(_, far) | Scalar::Zero(.., far)) = steps[at] else {
                     return Err("an unknown branch".into());
                 };
                 steps[at] = Scalar::Sure(far);
                 starts = heads(&steps);
-                speeds = paces(&steps);
+                speeds = paces(steps.iter().copied());
                 needed = live(&steps);
                 guesses = vec![Vec::new()];
             }
@@ -571,6 +613,7 @@ impl Flow {
 enum Wrong {
     More(usize),
     Sure(usize),
+    Dispatch(usize, Fact),
     Not(String),
 }
 
@@ -655,10 +698,13 @@ fn framed(steps: &[Scalar], room: Option<u64>) -> Result<u16, String> {
     }
 }
 
-fn paces(steps: &[Scalar]) -> BTreeMap<Reg, i64> {
+fn paces(steps: impl IntoIterator<Item = Scalar>) -> BTreeMap<Reg, i64> {
     let mut all = BTreeMap::<Reg, Vec<Option<i64>>>::new();
     for step in steps {
-        let pace = step.pace();
+        let pace = match step {
+            Scalar::Pair(_, _, _, n, At::Near(1 | 2, k)) if batched() => Some((n, k.cast_signed())),
+            _ => step.pace(),
+        };
         for r in step.written() {
             let own = pace.filter(|p| p.0 == r).map(|p| p.1);
             all.entry(r).or_default().push(own);
@@ -778,6 +824,7 @@ impl Walk<'_> {
         segment.seats = state.iter().map(|(&r, &x)| (r, x)).collect();
         match end {
             End::Return(..) if alone() && self.splits(k, at, &state, &mut segment)? => {}
+            End::Return(..) if versioned() && self.exit(k, at, &state, &mut segment)? => {}
             End::Return(line, answers) => {
                 let count = answers.len();
                 let stop = self.run(at, state, memory, |i, step| i > at && step == Scalar::Ret)?;
@@ -818,6 +865,15 @@ impl Walk<'_> {
                     Some(to) => i == to,
                     None => !header || heads.contains(&i),
                 })?;
+                if versioned()
+                    && header
+                    && placed.is_none()
+                    && !heads.contains(&stop.at)
+                    && matches!(lands(self.steps, stop.at), Some((_, false)))
+                {
+                    let test = self.test(self.steps[stop.at], &stop)?;
+                    self.dispatch(k, &stop, test)?;
+                }
                 segment.code = self.code[at..stop.at].to_vec();
                 if let Some((next, true)) =
                     lands(self.steps, stop.at).filter(|_| placed != Some(stop.at))
@@ -836,9 +892,10 @@ impl Walk<'_> {
                     self.open.push((to, at, state));
                 } else {
                     let before = segment.clone();
-                    let ways = (fact, yes, no);
+                    let ways = (k, fact, yes, no);
                     match self.taken(at, &state, memory, ways, choice, &mut segment) {
                         Ok(all) => self.open.extend(all),
+                        Err(e @ Wrong::Dispatch(..)) => return Err(e),
                         Err(_) if self.chooses(at) => {
                             segment = before;
                             self.arms.extend([yes, no]);
@@ -938,7 +995,7 @@ impl Walk<'_> {
         });
         self.flow.blocks[k].end = End::Branch(fact, yes, no);
         if branch {
-            let all = self.taken(at, state, memory, (fact, yes, no), None, segment)?;
+            let all = self.taken(at, state, memory, (k, fact, yes, no), None, segment)?;
             self.open.extend(all);
         } else {
             let to = at + usize::from(matches!(self.steps[at], Scalar::Frame(true, _)));
@@ -1207,7 +1264,7 @@ impl Walk<'_> {
         at: usize,
         state: &State,
         memory: Option<Term>,
-        (fact, yes, no): (Fact, usize, usize),
+        (k, fact, yes, no): (usize, Fact, usize, usize),
         choice: Option<Choice>,
         segment: &mut Segment,
     ) -> Result<Vec<(usize, usize, State)>, Wrong> {
@@ -1254,6 +1311,7 @@ impl Walk<'_> {
             } else if holds(test, fact.invert()) && holds(test.invert(), fact) {
                 (no, yes)
             } else {
+                self.dispatch(k, &stop, test)?;
                 return Err(Wrong::Not(format!(
                     "the branch at byte {} does not test what the source tests there",
                     4 * stop.at
@@ -1375,6 +1433,12 @@ impl Walk<'_> {
                     signed,
                     wide,
                 } = flags()?;
+                if aligned() && wide && cond < 2 {
+                    if let (Some(x), Some(y)) = (self.negative(a), self.negative(b)) {
+                        self.plan.insert(stop.at, vec![x, y]);
+                        return Ok(Fact(x, if cond == 0 { Cmp::Eq } else { Cmp::Ne }, y));
+                    }
+                }
                 let up = |flow: &mut Flow, x| {
                     if wide {
                         return flow.term(Node::Bits(Logic::Flip, x, zero));
@@ -1435,7 +1499,12 @@ impl Walk<'_> {
         let Node::Store(from, region, index, value, size) = node else {
             return own;
         };
-        let all = (0..self.flow.nodes.len()).map(Term);
+        let limit = if batched() {
+            own.0
+        } else {
+            self.flow.nodes.len()
+        };
+        let all = (0..limit).map(Term);
         let mut all = all.filter_map(|x| match self.flow.node(x) {
             Node::Store(a, b, i, v, s) if (a, b, s) == (from, region, size) => Some((x, i, v)),
             _ => None,
@@ -1765,11 +1834,20 @@ impl Walk<'_> {
         }
         let mut state = State::new();
         let known = self.known.clone();
+        let cycle = self.cycle(stop.at);
+        let changed = cycle
+            .iter()
+            .flat_map(|&i| self.steps[i].written())
+            .collect::<BTreeSet<_>>();
+        let steps = cycle.iter().map(|&i| self.steps[i]);
+        let local = versioned().then(|| batches::rates(&self.law.signature, steps));
+        let speeds = local.as_ref().unwrap_or(self.paces);
         for (r, x) in stop.state {
             if !self.live.get(stop.at).is_some_and(|l| l.contains(&r)) {
                 continue;
             }
-            let all = self.readings(stop.at, r, x, &map, &known);
+            let pace = speeds.get(&r).copied();
+            let all = self.readings(stop.at, x, changed.contains(&r), pace, &map, &known);
             let i = guess.next().ok_or(Wrong::More(all.len()))?;
             state.insert(r, all[i]);
         }
@@ -1778,7 +1856,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn altered(&self, head: usize) -> BTreeSet<Reg> {
+    fn cycle(&self, head: usize) -> BTreeSet<usize> {
         let seen = behind(self.steps, head);
         let mut inside = BTreeSet::new();
         loop {
@@ -1787,8 +1865,7 @@ impl Walk<'_> {
                 .filter(|i| nexts(self.steps, **i).any(|to| to == head || inside.contains(&to)));
             let more = more.copied().collect::<Vec<_>>();
             if more.is_empty() {
-                let all = inside.into_iter();
-                return all.flat_map(|i: usize| self.steps[i].written()).collect();
+                return inside;
             }
             inside.extend(more);
         }
@@ -1797,13 +1874,13 @@ impl Walk<'_> {
     fn readings(
         &mut self,
         at: usize,
-        r: Reg,
         x: Term,
+        turns: bool,
+        pace: Option<i64>,
         map: &BTreeMap<usize, Term>,
         known: &[Fact],
     ) -> Vec<Term> {
         let mut out = Vec::new();
-        let turns = self.altered(at).contains(&r);
         let head = self.heads.contains(&at);
         if !turns && head {
             return vec![x];
@@ -1818,12 +1895,16 @@ impl Walk<'_> {
             out.push(x);
             return out;
         }
-        let pace = self.paces.get(&r).copied();
         for (&p, &start) in map {
             if matches!(self.flow.node(start), Node::Memory | Node::Store(..)) {
                 continue;
             }
             let own = self.flow.term(Node::Param(p));
+            if batched() && self.flow.number(start) != Some(0) {
+                if let Some(next) = pace.and_then(|k| self.cursor(x, start, own, k)) {
+                    out.push(next);
+                }
+            }
             let ways = match (self.flow.number(start), pace) {
                 (Some(0), _) => vec![own],
                 (_, Some(_)) => vec![self.flow.term(Node::Sub(own, start))],
@@ -1839,6 +1920,9 @@ impl Walk<'_> {
                     out.push(self.flow.term(Node::Add(x, way)));
                 }
                 if pace.is_none_or(|k| k < 0) {
+                    if aligned() && self.flow.number(x) == Some(0) {
+                        out.push(self.flow.term(Node::Bits(Logic::Minus, x, way)));
+                    }
                     out.push(self.flow.term(Node::Sub(x, way)));
                 }
             }
@@ -2008,7 +2092,14 @@ impl Walk<'_> {
                         wide,
                     });
                 }
-                let value = if let Some(by) = self.landed(x, y).filter(|_| wide && !minus) {
+                let neg = if aligned() && wide && minus && !set {
+                    self.decrease(x, y)
+                } else {
+                    None
+                };
+                let value = if let Some(sum) = neg {
+                    sum
+                } else if let Some(by) = self.landed(x, y).filter(|_| wide && !minus) {
                     self.shifted(x, by)
                 } else if let (false, true, Some(a), Some(b)) =
                     (minus, set, self.flow.number(x), self.flow.number(y))
@@ -2114,12 +2205,18 @@ impl Walk<'_> {
                     _ => None,
                 };
                 let low = low.filter(|size| size.is_power_of_two());
+                let round = if aligned() && op == Logic::And && wide {
+                    self.round(x, y)
+                } else {
+                    None
+                };
                 let value = match (x == zero, op) {
                     (true, Logic::And) => zero,
                     _ if y == zero && op == Logic::And => zero,
                     _ if y == zero => x,
                     _ if low.is_some_and(|size| self.fits(x, size - 1)) => x,
                     _ if low.is_some() => self.rest(x, low.expect("a size")),
+                    _ if round.is_some() => round.unwrap(),
                     (true, _) => y,
                     _ if op == Logic::Xor && self.turned_back(x, y).is_some() => {
                         self.turned_back(x, y).expect("a value")
@@ -2370,7 +2467,7 @@ impl Walk<'_> {
                 }
                 let from = memory.filter(|_| self.law.signature.writes(region));
                 let from = from.unwrap_or_else(|| self.flow.term(Node::Memory));
-                let made = self.flow.term(Node::Load(from, region, index, size));
+                let made = self.known_load(Node::Load(from, region, index, size));
                 plan.insert(0, made);
                 let made = self.flow.older(made).pop().unwrap_or(made);
                 let bits = 8 * size.bytes() as u8;
@@ -2497,7 +2594,7 @@ impl Walk<'_> {
                 }
                 let from = memory.filter(|_| self.law.signature.writes(region));
                 let from = from.unwrap_or_else(|| self.flow.term(Node::Memory));
-                let made = self.flow.term(Node::Load(from, region, index, part));
+                let made = self.known_load(Node::Load(from, region, index, part));
                 nodes.push(made);
                 whole.push(self.flow.older(made).pop().unwrap_or(made));
             }

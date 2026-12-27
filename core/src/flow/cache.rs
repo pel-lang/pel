@@ -38,10 +38,12 @@ const SEARCH: [(&str, &str); 28] = [
     ("flow.rs", include_str!("../flow.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const REST: [(&str, &str); 55] = [
+const REST: [(&str, &str); 61] = [
     ("adopt.rs", include_str!("adopt.rs")),
+    ("adopt/batches.rs", include_str!("adopt/batches.rs")),
     ("adopt/sure.rs", include_str!("adopt/sure.rs")),
     ("adopt/vector.rs", include_str!("adopt/vector.rs")),
+    ("adopt/versions.rs", include_str!("adopt/versions.rs")),
     ("blocks.rs", include_str!("blocks.rs")),
     ("blocks/records.rs", include_str!("blocks/records.rs")),
     ("build.rs", include_str!("build.rs")),
@@ -65,9 +67,11 @@ const REST: [(&str, &str); 55] = [
     ("pages.rs", include_str!("pages.rs")),
     ("proof.rs", include_str!("proof.rs")),
     ("proof/array.rs", include_str!("proof/array.rs")),
+    ("proof/batches.rs", include_str!("proof/batches.rs")),
     ("proof/blend.rs", include_str!("proof/blend.rs")),
     ("proof/call.rs", include_str!("proof/call.rs")),
     ("proof/crew.rs", include_str!("proof/crew.rs")),
+    ("proof/fields.rs", include_str!("proof/fields.rs")),
     ("proof/foreign.rs", include_str!("proof/foreign.rs")),
     (
         "proof/foreign/sure.rs",
@@ -97,6 +101,8 @@ const REST: [(&str, &str); 55] = [
     ("together.rs", include_str!("together.rs")),
     ("why.rs", include_str!("why.rs")),
     ("wipe.rs", include_str!("wipe.rs")),
+    ("batches.thy", include_str!("../../proof/batches.thy")),
+    ("foreign.thy", include_str!("../../proof/foreign.thy")),
     ("vectors.thy", include_str!("../../proof/vectors.thy")),
     ("halves.thy", include_str!("../../proof/halves.thy")),
     ("wipe.thy", include_str!("../../proof/wipe.thy")),
@@ -440,14 +446,16 @@ mod tests {
     #[test]
     fn every_source_is_in_a_key() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/flow");
-        let outside = [
-            "flow.rs",
-            "contract.rs",
-            "vectors.thy",
-            "halves.thy",
-            "wipe.thy",
-        ];
-        let mut found = BTreeSet::from(outside.map(String::from));
+        let mut found = BTreeSet::from(["flow.rs".into(), "contract.rs".into()]);
+        for (name, source) in SEARCH.iter().chain(&REST) {
+            if *name == "cache.rs" || !name.ends_with(".rs") {
+                continue;
+            }
+            for path in source.split('"').filter(|s| s.ends_with(".thy")) {
+                let file = path.rsplit('/').next().unwrap();
+                found.insert(file.to_owned());
+            }
+        }
         let mut folders = vec![root.clone()];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {

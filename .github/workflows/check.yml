@@ -23,3 +23,10 @@ jobs:
         run: |
           . ./hol/rustpaths.sh
           cargo test --workspace --release --locked
+      - name: Run Pel programs and check a linked component
+        run: |
+          sh core/build.sh
+          python3 -IB core/tests/applications.py
+          python3 -IB core/tests/host_calls.py
+          python3 -IB core/tests/component_guards.py
+          python3 -IB core/tests/components.py Components.test_complete_named_machine_image

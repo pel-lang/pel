@@ -1,7 +1,9 @@
 # Reference
 
-The language, the contracts and the calls to the system. New here? [Start here](start.md)
-first, then the [tutorial](tutorial.md).
+For a program with `fn main()`, see [Writing a program](programming.md) and
+the [typed compiler reference](../compiler/README.md). The sections below
+describe the direct machine-code producer, its source conventions, contracts
+and system calls. [Start here](start.md) for a whole-program example.
 
 - Language: [files](#files) · [types](#types) · [statements](#statements) · [operators](#operators) ·
   [signed integers](#signed-integers) · [slices](#slices-of-wider-elements) · [structs](#structs) · [arrays](#arrays-in-registers) ·

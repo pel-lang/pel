@@ -14,8 +14,13 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import applications
 import build_obligations
 import command
+import component_guards
+import components
+import header_names
+import host_calls
 from paused import checked
 import shared
 import submission
@@ -24,6 +29,11 @@ import switches
 import verify
 
 SUITES = {
+    "applications": (applications, applications.Applications),
+    "component_guards": (component_guards, component_guards.ComponentGuards),
+    "components": (components, components.Components),
+    "header_names": (header_names, header_names.HeaderNames),
+    "host_calls": (host_calls, host_calls.HostCalls),
     "verification": (verification, verification.Verification),
     "submission": (submission, submission.Submission),
     "command": (command, command.Command),

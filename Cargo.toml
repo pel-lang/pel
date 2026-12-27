@@ -1,5 +1,5 @@
 [workspace]
-members = ["hol", "prover", "digest", "core"]
+members = ["hol", "prover", "digest", "core", "compiler"]
 resolver = "2"
 
 [workspace.package]
@@ -11,3 +11,6 @@ overflow-checks = true
 
 [profile.release]
 overflow-checks = true
+
+[profile.dev.package.pel-compiler]
+opt-level = 0

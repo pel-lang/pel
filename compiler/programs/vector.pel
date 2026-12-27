@@ -1,0 +1,40 @@
+struct Vector[T] {
+    data: Buffer[T],
+    count: usize,
+}
+
+fn vector[T]() -> (Vector[T], error) with alloc {
+    let storage = allocate[T](0)?;
+    return (Vector[T] { data: move(storage), count: 0 }, 0);
+}
+
+fn reserve[T](v: &mut Vector[T], target: usize) -> error with alloc {
+    let mut n = v.data.len();
+    if n >= target { return 0; }
+    if n == 0 { n = 8; }
+    while n < target { n = n * 2; }
+    resize(v.data, n)?;
+    return 0;
+}
+
+fn append[T](v: &mut Vector[T], x: T) -> error with alloc {
+    let end = v.count + 1;
+    if end > v.data.len() { reserve[T](v, end)?; }
+    v.data[v.count] = move(x);
+    v.count = end;
+    return 0;
+}
+
+fn extend[T](v: &mut Vector[T], source: &[T]) -> error with alloc {
+    let end = v.count + source.len();
+    reserve[T](v, end)?;
+    for i in 0..source.len() {
+        v.data[v.count + i] = source[i];
+    }
+    v.count = end;
+    return 0;
+}
+
+fn items[T](v: &Vector[T]) -> &[T] {
+    return v.data[..v.count];
+}

@@ -1,0 +1,24 @@
+fn insert[T](dst: &mut [T], i: usize, value: T) -> (usize, error) {
+    dst[i] = value;
+    return (dst[i], 0);
+}
+
+pub fn replace_half(dst: &mut [u16], i: usize, value: usize) -> (usize, error) {
+    let answer = insert[u16](dst, i, value)?;
+    return (answer, 0);
+}
+
+pub fn replace_int(dst: &mut [u32], i: usize, value: usize) -> (usize, error) {
+    let answer = insert[u32](dst, i, value)?;
+    return (answer, 0);
+}
+
+pub fn storage(seed: usize) -> (usize, error) with alloc {
+    let mut a = allocate[u16](1)?;
+    let mut b = allocate[u32](1)?;
+    a[0] = seed;
+    b[0] = seed + 65536;
+    resize(a, 32)?;
+    resize(b, 64)?;
+    return (a[0] + b[0] + a[31] + b[63], 0);
+}

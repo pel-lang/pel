@@ -1,0 +1,38 @@
+fn merge_pass[T,C,before: fn(&[C], T, T) -> bool](data: &[C], source: &[T], target: &mut [T], width: usize) -> usize {
+    let mut start = 0;
+    let n = source.len();
+    while start < n {
+        let mut mid = start + width;
+        if mid > n { mid = n; }
+        let mut end = mid + width;
+        if end > n { end = n; }
+        let mut i = start;
+        let mut j = mid;
+        for k in start..end {
+            if i == mid || j < end && before(data, source[j], source[i]) {
+                target[k] = source[j];
+                j = j + 1;
+            } else {
+                target[k] = source[i];
+                i = i + 1;
+            }
+        }
+        start = end;
+    }
+    return width * 2;
+}
+
+fn stable_sort[T,C,before: fn(&[C], T, T) -> bool](context: &[C], rows: &mut [T], scratch: &mut [T]) -> error {
+    let n = rows.len();
+    if scratch.len() < n { return 28; }
+    let mut width = 1;
+    while width < n {
+        width = merge_pass[T,C,fn before](context, rows, scratch, width);
+        if width >= n {
+            for i in 0..n { rows[i] = scratch[i]; }
+            break;
+        }
+        width = merge_pass[T,C,fn before](context, scratch[..n], rows, width);
+    }
+    return 0;
+}

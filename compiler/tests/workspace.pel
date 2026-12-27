@@ -1,0 +1,20 @@
+fn precedes(rank: &[u8], a: u64, b: u64) -> bool {
+    return rank[(a >> 32) * 4: le u32] < rank[(b >> 32) * 4: le u32];
+}
+
+fn natural(context: &[u8], a: u16, b: u16) -> bool {
+    return a < b;
+}
+
+pub fn by_rank(rank: &[u8], values: &mut [u64], spare: &mut [u64]) -> error with alloc {
+    for i in 0..values.len() {
+        if (values[i] >> 32) >= rank.len() / 4 { return 34; }
+    }
+    order_with_spare[u64,u8,fn precedes](rank, values, spare)?;
+    return 0;
+}
+
+pub fn numbers(context: &[u8], values: &mut [u16], spare: &mut [u16]) -> error with alloc {
+    order_with_spare[u16,u8,fn natural](context, values, spare)?;
+    return 0;
+}

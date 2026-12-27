@@ -20,6 +20,25 @@ NUMBERS = {"usize": "size_t", "error": "size_t", "bool": "bool"} | {
     for bits in (8, 16, 32, 64)
 }
 WIDE = {f"i{bits}": "int64_t" for bits in (8, 16, 32, 64)}
+C_INTEGERS = {"intptr", "intmax"} | {
+    f"{stem}{width}" for stem in ("int", "int_fast", "int_least") for width in (8, 16, 32, 64)
+}
+C_INTEGERS |= {"u" + stem for stem in C_INTEGERS}
+C_RESERVED = set("""
+    alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t char32_t
+    class compl concept const consteval constexpr constinit const_cast continue co_await co_return co_yield
+    decltype default delete do double dynamic_cast else enum explicit export extern false float for friend
+    goto if inline int long mutable namespace new noexcept not not_eq nullptr operator or or_eq private
+    protected public register reinterpret_cast requires restrict return short signed sizeof static
+    static_assert static_cast struct switch template this thread_local throw true try typedef typeid
+    typename typeof typeof_unqual union unsigned using virtual void volatile wchar_t while xor xor_eq
+    NULL offsetof max_align_t ptrdiff_t nullptr_t size_t
+""".split())
+C_RESERVED.update(stem + "_t" for stem in C_INTEGERS)
+C_LIMITS = {stem.upper() for stem in C_INTEGERS} | {"SIZE", "PTRDIFF", "SIG_ATOMIC", "WCHAR", "WINT"}
+C_RESERVED.update(f"{stem}_{suffix}" for stem in C_LIMITS for suffix in ("MAX", "WIDTH"))
+C_RESERVED.update(stem + "_MIN" for stem in C_LIMITS if not stem.startswith("U") and stem != "SIZE")
+C_RESERVED.update(f"{prefix}{width}_C" for prefix in ("INT", "UINT") for width in (8, 16, 32, 64, "MAX"))
 HEAD = """#ifndef {guard}
 #define {guard}
 
@@ -45,6 +64,29 @@ VALID = "A slice is valid if the caller gives a pointer and the number of elemen
 
 class Unsaid(Exception):
     pass
+
+
+def reserved_in_c(name):
+    return name in C_RESERVED or "__" in name or name.startswith("_") and name[1:2].isupper()
+
+
+class HeaderNames:
+    def __init__(self, declared, reserved):
+        self.declared = set(declared)
+        self.used = set(reserved)
+
+    def take(self, name, *, generated=False):
+        if not generated:
+            self.declared.discard(name)
+        if reserved_in_c(name):
+            name = "pel_" + re.sub("_+", "_", name).lstrip("_")
+        candidate = name
+        suffix = 1
+        while candidate in self.declared or candidate in self.used:
+            suffix += 1
+            candidate = f"{name.rstrip('_')}_{suffix}"
+        self.used.add(candidate)
+        return candidate
 
 
 def ask(action, text, *rest, used=()):
@@ -457,26 +499,37 @@ class Contract:
 
     def header(self):
         self.sure()
+        if reserved_in_c(self.name):
+            raise Unsaid(f"cannot use '{self.name}' as a function name in a C and C++ header")
+        guard = f"{self.name.upper()}_H"
+        macros = {guard, *(f"PEL_{tag}" for tag in self.known)}
+        arguments = HeaderNames((name for name, _ in self.parameters), macros)
         layouts, given, enums = {}, [], []
         for name, kind in self.parameters:
             found = re.fullmatch(r"&(mut )?\[(\w+)(; .+)?\]", kind)
             if not found:
                 for more, inner in self.fields(kind):
                     enums += [inner] * (inner in self.enums)
-                    given.append(f"{self.plain(inner)} {name}{more}")
+                    label = arguments.take(name + more, generated=bool(more))
+                    given.append(f"{self.plain(inner)} {label}")
                 continue
             cell = NUMBERS.get(found[2])
             if not cell:
                 rows = self.fields(found[2])
                 if rows == [("", found[2])]:
                     raise KeyError(found[2])
-                layouts[found[2]] = "".join(f"    {NUMBERS[inner]} {more[1:]};\n" for more, inner in rows)
+                fields = HeaderNames((more[1:] for more, _ in rows), macros)
+                layouts[found[2]] = "".join(f"    {NUMBERS[inner]} {fields.take(more[1:])};\n" for more, inner in rows)
                 cell = f"struct {found[2]}"
             cell = ("" if found[1] else "const ") + cell
+            label = arguments.take(name)
             if name in self.lasting:
-                given.append(f"{cell} {name}[{self.counts[name]}]")
+                given.append(f"{cell} {label}[{self.counts[name]}]")
             else:
-                given += [f"{cell} *{name}"] + [f"size_t {name}_len"] * (name not in self.counts)
+                given.append(f"{cell} *{label}")
+                if name not in self.counts:
+                    length = arguments.take(label + "_len", generated=True)
+                    given.append(f"size_t {length}")
         back = self.row["results"]
         words = [
             (more[1:] if len(back) == 1 else (("first", "second", "")[min(k, 2)] + more), inner)
@@ -515,11 +568,12 @@ class Contract:
         for _, inner in words:
             self.plain(inner)
         if len(words) == 2:
-            rows = "".join(f"    {WIDE.get(inner, 'uint64_t')} {name};\n" for name, inner in words)
+            fields = HeaderNames((name for name, _ in words), macros)
+            rows = "".join(f"    {WIDE.get(inner, 'uint64_t')} {fields.take(name)};\n" for name, inner in words)
             body += f"struct {self.name}_result {{\n{rows}}};\n\n"
             head = f"struct {self.name}_result"
         else:
             head = self.plain(words[0][1]) if words else "void"
         body += "/*\n" + "\n".join(lines).replace("*/", "* /") + "\n */\n" if lines else ""
         body += f"{head} {self.name}({', '.join(given) or 'void'});\n"
-        return HEAD.format(guard=f"{self.name.upper()}_H", body=body)
+        return HEAD.format(guard=guard, body=body)

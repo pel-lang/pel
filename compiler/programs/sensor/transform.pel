@@ -1,0 +1,9 @@
+use samples: Samples;
+
+fn apply[T, load: fn(&[T], usize) -> usize, scale: fn(usize) -> usize](
+    input: &Samples[T], out: &mut [usize]) -> usize {
+    for i in 0..input.count {
+        out[i] = scale(load(input.data, i + i));
+    }
+    return input.count;
+}

@@ -1,0 +1,35 @@
+use vector: Vector, vector, append, items, items_mut, pop, reserve;
+
+pub fn reverse_rows(input: &[u16], out: &mut [u16], minimum: usize) -> (usize, error) with alloc {
+    let mut rows = vector[Vector[u16]]()?;
+    reserve(rows, minimum)?;
+    for i in 0..input.len() {
+        let mut row = vector[u16]()?;
+        append(row, input[i])?;
+        match try append(rows, move(row)) {
+            ok {}
+            error(code) {
+                let saved = items(rows);
+                if saved.len() != i { fail 4; }
+                for j in 0..saved.len() {
+                    out[j] = items(saved[j])[0];
+                }
+                return (saved.len(), code);
+            }
+        }
+    }
+    reserve(rows, 0)?;
+    let n = items(rows).len();
+    for i in 0..n {
+        let mut row = pop(rows)?;
+        let mut values = items_mut(row);
+        if values.len() != 1 { fail 1; }
+        values[0] = values[0] ^ 0xffff;
+        out[i] = pop(row)?;
+    }
+    match try pop(rows) {
+        ok(_) { fail 2; }
+        error(code) { if code != 34 { fail 3; } }
+    }
+    return (n, 0);
+}

@@ -1,0 +1,217 @@
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import component
+from verify import Rejected, digest
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / "examples/packet"
+PEL = ROOT / "bin/pel"
+
+
+class Components(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.page = self.root / "load16.peli"
+        self.source = self.root / "load16.pel"
+        for path in [self.page, self.source]:
+            shutil.copyfile(SOURCE / path.name, path)
+        self.obj = self.root / "value.o"
+        self.proof = self.root / "proof"
+        self.exe = self.root / "caller"
+
+    def pel(self, *args, status=0):
+        env = dict(os.environ, PEL_CACHE="0", PEL_MODEL="0")
+        p = subprocess.run([PEL, *args], cwd=self.root, capture_output=True, env=env, text=True, timeout=180)
+        self.assertEqual(p.returncode, status, (args, p.stdout[-700:], p.stderr[-700:]))
+        return p.stdout
+
+    def build(self, *extra):
+        self.pel("build", self.source, "--contract", self.page, "--library", "-o", self.obj, *extra)
+
+    def replay(self, *extra, status=0):
+        out = self.pel("verify", self.proof, self.page, "--object", self.obj, "--json", *extra, status=status)
+        result = json.loads(out)
+        self.assertEqual(result["accepted"], status == 0)
+        return result
+
+    def linked(self, obj):
+        driver = self.root / "driver.c"
+        driver.write_text("""#include "value.h"
+int main(void) {
+    uint8_t data[] = {11, 0x34, 0x12, 19};
+    return load16(data, 4, 1) != 0x1234;
+}
+""")
+        subprocess.run(["cc", "-O2", "-Wall", "-Werror", driver, obj, "-o", self.exe], check=True)
+
+    def independently(self, image):
+        submit = ROOT / "core/offer.py"
+        accept = ROOT / "target/release/pel-accept"
+        package = self.root / "package"
+        profile = self.root / "profile"
+        expanded = self.root / "octets.peli"
+        expanded.write_text(self.page.read_text().replace("data[i: le u16]", "(data[i] | data[i + 1] << 8)"))
+        self.assertNotEqual(self.page.read_bytes(), expanded.read_bytes())
+
+        def run(*command, ok=True):
+            proc = subprocess.run(command, capture_output=True, text=True, timeout=90)
+            self.assertEqual(proc.returncode == 0, ok, proc.stderr[-500:])
+            return proc.stdout
+
+        run(sys.executable, "-IB", submit, "claim", expanded, profile)
+        approved = json.loads(run(accept, "--identify", profile))
+        self.assertFalse(approved["Accepted"])
+        run(sys.executable, "-IB", submit, "pack", self.proof, package, "--compact")
+        self.assertEqual((package / "body.bin").read_bytes(), image)
+        options = ["--still", "--verify", profile, approved["Claim"], package, "--linked", self.exe, "load16"]
+        reply = json.loads(run(accept, *options))
+        self.assertTrue(reply["Accepted"])
+        self.assertEqual(reply["Claim"], approved["Claim"])
+        self.assertEqual(reply["Image"], digest(image))
+        self.assertEqual(reply["Linked"], digest(self.exe.read_bytes()))
+        self.assertEqual(reply["Symbol"], "load16")
+        self.assertGreater(reply["Steps"], approved["Steps"])
+        changed = self.root / "other"
+        expanded.write_text(self.page.read_text().replace(": le u16]", ": be u16]"))
+        run(sys.executable, "-IB", submit, "claim", expanded, changed)
+        wrong = json.loads(run(accept, "--identify", changed))
+        self.assertNotEqual(wrong["Claim"], approved["Claim"])
+        run(accept, "--still", "--verify", changed, wrong["Claim"], package, "--image", self.proof / "body.bin", ok=False)
+        (self.proof / "bridge.holproof").write_bytes(b"")
+        try:
+            leftover = self.root / "partial"
+            run(sys.executable, "-IB", submit, "pack", self.proof, leftover, "--compact", ok=False)
+            self.assertFalse(leftover.exists())
+        finally:
+            (self.proof / "bridge.holproof").unlink()
+
+    def test_complete_named_machine_image(self):
+        self.build("--assume-inputs")
+        self.linked(self.obj)
+        subprocess.run([self.exe], check=True)
+        self.page.write_text("\n    " + self.page.read_text().replace("    requires", "          requires") + "\n")
+        hint = self.pel("check", self.page, "--object", self.obj, "--out", self.proof)
+        self.assertEqual(shlex.split(hint.split("check it with: ")[1].splitlines()[0]), ["pel", "verify", str(self.proof), str(self.page), "--object", str(self.obj)])
+        self.assertIn("--program", hint)
+        reply = self.replay("--program", self.exe)
+        image = (self.proof / "body.bin").read_bytes()
+        receipt = reply["receipt"]
+        self.assertTrue(receipt["OK"])
+        self.assertEqual(receipt["Interface"], digest(self.page.read_bytes()))
+        self.assertEqual(receipt["Image"], digest(image))
+        self.assertEqual(receipt["Linked"], digest(self.exe.read_bytes()))
+        self.assertEqual(receipt["Symbol"], "load16")
+        self.assertEqual(receipt["Replayed"], receipt["Steps"])
+        self.assertEqual(receipt["Hits"], 0)
+        self.assertEqual(receipt["Mode"], "received")
+        self.assertIsNone(receipt["Input"])
+        self.assertGreater(len(image), 0)
+        for key, path in (("object", self.obj), ("program", self.exe)):
+            start = reply[key]["at"]
+            self.assertEqual(path.read_bytes()[start:start + len(image)], image)
+            self.assertEqual(reply[key]["name"], "load16")
+            self.assertEqual(reply[key]["bytes"], len(image))
+            self.assertEqual(reply[key]["sha256"], digest(path.read_bytes()))
+        self.independently(image)
+        binary = self.root / "packet"
+        parts = self.root / "parts"
+        self.pel("build", SOURCE, "-o", binary, "--objects", parts)
+        self.assertEqual(component.extract((parts / "load16.o").read_bytes(), "load16")[1], image)
+        receipt = self.replay("--program", binary)["receipt"]
+        self.assertEqual(receipt["Linked"], digest(binary.read_bytes()))
+        self.replay("--program", self.obj, status=1)
+        text = self.page.read_text()
+        self.page.write_text(text.replace("result ==", "result !="))
+        self.assertNotIn("receipt", self.replay(status=1))
+        self.page.write_text(text)
+        self.check_other_code(image)
+        self.build()
+        self.assertIn("entire object symbol", self.replay(status=1)["reason"])
+        self.build("--assume-inputs")
+        changed = self.proof / "client.holproof"
+        changed.write_bytes(changed.read_bytes()[:17])
+        self.assertNotIn("receipt", self.replay(status=1))
+
+    def check_other_code(self, image):
+        suffix = self.root / "long.o"
+        label = "_load16" if sys.platform == "darwin" else "load16"
+        code = ",".join(map(str, image))
+        source = f".text\n.globl {label}\n"
+        if sys.platform != "darwin":
+            source += f".type {label}, %function\n"
+        source += f"{label}:\n.byte {code}\nret\n"
+        if sys.platform != "darwin":
+            source += f".size {label}, .-{label}\n"
+        subprocess.run(["cc", "-x", "assembler", "-c", "-", "-o", suffix], input=source, text=True, check=True)
+        self.linked(suffix)
+        self.assertIn(image, self.exe.read_bytes())
+        self.replay("--program", self.exe, status=1)
+        original = self.obj.read_bytes()
+        self.obj.write_bytes(suffix.read_bytes())
+        self.assertIn("entire object symbol", self.replay(status=1)["reason"])
+        self.obj.write_bytes(original)
+        self.source.write_text("impl load16 { return 0; }\n")
+        self.build("--assume-inputs")
+        _, changed = component.extract(self.obj.read_bytes(), "load16")
+        self.assertNotEqual(image, changed)
+        self.replay(status=1)
+        self.source.write_bytes((SOURCE / self.source.name).read_bytes())
+
+    def test_implicit_loop_relation(self):
+        self.source.write_text("""impl relay {
+    let mut i = 0;
+    while i < data.len() {
+        out[i] = data[i];
+        i = i + 1;
+    }
+    return data.len();
+}
+""")
+        self.page.write_text("""fn relay(data: &[u8], out: &mut [u8]) -> usize
+    requires data.len() <= out.len()
+    changes out[0..data.len()]
+    ensures result == data.len(),
+        forall j in 0..data.len(): out[j] == data[j];
+""")
+        compiler = ROOT / "target/release/pel-compiler"
+        command = [compiler, "object", "--opt", "1", "--ranges", "--assume-inputs", "--contract", self.page, self.source, "-o", self.obj]
+        subprocess.run(command, check=True)
+        image = component.extract(self.obj.read_bytes(), "relay")[1]
+        self.source.unlink()
+        self.pel("check", self.page, "--object", self.obj, "--out", self.proof)
+        reply = self.replay()
+        self.assertEqual((self.proof / "body.bin").read_bytes(), image)
+        self.assertEqual(reply["receipt"]["Image"], digest(image))
+        self.assertEqual(reply["receipt"]["Interface"], digest(self.page.read_bytes()))
+        self.page.write_text(self.page.read_text().replace("== data[j]", "== 0"))
+        self.replay(status=1)
+        other = self.root / "incorrect"
+        self.pel("check", self.page, "--object", self.obj, "--out", other, status=1)
+        self.assertFalse(other.exists())
+
+    def test_distinct_outputs_and_inputs(self):
+        before = self.page.read_bytes()
+        self.pel("build", self.source, "--contract", self.page, "--library", "-o", self.page, status=2)
+        self.assertEqual(before, self.page.read_bytes())
+        self.pel("build", self.source, "--contract", self.page, status=2)
+        self.pel("build", self.source, "--assume-inputs", status=2)
+        self.pel("check", self.page, "--object", self.obj, "--code", self.obj, status=2)
+        self.pel("verify", self.proof, self.page, "--object", self.obj, "--image", self.obj, status=2)
+        self.build("--assume-inputs")
+        with self.assertRaises(Rejected):
+            component.extract(self.obj.read_bytes(), "another")
+
+
+if __name__ == "__main__":
+    unittest.main()

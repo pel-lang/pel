@@ -1,0 +1,39 @@
+struct Pair[K,V] {
+    first: K,
+    second: V,
+}
+
+fn pair[K,V](left: K, right: V) -> Pair[K,V] {
+    return Pair[K,V] { first: left, second: right };
+}
+
+fn push_to[T](matrix: &mut Vector[Vector[T]], row: usize, value: T) -> error with alloc {
+    if row >= matrix.count { return 34; }
+    append[T](matrix.data[row],move(value))?;
+    return 0;
+}
+
+fn make_rows[T](n: usize) -> (Vector[Vector[T]], error) with alloc {
+    let mut rows = vector[Vector[T]]()?;
+    for i in 0..n {
+        append[Vector[T]](rows, vector[T]()?)?;
+    }
+    return (move(rows),0);
+}
+
+pub fn matrix(n: usize) -> (usize,error) with alloc {
+    let mut rows = make_rows[Pair[u8,u32]](n)?;
+    for row in 0..n {
+        for i in 0..row+1 {
+            push_to[Pair[u8,u32]](rows,row,pair[u8,u32](row,i+70000))?;
+        }
+    }
+    let mut answer = 0;
+    for row in 0..n {
+        let line = items[Pair[u8,u32]](rows.data[row]);
+        for i in 0..line.len() {
+            answer = answer+line[i].first+line[i].second;
+        }
+    }
+    return (answer,0);
+}

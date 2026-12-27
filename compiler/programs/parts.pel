@@ -1,0 +1,8 @@
+struct Pieces[T] {
+    first: &mut [T],
+    second: &mut [T],
+}
+
+fn cut[T](values: &mut [T], at: usize) -> (Pieces[T], error) {
+    return (Pieces[T] { first: values[..at], second: values[at..] }, 0);
+}

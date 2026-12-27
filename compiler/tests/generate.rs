@@ -1,0 +1,316 @@
+use pel_compiler::build;
+use pel_compiler::llvm::{self, Abi};
+use pel_compiler::workspace::{Emission, Generator, Settings, Workspace};
+
+const PORTS: &str = include_str!("../programs/vector.pel");
+const SORT: &str = concat!(
+    include_str!("../programs/stable.pel"),
+    "\n",
+    include_str!("../programs/bytes.pel"),
+    "\n",
+    include_str!("../programs/sort.pel")
+);
+
+fn program() -> (Workspace, Settings) {
+    let mut world = Workspace::default();
+    world.set(0, "lib", PORTS).unwrap();
+    world.set(1, "app", &format!("use lib;\n{SORT}")).unwrap();
+    (
+        world,
+        Settings {
+            width: 1,
+            ranges: true,
+            executable: true,
+            ..Default::default()
+        },
+    )
+}
+
+fn amend(world: &mut Workspace, name: &str, text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1);
+    let begin = text.find(from).unwrap();
+    let result = world
+        .edit(world.revision(), name, begin..begin + from.len(), to)
+        .unwrap();
+    assert!(result.changed);
+    text.replace(from, to)
+}
+
+fn generate(g: &mut Generator, w: &mut Workspace, s: Settings, base: u64) -> Emission {
+    g.generate(w, "app", "sort_all", s, base).unwrap()
+}
+
+fn expected(text: &str, settings: Settings) -> Vec<String> {
+    let (mut fresh, _) = program();
+    fresh.set(fresh.revision(), "lib", text).unwrap();
+    let emission = generate(&mut Generator::default(), &mut fresh, settings, 0);
+    assert!(emission.reset);
+    assert_eq!(emission.total, emission.chunks.len());
+    emission.chunks.into_iter().map(|v| v.1).collect()
+}
+
+#[test]
+fn overlays_match_fresh_code_across_generations_and_abis() {
+    for abi in [Abi::Fields, Abi::Mixed, Abi::Indirect] {
+        for width in [0, 1, 4, 12, usize::MAX] {
+            let (mut w, mut s) = program();
+            s.abi = abi;
+            s.width = width;
+            let mut g = Generator::default();
+            let mut state = vec![String::new(); 1];
+            let mut previous = 0;
+            let mut source = PORTS.to_string();
+            for n in [8, 13, 17, 2, 16] {
+                let next = PORTS.replace("n = 8;", &format!("n = {n};"));
+                if source != next {
+                    let begin = source.find("n == 0 { n = ").unwrap();
+                    let a = &source[begin..source[begin..].find(';').unwrap() + begin];
+                    let b = &next[begin..next[begin..].find(';').unwrap() + begin];
+                    amend(&mut w, "lib", &source, a, b);
+                    source = next;
+                }
+                let emission = generate(&mut g, &mut w, s, previous);
+                if previous == 0 {
+                    assert!(emission.reset);
+                    state.resize(emission.total, String::new());
+                } else {
+                    assert!(!emission.reset);
+                    assert_eq!(emission.update.changed.len(), 2);
+                    assert!(emission.chunks.len() <= 2);
+                }
+                for (index, input) in emission.chunks {
+                    state[index] = input;
+                }
+                let same = generate(&mut g, &mut w, s, emission.generation);
+                assert!(same.chunks.is_empty());
+                assert!(!same.reset);
+                previous = same.generation;
+                assert_eq!(state, expected(&source, s));
+                if state.len() == 1 {
+                    let snap = w.snapshot("app", "sort_all").unwrap();
+                    let full = build(snap.source()).unwrap();
+                    let options = llvm::Options {
+                        entry: Some("sort_all"),
+                        ranges: true,
+                        abi,
+                        ..Default::default()
+                    };
+                    assert_eq!(state[0], llvm::emit(&full, &options).unwrap());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn losing_a_reply_cannot_hide_bytes_in_a_later_update() {
+    let (mut w, s) = program();
+    let mut g = Generator::default();
+    let first = generate(&mut g, &mut w, s, 0);
+    let lib = amend(&mut w, "lib", PORTS, "n = 8;", "n = 4;");
+    let second = generate(&mut g, &mut w, s, first.generation);
+    assert!(!second.reset);
+    let lib = amend(&mut w, "lib", &lib, "allocate[T](0)", "allocate[T](1)");
+    let third = generate(&mut g, &mut w, s, first.generation);
+    assert!(third.reset);
+    assert_eq!(third.total, third.chunks.len());
+    assert_eq!(
+        expected(&lib, s),
+        third.chunks.into_iter().map(|(_, v)| v).collect::<Vec<_>>()
+    );
+    let lib = amend(&mut w, "lib", &lib, "n = 4;", "n = false;");
+    assert!(g
+        .generate(&mut w, "app", "sort_all", s, third.generation)
+        .is_err());
+    let lib = amend(&mut w, "lib", &lib, "n = false;", "n = 3;");
+    let fourth = generate(&mut g, &mut w, s, third.generation);
+    assert!(!fourth.reset);
+    let broken = amend(&mut w, "lib", &lib, "n = 3;", "n = false;");
+    assert!(g
+        .generate(&mut w, "app", "sort_all", s, fourth.generation)
+        .is_err());
+    amend(&mut w, "lib", &broken, "n * 2", "n * 4");
+    assert!(g
+        .generate(&mut w, "app", "sort_all", s, fourth.generation)
+        .is_err());
+    w.set(w.revision(), "lib", PORTS).unwrap();
+    assert!(generate(&mut g, &mut w, s, fourth.generation).reset);
+}
+
+#[test]
+fn every_physical_environment_binds_a_distinct_plan() {
+    let (mut w, s) = program();
+    let mut g = Generator::default();
+    let mut prior = generate(&mut g, &mut w, s, 0).generation;
+    for option in [
+        Settings {
+            abi: Abi::Mixed,
+            ..s
+        },
+        Settings { hooks: true, ..s },
+        Settings { linux: true, ..s },
+        Settings {
+            assume_inputs: true,
+            ..s
+        },
+        Settings {
+            executable: false,
+            ..s
+        },
+        Settings { width: 3, ..s },
+        Settings { ranges: false, ..s },
+        Settings {
+            address: llvm::Address::Offset,
+            ..s
+        },
+    ] {
+        let other = generate(&mut g, &mut w, option, prior);
+        assert!(other.reset);
+        let back = generate(&mut g, &mut w, s, other.generation);
+        assert!(back.reset);
+        let again = generate(&mut g, &mut w, s, back.generation);
+        assert!(again.chunks.is_empty());
+        prior = again.generation;
+    }
+    let entry = g.generate(&mut w, "app", "sort_unique", s, prior).unwrap();
+    assert!(entry.reset);
+    let (mut replacement, _) = program();
+    let result = g
+        .generate(&mut replacement, "app", "sort_unique", s, entry.generation)
+        .unwrap();
+    assert!(result.reset);
+    let changed = amend(
+        &mut replacement,
+        "lib",
+        PORTS,
+        "count: usize,",
+        "count: u64,",
+    );
+    let next = generate(&mut g, &mut replacement, s, result.generation);
+    assert!(next.reset);
+    amend(
+        &mut replacement,
+        "lib",
+        &changed,
+        "count: u64,",
+        "count: usize,",
+    );
+    assert!(generate(&mut g, &mut replacement, s, next.generation).reset);
+}
+
+#[test]
+fn guarded_public_dependencies_do_not_inherit_unchecked_entry_assumptions() {
+    let mut w = Workspace::default();
+    w.set(0,"app","pub fn pick(x:usize)->usize requires x<64 {return x;} pub fn caller(x:usize)->usize requires x<128 {return pick(x);}").unwrap();
+    let s = Settings {
+        assume_inputs: true,
+        width: 1,
+        ..Default::default()
+    };
+    let mut g = Generator::default();
+    let first = g.generate(&mut w, "app", "caller", s, 0).unwrap();
+    assert!(first
+        .chunks
+        .iter()
+        .any(|(_, ir)| ir.contains("define i64 @pick") && ir.contains("call void @pel.guard")));
+    let dependency = g
+        .generate(&mut w, "app", "pick", s, first.generation)
+        .unwrap();
+    assert!(dependency.reset);
+    assert_eq!(dependency.total, 1);
+    assert!(!dependency.chunks[0].1.contains("call void @pel.guard"));
+    assert!(g
+        .generate(
+            &mut w,
+            "app",
+            "pick",
+            Settings {
+                executable: true,
+                ..s
+            },
+            dependency.generation
+        )
+        .is_err());
+    assert!(
+        g.generate(&mut w, "app", "pick", s, dependency.generation)
+            .unwrap()
+            .reset
+    );
+}
+
+#[test]
+fn caller_state_reaches_helpers_and_invalidates_only_dependent_images() {
+    let text = "fn expand(data:&mut Buffer[u8])->error with alloc {
+    resize(data,17)?;
+    return 0;
+}
+fn through(data:&mut Buffer[u8])->error with alloc {
+    expand(data)?;
+    return 0;
+}
+fn other(x:usize)->usize{ return x; }
+pub fn client(n:usize)->(usize,error) with alloc {
+    let mut a=allocate[u8](0)?;
+    through(a)?;
+    let mut b=allocate[u8](0)?;
+    through(b)?;
+    return (other(a.len()+b.len()+n),0);
+}";
+    let mut w = Workspace::default();
+    w.set(0, "app", text).unwrap();
+    let settings = Settings {
+        ranges: true,
+        width: 1,
+        ..Default::default()
+    };
+    let project = |g: &mut Generator, w: &mut Workspace, base| {
+        g.generate(w, "app", "client", settings, base).unwrap()
+    };
+    let mut g = Generator::default();
+    let start = project(&mut g, &mut w, 0);
+    assert_eq!(start.total, 4);
+    let mut state = start
+        .chunks
+        .into_iter()
+        .map(|(_, code)| code)
+        .collect::<Vec<_>>();
+    let has_fresh = |all: &[String]| {
+        let code = all
+            .iter()
+            .find(|s| s.contains("define hidden i64 @pel_local.expand("))
+            .unwrap();
+        code.contains("call i64 @pel.change(ptr %p0, %View zeroinitializer,")
+    };
+    assert!(has_fresh(&state));
+    let mut generation = start.generation;
+    let mut current = text.to_string();
+    for (from, to, expected, dirty) in [
+        ("0", "4", false, 2),
+        ("4", "3", false, 1),
+        ("3", "0", true, 2),
+    ] {
+        current = amend(
+            &mut w,
+            "app",
+            &current,
+            &format!("b=allocate[u8]({from})"),
+            &format!("b=allocate[u8]({to})"),
+        );
+        let delta = project(&mut g, &mut w, generation);
+        generation = delta.generation;
+        assert!(!delta.reset);
+        assert_eq!(delta.update.changed.len(), 1);
+        assert_eq!(delta.chunks.len(), dirty);
+        for (i, ir) in delta.chunks {
+            state[i] = ir;
+        }
+        assert_eq!(has_fresh(&state), expected);
+        let mut clean = Workspace::default();
+        clean.set(0, "app", &current).unwrap();
+        let reference = project(&mut Generator::default(), &mut clean, 0);
+        assert!(state.iter().eq(reference.chunks.iter().map(|p| &p.1)));
+        let no_change = project(&mut g, &mut w, generation);
+        assert!(no_change.chunks.is_empty());
+        generation = no_change.generation;
+    }
+}

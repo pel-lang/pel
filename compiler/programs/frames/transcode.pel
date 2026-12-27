@@ -1,0 +1,20 @@
+use runs: Stream as Input, open as reader, available, next as decode, commit as accept;
+use packets: Stream as Output, open as writer, next as stage, commit as publish, contents;
+
+fn relay[A,B](src: &mut Input[A], dst: &mut Output[B]) -> error with alloc {
+    let block = decode[A](src)?;
+    let bytes = accept[A](src, move(block))?;
+    let pending = stage[B](dst, move(bytes))?;
+    publish[B](dst, move(pending))?;
+    return 0;
+}
+
+pub fn transcode(input: &[u8], out: &mut [u8]) -> (usize, error) with alloc {
+    let mut src = brand From in reader(input);
+    let mut dst = brand To in writer()?;
+    while available[From](src) { relay[From,To](src, dst)?; }
+    let result_bytes = contents[To](dst);
+    if out.len() < result_bytes.len() { fail 28; }
+    for i in 0..result_bytes.len() { out[i] = result_bytes[i]; }
+    return (result_bytes.len(), 0);
+}

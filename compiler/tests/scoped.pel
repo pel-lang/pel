@@ -1,0 +1,169 @@
+struct Audit {
+    events: &mut [usize],
+    used: usize,
+    refuse: usize,
+    fault: usize,
+}
+
+fn record_event(a: &mut Audit, event: usize) -> error {
+    a.events[a.used] = event;
+    a.used = a.used + 1;
+    return 0;
+}
+
+seal {
+    struct Permit {
+        payload: Buffer[u8],
+    }
+
+    private fn finish(a: &mut Audit, p: &mut Permit) -> error with alloc {
+        let id = p.payload.len();
+        record_event(a, 100 + id)?;
+        if (a.fault & (1 << id)) != 0 { return 80 + id; }
+        return 0;
+    }
+
+    fn begin(a: &mut Audit, id: usize) -> (Permit, error) with alloc finally finish {
+        record_event(a, id)?;
+        let local = allocate[u8](id)?;
+        if id == a.refuse { fail 60 + id; }
+        return (Permit { payload: move(local) }, 0);
+    }
+}
+
+fn bad_argument() -> (usize, error) {
+    fail 51;
+}
+
+pub fn exits(log: &mut [usize], refuse: usize, fault: usize,
+    mode: usize) -> (usize, error) with alloc {
+    let mut audit = Audit { events: log, used: 0, refuse: refuse, fault: fault };
+    using a = begin(audit, 1)?;
+    let outer = allocate[u8](9)?;
+    using b = begin(audit, 2)?;
+    let inner = allocate[u8](10)?;
+    if mode == 1 { fail 41; }
+    if mode == 2 { return (7, 42); }
+    if mode == 3 { return (8 / (mode - 3), 0); }
+    if mode == 4 {
+        using c = begin(audit, 3)?;
+        record_event(audit, 5)?;
+    }
+    if mode == 5 {
+        using c = begin(audit, bad_argument()?)?;
+    }
+    if mode == 6 {
+        for i in 0..3 {
+            using c = begin(audit, 3)?;
+            if i == 0 { continue; }
+            break;
+        }
+    }
+    record_event(audit, 8)?;
+    return (inner.len() + outer.len(), 0);
+}
+
+fn staged(a: &mut Audit) -> (Buffer[u8], error) with alloc {
+    using p = begin(a, 1)?;
+    let mut data = allocate[u8](31)?;
+    data[0] = 91;
+    return (move(data), 0);
+}
+
+pub fn export_buffer(log: &mut [usize], fault: usize) -> (usize, error) with alloc {
+    let mut audit = Audit { events: log, used: 0, refuse: 0, fault: fault };
+    let value = staged(audit)?;
+    return (value[0], 0);
+}
+
+enum Reply { bytes(Buffer[u8]), problem(usize) }
+
+fn parse_reply(a: &mut Audit, header: &[u8]) -> (Reply, error) with alloc {
+    match try header[1: be u16] {
+        ok(size) {
+            using packet = begin(a, 1)?;
+            match try allocate[u8](size) {
+                ok(mut data) {
+                    using marker = begin(a, 2)?;
+                    data[0] = 17;
+                    return (Reply::bytes(move(data)), 0);
+                }
+                error(code) {
+                    record_event(a, code)?;
+                    return (Reply::problem(code), 0);
+                }
+            }
+        }
+        error(code) {
+            using token = begin(a, 3)?;
+            record_event(a, code)?;
+            return (Reply::problem(code), 0);
+        }
+    }
+}
+
+pub fn reply(log: &mut [usize], header: &[u8], fault: usize) -> (usize, error) with alloc {
+    let mut audit = Audit { events: log, used: 0, refuse: 0, fault: fault };
+    let response = parse_reply(audit, header)?;
+    match response {
+        bytes(data) { return (data.len() + data[0], 0); }
+        problem(code) { return (1000 + code, 0); }
+    }
+}
+
+struct Handles {
+    left: Buffer[u8],
+    right: Buffer[u8],
+}
+
+fn forward(length: usize, bytes: Buffer[u8]) -> (usize, error) with alloc {
+    if length == 2 { fail 76; }
+    return (bytes.len(), 0);
+}
+
+pub fn route(events: &mut [usize], flags: usize, width: usize, fault: usize) -> (usize, error) with alloc {
+    let pair = Handles { left: allocate[u8](11)?, right: allocate[u8](17)? };
+    let tail = allocate[u8](29)?;
+    let mut a = Audit { events: events, used: 0, refuse: 0, fault: fault };
+    using outer = begin(a, 1)?;
+    if (flags & 1) != 0 { drop(pair.left); }
+    using inner = begin(a, 2)?;
+    if (flags & 2) != 0 {
+        let next = move(pair.right);
+        record_event(a, next.len())?;
+    }
+    if (flags & 4) != 0 { fail 49; }
+    match try forward(width + 1, move(tail)) {
+        ok(n) { record_event(a, n)?; }
+        error(code) { record_event(a, code)?; }
+    }
+    if (flags & 8) != 0 { fail 50; }
+    return (53, 0);
+}
+
+fn pair_size(a: Buffer[u8], n: usize, b: Buffer[u8]) -> (usize, error) with alloc {
+    if n == 2 { fail 37; }
+    return (a.len() + b.len(), 0);
+}
+
+pub fn epochs(width: usize, stop: usize, skip: usize) -> (usize, error) with alloc {
+    let ticket = allocate[u8](5)?;
+    let mut total = 0;
+    for i in 0..4 {
+        let a = allocate[u8](11 + i)?;
+        let b = allocate[u8](21 + i)?;
+        if (skip & (1 << i)) != 0 {
+            drop(a);
+            continue;
+        }
+        match try pair_size(move(a), width + 1, move(b)) {
+            ok(n) { total = total + n; }
+            error(c) { total = total + c; }
+        }
+        if i == stop {
+            drop(ticket);
+            break;
+        }
+    }
+    return (total, 0);
+}

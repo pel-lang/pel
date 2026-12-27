@@ -1,0 +1,43 @@
+seal {
+    zero struct Vector[T] {
+        storage: Buffer[T],
+        length: usize,
+    }
+
+    fn vector[T]() -> (Vector[T], error) with alloc {
+        return (Vector[T] { storage: allocate[T](0)?, length: 0 }, 0);
+    }
+
+    fn items[T](v: &Vector[T]) -> &[T] {
+        return v.storage[..v.length];
+    }
+
+    fn items_mut[T](v: &mut Vector[T]) -> &mut [T] {
+        return v.storage[..v.length];
+    }
+
+    fn reserve[T](v: &mut Vector[T], minimum: usize) -> error with alloc {
+        if minimum > v.storage.len() {
+            let mut capacity = v.storage.len() * 2;
+            if capacity < 8 { capacity = 8; }
+            if capacity < minimum { capacity = minimum; }
+            resize(v.storage, capacity)?;
+        }
+        return 0;
+    }
+
+    fn append[T](v: &mut Vector[T], x: T) -> error with alloc {
+        let next = v.length + 1;
+        reserve(v, next)?;
+        v.storage[v.length] = move(x);
+        v.length = next;
+        return 0;
+    }
+
+    fn pop[T](v: &mut Vector[T]) -> (T, error) with alloc {
+        if v.length == 0 { fail 34; }
+        v.length = v.length - 1;
+        let x = take(v.storage[v.length]);
+        return (move(x), 0);
+    }
+}

@@ -59,33 +59,52 @@ fn limit(wide: bool) -> u128 {
     }
 }
 
+enum BranchRule {
+    Flags(&'static str),
+    Register(&'static str),
+    Empty,
+}
+
 struct Tested {
     off: i64,
-    rule: &'static str,
+    rule: BranchRule,
     given: String,
     reads: String,
     cond: String,
     direct: bool,
-    test: String,
 }
 
 impl Tested {
-    fn read(&self, positive: bool, takes: bool) -> (String, String, String) {
-        if self.test.is_empty() {
-            let logic = "{ assumption | arith | { split >> arith } | { intro; arith } | simp }";
-            let given = self.given.clone() + &quoted(&[if takes { "T" } else { "F" }]);
-            let read = match self.reads.is_empty() {
-                true => format!("{{ simp [aholds_def, or_both, xor_both]; {logic} }}"),
-                false => self.reads.clone(),
-            };
-            return (given, read, "{ simp }".to_string());
-        }
-        let zero = if positive { "T" } else { "F" };
-        let truth = format!(
-            "{{ have zero \"({}) = {zero}\" {{ simp }}; rewrite [zero]; simp }}",
-            self.cond
-        );
-        (self.given.clone(), self.reads.clone(), truth)
+    fn apply(&self, takes: bool, to: &str, go: &str) -> String {
+        let choose = if takes { "take_yes" } else { "take_no" };
+        let jump = self.off.cast_unsigned();
+        let (given, read) = (&self.given, &self.reads);
+        let (call, truth) = match self.rule {
+            BranchRule::Empty => {
+                let call = format!("empty_test{given} \"{to}\" \"{jump}\" {{ assumption }} {read}");
+                (call, "{ assumption }".to_string())
+            }
+            BranchRule::Flags(rule) => {
+                let value = if takes { "T" } else { "F" };
+                let logic = "{ assumption | arith | { split >> arith } | { intro; arith } | simp }";
+                let fallback = format!("{{ simp [aholds_def, or_both, xor_both]; {logic} }}");
+                let read = if read.is_empty() { &fallback } else { read };
+                let call = format!(
+                    "{rule}{given} \"{value}\" \"{jump}\" \"{to}\" {{ assumption }} {read}"
+                );
+                (call, "{ simp }".to_string())
+            }
+            BranchRule::Register(rule) => {
+                let zero = if takes == self.direct { "T" } else { "F" };
+                let truth = format!(
+                    "{{ have zero \"({}) = {zero}\" {{ simp }}; rewrite [zero]; simp }}",
+                    self.cond
+                );
+                let call = format!("{rule}{given} \"{jump}\" \"{to}\" {{ assumption }} {read}");
+                (call, truth)
+            }
+        };
+        format!("apply {call} {{ apply {choose} {truth} {go} }}")
     }
 }
 
@@ -119,8 +138,13 @@ pub(super) fn equal(name: &str, out: &str, want: &str) -> String {
         true => format!("{{ apply or_last; have top \"alim 1 = 18446744073709551616\" {{ simp [alim_def, WORD_def] }}; rewrite [top]; {TRY} }} | "),
         false => String::new(),
     };
+    let ring = if crate::flow::adopt::aligned() {
+        "{ apply chunk_reflect; arith } | { apply chunk_decrease >> arith } | "
+    } else {
+        ""
+    };
     format!(
-        "have {name} \"{out} = {want}\" {{ {none}{} | {{ only; arith }} | {TRY} }}",
+        "have {name} \"{out} = {want}\" {{ {none}{ring}{} | {{ only; arith }} | {TRY} }}",
         turns.join(" | ")
     )
 }
@@ -353,6 +377,18 @@ impl Writer<'_> {
     }
 
     fn masked(&self, x: &str, w: &str, out: &str, want: &str) -> String {
+        if crate::flow::adopt::aligned() && out != want {
+            if let Ok(mask) = w.parse::<u64>() {
+                let k = mask.wrapping_neg();
+                if k.is_power_of_two() && k > 1 {
+                    let bits = k.trailing_zeros();
+                    let top = 64 - bits;
+                    let bound = 1u64 << top;
+                    let q = bound - 1;
+                    return format!("apply chunk_clear \"{x}\" \"{bits}\" \"{top}\" \"{k}\" \"{bound}\" \"{q}\" \"{mask}\" >> {{ arith | simp [pow2_num] }}");
+                }
+            }
+        }
         let size = w.parse::<u64>().ok().and_then(|w| w.checked_add(1));
         match size.filter(|size| size.is_power_of_two()) {
             _ if out == want => "rewrite [reflexive]".into(),
@@ -1280,7 +1316,11 @@ impl Writer<'_> {
                         ("near", given + &quoted(&[&off, &from, &a]))
                     }
                     Some(g) => {
-                        all.extend(["{ simp }".into(), steps(&from, &off, &g), "{ simp }".into()]);
+                        let address = match crate::flow::adopt::batched() {
+                            true => "{ simp >> arith }",
+                            false => "{ simp }",
+                        };
+                        all.extend(["{ simp }".into(), steps(&from, &off, &g), address.into()]);
                         let given = given + &quoted(&[&way.to_string(), &off, &from, &a, &g]);
                         ("moved", given)
                     }
@@ -1670,15 +1710,33 @@ impl Writer<'_> {
 
     fn asked(&self, m: &Simulation, step: Scalar, plan: &[Term]) -> Result<Tested, String> {
         let show = |x: Term| self.flow.show(x, &plain);
-        let (off, rule, given, reads, cond, direct, test) = match step {
+        let (off, rule, given, reads, cond, direct) = match step {
+            Scalar::Zero(true, false, t, off) => {
+                let x = m.read(t);
+                let given = format!(" \"{t}\" \"{x}\"");
+                (
+                    off,
+                    BranchRule::Empty,
+                    given,
+                    self.looked(m),
+                    format!("{x} = 0"),
+                    true,
+                )
+            }
             Scalar::Zero(wide, not, t, off) => {
                 let x = show(plan[0]);
                 let given = format!(" \"{}\" \"{}\" \"{t}\"", u8::from(wide), u8::from(not));
                 let read = self.fetched(m, wide, t, &x);
-                let test = format!("(({x} = 0) = ({} = 0))", u8::from(not));
                 let cond = format!("{x} = 0");
                 let given = given + &quoted(&[&x]);
-                (off, "step_zero", given, read, cond, !not, test)
+                (
+                    off,
+                    BranchRule::Register("step_zero"),
+                    given,
+                    read,
+                    cond,
+                    !not,
+                )
             }
             Scalar::Bit(set, t, bit, off) => {
                 let (raw, x) = (m.read(t), show(plan[0]));
@@ -1688,9 +1746,15 @@ impl Writer<'_> {
                     "{} {{ simp [afield_def, pow2_num, pow2_def]; {TRY} }}",
                     self.fetched(m, true, t, &raw)
                 );
-                let test = format!("(({x} = 0) = ({} = 0))", u8::from(set));
                 let cond = format!("{x} = 0");
-                (off, "step_bit", given, read, cond, !set, test)
+                (
+                    off,
+                    BranchRule::Register("step_bit"),
+                    given,
+                    read,
+                    cond,
+                    !set,
+                )
             }
             Scalar::Test(cond, off) => {
                 let (a, b) = m.flags.clone().ok_or("missing compare")?;
@@ -1706,7 +1770,7 @@ impl Writer<'_> {
                         "{ assumption | arith | simp }"
                     );
                 }
-                (off, rule, given, reads, text, direct, String::new())
+                (off, BranchRule::Flags(rule), given, reads, text, direct)
             }
             _ => return Err(OPEN.into()),
         };
@@ -1717,7 +1781,6 @@ impl Writer<'_> {
             reads,
             cond,
             direct,
-            test,
         })
     }
 
@@ -1731,14 +1794,11 @@ impl Writer<'_> {
         let plan = segment.plan.get(&i).cloned().unwrap_or_default();
         let told = self.asked(m, step, &plan)?;
         let sign = if told.direct { "~" } else { "" };
-        let (given, reads, truth) = told.read(!told.direct, false);
-        let (rule, cond, jump, to) = (
-            told.rule,
-            &told.cond,
-            told.off.cast_unsigned(),
-            place(at + 4),
-        );
-        self.line(format!("have guard{i} \"{sign}({cond})\" {{ assumption | arith | {{ diffs; arith }} }}\n  apply {rule}{given} \"{jump}\" \"{to}\" {{ assumption }} {reads} {{ apply take_no {truth} {JUMP} }}"));
+        let apply = told.apply(false, &place(at + 4), JUMP);
+        self.line(format!(
+            "have guard{i} \"{sign}({})\" {{ assumption | arith | {{ diffs; arith }} }}\n  {apply}",
+            told.cond
+        ));
         Ok(())
     }
 
@@ -1824,7 +1884,7 @@ impl Writer<'_> {
         let step = op.scalar().ok_or(OPEN)?;
         let plan = segment.plan.get(&i).cloned().unwrap_or_default();
         let told = self.asked(m, step, &plan)?;
-        let (rule, cond, direct) = (told.rule, &told.cond, told.direct);
+        let (cond, direct) = (&told.cond, told.direct);
         let far = (at as i64 + told.off) as usize;
         let jump = told.off.cast_unsigned();
         let (here, there) = (place(at), place(far));
@@ -1840,8 +1900,7 @@ impl Writer<'_> {
             "have guard{i} \"{sign}({cond})\" {{ assumption | arith | {{ diffs; arith }} }}"
         ));
         if matches!(op, Insn::Plain(_)) {
-            let (given, reads, truth) = told.read(direct, true);
-            self.line(format!("apply {rule}{given} \"{jump}\" \"{there}\" {{ assumption }} {reads} {{ apply take_yes {truth} {go} }}"));
+            self.line(told.apply(true, &there, go));
             return self.arrive(k, m, to);
         }
         let choose = if direct { "take_yes" } else { "take_no" };
@@ -1887,7 +1946,7 @@ impl Writer<'_> {
         let swapped = jumped == no;
         let other = if swapped { yes } else { no };
         let told = self.asked(m, step, &plan)?;
-        let (off, rule, cond, direct) = (told.off, told.rule, &told.cond, told.direct);
+        let (off, cond, direct) = (told.off, &told.cond, told.direct);
         let far = (at as i64 + off) as usize;
         let jump = off.cast_unsigned();
         if off < 0 {
@@ -1903,9 +1962,10 @@ impl Writer<'_> {
                 true => "{ assumption }",
                 false => JUMP,
             };
-            let choose = if takes { "take_yes" } else { "take_no" };
-            let (given, reads, truth) = told.read(positive, takes);
-            self.line(format!("{{ have guard{i} \"{sign}({cond})\" {{ assumption }}\n  apply {rule}{given} \"{jump}\" \"{to}\" {{ assumption }} {reads} {{ apply {choose} {truth} {go} }}"));
+            let apply = told.apply(takes, &to, go);
+            self.line(format!(
+                "{{ have guard{i} \"{sign}({cond})\" {{ assumption }}\n  {apply}"
+            ));
             let fact = if takes != swapped {
                 fact
             } else {

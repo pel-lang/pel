@@ -1,0 +1,9 @@
+use samples: block;
+use transform: apply as convert;
+use wire: little as decode;
+use calibration: bias as adjust;
+
+impl normalize {
+    let input = block(data, count);
+    return convert[fn decode, fn adjust](input, out);
+}

@@ -1,0 +1,37 @@
+const FORMAT: u32 = (SIGNATURE << 16) | 0x0201;
+const SIGNATURE: u16 = 0xA11C;
+const ENABLED: bool = FORMAT >> 16 == SIGNATURE;
+const MARK: u8 = 0xFE;
+const MAXIMUM: u64 = 0xFFFFFFFFFFFFFFFF;
+const HEADER: usize = 4 + 1;
+const SHORT: usize = 0x16;
+
+pub fn stamp(data: &mut [u8], tag: usize) -> (usize, error) {
+    if data.len() < HEADER { return (0, SHORT); }
+    let mut value = MARK;
+    if tag != MAXIMUM { value = tag; }
+    if ENABLED {
+        data[0: be u32] = FORMAT;
+        data[HEADER - 1] = value;
+    }
+    return (HEADER, 0);
+}
+
+pub fn literal(n: usize) -> (usize, error) {
+    if n == 0 { return (0XFFFFFFFFFFFFFFFF, 0); }
+    if n == 1 { return (MAXIMUM + n, 0); }
+    let small: u8 = 0x100;
+    return (small, 0);
+}
+
+pub fn shadow(t: usize) -> usize {
+    let mut sum = 0;
+    for HEADER in 0..HEADER {
+        sum = sum + HEADER;
+    }
+    if t < HEADER {
+        let HEADER = HEADER + t;
+        sum = sum + HEADER;
+    }
+    return sum + HEADER;
+}

@@ -1,0 +1,70 @@
+struct Span {
+    start: usize,
+    size: usize,
+}
+
+struct Code {
+    tag: u8,
+    lot: u32,
+    end: u16,
+}
+
+struct Ticket {
+    k: u16,
+    who: Code,
+    when: u64,
+    status: u8,
+}
+
+pub fn unstable(n:usize) -> (usize,error) with alloc {
+    let mut rows = allocate[Span](2)?;
+    rows[0] = Span { start:n, size:888 };
+    rows[1] = Span { start:1, size:777 };
+    rows[rows[0].start] = rows[1];
+    return (rows[0].size, 0);
+}
+
+pub fn append_spans(n:usize) -> (usize,error) with alloc {
+    let mut a = vector[Span]()?;
+    let mut b = vector[u8]()?;
+    for i in 0..n {
+        append[Span](a, Span { start:i, size: n-i })?;
+        append[u8](b, i & 255)?;
+    }
+    let before = items[Span](a);
+    let at = before.len();
+    if at != 0 { append[Span](a,before[0])?; }
+    let after = items[Span](a);
+    let bytes = items[u8](b);
+    let mut total = 0;
+    for i in 0..n {
+        let e = after[i];
+        total = total + e.start + e.size + bytes[i];
+    }
+    if n > 0 { total = total + after[n].size; }
+    return (total, 0);
+}
+
+pub fn update(rows: &mut [Ticket], a: usize, b: usize, n: usize) -> (usize,error) {
+    let mut item = rows[a];
+    item.who.tag = 17;
+    rows[b] = item;
+    rows[b].who.end = n;
+    let c = rows[b].who;
+    rows[a].who = c;
+    rows[a].who.lot = 123456;
+    let slice = rows[b..];
+    return (slice[0].when + slice[0].status, 0);
+}
+
+pub fn zero_tickets(n:usize) -> (usize,error) with alloc {
+    let mut rows = allocate[Ticket](n)?;
+    if n == 0 { return (0, 0); }
+    let mut value = rows[0];
+    value.who.lot = 99;
+    rows[n-1] = value;
+    resize(rows,n+1)?;
+    let other = rows[n];
+    let total = other.who.tag + other.who.end + other.who.lot + other.k + other.status + other.when;
+    return (rows[n-1].who.lot + total, 0);
+}

@@ -1,0 +1,7 @@
+pub fn pooled(offsets: &[usize], edges: &[usize], start: usize,
+    distance: &mut [usize]) -> (usize, error) with alloc {
+    let mut pool = brand B in reservoir[usize](distance.len() * 4)?;
+    return (breadth[Reservoir[B,usize], Extent[B,usize],
+        fn acquire[B,usize], fn expand[B,usize], fn borrow[B,usize]
+    ](pool, offsets, edges, start, distance)?, 0);
+}

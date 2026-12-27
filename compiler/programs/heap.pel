@@ -1,0 +1,37 @@
+seal {
+    struct Heap[B,T] {
+        limit: usize,
+    }
+
+    struct Chunk[B,T] {
+        data: Buffer[T],
+    }
+
+    generative fn heap[B,T](limit: usize) -> Heap[B,T] {
+        return Heap[B,T] { limit: limit };
+    }
+
+    private fn discard[B,T](p: &mut Heap[B,T], c: &mut Chunk[B,T]) -> error with alloc {
+        resize(c.data, 0)?;
+        return 0;
+    }
+
+    fn request[B,T](p: &mut Heap[B,T], n: usize) -> (Chunk[B,T], error) with alloc finally discard[B,T] {
+        if n > p.limit { fail 28; }
+        return (Chunk[B,T] { data: allocate[T](n)? }, 0);
+    }
+
+    fn reallocate[B,T](p: &mut Heap[B,T], c: &mut Chunk[B,T], n: usize) -> error with alloc {
+        if n > p.limit { fail 28; }
+        resize(c.data, n)?;
+        return 0;
+    }
+
+    fn contents[B,T](p: &mut Heap[B,T], c: &mut Chunk[B,T]) -> (&mut [T], error) {
+        return (c.data, 0);
+    }
+
+    fn contents_two[B,T](p: &mut Heap[B,T], x: &mut Chunk[B,T], y: &mut Chunk[B,T]) -> (Pieces[T], error) {
+        return (Pieces[T] { first: x.data, second: y.data }, 0);
+    }
+}

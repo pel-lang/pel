@@ -1,0 +1,50 @@
+const IO_BLOCK: usize = 65536;
+const MAX_BYTES: usize = (1 << 63) - 1;
+const TOO_LARGE: usize = 27;
+const NO_PROGRESS: usize = 5;
+
+fn block_end(start: usize, length: usize) -> usize {
+    if length - start <= IO_BLOCK { return length; }
+    return start + IO_BLOCK;
+}
+
+fn read_limit(fd: usize, limit: usize) -> (Buffer[u8], error) with io {
+    let mut bound = limit;
+    if bound > MAX_BYTES { bound = MAX_BYTES; }
+    let mut capacity = block_end(0, bound);
+    if capacity == 0 { capacity = 1; }
+    let mut data = allocate[u8](capacity)?;
+    let mut used = 0;
+    while true {
+        if used == bound {
+            if read(fd, data[..1])? != 0 { fail TOO_LARGE; }
+            break;
+        }
+        if used == data.len() {
+            let mut next = bound;
+            if used <= bound - used { next = used * 2; }
+            resize(data, next)?;
+        }
+        let end = block_end(used, data.len());
+        let n = read(fd, data[used..end])?;
+        if n == 0 { break; }
+        used = used + n;
+    }
+    resize(data, used)?;
+    return (move(data), 0);
+}
+
+fn read_all(fd: usize) -> (Buffer[u8], error) with io {
+    return (read_limit(fd, MAX_BYTES)?, 0);
+}
+
+fn write_all(fd: usize, bytes: &[u8]) -> error with io {
+    let mut start = 0;
+    while start < bytes.len() {
+        let end = block_end(start, bytes.len());
+        let n = write(fd, bytes[start..end])?;
+        if n == 0 { return NO_PROGRESS; }
+        start = start + n;
+    }
+    return 0;
+}

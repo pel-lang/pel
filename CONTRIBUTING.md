@@ -15,23 +15,19 @@ before posting.
 
 ## During development
 
-[Build Pel](docs/install.md), then start with the affected program and a case
-that should fail.
+[Build Pel](docs/install.md). Start with a program that uses the change.
+Include a failure case and check why it failed.
 
 ```sh
-cargo test --workspace --release --locked
-python3 -IB core/tests/command.py
-python3 -IB core/tests/verification.py Verification.test_library
+pel check --types examples/cat
+cargo test -p pel-compiler --locked
+python3 -IB core/tests/applications.py
 ```
 
-`python3 -IB core/tests/parallel.py` runs all core tests. That takes hours on a
-small machine the first time. Later runs take proofs from the cache.
+For a change to machine-code claims, check the actual bytes with an independent
+verifier. Include a case where the code or declaration differs and the verifier
+must refuse the proof. Describe any open obligations in the pull request.
 
-A change to the compiler needs both: the proofs, and programs that run. A failing
-case must fail for the reason that you mean. A timeout or a parser error tells
-little about a proof.
-
-## Pull requests
-
-CI runs only the Rust tests. The maintainers run all tests on Linux ARM64 and on
-macOS before they merge.
+CI runs the Rust workspace tests, builds and runs Pel programs, and checks a
+linked component on ARM64 Linux. The full core suite is available with
+`python3 -IB core/tests/parallel.py` and can take hours on a cold cache.

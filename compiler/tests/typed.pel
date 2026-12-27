@@ -1,0 +1,40 @@
+struct Packet[T,M] {
+    cells: Buffer[T],
+    metadata: M,
+}
+
+struct Stamp {
+    count: usize,
+    total: usize,
+}
+
+fn measured[T](n: usize) -> (Packet[T,Stamp], error) with alloc {
+    let cells = allocate[T](n)?;
+    let stamp = Stamp { count: n, total: n * 2 };
+    return (Packet[T,Stamp] { cells: move(cells), metadata: move(stamp) }, 0);
+}
+
+fn counted[T](n: usize) -> (Packet[T,usize], error) with alloc {
+    return (Packet[T,usize] { cells: allocate[T](n)?, metadata: n }, 0);
+}
+
+fn duplicate[T,M,make: fn(usize) -> (Packet[T,M], error) with alloc](
+    input: &[T]) -> (Packet[T,M], error) with alloc {
+    let mut p = make(input.len())?;
+    if p.cells.len() < input.len() { fail 28; }
+    for i in 0..input.len() { p.cells[i] = input[i]; }
+    return (move(p), 0);
+}
+
+fn again[X](input: &[X]) -> (Packet[X,usize], error) with alloc {
+    let saved = duplicate[fn counted](input)?;
+    return (move(saved), 0);
+}
+
+pub fn packet(input: &[u16], out: &mut [u16]) -> (usize, error) with alloc {
+    let first = duplicate[fn measured](input)?;
+    let second = again(first.cells)?;
+    if out.len() < first.metadata.count { fail 28; }
+    for i in 0..second.metadata { out[i] = second.cells[second.metadata - i - 1]; }
+    return (first.metadata.total, 0);
+}

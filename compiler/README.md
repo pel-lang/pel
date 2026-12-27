@@ -1,0 +1,354 @@
+# The Pel compiler
+
+The [Pel command](../bin/pel) uses this crate for programs with `fn main()`
+and components with a separate contract. Start with [Writing a program](../docs/programming.md).
+The compiler resolves the entry and its dependencies, specializes generic
+functions and builds a control flow graph with explicit loans and cleanup.
+It emits LLVM IR for Clang. The [independent verifier](../core/check/README.md)
+checks machine-code claims against the recipient's declaration.
+
+The commands on this page use the compiler directly from the `compiler` directory.
+They expose individual stages for compiler development.
+
+```sh
+cargo test --locked
+cargo build --locked --release
+p=../target/release/pel-compiler
+"$p" dump programs/array.pel programs/starts.pel
+"$p" object programs/array.pel programs/starts.pel -o starts.o
+"$p" exe --entry reverse programs/array.pel programs/reverse.pel -o reverse
+printf 'one\ntwo' | ./reverse
+"$p" object --hooks programs/array.pel programs/starts.pel programs/reverse.pel tests/faults.pel -o faults.o
+cc tests/faults.c faults.o -o faults
+./faults
+```
+
+## Evaluation and storage
+
+By default the input is an ordered list of ASCII files forming one module. Keep declarations and complete seal blocks within a file. For a named project use the selection mode below. All functions are checked. Private code has concrete instances for the types it uses. Loops iterate over half-open ranges with the endpoints evaluated once. The language evaluates operands from left to right, including the receiver and index before the right side of an indexed store. Boolean operators short circuit. A function has pure computation with access to argument slices, allocation authority or allocation and descriptor I/O authority. There is no hidden operator overloading.
+
+Scalar integers are unsigned. Numeric arithmetic promotes to a 64-bit word. Overflow, underflow, lossy left shift and shift distances over 63 produce status 75. Zero divisor produces 33. Bounds and narrowing conversion failures produce 34. A fallible signature propagates checked failures along explicit graph edges and clears the value on propagation. Explicit returns may supply their own pair. Other signatures trap on a failed check. Termination, stack use and absence of traps are open obligations.
+
+A buffer owns zero or more initialized elements. A resize takes an editable owner, preserves the common prefix, initializes newly visible elements to zero and invalidates derived views. A growth above the signed byte limit fails before calling the allocator. Failed allocation preserves the descriptor and returns 12. Zero size releases the storage. A failed inner operation releases local owners in reverse order before propagating the error. Explicit movement empties the old slot and changes who performs cleanup. Loans extend to their last live use through loops and evaluation temporaries. Release has no recoverable error in the chosen libc interface. These rules neither roll back prior external effects nor protect against an allocator violating its contract.
+
+A request that changes the size of heap storage is an observable operation, even if the caller uses only its status. Valid growth requests the new byte size once. Shrinking a buffer of plain elements to a shorter nonempty buffer also requests its new size. For elements that own storage, a shorter nonempty buffer retains its backing allocation after destroying the removed suffix. A request with unchanged size does nothing. An empty result from a failed request must be distinguished from a successful empty buffer. An owned value with no remaining uses still owes cleanup. These requirements do not constrain compiler-created temporaries invisible to the program. Run `sh tests/allocation.sh` to test failure at each request with both the normal allocator symbols and the testing interface.
+
+## Scalar constants
+
+Declare a value at module scope with `const MASK: u32 = (1 << 31) | 0x400;`. Use `use flags: MASK as ACTIVE;` in a named project. The declared scalar type may be `bool`, `u8`, `u16`, `u32`, `u64` or `usize`. A decimal or hexadecimal numeral must fit a 64-bit word. Hexadecimal uses `0x` or `0X` followed by digits without separators. An initializer may use other constants in any order, grouping, logical negation and scalar binary operators. Arithmetic promotes to a word and the result must fit the declaration. Both sides of a logical initializer must be well defined. Cycles, calls, reads from runtime storage and failed arithmetic reject the selected program.
+
+Scalar constants need no storage. They retain their declared type in a function, including inferred local types. A local binding hides a same-named constant for the binding's scope, starting after initialization. Contracts resolve names in the same way. The exported page prints literal values in decimal or as truth values. A standalone receiver declaration has no ambient constant scope and still uses decimal numbers. See `tests/values.pel` for an example.
+
+## Static byte views
+
+Double quotes create a shared `&[u8]` with program lifetime. Write printable ASCII directly, except for the quote and backslash. The escapes are `\"`, `\\`, `\n`, `\r`, `\t`, `\0` and `\xHH` with exactly two hexadecimal digits. Every decoded byte contributes one to the length. No terminator is added. The empty literal `""` has length zero.
+
+```pel
+const HEADER: &[u8] = "data\0\xFF";
+const NAME: &[u8] = HEADER[..4];
+const VERSION: u8 = HEADER[5];
+
+fn label(known: bool) -> &[u8] {
+    if known { return NAME; }
+    return "unknown";
+}
+```
+
+Static initializers may use other byte constants, ranges, lengths, indexing and explicit byte fields. Invalid bounds or widths reject the declaration. Operations inside functions use the usual slice checks. A view can travel through a generic function or a field of a private result. It grants no mutation, transfer or release rights. If the same result can also come from an argument, the caller keeps that argument loan for the lifetime of the result. Two different argument origins remain an error.
+
+A generated unit keeps its own read-only data. Equal byte sequences may share storage. A body edit replaces the data with its unit. Changing a selected constant rebuilds the selection. Contracts and receiver declarations cannot refer to static byte views. A scalar computed in a constant initializer still projects as its value. The machine page and proposal commands refuse functions that use static byte storage directly or through another call. See `tests/literals.pel` for a hexadecimal formatter and binary field checks.
+
+## Machine boundary
+
+Views enter as a pointer and a count of naturally aligned elements in valid storage with fewer than 2^63 bytes. A mutable view grants exclusive access. Inputs to public functions must satisfy their type and separation rules. Scalar arguments are words with the declared domains. A pair of words carries a fallible result. The program adapter maps nonzero status to process exit 1. I/O retries an interrupted transfer. The target is little-endian AArch64 with a 64-bit libc ABI. Use the host target or `--target aarch64-linux-gnu` and link an object on that system.
+
+Preconditions are checked on entry by default. `--assume-inputs` permits the backend to rely on declared preconditions at external boundaries with no internal callers. It is unsuitable for an unchecked call. Internal guards remain. Typed postconditions store intended obligations, including entry snapshots and bounded quantifiers. None is fed to the optimizer as an assumption. The `page` command projects a small pure fragment with an explicit stack claim. A receiver must choose and understand the resulting proposition. An accepted proof speaks about the supplied machine bytes under that proposition. It does not certify the compiler, the source translation, library calls, the linker, unproved callers or the rest of an executable.
+
+## One declaration and a separate implementation
+
+Use `--contract` with one or more ordered source files. In a named project use `--bind MODULE FUNCTION FILE` with `--select`. Each declaration supplies the name, parameters, return type and contract of one public function. Its body has the form `impl load16 { return data[i: le u16]; }`. Every supplied declaration must have exactly one implementation. Use `--import` for declarations implemented elsewhere. The current machine interface for this form takes word or slice arguments and returns one word.
+
+```sh
+p=../target/release/pel-compiler
+"$p" object --contract ../examples/packet/load16.peli --ranges --assume-inputs ../examples/packet/load16.pel -o load16.o
+"$p" obligations --contract ../examples/packet/load16.peli ../examples/packet/load16.pel
+```
+
+For this build the caller must establish every precondition. Omit `--assume-inputs` to keep ordinary guards. An internal call keeps the callee's guards even with that option. The specified output and preservation conditions remain obligations. A declared frame may guide an alternative proposal. It cannot license a write by the implementation or establish a machine claim. The `page` command on a selected implementation returns the original declaration verbatim and accepts no stack override. A recipient can check an object against that declaration without access to the implementation.
+
+## Products and lending
+
+`programs/vector.pel` defines storage and a logical length in an ordinary generic product. The library chooses how to grow. The `Catalog` type in `programs/catalog.pel` owns two vectors. Its constructor returns ownership through a fallible call. The lookup returns named views without a copy. A caller can extend the catalog after the last use of those views. Run `sh tests/native.sh` to exercise both optimization levels and fault-injected storage.
+
+Inputs and results have logical layouts. Each private input path becomes a scalar, a view, or an address for exclusive editing. Private products and loans use separate result slots. A successful return transfers all owners after evaluating the complete product. Earlier failures unwind partial construction. The caller never observes partial results. The checked graph records the precise source of each returned loan by following the value across calls. Each loan in a private result must have the same argument source on every path that returns a nonstatic view. A view into the callee's own storage cannot escape. Cyclic provenance is rejected.
+
+Multiple possible argument sources and ownership or allocation facts in public machine contracts remain open. The compiler selects a private calling convention for each product. There is no public ABI for products.
+
+## Arithmetic facts
+
+Use `ranges` to inspect proposed eliminations and `--ranges` on a build to enable them. The graph stores the first point after all precondition checks. The analysis starts there. It uses immutable argument sizes, affine comparisons, branch outcomes and facts established along successful checked edges. It forgets editable places at calls and resets path facts at join points. It cannot use a postcondition as an assumption. Each elimination has a nonnegative linear combination of the available inequalities followed by an interval check on the residual expression. Unsupported arithmetic or an exhausted search keeps the check.
+
+The analysis tracks empty buffer descriptors. A private function can use this fact when all possible call sites supply an empty owner or a loan of one. A change of a caller can invalidate an assumption in a callee even when its source is unchanged. The resident generator includes those assumptions in code identity.
+
+This optimization pass is an untrusted producer. Its local derivation only justifies a choice of code generation within the compiler. It confers no authority to execute an image as verified code. The machine verifier does not consume these derivations. The original preconditions and the exact final machine bytes remain the two inputs to independent reception.
+
+## Cleanup
+
+The control graph records one link per owning place. Each link releases the current slot and continues to the previous link. Structured returns and propagated failures refer to the current head. The cleanup order must agree where control rejoins. An owner may be consumed on only some paths. After the join, reading, borrowing, moving or explicitly dropping it requires ownership on every incoming path. The same rule applies on every iteration of a loop. It checks push and pop order as well as the exact head leaving a function. A move, explicit drop or transfer to a result leaves an empty slot behind. Local scopes ending at break, continue or normal fallthrough release their suffix before control continues.
+
+At each exit the checker records the owners that may remain in that scope. Slots consumed on only some paths have distinct storage. Clearing a transferred descriptor makes later implicit cleanup a no-op on those paths. Contiguous spans describe a run of such obligations. The backend selects physical slots separately. Adjacent descriptors with compatible release actions may use one reverse loop. Multiple exits can share that loop with different initialized lengths. A scoped finalizer remains a separate action. For recursive types, see [iterative destruction](destruction.md). Run `sh tests/destruction.sh` for release order, deep structures and allocation failures.
+
+## Memory access
+
+Unsigned scalar storage now admits 8, 16, 32 and 64 bits. In this version, generic code is still specialized at all four widths. Addressable inputs and storage retain the natural alignment of the element. A wider value must fit the destination before a narrowing write.
+
+A byte slice also admits an unsigned field with a byte offset and explicit byte order. Read `src[i: be u32]` to decode four bytes in big-endian order. Use `dst[j: le u32] = v` for the reverse operation in little-endian order. A generic body can write `dst[j: le T]` when instantiated with an unsigned width. A `take` reads the old field and zeros exactly those bytes. No wider alignment is required. Each access needs all its bytes in the current slice and each write needs exclusive access to all of them. No atomicity is implied. On assignment, evaluate the destination view, byte offset and value, check conversion and finally check the byte range before writing. No write is issued if these checks fail. Earlier expression effects stand.
+
+Use the same form in a contract. A field expression denotes its constituent unsigned bytes combined with shifts and bitwise union. Page export expands the expression using ordinary byte indices. A separately selected machine contract must still be proved on the final bytes. See `programs/bytes.pel` for ordering unaligned binary keys of arbitrary length.
+
+## Alternative implementations
+
+`proposal --policy client.peli` accepts one pure declaration with one writable slice, a declared prefix, an equality giving a stable return extent and a pointwise array equality. It emits an ordinary source proposal for the native producer. On a source file use `proposal --entry name implementation.pel`. The source form requires explicit suffix preservation. Neither mode performs substitution into the input program. A source body that violates the specification still produces its ordinary unchecked or checked machine code when compiled. A proposal gives no evidence that the original function implements its specification.
+
+The candidate writer generates the iteration order and invariant from typed terms, without depending on the original loop form. It does not establish totality, bounds, arithmetic safety or ABI compatibility. The recipient controls the page and the exact image. Only independent machine replay may accept a proposal for that page. Refuse other shapes here and leave the ordinary language available.
+
+`--address native` leaves LLVM free to choose addressing forms. On the optional range path a producer can try `--address load-index`, `index`, `load-offset` or `offset` to materialize a register for element indices or byte displacements. The first mode of each pair affects loads, the second also affects stores. A tied register constrains optimization without changing the mathematical offset. This is a candidate search parameter. It imposes no restrictions on accepted machine implementations and supplies no proof of an address. It can cost instructions and disable vectorization.
+
+## Record elements
+
+An element type can name a concrete record containing unsigned fields and nested plain records. Field order is declaration order. The offset of each field is aligned to its own alignment. The alignment of a record is the maximum of these alignments. The stride includes tail padding, including that of each nested record. A public slice uses aligned storage with a count in whole elements. The caller supplies valid memory of that size, disjoint from any other argument if writable. Integer widths are 1, 2, 4 and 8 bytes. Newly allocated and grown storage is zeroed. A typed read or update observes only the declared fields. Padding remains outside the value and writes preserve its original bytes.
+
+An indexed assignment captures the destination view and index exactly once in that order. Evaluate and convert the right side before the bounds check on the destination. Materialize all source fields before the first store. A mutation that would relocate an active view is rejected. For a fallible operation, earlier successful statements are still visible on later failure. The compiler emits a single checked address per accessed element, with field operations using displacements from that address. An invalid index reaches the error exit without dereferencing a pointer. Plain elements can be passed by value or through shared arguments. A mutable record parameter currently needs a named editable place.
+
+The compiler discovers generic instances from actual calls, including transitively and recursively. Non-generic function declarations are still checked even when private. A generic body that has no uses is parsed but does not undergo instance checks. A family may depend on several concrete or parameterized types and on operations. Interior references, boolean elements and cyclic value layouts are outside this storage model. The machine receiver has no record representation on the new path yet. This is execution coverage only.
+
+`programs/vector.pel`, `programs/stable.pel` and `programs/sort.pel` form a line sorter. Select either `sort_all` or `sort_unique` as the entry point. Both read arbitrary bytes from a pipe, store payload and line descriptors in separate vectors, sort with a stable bottom-up merge and batch output. The two modes share the complete program. The public `sort_spans` also supports internal differential testing. Its caller must supply spans within the referenced input. The client does not yet have a machine receipt.
+
+## Separately implemented functions
+
+Add one `--import interface.peli` per external symbol. Each declaration accepts word or integer slice arguments, a word result and pure computation on those inputs. At most one slice is exclusive and it needs an explicit writable prefix. Views lower to a pointer and an element count. The caller must supply the correct ABI, live storage and separation. Requirements run at the wrapper even under `--assume-inputs`. The wrapper traps on failure. A frame or postcondition is a claim to check separately and never enables the optimizer to assume a result.
+
+```sh
+p=../target/release/pel-compiler
+"$p" obligations --import tests/xor.peli tests/xor.pel
+"$p" object --import tests/xor.peli tests/xor.pel -o combine.o
+cc -O2 tests/xor.c combine.o -o test
+./test
+```
+
+The example supplies a C test double. Link a separate implementation in its place by defining `PEL_LINKED` and adding the object. The inventory reports open graph bodies, imported bindings and direct calls in all generated instances. It records source lines in the concatenated module, block and step, argument access, element widths and the exact imported declaration after its byte count. It describes the input to code generation. A receiver must select the expected policy and bind independently replayed proofs to actual machine bytes. A verified callee alone cannot settle a caller's obligations, the import binding, resource effects or the program as a whole.
+
+## Owned elements
+
+`programs/sequence.pel` and `programs/groups.pel` use the vector library for rows that each own a second vector. A caller can edit the fields of a single checked element in place and lend its contents to helpers. A projection keeps its enclosing storage alive, including while later arguments are evaluated. Two different fields at the same evaluated element have distinct places. Index expressions that might alias remain conservative.
+
+`take(rows[i])` produces the stored value and replaces every field with its zero value. A buffer's zero value owns no allocation. The same operation works on an individual field. `rows[i] = move(item)` releases previous contents, installs the new value and consumes the source owners. A whole row with an owner has no implicit copy. The library implements exchange and unordered removal in terms of these operations. The compiler has no operation specific to either algorithm.
+
+Storage can contain unsigned values, embedded records and buffer descriptors. Owning elements stay private. A public slice cannot bring borrowed storage that purports to contain live owned allocations. Other options such as a view into a neighboring field, a nonzero default or a user destructor are outside the current model. A user-defined invariant must separately account for the default state. Types that refer to themselves through a buffer have a finite descriptor layout.
+
+On a shrinking resize, owned elements are destroyed from the end and their buffers in reverse field order. A nonempty parent may retain its physical storage. Emptying it releases the allocation. Later regrowth zeros the newly visible range. Expanding a buffer transfers existing descriptors without moving their payloads. Failure to acquire a larger parent leaves the previous ownership tree intact. Stored owners use a [bounded-stack traversal](destruction.md) through recursive fields. Its call depth depends on the static ownership graph. The machine claims for this storage, its users, the nested release code and the allocator remain open.
+
+## Disjoint views
+
+A function can return two writable regions of a single allocation. For example, `cut[T]` in `programs/parts.pel` returns `values[..at]` and `values[at..]` together. Both regions borrow the owner until their last use. Either region may be passed to another function or subdivided. A live view prevents moving the owner or changing the allocation, even if that view is empty.
+
+The checker compares paths from the root, including fields, checked half-open ranges and indexed elements. It recognizes a common boundary expressed by a literal or a stable value relative to the same view. Distinct projections of one call result may be used independently when one of them is exclusive. The callee must establish their separation at every successful return. Two separate calls do not provide that guarantee. An unresolved overlap is an error when either access is exclusive.
+
+The recursive sort in `programs/arrange.pel` divides its input and scratch storage at each level. The directory encoder in `programs/directory.pel` reads a byte prefix while it writes a header and the record offsets in adjacent regions. The source checks do not certify the generated code.
+
+## Type arguments
+
+Type formation precedes physical layout. An application such as `Vector[Pair[u8,u32]]` gets one concrete nominal instance. Repeated uses share it, including `usize` and `u64` on the current target. The collector starts at concrete declarations and follows referenced applications. Templates without a concrete use are parsed and checked for declaration errors. The bodies are checked at their concrete uses. An explicit concrete function supplies the public ABI.
+
+A generic call can omit its type arguments when the input expressions determine them. The caller's type variables stay distinct even when a particular use would happen to assign them the same width. The compiler checks the selected operation signatures and the inferred type arguments together. A direct integer literal can take its width from a typed argument or a selected operation regardless of argument order. An unconstrained literal defaults to `usize`. Named constants keep their declared type. Conflicting typed arguments are rejected. Give explicit types for an ambiguous call or a constructor whose element type has no input. An explicit parameterized operation can still be passed with `fn` inside the brackets.
+
+A type parameter can reach a parameter of another definition unchanged or under one or more type constructors. A cycle containing a growing edge would generate infinitely many concrete applications. The collector rejects such a cycle before expanding the family. Permutations, arguments fixed to closed types and recursion at a fixed element type remain possible. Directly recursive value layouts are a separate error. The parser and emitter retain finite input and symbol size budgets.
+
+`tests/families.pel` constructs rows of typed pairs with two independent parameters, grows nested vectors and borrows a row at a time. The generic operations have no special code in the emitter.
+
+## Function parameters at compile time
+
+A generic function may ask for an operation after its type parameters. Give its inputs, result and maximum effects. Supply a concrete function by name at a call. The same operation can pass through other generic functions or recursive calls.
+
+```pel
+fn twice[T, step: fn(T) -> T](x: T) -> T {
+    return step(step(x));
+}
+
+fn halve(x: usize) -> usize {
+    return x / 2;
+}
+
+pub fn quarter(x: usize) -> usize {
+    return twice[usize, fn halve](x);
+}
+```
+
+Each distinct list of concrete types and functions selects one implementation. The signatures must match at the selected types, including access modes, nominal identity and failure channels. The operation may use fewer effects. These requirements also apply to an operation that the body never calls. Ownership checks and the origin of each returned loan follow the selected function. An operation may be private if its author explicitly passes it from its defining scope.
+
+The implementation specializes calls before generating a graph. There is no new runtime parameter or indirect call. The selected operation can have a contract. Its implementation, its callers and its use inside a generic function still have their own obligations. The compiler does not infer properties such as transitivity for a comparator.
+
+See `programs/stable.pel` and `programs/reorder.pel` for a stable sort parameterized by an element, an independent context element and a comparison function. The algorithm copies elements into caller-supplied scratch space. Use it with copyable elements.
+
+## Value transfer and evaluation
+
+A private function with allocation authority can accept owned storage by value. Use `move(x)` for a named owner. A new value from a constructor, an evaluated call or `take` can be passed directly. For a copyable numeric input `move` simply supplies the value. One generic append now handles both plain and owning elements.
+
+Evaluate the arguments in source order. During evaluation each consumed owner belongs to a temporary of the caller. If a later argument fails, ordinary unwinding releases it. At entry the callee adopts the arguments in order. It releases them in reverse order on every ordinary or propagated exit unless they were transferred further. A callee may return ownership. It may return a loan from a borrowed parameter, subject to provenance and separation checks. It cannot return a loan from an input that it must release.
+
+An expression can project fields of an aggregate result and pass returned slices directly to the next call. A temporary used to initialize a binding can stay live until that scope exits, allowing a bound loan from fresh storage. Conditions and discarded statement temporaries release their storage before a control transfer or the next statement. Tests exercise short-circuiting, repeated evaluation, argument failure, nested combinations of owners, attempted reuse and escaping loans. The inventory and native tests do not establish a machine proof for this path.
+
+## Consuming a value
+
+An `affine struct` can be consumed at most once. Use it for a value such as a reservation that has a meaningful identity even if its representation consists only of integers.
+
+```pel
+seal {
+    affine struct Ticket { at: usize }
+
+    fn issue(at: usize) -> Ticket {
+        return Ticket { at: at };
+    }
+
+    fn position(t: &Ticket) -> usize {
+        return t.at;
+    }
+
+    fn redeem(t: Ticket) -> usize {
+        return t.at;
+    }
+}
+
+pub fn apply(at: usize) -> usize {
+    let t = issue(at);
+    let n = position(t);
+    return redeem(move(t)) - n;
+}
+```
+
+Pass a named value with `move` when a function takes it by value. A later use must be valid along every path, including repeated loop iterations and paths that recover from failure. Moving one field leaves independent siblings available. It prevents a use of the enclosing value as a whole. Borrowing an affine value protects its identity through the last use of the loan, including evaluation of later arguments.
+
+Consumption composes through generic products and alternatives. To store tickets in a buffer, give the element an empty state such as `zero enum Cell[T] { vacant, ready(T) }`. Borrow a stored value for observation. Use `take(cells[i])` to obtain the value and leave the empty state behind. An affine record has no implicit zero constructor.
+
+The rule consumes no bytes, generates no destructor and needs no allocation permission. It permits discarding a value. Use `using` when cleanup is mandatory. Put construction behind a seal if callers must obtain tickets through a library. The library defines when two tickets can denote the same resource. A source-level ownership check grants no machine receipt.
+
+## Private calls
+
+`--abi fields` expands records into individual leaves. `--abi indirect` stores each record in the layout used for its elements in a contiguous buffer. A private parameter or result occupies a single address at the IR boundary. `--abi mixed` keeps that representation for exclusive parameters and for other records whose layout takes more than sixteen bytes. It passes the remaining records as individual leaves. Layout, propagation and cleanup are decided before this choice. The external entry points only accept scalar and slice parameters and have the same ABI across all three.
+
+Arguments are evaluated from left to right. A shared record captures the values of its fields, including slice descriptors. A loan of a slice continues to govern the memory it designates. The implementation may use a stable address directly if the later arguments and callee preserve that observation. Otherwise it takes a copy from the captured values. The address of an exclusive record points into its original storage, including when that storage is an element at a checked index. A change that precedes an error therefore remains visible. A by-value argument occupies private storage. Transferring ownership clears the caller's copy and delegates cleanup to the callee.
+
+After a move, the destination can reuse the old slot or a complete frame in the same field order. Fresh results can use private caller storage during construction if no consumer can observe incomplete values. On failure outstanding owners are released and the caller cannot use a partially constructed result.
+
+Run `PEL_ABI=mixed sh tests/native.sh` and repeat for the other two conventions. These executions test observations, including errors. The receiver must still inspect each particular machine image.
+
+## Editing a project
+
+The `workspace` library keeps versioned source documents. It resolves the requested entry and its dependencies, including constants, record definitions and generic functions. A module has a simple identifier. `use data;` makes its definitions available to this file. `use data: read_entry, Table;` imports two specific declarations. The `pub` marker controls the machine interface. `use data: Table as Index, make as create;` gives imports local names. Name resolution uses the defining module of each reference. Private machine symbols and record names can differ in the selected text to keep distinct definitions apart. An ambiguous reference and two simultaneous exports of one machine name are errors.
+
+Changes name an exact base revision. Byte offsets are zero-based. Replacing part of one declaration normally reindexes just that declaration. A structural change can reindex the file. A syntactically incomplete edit still publishes a new source version. A request holds an immutable copy of the selection. Call `current` before applying a result. The analyzer retains a bounded number of selections with their semantic results and reuses them by exact declarations and resolved dependencies. It does not infer a machine proof.
+
+`pel-compiler serve` reads one ASCII command per line on standard input. A command with a body is followed by exactly the given number of UTF-8 bytes. Revisions start at zero.
+
+```text
+set BASE MODULE LENGTH
+policy BASE MODULE LENGTH
+bind BASE MODULE FUNCTION LENGTH
+unbind BASE MODULE FUNCTION
+edit BASE MODULE START END LENGTH
+delete BASE MODULE
+select BASE MODULE FUNCTION
+check BASE MODULE FUNCTION
+analyze BASE MODULE FUNCTION
+origins TICKET
+bindings TICKET
+confirm TICKET
+quit
+```
+
+An update returns `updated VERSION CHANGED DECLARATIONS BYTES`. The final two counts measure the reindexed input. A successful request returns `ready VERSION TICKET STATUS DECLARATIONS LENGTH` and the source for the selected definitions. The status is `selected`, `checked` or `reused`. Only the last two include semantic checking. The origin table labels each declaration as `constant`, `record` or `function` and reports the module, original byte offset, offsets in the selected source, interface boundary and dependencies. The interface of a constant includes its initializer. `confirm` consumes the outstanding ticket and replies `current` only for the latest query at the same version. A competing query or actual edit makes the ticket stale. A refusal returns `error VERSION STAGE LENGTH` and the diagnostic. A transport or framing failure ends the session. Restart with complete input snapshots.
+
+Use `policy` to install a module containing a single external declaration. A selected dependency on that module includes its wrapper and open binding. For an `impl` body use `bind` to set or replace the complete declaration for its defining module and original function name. The declaration supplies the parameters in scope in that body. Every selected `impl`, including every member of a selected seal, needs its own declaration. A binding on a selected ordinary definition or external module is an error.
+
+Bindings persist independently of source documents. A project can hold declarations for multiple selections. `delete` removes the source document and `unbind` removes a declaration. To rename a public operation, update the body, the binding key, the declaration name and its callers. Any changed input advances the revision, including an incomplete declaration. Selection and checking diagnose errors in the requested closure.
+
+On a current selection ticket `bindings` returns `bindings VERSION DECLARATIONS POLICIES [CONTRACTS]`. The final count appears only when positive. Each `binding MODULE NAME RESOLVED SEALED PRIVATE` describes one source declaration in origin order. External `policy MODULE NAME LENGTH` records follow, then `contract MODULE NAME LENGTH` records for selected implementations. Each length precedes exactly that many original declaration bytes. Keep both sets alongside the selected source.
+
+In Rust use `Workspace::bind` and `Workspace::unbind` to update declarations. `Snapshot::inputs()` records the selected source items and their resolved names. `policies()` and `contracts()` return the external and locally implemented declarations respectively. `Snapshot::compile` supplies both automatically. Changing a selected declaration, an import or a seal boundary can require complete analysis even if the emitted code stays the same. A compatible edit to an `impl` body can rebuild only that function with its original declaration.
+
+The `analyze` command retains one active semantic program. It answers with `analyzed VERSION TICKET STATUS DECLARATIONS INSTANCES REBUILT LENGTH`. The two final counts are the number of whole rebuilds for the request (0 or 1) and the selected source length. It sends no source and offers no origin table. Confirm the ticket before use.
+
+An edit to a selected constant rebuilds the selection. An edit to an unselected initializer can reuse it. For one body edit the session checks the concrete instances of the edited definition. It replays the same symbolic instantiations, checks every inferred result origin and its dependencies, and repeats the movement, loan and cleanup checks. A change in the reachable declarations, layout, source line count, instantiation requests or return origin may force a new analysis. The session installs a family only after all instances succeed. It can retain the last valid family privately during repairs of the same declaration. An error never makes the previous program current. `Session::program` checks the workspace version by identity and the requested module and entry. Semantic results do not authorize a machine image.
+
+## Incremental code generation
+
+The generator divides the selected graph into groups of at most `WIDTH` functions. Width zero requests one module for the complete application. Private definitions have internal linkage in a single module and hidden linkage for separate compilation. Within a compilation, use one target, ABI and set of options across all groups. Only the group containing the program entry gets the process adapter. No source command grants authority to run an unchecked public call.
+
+```text
+generate BASE MODULE FUNCTION GENERATION WIDTH ABI TARGET MODE INPUTS CHECKS RUNTIME [distinct|shared]
+```
+
+Choose `fields`, `mixed` or `indirect` for ABI, `linux` or `macos` for TARGET, `object` or `exe` for MODE, `check` or `assume` for INPUTS, `all` or `ranges` for CHECKS, and `libc` or `hooks` for RUNTIME. The final option selects distinct lexical identities by default or the checked sharing mode described below. The reply has the form `generated VERSION TICKET GENERATION RESET TOTAL SENT INSTANCES DECLARATIONS LENGTH`. Each of the SENT records starts with `unit INDEX SIZE` and carries SIZE bytes of LLVM IR after the newline. LENGTH is the selected source size.
+
+Generation numbers apply only within this process and client. Send zero on a fresh connection or after losing the last complete collection. A reset supplies all indices in `0..TOTAL`. Otherwise replace only the indices supplied in this response. Apply every change before saving the returned generation. A missed generation, a different entry, a rebuilt graph or different options force a reset. Always confirm the ticket after building and before publishing the result. Link only units belonging to the completed collection. Revalidate the toolchain, target, flags and exact ordered inputs separately in any object cache. Check machine evidence against the actual selected image even after a cache hit.
+
+## Local identities and sealed records
+
+A seal block gives a set of definitions joint access to the representation of its records. Code outside that block can name a type, pass whole values, move owners and use the functions provided by the block. It cannot construct the record or inspect or modify a field. Generic bodies keep the access of the defining block when specialized. A separate block has no access to the first. A `private fn` inside a seal can only be called by functions within that block. Other functions may be called through normal name resolution. The implementation and its dependencies must uphold their own invariants.
+
+A generative function in the block returns one of its sealed records with its first type parameter as a direct type argument. Each local introduction supplies a fresh type for this parameter. The caller can use the name in the remaining type arguments and for the rest of the current block.
+
+```pel
+let mut source = brand From in pool[usize]()?;
+let mut target = brand To in pool[usize]()?;
+let old = insert[From,usize](source, 37)?;
+let next = relocate[From,To,usize](source, target, old)?;
+let page = lookup[To,usize](target, next)?;
+```
+
+Here the two stores have different types. A lookup in target with old fails to type-check, even if the two slots have the same index and generation. The old key still has its original type. A lookup in source therefore needs the library’s dynamic deletion check. Handles can survive storage movement. A loan through a key prevents conflicting edits until the last use of the loan.
+
+A brand has no data representation. A caller cannot choose an existing brand when invoking a generative function. Parametric helpers can pass and return indexed values within the introducing scope. A brand cannot appear in the surrounding result type, escape a branch or loop or pass back into its own introducing function through recursive specialization. This last rule conservatively rejects some valid recursions. Other recursion works with a brand introduced by an outer caller. There is no existential packaging for escaping stores.
+
+Ordinary sealed records do not admit construction by zero initialization. The compiler excludes them from element storage, including through wrappers. A zero struct within a seal explicitly permits the all-zero element produced by allocation, growth and take. Its implementation must define that public state. The [pool](programs/pool.pel) treats a zero key as missing. Raw public slices cannot import sealed values of either kind. A brand does not guarantee single use. The [framing example](programs/stripe.pel) puts an owned buffer in each pending reservation and consumes it on completion. Dropping a reservation without committing it leaves the tape incomplete. The protocol checks that state on read.
+
+The [scheduler](programs/queue.pel) uses typed handles around a circular list. The [archive](programs/archive.pel) transfers nested buffers between distinct stores, using two optional typed handles per ticket. Specialization can duplicate otherwise similar helpers for distinct brands. The editor selects an entire seal as one source item and preserves the enclosing braces. Edits inside it or changes to an identity binder can rebuild the complete selection. The block's members are still separate declarations and may occupy separate machine objects. The runtime ABI and receiver are unchanged. The source checks do not prove a representation invariant or establish a machine claim.
+
+The optional `--share-brands` mode first checks the complete program with distinct brands, including provenance and loans. If there are multiple brand sites, it then rebuilds the graph using a common type index only for these phantom identities. Other type arguments remain distinct. The second graph also undergoes ordinary checks and drives code generation and reports. This can avoid duplicate specializations at the expense of an extra frontend pass. A rejection during the first pass is final. When identities have been combined, editing a selected body triggers both complete checks again. No machine equivalence between these modes has been proved.
+
+## Selecting a project from the command line
+
+Use file stems as module names and `--select MODULE FUNCTION` to choose the same dependency closure as the editor. Each `--import` supplies an external module referenced through ordinary `use` statements. Separate mode preserves the original public symbols. Keep every object in a linked collection at the same generation.
+
+```sh
+../target/release/pel-compiler object --select transcode transcode --import programs/frames/checksum.peli programs/vector.pel programs/frames/*.pel --hooks --ranges --opt 3 -o packets.o
+cc -std=c11 -O2 tests/frames.c packets.o -o packets
+./packets
+```
+
+Use one `--bind` per selected implementation. Specify the defining source module and the original function name even when the caller uses an alias. The declaration file may have any name. The command rejects duplicate and unused bindings.
+
+The [sensor reader](programs/sensor/sensor.pel) decodes unaligned little-endian 16-bit samples into unsigned sort keys. A generic traversal calls the selected decoder and an external provider that flips the sign bit. Its [recipient declaration](programs/sensor/sample.peli) and the [external operation](programs/sensor/calibration.peli) remain separate open obligations. The C client provides the external operation and checks all 65,536 sample values.
+
+```sh
+p=../target/release/pel-compiler
+"$p" object --select sensor normalize --bind sensor normalize programs/sensor/sample.peli --import programs/sensor/calibration.peli programs/sensor/*.pel --ranges --opt 3 -o samples.o
+cc -std=c11 -O2 tests/sensor.c samples.o -o samples
+./samples
+```
+
+The [transcoder](programs/frames/transcode.pel) moves owned data between two modules that both define `Stream`, `Block`, `open`, `next` and `commit`. Each has a private issuer. Input consists of a sequence of little-endian 16-bit lengths followed by pairs of nonzero byte counts and byte values until that decoded length is reached. Each output packet carries the same length, the provider's one-byte checksum and the decoded bytes. An invalid run, incomplete input, failed allocation, invalid checksum range or short output leaves the destination unchanged. The [external declaration](programs/frames/checksum.peli) states only the permitted range. The test provider computes a sum modulo 256.
+
+The source boundary assumes the selected implementation and its dependencies are the intended ones. A seal protects representations from other source code. It does not authenticate the author, hide source text, certify a module or enforce a foreign provider's postcondition.
+
+## Typed alternatives and local recovery
+
+A nominal enum records which of its named payloads is active. Arguments may include scalar values, owning records, buffers or loans. An exhaustive match on a value transfers its active payload and a shared match borrows it. An enum stored in zero-initialized memory must explicitly opt in with an empty first case. Use a typed payload to keep an unsent or rejected owner on a domain failure.
+
+Use `match try operation(args)` to recover a failed checked computation locally. A successful value binds in the `ok` arm and the numerical status in the `error` arm. Failure releases temporaries of the attempted expression but does not undo earlier mutations. An enclosing fallible function can still propagate errors with `?`. An error can occur before or after an argument transfers its storage. An error handler can use an owner only if every failing path retained it.
+
+For example, [workspace.pel](programs/workspace.pel) chooses between owning a temporary array, borrowing existing space and reporting a failure. Sorting uses exactly the same generic algorithm and comparison operation with either choice. [The two clients](tests/workspace.pel) use ordinary integers and an unaligned external ranking table. This feature has native and rejection tests. Independent machine claims for these operations are open.
+
+## Storage policies
+
+See [scoped storage](providers.md) for acquisition and finalization, storage policies implemented in Pel and execution limits. A failure caught in a local match releases only temporaries of the attempted expression. Leaving an arm closes any acquisitions registered in that arm. When returning a value with an owned payload, transfer it to the caller only after the required finalizers succeed.

@@ -1,0 +1,111 @@
+struct Blob {
+    tag: usize,
+    bytes: Vector[u8],
+}
+
+struct Ticket[A,B] {
+    draft: Handle[A,Blob],
+    published: Handle[B,Blob],
+}
+
+struct Archive[A,B] {
+    drafts: Pool[A,Blob],
+    published: Pool[B,Blob],
+    tickets: Vector[Ticket[A,B]],
+}
+
+struct Receipt {
+    id: usize,
+    tag: usize,
+    value: usize,
+}
+
+fn absent() -> Receipt {
+    return Receipt { id: 0, tag: 0, value: 0 };
+}
+
+fn issue[A,B](tickets: &mut Vector[Ticket[A,B]], d: Handle[A,Blob], p: Handle[B,Blob], tag: usize, n: usize) -> (Receipt, error) with alloc {
+    append[Ticket[A,B]](tickets, Ticket[A,B] { draft: move(d), published: move(p) })?;
+    return (Receipt { id: tickets.count, tag: tag, value: n }, 0);
+}
+
+fn create_blob[A,B](a: &mut Archive[A,B], tag: usize, lane: usize) -> (Receipt, error) with alloc {
+    reserve[Ticket[A,B]](a.tickets, a.tickets.count+1)?;
+    let blob = Blob { tag: tag, bytes: vector[u8]()? };
+    if lane == 0 {
+        let h = insert[A,Blob](a.drafts, move(blob))?;
+        return (issue[A,B](a.tickets, h, missing[B,Blob](), tag, 0)?, 0);
+    }
+    let h = insert[B,Blob](a.published, move(blob))?;
+    return (issue[A,B](a.tickets, missing[A,Blob](), h, tag, 0)?, 0);
+}
+
+fn transfer_blob[A,B](a: &mut Archive[A,B], old: &Ticket[A,B]) -> (Receipt, error) with alloc {
+    if present[A,Blob](a.drafts, old.draft) {
+        reserve[Ticket[A,B]](a.tickets, a.tickets.count+1)?;
+        let h = relocate[A,B,Blob](a.drafts, a.published, old.draft)?;
+        let v = lookup[B,Blob](a.published, h)?;
+        return (issue[A,B](a.tickets, missing[A,Blob](), h, v[0].tag, v[0].bytes.count)?, 0);
+    }
+    if present[B,Blob](a.published, old.published) {
+        reserve[Ticket[A,B]](a.tickets, a.tickets.count+1)?;
+        let h = relocate[B,A,Blob](a.published, a.drafts, old.published)?;
+        let v = lookup[A,Blob](a.drafts, h)?;
+        return (issue[A,B](a.tickets, h, missing[B,Blob](), v[0].tag, v[0].bytes.count)?, 0);
+    }
+    return (absent(), 0);
+}
+
+fn blob_query[S](store: &mut Pool[S,Blob], h: &Handle[S,Blob], op: usize, id: usize, arg: usize) -> (Receipt, error) with alloc {
+    if !present[S,Blob](store, h) { return (absent(), 0); }
+    if op == 4 {
+        let removed = remove[S,Blob](store, h)?;
+        return (Receipt { id: id, tag: removed.tag, value: removed.bytes.count }, 0);
+    }
+    let loan = lookup[S,Blob](store, h)?;
+    let bytes = items[u8](loan[0].bytes);
+    if op == 3 {
+        if arg >= bytes.len() { return (absent(), 0); }
+        return (Receipt { id: id, tag: loan[0].tag, value: bytes[arg] }, 0);
+    }
+    return (Receipt { id: id, tag: loan[0].tag, value: bytes.len() }, 0);
+}
+
+fn handle_blob[A,B](a: &mut Archive[A,B], op: usize, id: usize, arg: usize) -> (Receipt, error) with alloc {
+    if op > 5 || (op == 0 || op == 5) && arg > 1 { fail 22; }
+    if op == 0 { return (create_blob[A,B](a, id, arg)?, 0); }
+    if id == 0 || id > a.tickets.count { return (absent(), 0); }
+    let h = a.tickets.data[id-1];
+    let draft = present[A,Blob](a.drafts, h.draft);
+    if op == 1 {
+        if !draft { return (absent(), 0); }
+        let mut page = edit[A,Blob](a.drafts, h.draft)?;
+        append[u8](page[0].bytes, arg)?;
+        return (Receipt { id: id, tag: page[0].tag, value: page[0].bytes.count }, 0);
+    }
+    if op == 2 { return (transfer_blob[A,B](a, h)?, 0); }
+    if op == 5 && arg == 0 || op != 5 && draft {
+        return (blob_query[A](a.drafts, h.draft, op, id, arg)?, 0);
+    }
+    return (blob_query[B](a.published, h.published, op, id, arg)?, 0);
+}
+
+pub fn archive(stream: &[u64], out: &mut [u64]) -> (usize, error) with alloc {
+    if stream.len() % 3 != 0 { fail 22; }
+    if out.len() < stream.len() { fail 28; }
+    let drafts = brand A in pool[Blob]()?;
+    let published = brand B in pool[Blob]()?;
+    let mut a = Archive[A,B] {
+        drafts: move(drafts), published: move(published),
+        tickets: vector[Ticket[A,B]]()?,
+    };
+    let mut results = allocate[usize](stream.len())?;
+    for i in 0..stream.len()/3 {
+        let e = handle_blob[A,B](a, stream[3*i], stream[3*i+1], stream[3*i+2])?;
+        results[3*i] = e.id;
+        results[3*i+1] = e.tag;
+        results[3*i+2] = e.value;
+    }
+    for i in 0..stream.len() { out[i] = results[i]; }
+    return (stream.len(), 0);
+}

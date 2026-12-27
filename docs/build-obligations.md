@@ -5,6 +5,26 @@ where to review their callers and which executable you built. The build
 can succeed while every obligation is open. This option adds no proof
 search. The report cannot establish that a program is safe or correct.
 
+## Programs with main
+
+```sh
+pel build examples/packet --out packet --objects parts --obligations packet.json
+```
+
+The `pel-program-obligations-v1` report identifies the entry, selected module
+files, declarations, native adapters, linked component objects, compiler and
+executable. Each function lists its direct calls before native optimization.
+A generic function can appear as several instances. A seal can contribute
+members unused by the entry. A host binding identifies a native call. These
+identities describe the build and grant no verification authority.
+
+Use the [linked function workflow](programming.md#checking-a-linked-function)
+to check an object in `parts` against an independently chosen declaration.
+The original report remains open even after that check. Proof receipts have
+their own inputs and scope.
+
+## Programs with a public entry
+
 From the project root, build the [disk server](programs/disk_server.md)
 and inspect its startup function.
 

@@ -1,0 +1,4 @@
+fn load16(data: &[u8], i: usize) -> usize
+    stack 0
+    requires i <= data.len(), data.len() - i >= 2
+    ensures result == data[i: le u16];

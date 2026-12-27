@@ -1,0 +1,10 @@
+use io: read_all, write_all;
+use lines: reverse_lines;
+use vector: items;
+
+fn main() -> error with io {
+    let input = read_all(0)?;
+    let output = reverse_lines(input)?;
+    write_all(1, items(output))?;
+    return 0;
+}

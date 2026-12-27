@@ -7,6 +7,7 @@ need() {
 }
 need cargo "install Rust, https://rustup.rs"
 need go "install Go 1.24 or later, https://go.dev/dl"
+need clang "install clang to compile Pel programs"
 need cc "install a C compiler, on macOS with: xcode-select --install"
 need python3 "install Python 3.10 or later"
 if command -v python3 > /dev/null 2>&1 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
@@ -22,6 +23,6 @@ case "$(uname -s) $(uname -m)" in
   *) echo "note: Pel makes programs for ARM64 only, they do not run on this machine" >&2 ;;
 esac
 . ./hol/rustpaths.sh
-cargo build --release --locked --target-dir target -p pel-core -p pel-prover
+cargo build --release --locked --target-dir target -p pel-core -p pel-prover -p pel-compiler
 sh core/check/build.sh --tools
 python3 -IB core/switches.py --built

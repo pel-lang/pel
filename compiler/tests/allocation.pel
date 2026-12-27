@@ -1,0 +1,19 @@
+fn reserve_and_check(n:usize) -> (usize, error) with alloc {
+    let first = allocate[u8](17)?;
+    let second = allocate[u16](9)?;
+    if n == 1 { fail 41; }
+    return (first.len() + second.len(), 0);
+}
+
+pub fn report(n:usize) -> (usize, error) with alloc {
+    let mut unused = allocate[u32](6)?;
+    resize(unused, 6)?;
+    let two = reserve_and_check(n)?;
+    if n == 2 { fail 42; }
+    return (two + unused.len(), 0);
+}
+
+pub fn attempt() -> error with alloc {
+    let unused = allocate[u8](8)?;
+    return 0;
+}

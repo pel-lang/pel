@@ -1,0 +1,51 @@
+const DIGITS: &[u8] = "0123456789abcdef0123456789ABCDEF";
+const LOWER: &[u8] = DIGITS[..16];
+const UPPER: &[u8] = DIGITS[16..];
+const PREFIX: &[u8] = "0x";
+
+struct Format {
+    prefix: &[u8],
+    digits: &[u8],
+}
+
+fn alphabet(upper: bool) -> &[u8] {
+    if upper { return UPPER; }
+    return LOWER;
+}
+
+fn format(flags: usize) -> Format {
+    let chars = alphabet(flags & 1 != 0);
+    if flags & 2 == 0 { return Format { prefix: "", digits: chars }; }
+    return Format { prefix: PREFIX, digits: chars };
+}
+
+pub fn hexadecimal(data: &[u8], out: &mut [u8], flags: usize) -> (usize, error) {
+    let f = format(flags);
+    let n = f.prefix.len() + 2 * data.len();
+    if n > out.len() { fail 28; }
+    for i in 0..f.prefix.len() { out[i] = f.prefix[i]; }
+    for i in 0..data.len() {
+        let at = f.prefix.len() + 2 * i;
+        out[at] = f.digits[data[i] >> 4];
+        out[at + 1] = f.digits[data[i] & 15];
+    }
+    return (n, 0);
+}
+
+const PAYLOAD: &[u8] = "\xFF\0\\\"\t\r\n//{}; \x7F\x80";
+const LAST: usize = PAYLOAD.len() - 1;
+const MARK: u16 = PAYLOAD[LAST - 1: be u16];
+
+fn suffix[T](x: &[T], i: usize) -> (&[T], error) {
+    return (x[i..], 0);
+}
+
+fn payload(i: usize) -> (&[u8], error) {
+    return (suffix[u8](PAYLOAD, i)?, 0);
+}
+
+pub fn literal_byte(i: usize, j: usize) -> (usize, error) {
+    let bytes = payload(i)?;
+    if MARK != PAYLOAD[LAST - 1: be u16] { fail 22; }
+    return (bytes[j], 0);
+}

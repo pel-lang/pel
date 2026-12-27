@@ -1,0 +1,304 @@
+use super::*;
+
+pub(super) struct Element {
+    view: Value,
+    encoding: Option<ByteField>,
+    index: Value,
+    pub(super) ty: Type,
+    fields: Vec<(String, Type, usize)>,
+}
+
+impl Element {
+    fn owns(&self) -> bool {
+        self.fields.iter().any(|(_, ty, _)| ty.owned())
+    }
+    fn matches(&self, ty: Type) -> bool {
+        match ty {
+            Type::Record(id, _) => self.ty == Type::Record(id, Mode::Owned),
+            _ => self.ty == ty,
+        }
+    }
+    fn scalar(&self) -> Option<Lane> {
+        if let Type::Number(unit) = self.ty {
+            Some(Lane {
+                unit,
+                offset: self.fields[0].2,
+                order: self.encoding.map(|w| w.order),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Build<'_, '_> {
+    fn locate(&mut self, access: &Element, write: bool) -> Result<Value> {
+        let (view, index) = (access.view, access.index);
+        let extent = access.encoding.map_or(1, |field| field.unit.width());
+        let Type::View(unit, writable) = self.ty(view) else {
+            return Err(self.error("index needs a view"));
+        };
+        if write && !writable {
+            return Err(self.error("write through shared slice"));
+        }
+        self.checked(
+            Op::Locate(view, index, Footprint { write, extent }),
+            Type::Cell(unit, write),
+            self.graph.regs[view].from,
+        )
+    }
+    pub(super) fn indexed(&mut self, x: &Expr) -> Result<Option<Element>> {
+        let mut path = Vec::new();
+        let mut root = x;
+        while let Kind::Field(base, field) = &root.kind {
+            path.push(field.as_str());
+            root = base;
+        }
+        let Kind::Index(base, at, encoding) = &root.kind else {
+            return Ok(None);
+        };
+        let (view, unit, _) = self.slice(base)?;
+        let index = self.word(at)?;
+        let unit = if let Some(field) = encoding {
+            if unit != Unit::Byte || matches!(field.unit, Unit::Row(_) | Unit::Param(_)) {
+                return Err(self.error("byte access needs a byte slice and an unsigned integer"));
+            }
+            field.unit
+        } else {
+            unit
+        };
+        let mut fields = Vec::new();
+        let ty = match unit {
+            Unit::Row(id) => {
+                let mut layout = self.memory.row(id)?;
+                let mut offset = 0;
+                for name in path.into_iter().rev() {
+                    self.inspect(layout.ty)?;
+                    let (delta, member) = layout
+                        .field(name)
+                        .ok_or_else(|| self.error(format!("unknown element field '{name}'")))?;
+                    offset += delta;
+                    layout = member;
+                }
+                layout.visit(offset, "", &mut fields);
+                layout.ty
+            }
+            _ if path.is_empty() => {
+                fields.push((String::new(), Type::Number(unit), 0));
+                Type::Number(unit)
+            }
+            _ => return Err(self.error("numeric elements have no fields")),
+        };
+        Ok(Some(Element {
+            encoding: *encoding,
+            view,
+            index,
+            ty,
+            fields,
+        }))
+    }
+
+    fn field_place(&mut self, name: &str, cell: Value, offset: usize, ty: Type) -> Result<Slot> {
+        let writable = matches!(self.ty(cell), Type::Cell(_, true));
+        let leaf = match ty {
+            Type::Buffer(u) if writable => Type::Edit(u),
+            Type::Buffer(u) => Type::View(u, false),
+            Type::Number(_) => ty,
+            _ => return Err(self.error("expected a stored field")),
+        };
+        let p = self.bind(name, leaf, writable, self.graph.regs[cell].from)?;
+        self.graph.places[p].address = Some((cell, offset));
+        self.push(Op::Project(p), None, None);
+        Ok(p)
+    }
+
+    pub(super) fn buffer_place(&mut self, x: &Expr) -> Result<Slot> {
+        if x.path().is_some() {
+            return self.place(x);
+        }
+        let access = self
+            .indexed(x)?
+            .ok_or_else(|| self.error("expected a buffer place"))?;
+        if !access.ty.owned() {
+            return Err(self.error("expected a buffer field"));
+        }
+        let addr = self.locate(&access, true)?;
+        self.field_place("", addr, access.fields[0].2, access.ty)
+    }
+
+    pub(super) fn read_value(&mut self, access: &Element) -> Result<Value> {
+        let writable = matches!(self.ty(access.view), Type::View(_, true));
+        if access.ty.owned() {
+            let addr = self.locate(access, writable)?;
+            let p = self.field_place("", addr, access.fields[0].2, access.ty)?;
+            return Ok(self.load(p));
+        }
+        let lane = access
+            .scalar()
+            .ok_or_else(|| self.error("expected a scalar field of the element"))?;
+        let addr = self.locate(access, false)?;
+        Ok(self.raw(Op::Read(addr, lane), access.ty, None))
+    }
+
+    pub(super) fn read_element(
+        &mut self,
+        access: &Element,
+        name: &str,
+        mutable: bool,
+        expected: Option<Type>,
+        take: bool,
+    ) -> Result<()> {
+        if access.ty.owned() && !take {
+            let v = self.read_value(access)?;
+            return self.bind_value(name, mutable, expected, v);
+        }
+        if self.instances.affine(access.ty) && !take {
+            return Err(self.error("use a loan or take the affine element"));
+        }
+        if access.owns() {
+            if !take {
+                return Err(self.error("use a loan or take the owning element"));
+            }
+            self.need(Effects::Alloc)?;
+        }
+        if !access.ty.number() && expected.is_some_and(|ty| ty != access.ty) {
+            return Err(self.error("different element type"));
+        }
+        let cell = self.locate(access, take)?;
+        if matches!(access.ty, Type::Record(..)) {
+            let layout = Layout::of(access.ty, self.records)?;
+            self.groups(name, &layout, mutable)?;
+        }
+        for (suffix, ty, offset) in &access.fields {
+            let dest = format!("{name}{suffix}");
+            if let Type::Number(unit) = *ty {
+                let lane = Lane {
+                    unit,
+                    offset: *offset,
+                    order: access.encoding.map(|w| w.order),
+                };
+                let val = self.raw(Op::Read(cell, lane), *ty, None);
+                if take {
+                    let zero = self.num(0);
+                    self.push(Op::Write(cell, lane, zero), None, None);
+                }
+                let typ = if suffix.is_empty() {
+                    expected.unwrap_or(*ty)
+                } else {
+                    *ty
+                };
+                let value = self.fit(val, typ)?;
+                let p = self.bind(&dest, typ, mutable, None)?;
+                self.push(Op::Bind(p, value), None, None);
+            } else {
+                let src = self.field_place("", cell, *offset, *ty)?;
+                let p = self.bind(&dest, *ty, mutable, None)?;
+                self.push(Op::Move(src, p), None, None);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn element_place(
+        &mut self,
+        tmp: &str,
+        access: Element,
+        ty: Type,
+        edit: bool,
+    ) -> Result<Slot> {
+        let cell = self.locate(&access, edit)?;
+        let layout = Layout::of(ty, self.records)?;
+        self.groups(tmp, &layout, edit)?;
+        for (suffix, leaf, offset) in access.fields {
+            self.field_place(&format!("{tmp}{suffix}"), cell, offset, leaf)?;
+        }
+        let p = self.slot(tmp)?;
+        self.link_value(p)?;
+        Ok(p)
+    }
+
+    pub(super) fn aggregate_place(&mut self, x: &Expr, ty: Type) -> Result<Slot> {
+        if x.path().is_some() {
+            return self.place(x);
+        }
+        let Type::Record(id, mode) = ty else {
+            return Err(self.error("expected a record type"));
+        };
+        let tmp = self.temporary();
+        if mode != Mode::Owned {
+            if let Some(access) = self.indexed(x)? {
+                if !access.matches(ty) {
+                    return Err(self.error("different record element type"));
+                }
+                return self.element_place(&tmp, access, ty, mode == Mode::Unique);
+            }
+        }
+        if mode == Mode::Unique {
+            return Err(self.error("a mutable argument needs an editable place"));
+        }
+        self.declaration(&tmp, false, Some(Type::Record(id, Mode::Owned)), x)?;
+        self.slot(&tmp)
+    }
+
+    pub(super) fn write_element(&mut self, access: &Element, x: &Expr) -> Result<()> {
+        let moved = match &x.kind {
+            Kind::Call(f, _, args, false) if f == "move" && args.len() == 1 => Some(&args[0]),
+            _ => None,
+        };
+        let source = moved.unwrap_or(x);
+        if let Some(lane) = access.scalar() {
+            let v = self.eval(source)?;
+            let val = self.fit(v, access.ty)?;
+            let addr = self.locate(access, true)?;
+            self.push(Op::Write(addr, lane, val), None, None);
+            return Ok(());
+        }
+        let affine = self.instances.affine(access.ty);
+        if affine && moved.is_none() && source.path().is_some() {
+            return Err(self.error("use move to install an affine value"));
+        }
+        let root = if access.owns() {
+            self.need(Effects::Alloc)?;
+            self.place(moved.ok_or_else(|| self.error("use move to install owned storage"))?)?
+        } else {
+            self.aggregate_place(source, access.ty)?
+        };
+        let from = &self.graph.places[root];
+        if !access.matches(from.ty) || (access.owns() || affine) && access.ty != from.ty {
+            return Err(self.error("different record element type"));
+        }
+
+        let base = from.name.clone();
+        let mut numbers = Vec::new();
+        let mut owners = Vec::new();
+        for (suffix, ty, offset) in &access.fields {
+            let p = self.slot(&format!("{base}{suffix}"))?;
+            match *ty {
+                Type::Number(unit) => {
+                    let v = self.load(p);
+                    let value = self.fit(v, *ty)?;
+                    numbers.push((
+                        Lane {
+                            unit,
+                            offset: *offset,
+                            order: access.encoding.map(|w| w.order),
+                        },
+                        value,
+                    ));
+                }
+                Type::Buffer(_) if self.graph.places[p].ty == *ty => owners.push((*offset, *ty, p)),
+                _ => return Err(self.error("cannot move a borrowed field")),
+            }
+        }
+        let addr = self.locate(access, true)?;
+        for (lane, value) in numbers {
+            self.push(Op::Write(addr, lane, value), None, None);
+        }
+        for (offset, ty, src) in owners {
+            let dst = self.field_place("", addr, offset, ty)?;
+            self.push(Op::Install(dst, src), None, None);
+        }
+        self.consume(root);
+        Ok(())
+    }
+}
