@@ -1,4 +1,4 @@
-use crate::term::{Kind, Name, Term, Type};
+use crate::term::{const_type, Kind, Name, Term, Type};
 use crate::thm::Thm;
 use crate::Res;
 use std::collections::{BTreeSet, HashMap};
@@ -141,22 +141,45 @@ fn read_at(toks: &[&str], at: &mut usize) -> Res<Term> {
     Ok(f)
 }
 
+const BUILTIN: [&str; 17] = ["0", "SUC", "BIT0", "BIT1", "+", "*", "DIFF", "DIV", "MOD", "<", "<=", "T", "F", "/\\", "\\/", "~", "COND"];
+
+fn builtin_type(name: &str) -> Option<Type> {
+    let (b, n, a) = (Type::bool(), num(), Type::Var("'a".into()));
+    let f = |x: &Type, y: &Type| Type::fun(x.clone(), y.clone());
+    Some(match name {
+        "0" => n,
+        "T" | "F" => b,
+        "SUC" | "BIT0" | "BIT1" => f(&n, &n),
+        "+" | "*" | "DIFF" | "DIV" | "MOD" => f(&n, &f(&n, &n)),
+        "<" | "<=" => f(&n, &f(&n, &b)),
+        "/\\" | "\\/" => f(&b, &f(&b, &b)),
+        "~" => f(&b, &b),
+        "COND" => f(&b, &f(&a, &f(&a, &a))),
+        _ => return None,
+    })
+}
+
+fn check_builtin_types() -> Res<()> {
+    for name in BUILTIN {
+        let Some(general) = const_type(name) else { continue };
+        let ty = builtin_type(name).ok_or("compute: bad rule text")?;
+        if !general.matches(&ty, &mut vec![]) || !ty.matches(&general, &mut vec![]) {
+            return Err(format!("compute: {name} has another type than its laws"));
+        }
+    }
+    Ok(())
+}
+
 fn atom(tok: &str, first: Option<Type>) -> Res<Term> {
     let (b, n, a) = (Type::bool(), num(), Type::Var("'a".into()));
     let f = |x: &Type, y: &Type| Type::fun(x.clone(), y.clone());
     let ty = match tok {
-        "0" => n.clone(),
-        "T" | "F" => b.clone(),
-        "SUC" | "BIT0" | "BIT1" => f(&n, &n),
-        "+" | "*" | "DIFF" | "DIV" | "MOD" => f(&n, &f(&n, &n)),
-        "<" | "<=" => f(&n, &f(&n, &b)),
         "=" => {
             let x = first.ok_or("compute: bad rule text")?;
             f(&x, &f(&x, &b))
         }
-        "<=>" | "/\\" | "\\/" | "==>" => f(&b, &f(&b, &b)),
-        "~" => f(&b, &b),
-        "COND" => f(&b, &f(&a, &f(&a, &a))),
+        "<=>" | "==>" => f(&b, &f(&b, &b)),
+        _ if builtin_type(tok).is_some() => builtin_type(tok).ok_or("compute: bad rule text")?,
         _ => {
             let (name, ty) = match tok.split_once(':') {
                 Some((x, "b")) => (x, b),
@@ -406,6 +429,7 @@ impl Code {
     }
 
     pub(crate) fn eval(&self, t: &Term) -> Res<Term> {
+        check_builtin_types()?;
         t.closed()?;
         let e = self.compile(t, &[])?;
         let mut run = Run { code: self, fuel: FUEL, cells: CELLS };

@@ -210,6 +210,14 @@ ATTACKS.update({
     "compute with an equation used as a constructor": (LOOP + "COMPUTE 7 0 1 0 1 7\n", "truth value"),
 })
 
+ANY = HEAD + "tv 'a\nta fun 1 0\nta fun 2 1\nta fun 1 2\nc = 4\nb 0 1\na 0 1\na 2 1\nl 2 3\nc @ 3\na 5 4\n"
+BUILTIN = ("0", "SUC", "BIT0", "BIT1", "+", "*", "DIFF", "DIV", "MOD", "<", "<=", "T", "F", "/\\", "\\/", "~", "COND")
+
+ATTACKS.update({
+    f"compute with {name} at any type": (ANY + f"define {name} 6\nc {name} 0\nCOMPUTE 7 0 0 0\n", "another type than its laws")
+    for name in BUILTIN
+})
+
 FACT = HEAD + "ta fun 0 0\nta fun 1 0\nta fun 1 2\nb 0 0\nl 1 0\nREFL 1\nc = 3\na 2 1\na 3 1\n"
 
 MODULES = {
