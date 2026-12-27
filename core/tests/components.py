@@ -399,6 +399,42 @@ fn main() -> error {
         self.pel("check", self.page, "--object", self.obj, "--out", other, status=1)
         self.assertFalse(other.exists())
 
+    def test_choice_against_an_external_contract(self):
+        header = "fn space(used: usize, size: usize) -> usize stack 0 requires used <= size "
+        self.page.write_text(header + "ensures used + result == size;")
+        self.source.write_text("impl space { choose; }")
+        self.build()
+        self.source.unlink()
+        self.pel("check", self.page, "--object", self.obj, "--out", self.proof)
+        receipt = self.replay("--python")["receipt"]
+        self.assertEqual(receipt["Image"], digest(component.extract(self.obj.read_bytes(), "space")[1]))
+        self.assertEqual(receipt["Replayed"], receipt["Steps"])
+        self.assertTrue(receipt["Python"])
+        self.page.write_text(header + "ensures result == size;")
+        self.replay(status=1)
+        refused, = json.loads(self.pel("check", self.page, "--object", self.obj, "--json", status=1))
+        self.assertIn("postcondition", refused["reason"])
+
+    def test_unsigned_remainder(self):
+        header = "fn residue(a: usize, b: usize) -> usize stack 0 "
+        self.page.write_text(header + "requires b > 0 ensures result == a % b;")
+        self.source.write_text("impl residue { return a % b; }")
+        self.build("--assume-inputs")
+        self.source.unlink()
+        self.pel("check", self.page, "--object", self.obj, "--out", self.proof)
+        receipt = self.replay()["receipt"]
+        image = component.extract(self.obj.read_bytes(), "residue")[1]
+        self.assertEqual(receipt["Image"], digest(image))
+        self.assertEqual(receipt["Replayed"], receipt["Steps"])
+        for clause, reason in (
+            ("ensures b > 0 ==> result == a % b;", "divisor may be 0"),
+            ("requires b > 0 ensures result == 0;", "postcondition"),
+        ):
+            self.page.write_text(header + clause)
+            refused, = json.loads(self.pel("check", self.page, "--object", self.obj, "--json", status=1))
+            self.assertIn(reason, refused["reason"])
+            self.assertNotIn("receipt", refused)
+
     def test_carry_flag(self):
         self.page.write_text("fn carry(x:usize,y:usize)->usize stack 0 ensures result == x.add_high(y);")
         self.source.write_text("impl carry { return x.add_high(y); }")

@@ -1,0 +1,51 @@
+use io: write_all;
+use slice: prefix, drop_prefix;
+
+const HEADER: usize = 2;
+const MAX_PAYLOAD: usize = 65535;
+
+pub fn missing(data: &[u8], count: usize) -> usize
+    ensures count <= data.len() ==> result == 0,
+        count > data.len() ==> result == count - data.len()
+{
+    let part = prefix(data, count);
+    return count - part.len();
+}
+
+fn refill(out: &mut [u8], need: usize) -> (usize, error) with io {
+    let mut used = 0;
+    while used < need {
+        let n = read(0, out[used..])?;
+        if n == 0 { break; }
+        used = used + n;
+    }
+    return (used, 0);
+}
+
+fn main() -> error with io {
+    let mut buffer = allocate[u8](HEADER + MAX_PAYLOAD)?;
+    let mut start = 0;
+    let mut end = 0;
+    while true {
+        let data = buffer[start..end];
+        let mut width = HEADER;
+        if data.len() >= HEADER { width = HEADER + data[0: le u16]; }
+        let need = missing(data, width);
+        if need == 0 {
+            let frame = prefix(data, width);
+            write_all(1, drop_prefix(frame, HEADER))?;
+            start = start + width;
+            continue;
+        }
+
+        let keep = data.len();
+        if start != 0 {
+            for i in 0..keep { buffer[i] = buffer[start + i]; }
+        }
+        let added = refill(buffer[keep..], need)?;
+        start = 0;
+        end = keep + added;
+        if end == 0 { return 0; }
+        if added < need { return 22; }
+    }
+}

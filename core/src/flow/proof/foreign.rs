@@ -872,6 +872,16 @@ impl Writer<'_> {
                     false => (text[0].clone(), text[1].clone()),
                 };
                 let w = &text[2];
+                if let [_, _, _, by, _] = text.as_slice() {
+                    self.line(format!("have positive{i} \"0 < {by}\" {TRY}"));
+                    self.line(format!(
+                        "have bound{i} \"DIV {w} {by} <= {w}\" {{ apply div_le; assumption }}"
+                    ));
+                    self.line(format!("note parts{i} div_mod \"{w}\" \"{by}\""));
+                    self.line(format!(
+                        "note flip{i} arith_mult_comm \"{by}\" \"DIV {w} {by}\""
+                    ));
+                }
                 let given = form.pick(&[0, 1, 2, 4, 5, 6]) + &quoted(&[&x, &y, w, &own(d), &value]);
                 let sf = u8::from(wide);
                 let raw = format!(

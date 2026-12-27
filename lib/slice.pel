@@ -1,0 +1,15 @@
+fn prefix[T](data: &[T], count: usize) -> &[T]
+    ensures count < data.len() ==> result.len() == count,
+        count >= data.len() ==> result.len() == data.len()
+{
+    if count < data.len() { return data[..count]; }
+    return data;
+}
+
+fn drop_prefix[T](data: &[T], count: usize) -> &[T]
+    ensures count < data.len() ==> result.len() == data.len() - count,
+        count >= data.len() ==> result.len() == 0
+{
+    if count < data.len() { return data[count..]; }
+    return data[data.len()..];
+}

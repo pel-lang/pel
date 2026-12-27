@@ -65,6 +65,43 @@ pub fn compile(module: &Module, options: &Options<'_>) -> Result<Object, String>
     Encoding::new(module, options)?.group(module, options, 0..module.graphs.len(), generate)
 }
 
+pub(crate) fn pick(
+    proposals: Vec<(crate::tree::Stmt, String)>,
+    mut lower: impl FnMut(crate::tree::Stmt) -> Result<Graph, String>,
+) -> Result<Graph, String> {
+    let mut unit = Module {
+        graphs: Vec::new(),
+        memory: crate::storage::Memory::new(&[])?,
+    };
+    let options = Options {
+        ranges: true,
+        ..Options::default()
+    };
+    let mut best = None;
+    let mut alternatives = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (proposal, text) in proposals {
+        let g = lower(proposal)?;
+        if g.calls().next().is_some() {
+            return Err("a generated choice must be self-contained".into());
+        }
+        unit.graphs.push(g);
+        let native = compile(&unit, &options)?;
+        let candidate = unit.graphs.pop().unwrap();
+        let bytes = native.text.len();
+        if seen.insert(native.text) {
+            alternatives.push((bytes, text));
+            if best.as_ref().is_none_or(|(n, _)| bytes < *n) {
+                best = Some((bytes, candidate));
+            }
+        }
+    }
+    let (_, mut selected) = best.ok_or("no implementation satisfies the supported bounds")?;
+    alternatives.sort_by_key(|(bytes, _)| *bytes);
+    selected.alternatives = alternatives;
+    Ok(selected)
+}
+
 fn generate(image: &mut Object, mut body: Body, optimize: bool) -> Result<(), String> {
     if optimize {
         ssa::run(&mut body);
@@ -162,6 +199,7 @@ impl Encoding {
                 }
             }
         }
+        let ids = selected.clone().collect::<Vec<_>>();
         let mut bodies = Vec::with_capacity(range.len());
         for i in selected {
             let g = &module.graphs[i];
@@ -183,7 +221,24 @@ impl Encoding {
         }
         let shared = range.len() != module.graphs.len();
         let root = self.entry.map(|id| module.graphs[id].symbol());
-        for body in inline::run(bodies, shared, root) {
+        let specialize = |caller: usize, at, callee: usize| {
+            let id = ids[callee];
+            let Some(contextual) = self.selection.specialized(module, ids[caller], at, id) else {
+                return Ok(None);
+            };
+            let mut body = lower::function(
+                module,
+                id,
+                &self.params,
+                &contextual,
+                &mut support,
+                options.abi,
+                false,
+            )?;
+            promote::run(&mut body);
+            Ok(Some(body))
+        };
+        for body in inline::run(bodies, shared, root, specialize)? {
             emit(&mut image, body, true)?;
         }
         for name in support.io {

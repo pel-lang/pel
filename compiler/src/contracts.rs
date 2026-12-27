@@ -20,14 +20,14 @@ pub struct Selected {
     pub(crate) frame: Option<Frame>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Term {
     pub ty: Type,
     pub line: usize,
     pub node: Node,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
     Literal(u64),
     Input(usize),

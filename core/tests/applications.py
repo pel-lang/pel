@@ -323,6 +323,39 @@ fn main() -> error with io { call()?; return 0; }""")
         self.invoke(*command, "--types", status=2)
         self.invoke(*command, "--watch", "--out", self.work / "proof", status=2)
 
+    def test_choice_depends_on_the_contract(self):
+        path = self.work / "main.pel"
+        source = """pub fn offset(x: usize, n: usize) -> usize
+    requires x <= n
+    ensures x <= result, result <= n
+{ choose; }
+fn main() -> error {
+    if offset(1, 2) < 1 { return 1; }
+    return 0;
+}
+"""
+        path.write_text(source)
+        report = json.loads(self.invoke(PEL, "check", self.work, "--types", "--json").stdout)
+        self.assertFalse(report["proved"])
+        function = report["functions"]["offset"]
+        self.assertEqual(function["status"], "open")
+        self.assertEqual([c["body"] for c in function["choices"]], ["return x;", "return n;"])
+        a, b = function["choices"]
+        self.assertLess(a["standalone_bytes"], b["standalone_bytes"])
+        with self.watching(PEL, "check", self.work, "offset", "--json", timeout=90) as edit:
+            first = json.loads(edit())["component"]["receipt"]
+            changed = source.replace("x <= result, result <= n", "result == n")
+            last = json.loads(edit(path, changed))["component"]["receipt"]
+            self.assertNotEqual(first["Image"], last["Image"])
+            self.assertNotEqual(first["Interface"], last["Interface"])
+            bad = changed.replace("result == n", "result > n")
+            refused = json.loads(edit(path, bad))["component"]
+            self.assertFalse(refused["accepted"])
+            self.assertNotIn("receipt", refused)
+            self.assertIn("no implementation", refused["reason"])
+            restored = json.loads(edit(path, source))["component"]["receipt"]
+            self.assertEqual(first["Image"], restored["Image"])
+
     def test_program_function_feedback(self):
         caller = self.work / "main.pel"
         module = self.work / "data.pel"

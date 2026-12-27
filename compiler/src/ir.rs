@@ -229,6 +229,7 @@ pub struct Graph {
     pub(crate) obligations: crate::regions::Obligations,
     pub(crate) captures: crate::regions::Captures,
     pub contract: crate::contracts::Contract,
+    pub alternatives: Vec<(usize, String)>,
 }
 
 #[derive(Debug)]

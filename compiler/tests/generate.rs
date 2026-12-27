@@ -439,3 +439,70 @@ fn reused_functions_match_a_fresh_object_after_inlining_and_relocation() {
         );
     }
 }
+
+#[test]
+fn invalidating_a_bound_refreshes_its_transitive_users() {
+    let original = r#"
+fn choose(n:usize,cap:usize) -> usize
+    requires cap>0
+    ensures result<cap
+{
+    if n<cap {return n;}
+    return 0;
+}
+fn forward(cap:usize,n:usize) -> usize
+    requires cap>0
+    ensures result<cap
+{ return choose(n,cap); }
+pub fn client(n:usize,cap:usize) -> usize
+    requires cap>0
+{ return forward(cap,n)%cap; }
+"#;
+    let mut w = Workspace::default();
+    w.set(0, "app", original).unwrap();
+    let settings = Settings {
+        ranges: true,
+        width: 1,
+        ..Default::default()
+    };
+    let emit = |g: &mut Generator, w: &mut Workspace, base| {
+        g.generate(w, "app", "client", settings, base).unwrap()
+    };
+    let mut compiler = Generator::default();
+    let start = emit(&mut compiler, &mut w, 0);
+    let mut pieces = start.chunks.into_iter().map(|p| p.1).collect::<Vec<_>>();
+    let divides = |pieces: &[Vec<u8>]| {
+        pieces.iter().any(|piece| {
+            piece
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|word| u32::from_le_bytes(*word) & 0xffe0fc00 == 0x9ac00800)
+        })
+    };
+    assert!(!divides(&pieces));
+    let mut generation = start.generation;
+    let mut current = original.to_string();
+    for (before, after, needed) in [("0", "n", true), ("n", "cap", true), ("cap", "0", false)] {
+        current = amend(
+            &mut w,
+            "app",
+            &current,
+            &format!("    return {before};"),
+            &format!("    return {after};"),
+        );
+        let delta = emit(&mut compiler, &mut w, generation);
+        assert!(!delta.reset);
+        assert_eq!(delta.update.changed.len(), 1);
+        assert_eq!(delta.chunks.len(), if after == "cap" { 1 } else { 3 });
+        generation = delta.generation;
+        for (i, data) in delta.chunks {
+            pieces[i] = data;
+        }
+        assert_eq!(divides(&pieces), needed);
+        let mut fresh = Workspace::default();
+        fresh.set(0, "app", &current).unwrap();
+        let expected = emit(&mut Generator::default(), &mut fresh, 0);
+        assert!(pieces.iter().eq(expected.chunks.iter().map(|p| &p.1)));
+    }
+}
