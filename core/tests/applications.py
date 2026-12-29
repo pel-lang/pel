@@ -66,7 +66,7 @@ class Applications(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     raise
-            self.assertEqual(child.returncode, 0)
+            self.assertEqual(child.returncode, 0, child.stdout.read(1500) if child.returncode else None)
 
     def assert_edits(self, path, edits, *options):
         command = [PEL, "check", "--types", path, *options]

@@ -365,7 +365,6 @@ def component_results(args, names, symbols):
             show_components(args, reports, accepted)
             if not args.watch:
                 return 0 if accepted else 1
-            print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
 
 
 def contents(args):

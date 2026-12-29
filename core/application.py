@@ -321,7 +321,7 @@ class LastLink:
             self.previous = inputs, path.read_bytes()
 
 
-@dataclass(frozen=True)
+@dataclass
 class Generation:
     process: subprocess.Popen
     folder: Path
@@ -329,6 +329,7 @@ class Generation:
     reused: int
     total: int
     job: subprocess.Popen | None
+    confirmed: bool = False
 
     def program(self):
         if self.job and self.job.wait():
@@ -357,7 +358,8 @@ class Generation:
     def current(self):
         if self.job:
             self.job.wait()
-        return request(self.process, b"!")[0] == b"same"
+        self.confirmed = request(self.process, b"!")[0] == b"same"
+        return self.confirmed
 
 
 def generations(args, out=None):
@@ -378,7 +380,11 @@ def generations(args, out=None):
         with (subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process,
               closing(Activity()) as changes):
             imports = {name: frame / f"import{i}.o" for i, (name, _, _) in enumerate(links)}
+            ready = False
             while True:
+                if ready:
+                    print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
+                    ready = False
                 kind, data = request(process, b"?")
                 if kind == b"same":
                     changes.pause()
@@ -403,6 +409,7 @@ def generations(args, out=None):
                                 state = Generation(process, frame, parts, reused, total, job)
                                 if request(process, b"!")[0] == b"same":
                                     yield state
+                                    ready = args.watch and state.confirmed
                             continue
                         except subprocess.CalledProcessError:
                             result = "link failed"
@@ -412,6 +419,7 @@ def generations(args, out=None):
                         raise Usage("unexpected build reply from the compiler")
                     if request(process, b"!")[0] == b"same":
                         yield result
+                        ready = args.watch
                 finally:
                     if frame.exists():
                         shutil.rmtree(frame)
@@ -438,7 +446,6 @@ def watch_build(args):
                         print(error, flush=True)
                     else:
                         print(f"wrote {out}, reused {state.reused} of {state.total} functions, machine obligations open", flush=True)
-                print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         return 0
 
