@@ -340,12 +340,14 @@ qed
     (out, origins)
 }
 
-pub(super) fn request(kernel: Kernel, kind: &str) -> String {
-    format!(
-        "conforms_io{kind} {} legal reply {} admitted expected image",
-        kernel.ring(),
-        kernel.answer()
-    )
+impl Kernel {
+    pub(crate) fn request(self, kind: &str) -> String {
+        format!(
+            "conforms_io{kind} {} legal reply {} admitted expected image",
+            self.ring(),
+            self.answer()
+        )
+    }
 }
 
 #[derive(Default)]

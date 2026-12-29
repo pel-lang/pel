@@ -441,6 +441,7 @@ fn passing(image: &[u8]) -> bool {
 }
 
 pub struct Unit {
+    pub(crate) kernel: Option<crate::parse::Kernel>,
     pub image: Vec<u8>,
     pub listing: String,
     pub reference: String,
