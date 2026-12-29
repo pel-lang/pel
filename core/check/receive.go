@@ -57,6 +57,7 @@ type request struct {
 type receipt struct {
 	OK        bool
 	Prepared  bool   `json:",omitempty"`
+	Retained  bool   `json:",omitempty"`
 	Error     string `json:",omitempty"`
 	Model     string
 	Reference string
@@ -94,7 +95,38 @@ const (
 	noRole     = -1
 )
 
+type judgment struct {
+	model string
+	steps int
+}
+
+type judgments struct {
+	keys    [4096][32]byte
+	entries map[[32]byte]judgment
+	next    int
+}
+
+func (q request) localKey() [32]byte {
+	q.Linked = &linked{Symbol: q.Linked.Symbol}
+	payload, err := json.Marshal(q)
+	must(err)
+	return sha256.Sum256(payload)
+}
+
+func (j *judgments) add(key [32]byte, r receipt) {
+	if j.entries == nil {
+		j.entries = make(map[[32]byte]judgment)
+	}
+	if len(j.entries) == len(j.keys) {
+		delete(j.entries, j.keys[j.next])
+	}
+	j.entries[key] = judgment{r.Model, r.Steps}
+	j.keys[j.next] = key
+	j.next = (j.next + 1) % len(j.keys)
+}
+
 type session struct {
+	linked  judgments
 	model   []*checked
 	recent  []*checked
 	scratch tables
@@ -427,8 +459,43 @@ func (s *session) verify(line []byte) (r receipt) {
 		r.Layers = append(r.Layers, composition{x.Policy.SHA256, x.Caller.SHA256, x.Assembly.SHA256, 0})
 	}
 	need(marked(files) == len(q.Pieces), "misplaced proof piece")
+	eligible := q.Linked != nil && q.Policy != nil && len(q.Layers) == 0
+	var key [32]byte
+	if eligible {
+		key = q.localKey()
+		if prior, ok := s.linked.entries[key]; ok {
+			r.Retained = true
+			r.Model, r.Steps = prior.model, prior.steps
+			r.Hits, r.Files = len(files), len(files)
+			for i := range files {
+				r.Reused = append(r.Reused, i)
+			}
+		}
+	}
+	if !r.Retained {
+		s.checkImage(q, files, data, &r)
+	}
+	if q.Linked != nil {
+		l := q.Linked
+		need(symbolName.MatchString(l.Symbol), "invalid symbol name")
+		executable, err := os.ReadFile(l.Path)
+		must(err)
+		r.Linked = fmt.Sprintf("%x", sha256.Sum256(executable))
+		need(r.Linked == l.SHA256, "wrong executable digest")
+		r.Symbol = l.Symbol
+		r.Platform = checkLinkedImage(executable, []exportCode{{name: l.Symbol, body: data}}, nil)
+	}
+	if eligible && !r.Retained {
+		s.linked.add(key, r)
+	}
+	r.OK = true
+	r.Bytes = len(data)
+	return
+}
+
+func (s *session) checkImage(q request, files []object, data []byte, r *receipt) {
 	var image []byte
-	for i, n := range s.replay(files, &r) {
+	for i, n := range s.replay(files, r) {
 		if i >= pieceRole {
 			i -= len(q.Pieces)
 		}
@@ -443,17 +510,4 @@ func (s *session) verify(line []byte) (r receipt) {
 		}
 	}
 	need(bytes.Equal(image, data), "the submitted bytes differ from the proved image")
-	if q.Linked != nil {
-		l := q.Linked
-		need(symbolName.MatchString(l.Symbol), "invalid symbol name")
-		executable, err := os.ReadFile(l.Path)
-		must(err)
-		r.Linked = fmt.Sprintf("%x", sha256.Sum256(executable))
-		need(r.Linked == l.SHA256, "wrong executable digest")
-		r.Symbol = l.Symbol
-		r.Platform = checkLinkedImage(executable, []exportCode{{name: l.Symbol, body: data}}, nil)
-	}
-	r.OK = true
-	r.Bytes = len(data)
-	return
 }

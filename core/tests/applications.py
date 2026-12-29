@@ -66,7 +66,7 @@ class Applications(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     raise
-            self.assertEqual(child.returncode, 0)
+            self.assertEqual(child.returncode, 0, child.stdout.read(1500) if child.returncode else None)
 
     def assert_edits(self, path, edits, *options):
         command = [PEL, "check", "--types", path, *options]
@@ -371,7 +371,150 @@ fn main() -> error {
             self.assertEqual(check(module, source)["Interface"], original["Interface"])
         self.invoke(*command, "--types", status=2)
         self.invoke(*command, "--component", "data", status=2)
-        self.invoke(PEL, "check", caller, "at", "second", status=2)
+        self.invoke(PEL, "check", caller, "at", "at", status=2)
+
+    def test_linked_coordinate_contracts(self):
+        (self.work / "main.pel").write_text("""pub fn column(row: usize, pitch: usize, col: usize, step: usize) -> usize
+    requires row < 4294967295, pitch <= 4294967295, col < pitch, step <= pitch
+    ensures result == (row * pitch + col + step) % pitch
+{
+    let start = row * pitch;
+    return (start + col + step) % pitch;
+}
+
+pub fn line(row: usize, pitch: usize, col: usize, step: usize) -> usize
+    requires row < 4294967295, pitch <= 4294967295, col < pitch, step <= pitch
+    ensures result == (row * pitch + col + step) / pitch
+{
+    return (row * pitch + (col + step)) / pitch;
+}
+
+pub fn unbounded(row: usize, pitch: usize, col: usize) -> usize
+    requires col < pitch
+    ensures result == (row * pitch + col) / pitch
+{
+    return (row * pitch + col) / pitch;
+}
+
+fn main() -> error {
+    if column(26, 12, 4, 9) != 1 || line(26, 12, 4, 9) != 27 { return 1; }
+    if unbounded(26, 12, 4) != 26 { return 2; }
+    return 0;
+}
+""")
+        exe = self.work / "grid"
+        self.invoke(PEL, "build", self.work, "-o", exe)
+        self.invoke(exe)
+        names = ["column", "line", "unbounded"]
+        report = json.loads(self.invoke(PEL, "check", self.work, *names, "--json", status=1).stdout)
+        self.assertEqual(report["program_status"], "open")
+        self.assertEqual([row["symbol"] for row in report["components"]], names)
+        first, second, open_case = [row["component"] for row in report["components"]]
+        for name, result in zip(names, (first, second)):
+            self.assertTrue(result["accepted"], result)
+            self.assertEqual(result["receipt"]["Symbol"], name)
+            self.assertEqual(result["receipt"]["Linked"], result["program"]["sha256"])
+        self.assertEqual(first["receipt"]["Linked"], second["receipt"]["Linked"])
+        self.assertFalse(open_case["accepted"])
+        self.assertNotIn("receipt", open_case)
+        self.assertIn("trap", open_case["reason"])
+
+    def test_program_function_group(self):
+        main = self.work / "main.pel"
+        start = """pub fn bump(x: usize) -> usize
+    requires x < 100
+    ensures result > x, result <= x + 2
+{
+    return x + 1;
+}
+
+pub fn down(x: usize) -> usize
+    requires x > 0
+    ensures result == x - 1
+{
+    return x - 1;
+}
+
+fn main() -> error {
+    if down(bump(5)) < 5 { return 1; }
+    return 0;
+}
+"""
+        main.write_text(start)
+        command = [PEL, "check", self.work, "bump", "down", "--json"]
+
+        def results(raw, *, failed=False):
+            group = json.loads(raw)
+            self.assertEqual(group["scope"], "components")
+            self.assertEqual(group["program_status"], "open")
+            reports = group["components"]
+            self.assertEqual([r["symbol"] for r in reports], ["bump", "down"])
+            for i, report in enumerate(reports):
+                self.assertEqual(report["program_status"], "open")
+                result = report["component"]
+                self.assertEqual(result["accepted"], i > 0 or not failed, result)
+                if not result["accepted"]:
+                    self.assertNotIn("receipt", result)
+                    continue
+                receipt = result["receipt"]
+                self.assertEqual(receipt["Symbol"], report["symbol"])
+                self.assertEqual(receipt["Interface"], sha256(report["declaration"].encode()).hexdigest())
+                self.assertEqual(receipt["Linked"], result["program"]["sha256"])
+            a, b = (r["component"] for r in reports)
+            if not failed:
+                self.assertEqual(a["receipt"]["Linked"], b["receipt"]["Linked"])
+                self.assertEqual(a["object"]["sha256"], b["object"]["sha256"])
+            return a, b
+
+        revised = start.replace("return x + 1;", "return x + 2;")
+        broken = start.replace("result > x", "result > x + 1")
+        with self.watching(*command, timeout=90) as edit:
+            first, other = results(edit())
+            self.assertFalse(first["proof_reused"] or other["proof_reused"])
+            changed, rest = results(edit(main, revised))
+            self.assertFalse(changed["proof_reused"])
+            self.assertTrue(rest["proof_reused"])
+            self.assertTrue(rest["receipt"]["Retained"])
+            self.assertFalse(rest.get("receipt_reused"))
+            self.assertNotEqual(first["receipt"]["Image"], changed["receipt"]["Image"])
+            self.assertEqual(other["receipt"]["Image"], rest["receipt"]["Image"])
+            self.assertNotEqual(other["receipt"]["Linked"], rest["receipt"]["Linked"])
+            lost, kept = results(edit(main, broken), failed=True)
+            self.assertIn("postcondition", lost["reason"])
+            self.assertTrue(kept["proof_reused"])
+            hidden, kept = results(edit(main, start.replace("pub fn bump", "fn bump")), failed=True)
+            self.assertIn("public function", hidden["reason"])
+            self.assertTrue(kept["proof_reused"])
+            fixed, rest = results(edit(main, start))
+            self.assertFalse(fixed["proof_reused"])
+            self.assertTrue(rest["proof_reused"])
+            self.assertEqual(first["receipt"]["Image"], fixed["receipt"]["Image"])
+            a, b = results(edit(main, start + "\n"))
+            self.assertTrue(a["proof_reused"] and b["proof_reused"])
+            self.assertTrue(a["receipt_reused"] and b["receipt_reused"])
+        self.invoke(PEL, "check", self.work, "main", "down", status=2)
+        target = self.work / "proofs"
+        main.write_text(broken)
+        results(self.invoke(*command, "--out", target, status=1).stdout, failed=True)
+        self.assertFalse(target.exists())
+        main.write_text(start)
+        a, b = results(self.invoke(*command, "--out", target).stdout)
+        obj, exe = target / "component.o", target / "program"
+        for result in (a, b):
+            receipt = result["receipt"]
+            self.assertEqual(receipt["Linked"], sha256(exe.read_bytes()).hexdigest())
+            self.assertEqual(result["object"]["sha256"], sha256(obj.read_bytes()).hexdigest())
+            bundle = target / "symbols" / receipt["Symbol"]
+            self.assertEqual(receipt["Interface"], sha256((bundle / "contract.peli").read_bytes()).hexdigest())
+            self.assertEqual(receipt["Image"], sha256((bundle / "body.bin").read_bytes()).hexdigest())
+        page = self.work / "expected.peli"
+        page.write_text("fn down(x: usize) -> usize stack 0 requires x > 0 ensures result == x - 1;")
+        options = [page, "--object", obj, "--program", exe, "--json"]
+        selected = target / "symbols" / "down"
+        received = json.loads(self.invoke(PEL, "verify", selected, *options).stdout)
+        self.assertEqual(received["receipt"]["Image"], b["receipt"]["Image"])
+        swapped = self.invoke(PEL, "verify", target / "symbols" / "bump", *options, status=1)
+        self.assertFalse(json.loads(swapped.stdout)["accepted"])
 
     def test_watch_program_and_selected_dependencies(self):
         entry = self.work / "main.pel"

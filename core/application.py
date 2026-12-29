@@ -26,21 +26,22 @@ def main_source(text):
     return re.search(rb"\bfn\s+main\s*\(\s*\)", cleaned) is not None
 
 
-def checked_symbol(args):
+def checked_symbols(args):
     if args.command != "check" or not args.function or args.function == ["main"]:
-        return None
-    if len(args.function) != 1:
-        raise Usage("choose one public function of the program")
-    return args.function[0]
+        return ()
+    names = tuple(args.function)
+    if len(set(names)) != len(names) or "main" in names:
+        raise Usage("choose distinct public functions of the program")
+    return names
 
 
 def validate_options(args):
-    symbol = checked_symbol(args)
-    if args.function and args.function not in ("main", ["main"]) and symbol is None:
+    symbols = checked_symbols(args)
+    if args.function and args.function not in ("main", ["main"]) and not symbols:
         raise Usage("a program with fn main() starts at main")
     common = {"work", "command", "file", "function", "link"}
     allowed = {"build": {"system", "out", "obligations", "host", "objects", "watch"}, "run": {"args", "host"}, "check": {"types", "json"}}
-    if args.command == "check" and (args.component is not None or symbol is not None):
+    if args.command == "check" and (args.component is not None or symbols):
         allowed["check"] = {"component", "json", "python", "watch", "host", "out", "seconds"}
         if args.component is not None and args.function:
             raise Usage("--component takes its function name from the declaration")
@@ -320,7 +321,7 @@ class LastLink:
             self.previous = inputs, path.read_bytes()
 
 
-@dataclass(frozen=True)
+@dataclass
 class Generation:
     process: subprocess.Popen
     folder: Path
@@ -328,16 +329,37 @@ class Generation:
     reused: int
     total: int
     job: subprocess.Popen | None
+    confirmed: bool = False
 
     def program(self):
         if self.job and self.job.wait():
             raise Rejected("link failed")
         return self.folder / "program"
 
+    @functools.cached_property
+    def executable(self):
+        return self.program().read_bytes()
+
+    @functools.cached_property
+    def object(self):
+        return (self.folder / "unit.o").read_bytes()
+
+    def claim(self, index, symbol, name):
+        if symbol:
+            error = self.folder / f"claim-{index}.error"
+            if error.exists():
+                raise Rejected(error.read_text())
+            return (self.folder / f"claim-{index}.peli").read_bytes(), self.object
+        if name not in self.components:
+            raise Rejected(f"no linked component for module '{name}'")
+        policy, obj = self.components[name]
+        return policy.read_bytes(), obj.read_bytes()
+
     def current(self):
         if self.job:
             self.job.wait()
-        return request(self.process, b"!")[0] == b"same"
+        self.confirmed = request(self.process, b"!")[0] == b"same"
+        return self.confirmed
 
 
 def generations(args, out=None):
@@ -349,9 +371,8 @@ def generations(args, out=None):
     with tempfile.TemporaryDirectory() as temp:
         frame = Path(temp) / "frame"
         command = [compiler(), "watch-build", args.file, ROOT / "lib", SYSTEM, frame]
-        symbol = checked_symbol(args)
-        if symbol is not None:
-            command.extend(["--claim", symbol])
+        for name in checked_symbols(args):
+            command.extend(["--claim", name])
         for files in links:
             command.extend(files)
         for path in args.host:
@@ -359,7 +380,11 @@ def generations(args, out=None):
         with (subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process,
               closing(Activity()) as changes):
             imports = {name: frame / f"import{i}.o" for i, (name, _, _) in enumerate(links)}
+            ready = False
             while True:
+                if ready:
+                    print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
+                    ready = False
                 kind, data = request(process, b"?")
                 if kind == b"same":
                     changes.pause()
@@ -384,6 +409,7 @@ def generations(args, out=None):
                                 state = Generation(process, frame, parts, reused, total, job)
                                 if request(process, b"!")[0] == b"same":
                                     yield state
+                                    ready = args.watch and state.confirmed
                             continue
                         except subprocess.CalledProcessError:
                             result = "link failed"
@@ -393,6 +419,7 @@ def generations(args, out=None):
                         raise Usage("unexpected build reply from the compiler")
                     if request(process, b"!")[0] == b"same":
                         yield result
+                        ready = args.watch
                 finally:
                     if frame.exists():
                         shutil.rmtree(frame)
@@ -419,7 +446,6 @@ def watch_build(args):
                         print(error, flush=True)
                     else:
                         print(f"wrote {out}, reused {state.reused} of {state.total} functions, machine obligations open", flush=True)
-                print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         return 0
 

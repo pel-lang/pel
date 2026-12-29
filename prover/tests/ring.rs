@@ -64,3 +64,47 @@ fn large_coefficients_do_not_stop_the_search() {
         assert_eq!(s.load(&text).is_ok(), right, "{name}");
     }
 }
+
+#[test]
+fn euclidean_division_requires_a_strict_remainder_bound() {
+    let s = &mut script();
+    for (name, claim, valid) in [
+        ("wrap", "!a b d. a < d ==> b <= d ==> d <= a + b ==> DIFF (a + b) d = MOD (a + b) d", true),
+        ("offset", "!n d q. q * d <= n ==> n < q * d + d ==> MOD n d = DIFF n (q * d)", true),
+        ("groups", "!n d q. d * q <= n ==> n < d * q + d ==> q = DIV n d", true),
+        ("rest", "!n d q r. n = d * q + r /\\ r < d ==> r = MOD n d", true),
+        ("parts", "!n d q r. n = q * d + r /\\ r < d ==> DIV n d = q", true),
+        ("reversed", "!n d q. q * d <= n ==> n < q * d + d ==> DIFF n (d * q) = MOD n d", true),
+        ("last", "!d r. r < d ==> MOD (r + 7 * d) d = r", true),
+        ("exact", "!q d. 0 < d ==> MOD (q * d) d = 0", true),
+        ("over", "!n d q. q * d <= n ==> n <= q * d + d ==> MOD n d = DIFF n (q * d)", false),
+        ("under", "!n d q. n < q * d + d ==> DIV n d = q", false),
+        ("boundary", "!n d q r. n = d * q + r ==> r <= d ==> r = MOD n d", false),
+    ] {
+        let text = format!("theorem {name}: {claim}\nproof intro; arith qed");
+        assert_eq!(s.load(&text).is_ok(), valid, "{name}");
+    }
+}
+
+#[test]
+fn euclidean_witnesses_survive_expansion_and_cancellation() {
+    let s = &mut script();
+    for (name, claim, valid) in [
+        ("permuted", "!x y q d. x + y < d ==> MOD (x + q * d + y) d = y + x", true),
+        ("columns", "!u v x y d. x + y < d ==> y + x = MOD (u * d + y + d * v + x) d", true),
+        ("products", "!x d u v. x < d ==> DIV (u * d + x + d * v) d = v + u", true),
+        ("carry", "!q d x y. x < d ==> y <= d ==> d <= x + y ==> DIFF (y + x) d = MOD (q * d + x + y) d", true),
+        ("many", "!a d q x. a * d <= x ==> x < a * d + d ==> MOD (q * d + x) d = DIFF x (a * d)", true),
+        ("nested", "!u v x d. x < d ==> MOD (u * (d * v) + x + d) d = DIFF (d + x) d", true),
+        ("shift", "!x d a b. d * b <= x ==> x < d * b + d ==> a + b = DIV (x + a * d) d", true),
+        ("distributed", "!q d x y a. x + y < d ==> MOD (x + (a + q) * d + y) d = y + x", true),
+        ("differences", "!u d x y. y <= x ==> DIFF x y < d ==> DIV (DIFF (u * d + x) y) d = u", true),
+        ("missing", "!q d x. x < d ==> DIFF x d = MOD (q * d + x) d", false),
+        ("below", "!u d x y. x < y ==> DIFF x y < d ==> DIV (DIFF (u * d + x) y) d = u", false),
+        ("too_large", "!u v x d. x <= d ==> u + v = DIV (u * d + d * v + x) d", false),
+        ("extra", "!a b d x. x < d ==> MOD (a * d + b + x) d = x", false),
+    ] {
+        let text = format!("theorem {name}: {claim}\nproof intro; arith qed");
+        assert_eq!(s.load(&text).is_ok(), valid, "{name}");
+    }
+}

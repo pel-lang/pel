@@ -163,6 +163,12 @@ elements. `pop(v)?` transfers the last element to the caller.
 An empty vector gives status 34. A failed `append(v, move(x))` leaves the vector
 unchanged and releases the transferred value.
 
+[`Ring[T]`](../lib/ring.pel) keeps the most recent elements in a fixed
+allocation. Append a slice with `extend(r, data)?`. Borrow the oldest
+contiguous chunk with `front(r)`, then remove elements with
+`discard(r, n)?`. The [tail example](../examples/tail_bytes/) reads a
+stream of unknown length.
+
 [`ByteMap[T]`](../lib/byte_map.pel) owns a copy of each byte key and the value you
 give it. Keys can be empty or contain zero bytes. `get` and `get_mut` return a
 slice of length one for a hit or zero for a miss.
@@ -350,6 +356,50 @@ relocations. A bounds check and its trap stay in the proof. The prover
 must show that the trap is unreachable under the stated conditions.
 The caller and the rest of the program remain open.
 
+### Several functions in one build
+
+The [ring buffer](../lib/ring.pel) advances a position by at most one
+turn. The code uses `(pos + delta) % size`. Its preconditions imply
+`pos + delta < 2 * size`, with a sum that fits in a word. The compiler
+can use a subtraction and a conditional selection. The proof still
+has to establish the original remainder equation on the emitted bytes.
+
+To check both the new position and the length of a contiguous span,
+select the public functions by name.
+
+```sh
+pel check examples/tail_bytes advance contiguous --watch
+```
+
+The two results refer to the same build. With `--json`, the `components`
+array contains one report per name in command order. A failed claim
+has a reason and no receipt. Each other claim can succeed independently.
+The program's status stays open, including the calls between functions.
+
+A watch session can reuse a proof when the declaration and function bytes
+are unchanged. A new executable requires a fresh check of the named bytes
+at their linked location. If the declaration, object and executable all
+match the last successful check, `receipt_reused` marks a repeated result.
+These decisions last only for the session. A new recipient checks the
+submitted proof against its own declaration.
+
+To save the results together, omit `--watch`. Every selected claim must
+succeed for the command to write the directory. The proofs share one
+object and executable.
+
+```sh
+work=$(mktemp -d)
+pel check examples/tail_bytes advance contiguous --out "$work/proofs"
+cat > "$work/advance.peli" <<'EOF'
+fn advance(pos: usize, delta: usize, size: usize) -> usize
+    stack 0
+    requires pos < size, delta <= size, size <= 9223372036854775808
+    ensures result == (pos + delta) % size;
+EOF
+pel verify "$work/proofs/symbols/advance" "$work/advance.peli" \
+    --object "$work/proofs/component.o" --program "$work/proofs/program" --python
+```
+
 ### A separate declaration
 
 A component has a contract and a separate implementation. The
@@ -365,7 +415,7 @@ To check the linked function as you edit, run
 When the declaration and the function bytes stay identical, Pel can submit
 the previous proof again. Without external objects or C files the session can
 also keep the previous executable if every linker input is identical.
-The verifier checks the named bytes in the selected executable each time.
+Every change to the executable requires a fresh placement check.
 A successful result covers that function under its preconditions.
 The caller and the complete program remain open.
 

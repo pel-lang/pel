@@ -1,0 +1,72 @@
+pub fn advance(pos: usize, delta: usize, size: usize) -> usize
+    requires pos < size, delta <= size, size <= 9223372036854775808
+    ensures result == (pos + delta) % size
+{
+    return (pos + delta) % size;
+}
+
+pub fn contiguous(pos: usize, count: usize, size: usize) -> usize
+    requires pos <= size
+    ensures count <= size - pos ==> result == count,
+        count > size - pos ==> result == size - pos
+{
+    if count <= size - pos { return count; }
+    return size - pos;
+}
+
+seal {
+    zero struct Ring[T] {
+        storage: Buffer[T],
+        head: usize,
+        length: usize,
+    }
+
+    fn ring[T](size: usize) -> (Ring[T], error) with alloc {
+        return (Ring[T] { storage: allocate[T](size)?, head: 0, length: 0 }, 0);
+    }
+
+    fn capacity[T](r: &Ring[T]) -> usize {
+        return r.storage.len();
+    }
+
+    fn length[T](r: &Ring[T]) -> usize {
+        return r.length;
+    }
+
+    fn extend[T](r: &mut Ring[T], source: &[T]) -> error {
+        let size = capacity(r);
+        if size == 0 || source.len() == 0 { return 0; }
+        let mut count = source.len();
+        if count > size { count = size; }
+        let input = source[source.len() - count..];
+        let pos = advance(r.head, r.length, size);
+        let first = contiguous(pos, count, size);
+        for i in 0..first {
+            r.storage[pos + i] = input[i];
+        }
+        for i in first..count {
+            r.storage[i - first] = input[i];
+        }
+        if count > size - r.length {
+            r.head = advance(pos, count, size);
+            r.length = size;
+        } else {
+            r.length = r.length + count;
+        }
+        return 0;
+    }
+
+    fn front[T](r: &Ring[T]) -> &[T] {
+        let n = contiguous(r.head, r.length, capacity(r));
+        return r.storage[r.head..r.head + n];
+    }
+
+    fn discard[T](r: &mut Ring[T], count: usize) -> error {
+        if count > r.length { return 34; }
+        if count != 0 {
+            r.head = advance(r.head, count, capacity(r));
+            r.length = r.length - count;
+        }
+        return 0;
+    }
+}

@@ -1,3 +1,4 @@
+mod division;
 mod native;
 mod transfer;
 use super::machine::*;
@@ -520,7 +521,17 @@ impl Writer<'_, '_> {
                 }
                 self.b.set(d(), Expr::Copy(self.v(v)));
             }
-            Op::Binary(op, x, y) => self.binary(op, self.v(x), self.v(y), d(), err),
+            Op::Binary(op, x, y) => {
+                if let Some(&q) = s
+                    .error
+                    .filter(|_| err.is_none())
+                    .and_then(|e| self.choices.quotients.get(&e))
+                {
+                    self.divide(op, self.v(x), self.v(y), d(), q);
+                } else {
+                    self.binary(op, self.v(x), self.v(y), d(), err);
+                }
+            }
             Op::Not(v) => self
                 .b
                 .set(d(), Expr::Flag(Test(Cc::Eq, self.v(v), Num(0)), 1)),

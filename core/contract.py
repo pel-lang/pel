@@ -491,7 +491,7 @@ class Contract:
         helpers = self.row["helpers"]
         if helpers:
             few = ", ".join(helpers[:3]) + (" and others" if len(helpers) > 3 else "")
-            silent.append(f"the contracts of helpers ({few}), which are proved but not visible to a recipient")
+            silent.append(f"the contracts of helpers ({few}), which are outside the claim for {self.name}")
         if silent and not self.ensures:
             silent[0] += f" (write 'ensures' to say {'which' if self.unnamed() else 'it'})"
         if shared:

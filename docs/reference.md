@@ -985,9 +985,13 @@ The numbers in a contract have no upper limit, so `a + b <= 100` says what it se
 **What a proof says.** For every call that keeps `requires`: the code reads only inside its slices
 and its own tables, writes only inside the `&mut` slices and its stack bound, keeps the registers
 that the calling convention protects, returns, and keeps `ensures`. A part of a `&mut` slice that
-no clause mentions may hold anything afterwards. The contracts of private helpers are proved, but
-somebody who receives the proof does not see them. For a program the claim is
+no clause mentions may hold anything afterwards. For a program the claim is
 [another one](#system-calls).
+
+When proving a function, `pel check` also checks the private helpers it calls.
+`pel verify` checks that the submitted bytes satisfy the selected function's public contract.
+Changing a private helper's contract in your local source can leave that claim unchanged.
+To check the helper in your source, run `pel check FILE HELPER`.
 
 `pel check` and `pel verify` print the claim, expanding `changes` into the bounds and
 postconditions it adds. Below it

@@ -1,0 +1,26 @@
+use digits: parse_uint;
+use io: IO_BLOCK, write_all;
+use process: argument, argument_count;
+use ring: ring, extend, length, front, discard;
+
+fn main() -> error with io {
+    if argument_count() != 1 {
+        write_all(2, "usage: tail_bytes N\n")?;
+        return 22;
+    }
+    let number = argument(0)?;
+    let mut tail = ring[u8](parse_uint(number, 10)?)?;
+    let mut block = allocate[u8](IO_BLOCK)?;
+    while true {
+        let n = read(0, block)?;
+        if n == 0 { break; }
+        extend(tail, block[..n])?;
+    }
+    while length(tail) != 0 {
+        let chunk = front(tail);
+        let n = chunk.len();
+        write_all(1, chunk)?;
+        discard(tail, n)?;
+    }
+    return 0;
+}

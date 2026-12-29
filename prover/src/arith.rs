@@ -2745,7 +2745,7 @@ fn linear(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
     }
     let before = (crate::auto::work(), crate::derive::counter());
     let r = linear_do(goal, facts, deep).or_else(|err| difference(goal, facts, deep)
-        .or_else(|| small_division(goal, facts, deep)).or_else(|| residues::prove(goal, facts, deep)).ok_or(err));
+        .or_else(|| euclidean(goal, facts, deep)).or_else(|| residues::prove(goal, facts, deep)).ok_or(err));
     if let Some(key) = trial {
         let failure = (r.as_ref().is_err_and(|e| e == "arith cannot prove this") && !crate::auto::late())
             .then(|| (crate::auto::work() - before.0, crate::derive::counter() - before.1));
@@ -2760,44 +2760,135 @@ fn linear(goal: &Term, facts: &[Thm], deep: u8) -> Res<Thm> {
     r
 }
 
-fn small_division(goal: &Term, facts: &[Thm], deep: u8) -> Option<Thm> {
+const DIVISION_TERMS: usize = 96;
+
+fn quotient(a: &Term, b: &Term, r: &Term, facts: &[Thm]) -> Option<Term> {
+    fn factor(t: &Term, d: &Term) -> Option<Term> {
+        if t == d {
+            return mk_numeral(1).ok();
+        }
+        let (x, y) = dest_binary("*", t)?;
+        if &x == d {
+            return Some(y);
+        }
+        if &y == d {
+            return Some(x);
+        }
+        if let Some(q) = factor(&x, d) {
+            return op("*", &q, &y).ok();
+        }
+        op("*", &x, &factor(&y, d)?).ok()
+    }
+    fn split(t: &Term, d: &Term, plus: &mut Vec<Term>, minus: &mut Vec<Term>, room: &mut usize) -> Option<()> {
+        *room = room.checked_sub(1)?;
+        if t != d {
+            if let Some((x, y)) = dest_binary("+", t) {
+                split(&x, d, plus, minus, room)?;
+                return split(&y, d, plus, minus, room);
+            }
+            if let Some((x, y)) = dest_binary("DIFF", t) {
+                split(&x, d, plus, minus, room)?;
+                return split(&y, d, minus, plus, room);
+            }
+        }
+        if let Some(i) = minus.iter().position(|x| x == t) {
+            minus.swap_remove(i);
+        } else if dest_numeral(t) != Some(0) {
+            plus.push(t.clone());
+        }
+        Some(())
+    }
+    let sum = |t: &Term| {
+        if t == r {
+            return mk_numeral(0).ok();
+        }
+        let (mut plus, mut minus, mut room) = (vec![], vec![], DIVISION_TERMS);
+        split(t, b, &mut plus, &mut minus, &mut room)?;
+        split(r, b, &mut minus, &mut plus, &mut room)?;
+        if !minus.is_empty() {
+            return None;
+        }
+        let mut parts = plus.iter().map(|x| factor(x, b));
+        let Some(first) = parts.next() else { return mk_numeral(0).ok() };
+        parts.try_fold(first?, |q, x| op("+", &q, &x?).ok())
+    };
+    sum(a).or_else(|| {
+        let mut eqs = vec![];
+        for th in facts {
+            equalities(th, &mut eqs).ok()?;
+        }
+        eqs.iter().find_map(|th| {
+            let (x, y) = th.concl().dest_eq()?;
+            if x == a { sum(y) } else if y == a { sum(x) } else { None }
+        })
+    })
+}
+
+fn decomposition(a: &Term, product: &Term, r: &Term, support: &mut Vec<Thm>, deep: u8) -> Option<Thm> {
+    let total = op("+", product, r).ok()?;
+    let goal = Term::eq(&total, a).ok()?;
+    if r == a {
+        return linear_do(&goal, &[], 0).ok();
+    }
+    let products = crate::nonlinear::products(&[a, product, r]);
+    let expanded = crate::ring::equations(&products, &[]).ok()?;
+    let mut forms = vec![product];
+    forms.extend(expanded.iter().map(Thm::concl));
+    for t in crate::nonlinear::products(&forms) {
+        let (x, y) = dest_binary("*", &t)?;
+        support.push(with("arith_mult_comm", &[&x, &y]).ok()?);
+    }
+    support.extend(expanded);
+    let mut diffs = vec![];
+    differences(r, &mut diffs);
+    differences(a, &mut diffs);
+    for th in near(&goal, support, 1).unwrap_or_default() {
+        if diffs.len() >= DIVISION_TERMS {
+            break;
+        }
+        differences(th.concl(), &mut diffs);
+    }
+    for (x, y) in diffs.iter().take(DIVISION_TERMS).rev() {
+        let Ok(lower) = linear_do(&binary("<=", y, x).ok()?, support, deep) else { continue };
+        let step = mp(&with("arith_diff_ge", &[x, y]).ok()?, &lower).ok()?;
+        if step.concl().dest_eq() == Some((a, &total)) {
+            return sym(&step).ok();
+        }
+        support.push(step);
+    }
+    linear_do(&goal, support, deep).ok()
+}
+
+fn division(term: &Term, value: &Term, facts: &[Thm], deep: u8) -> Option<Thm> {
+    let (a, b, q, rest) = if let Some((a, b)) = dest_binary("DIV", term) {
+        (a, b, value.clone(), None)
+    } else {
+        let (a, b) = dest_binary("MOD", term)?;
+        let q = quotient(&a, &b, value, facts)?;
+        (a, b, q, Some(value))
+    };
+    let product = op("*", &q, &b).ok()?;
+    let (rule, r) = match rest {
+        Some(r) => ("arith_mod", r.clone()),
+        None if dest_numeral(&q) == Some(0) => ("arith_div", a.clone()),
+        None => ("arith_div", op("DIFF", &a, &product).ok()?),
+    };
+    let mut support = facts.to_vec();
+    let proof = decomposition(&a, &product, &r, &mut support, deep)?;
+    support.push(proof.clone());
+    let small = linear_do(&binary("<", &r, &b).ok()?, &support, deep).ok()?;
+    let step = with(rule, &[&a, &b, &q, &r]).ok()?;
+    mp(&mp(&step, &proof).ok()?, &small).ok()
+}
+
+fn euclidean(goal: &Term, facts: &[Thm], deep: u8) -> Option<Thm> {
     let (l, r) = goal.dest_eq()?;
     if *l.ty() != num() {
         return None;
     }
     for (term, value, reverse) in [(l, r, false), (r, l, true)] {
-        let (a, b, q, rule) = if let Some((a, b)) = dest_binary("DIV", term) {
-            if dest_numeral(value).is_none() {
-                continue;
-            }
-            (a, b, value.clone(), "arith_div")
-        } else if let Some((a, b)) = dest_binary("MOD", term) {
-            if &a != value {
-                continue;
-            }
-            (a, b, mk_numeral(0).ok()?, "arith_mod")
-        } else {
-            continue;
-        };
-        let (r, sum) = if dest_numeral(&q) == Some(0) {
-            let expression = op("+", &op("*", &q, &b).ok()?, &a).ok()?;
-            let proof = linear_do(&Term::eq(&expression, &a).ok()?, &[], 0).ok()?;
-            (a.clone(), proof)
-        } else {
-            let product = op("*", &q, &b).ok()?;
-            let premise = binary("<=", &product, &a).ok()?;
-            let proof = linear_do(&premise, facts, deep).ok()?;
-            let diff = with("arith_diff_ge", &[&a, &product]).ok()?;
-            let sum = sym(&mp(&diff, &proof).ok()?).ok()?;
-            (op("DIFF", &a, &product).ok()?, sum)
-        };
-        let size = binary("<", &r, &b).ok()?;
-        let mut extended = facts.to_vec();
-        extended.push(sum.clone());
-        let small = linear_do(&size, &extended, deep).ok()?;
-        let step = with(rule, &[&a, &b, &q, &r]).ok()?;
-        let result = mp(&mp(&step, &sum).ok()?, &small).ok()?;
-        let result = if reverse { sym(&result).ok()? } else { result };
+        let Some(th) = division(term, value, facts, deep) else { continue };
+        let result = if reverse { sym(&th).ok()? } else { th };
         if result.concl() == goal {
             return Some(result);
         }

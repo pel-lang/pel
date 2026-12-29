@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import component
@@ -131,6 +132,61 @@ int main(void) {
                             path.write_bytes(raw)
                             verify()
                     self.assertFalse(verify()["proof_reused"])
+
+            watch = component.LinkedProof(self.root / "watch", watch=True)
+
+            def select():
+                return watch.check(session, declared, data, lambda: executable, copy,
+                                   symbol="load16", path=program)[0]
+
+            receiver = session.receiver
+            with patch.object(receiver, "receive", wraps=receiver.receive) as sent:
+                active = select()
+                self.assertTrue(select()["receipt_reused"])
+                self.assertEqual(sent.call_count, 1)
+                request = sent.call_args.args[0]
+            expected = active["receipt"]
+
+            def replay(**changes):
+                return receiver.request({**request, **changes})
+
+            def check():
+                result = replay()
+                self.assertTrue(result["OK"] and result["Retained"], result)
+                self.assertEqual(result["Replayed"], 0)
+                self.assertEqual(result["Hits"], expected["Files"])
+                for field in ("Model", "Image", "Symbol", "Linked", "Policy", "Client", "Steps"):
+                    self.assertEqual(result[field], expected[field])
+
+            check()
+            for role in ("Reference", "Demands", "Source", "Candidate", "Delivery", "Policy", "Client"):
+                with self.subTest(role=role):
+                    altered = dict(request[role], SHA256="0" * 64)
+                    result = replay(**{role: altered})
+                    self.assertFalse(result["OK"] or result.get("Retained"))
+            self.assertFalse(replay(Model=request["Model"][:-1])["OK"])
+            self.assertFalse(replay(Pieces=[request["Candidate"]])["OK"])
+            self.assertFalse(replay(Linked=dict(request["Linked"], Symbol="other"))["OK"])
+            linked = self.root / "altered"
+            changed = bytearray(executable)
+            changed[active["program"]["at"]] ^= 1
+            linked.write_bytes(changed)
+            location = dict(request["Linked"], Path=str(linked))
+            self.assertFalse(replay(Linked=location)["OK"])
+            misplaced = replay(Linked=dict(location, SHA256=digest(changed)))
+            self.assertTrue(misplaced["Retained"])
+            self.assertFalse(misplaced["OK"])
+            binary = Path(request["Image"]["Path"])
+            body = binary.read_bytes()
+            changed = bytes([body[0] ^ 1]) + body[1:]
+            binary.write_bytes(changed)
+            self.assertFalse(replay()["OK"])
+            self.assertFalse(replay(Image=dict(request["Image"], SHA256=digest(changed)))["OK"])
+            binary.write_bytes(body)
+            check()
+            with self.assertRaises(Rejected):
+                watch.check(session, declared.replace(b"le u16", b"be u16"), data, lambda: executable, copy)
+            self.assertFalse(select()["proof_reused"])
 
     def test_component_export(self):
         self.build("--assume-inputs")
