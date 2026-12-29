@@ -35,6 +35,54 @@ cc main.c largest.o -o main
 
 It prints `1`.
 
+## Exporting a helper that needs stack space
+
+A helper may use a local array inside a program whose entry already sets a
+[stack bound](reference.md#stack-frames). To call the helper directly, give
+its new entry a bound of its own. From the repository root, try
+
+```sh
+pel build --library core/examples/dump.pel dump_check --infer-stack -o dump_check.o
+```
+
+This command writes `dump_check.o`, `dump_check.h` and `dump_check.stack.pel`.
+Use fresh paths for all three. The last file contains the selected function
+and its dependencies with their source locations. Only the selected entry
+is public. The original files stay unchanged.
+
+The compiler first tries the ordinary build. It keeps an existing `stack N`
+and leaves a function that needs no space below the stack pointer as it was.
+For an entry that needs space, it counts the final frames after inlining and
+register allocation. Each frame includes its local arrays, spills and space
+for outgoing arguments. The compiler adds the largest requirement of any
+callee, including any larger bound that the author gave it. It inserts the
+result as `stack N` and requires ordinary compilation under that bound to
+give the same instructions. Another allocation may fit a smaller bound.
+
+For this example the header and the standalone entry say `stack 128`.
+The caller must supply 128 readable and writable bytes below a stack
+pointer aligned to 16 bytes. No slice may overlap them. They can hold
+arbitrary data on return. Arguments from the ninth word on need separate
+space starting at the stack pointer.
+
+Building leaves proof obligations open. Review the new entry and its
+stack requirement. To check the named object against a local declaration,
+run
+
+```sh
+pel check dump_check.stack.pel dump_check --write-contract dump_check.peli --out proof
+pel verify proof dump_check.peli --object dump_check.o --python
+```
+
+The declaration covers the stack and memory conditions. It has no
+postcondition specifying the checksum value. A recipient chooses the
+declaration locally. Add `--program FILE` to require the same function in
+a linked executable. The rest of the executable remains open.
+
+Inference is for ordinary library builds with an acyclic call graph.
+Recursive calls, `together` and `pages` need explicit bounds. Existing frame,
+argument and header limits still apply.
+
 ## The fastest code that has a proof
 
 A contract says nothing about how the code works, so Pel can try several codes and keep the

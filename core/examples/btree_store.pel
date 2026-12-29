@@ -51,38 +51,684 @@ const PLACE: usize = 4294967280;
 const GOLD: usize = 11400714819323198485;
 const MAGIC: usize = b"PELTREE1";
 
+const TOP_WORD: usize = 18446744073709551615;
+
+spec fn seat_in(cell: usize) -> usize { cell / 16 % 268435456 }
+
+spec fn hit(a: usize, b: usize) -> usize { if a == b { 1 } else { 0 } }
+
+spec fn seat_of(t: &[u64], b: usize) -> usize { t[CELLS + b] / 16 % 268435456 }
+
+spec fn seats(t: &[u64], f: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { if t[CELLS + n - 1] == 0 { seats(t, f, n - 1) } else { seats(t, f, n - 1) + hit(seat_of(t, n - 1), f) } }
+}
+
+spec fn stacked(t: &[u64], f: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { stacked(t, f, n - 1) + hit(t[Store::at(t).stack + n - 1], f) }
+}
+
+spec fn held(cell: usize, f: usize) -> usize { if cell == 0 { 0 } else { hit(seat_in(cell), f) } }
+
+lemma seats_same(t: &[u64], u: &[u64], f: usize, n: usize)
+    requires forall j in 0..n: t[CELLS + j] == u[CELLS + j]
+    ensures seats(t, f, n) == seats(u, f, n)
+{
+    induction n;
+}
+
+lemma seats_moved(t: &[u64], u: &[u64], f: usize, n: usize, b: usize)
+    requires b < n, forall j in 0..n: j != b ==> t[CELLS + j] == u[CELLS + j]
+    ensures seats(t, f, n) + held(u[CELLS + b], f) == seats(u, f, n) + held(t[CELLS + b], f)
+{
+    induction n;
+    if b == n - 1 { seats_same(t, u, f, n - 1); }
+}
+
+lemma seats_added(t: &[u64], u: &[u64], f: usize, n: usize, b: usize, frame: usize)
+    requires b < n, u[CELLS + b] == 0, seat_in(t[CELLS + b]) == frame,
+        forall j in 0..n: j != b ==> t[CELLS + j] == u[CELLS + j]
+    ensures seats(t, f, n) <= seats(u, f, n) + hit(frame, f)
+{
+    seats_moved(t, u, f, n, b);
+}
+
+lemma stacked_same(t: &[u64], u: &[u64], f: usize, n: usize)
+    requires Store::at(t).stack == Store::at(u).stack,
+        forall j in Store::at(t).stack..Store::at(t).stack + n: t[j] == u[j]
+    ensures stacked(t, f, n) == stacked(u, f, n)
+{
+    induction n;
+}
+
+lemma stacked_top(t: &[u64], n: usize)
+    requires 0 < n
+    ensures 1 <= stacked(t, t[Store::at(t).stack + n - 1], n)
+{
+}
+
+lemma counts_same(t: &[u64], u: &[u64], f: usize)
+    requires Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).open == Store::at(u).open,
+        Store::at(t).stack >= CELLS, Store::at(t).stack + Store::at(t).open <= t.len(), CELLS + Store::at(t).mask + 1 <= t.len(),
+        forall j in CELLS..t.len(): t[j] == u[j]
+    ensures seats(t, f, Store::at(t).mask + 1) == seats(u, f, Store::at(u).mask + 1),
+        stacked(t, f, Store::at(t).open) == stacked(u, f, Store::at(u).open)
+{
+    seats_same(t, u, f, Store::at(t).mask + 1);
+    stacked_same(t, u, f, Store::at(t).open);
+}
+
+spec fn page_kept(p: &[u8]) -> bool {
+    if Page::at(p).kind == TREE { page_safe(p) } else {
+        if Page::at(p).kind == LONG { Page::at(p).count <= PAGE - Chain::SIZE } else { Page::at(p).count <= NUMBERS }
+    }
+}
+
+lemma page_same(a: &[u8], b: &[u8])
+    requires a.len() == PAGE, b.len() == PAGE, forall j in 0..PAGE: a[j] == b[j]
+    ensures page_kept(a) == true ==> page_kept(b) == true
+{
+}
+
+spec fn frame_kept(area: &[u8], f: usize) -> bool { page_kept(area[PAGE * f..PAGE * f + PAGE]) }
+
+lemma frame_same(a: &[u8], b: &[u8], f: usize)
+    requires PAGE * f + PAGE <= a.len(), PAGE * f + PAGE <= b.len(), forall j in PAGE * f..PAGE * f + PAGE: a[j] == b[j]
+    ensures frame_kept(a, f) == true ==> frame_kept(b, f) == true
+{
+    page_same(a[PAGE * f..PAGE * f + PAGE], b[PAGE * f..PAGE * f + PAGE]);
+}
+
+lemma seat_counted(t: &[u64], b: usize, n: usize)
+    requires b < n, t[CELLS + b] != 0
+    ensures 1 <= seats(t, seat_in(t[CELLS + b]), n)
+{
+    induction n;
+}
+
+spec fn seat_fits(t: &[u64], f: usize) -> bool { FIRST_FRAME <= f && f < FIRST_FRAME + Store::at(t).frames }
+
+spec fn shape_right(t: &[u64]) -> bool {
+    CELLS <= t.len() && Store::at(t).mask < 4294967296 && Store::at(t).stack == CELLS + Store::at(t).mask + 1
+        && Store::at(t).frames <= 268435000 && Store::at(t).list == Store::at(t).stack + Store::at(t).frames
+        && Store::at(t).list + 2 * Store::at(t).frames <= t.len()
+        && Store::at(t).shift < 64 && TOP_WORD >> Store::at(t).shift == Store::at(t).mask
+        && Store::at(t).open <= Store::at(t).frames && Store::at(t).dirty <= Store::at(t).frames
+        && Store::at(t).hand <= Store::at(t).mask && Store::at(t).file < 4294967296
+}
+
+spec fn frame_right(t: &[u64], area: &[u8], f: usize) -> bool {
+    seats(t, f, Store::at(t).mask + 1) + stacked(t, f, Store::at(t).open) <= 1
+        && (seats(t, f, Store::at(t).mask + 1) == 0 || seat_fits(t, f) == true && frame_kept(area, f) == true)
+}
+
+spec fn frames_right(t: &[u64], area: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { frames_right(t, area, n - 1) == true && frame_right(t, area, n - 1) == true }
+}
+
+spec fn stack_right(t: &[u64], n: usize) -> bool {
+    if n == 0 { true } else { stack_right(t, n - 1) == true && seat_fits(t, t[Store::at(t).stack + n - 1]) == true }
+}
+
+const FRAME_MOST: usize = 268435456;
+
+spec fn cache_right(t: &[u64], area: &[u8]) -> bool {
+    shape_right(t) == true && FIRST_FRAME + Store::at(t).frames <= area.len() / PAGE
+        && stack_right(t, Store::at(t).open) == true && frames_right(t, area, FRAME_MOST) == true
+}
+
+lemma frame_known(t: &[u64], area: &[u8], n: usize, f: usize)
+    requires frames_right(t, area, n) == true, f < n
+    ensures frame_right(t, area, f) == true
+{
+    induction n;
+}
+
+lemma stack_known(t: &[u64], n: usize, k: usize)
+    requires stack_right(t, n) == true, k < n
+    ensures seat_fits(t, t[Store::at(t).stack + k]) == true
+{
+    induction n;
+}
+
+lemma stack_same(t: &[u64], u: &[u64], n: usize)
+    requires stack_right(t, n) == true, Store::at(t).stack == Store::at(u).stack, Store::at(t).frames == Store::at(u).frames,
+        forall j in Store::at(t).stack..Store::at(t).stack + n: t[j] == u[j]
+    ensures stack_right(u, n) == true
+{
+    induction n;
+}
+
+lemma frame_moved(t: &[u64], u: &[u64], a: &[u8], b: &[u8], f: usize, g: usize)
+    requires frame_right(t, a, f) == true, shape_right(t) == true, shape_right(u) == true, t.len() == u.len(), a.len() == b.len(),
+        FIRST_FRAME + Store::at(t).frames <= a.len() / PAGE,
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).open == Store::at(u).open,
+        Store::at(t).frames == Store::at(u).frames, forall j in CELLS..t.len(): t[j] == u[j],
+        seats(t, g, Store::at(t).mask + 1) == 0, forall j in 0..a.len(): j < PAGE * g || PAGE * g + PAGE <= j ==> a[j] == b[j]
+    ensures frame_right(u, b, f) == true
+{
+    counts_same(t, u, f);
+    if seats(t, f, Store::at(t).mask + 1) == 0 { assert seats(u, f, Store::at(u).mask + 1) == 0; } else {
+        assert f != g, seat_fits(t, f) == true, frame_kept(a, f) == true;
+        assert f < a.len() / PAGE;
+        frame_same(a, b, f);
+        assert seat_fits(u, f) == true, frame_kept(b, f) == true;
+    }
+}
+
+lemma frames_moved(t: &[u64], u: &[u64], a: &[u8], b: &[u8], n: usize, g: usize)
+    requires frames_right(t, a, n) == true, shape_right(t) == true, shape_right(u) == true, t.len() == u.len(), a.len() == b.len(),
+        FIRST_FRAME + Store::at(t).frames <= a.len() / PAGE,
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).open == Store::at(u).open,
+        Store::at(t).frames == Store::at(u).frames, forall j in CELLS..t.len(): t[j] == u[j],
+        seats(t, g, Store::at(t).mask + 1) == 0, forall j in 0..a.len(): j < PAGE * g || PAGE * g + PAGE <= j ==> a[j] == b[j]
+    ensures frames_right(u, b, n) == true
+{
+    induction n;
+    frame_known(t, a, n, n - 1);
+    frame_moved(t, u, a, b, n - 1, g);
+}
+
+lemma shape_same(t: &[u64], u: &[u64])
+    requires shape_right(t) == true, t.len() == u.len(), forall j in Store::hand..Store::held_txn: t[j] == u[j],
+        Store::at(t).dirty == Store::at(u).dirty, Store::at(t).file == Store::at(u).file
+    ensures shape_right(u) == true, Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask,
+        Store::at(t).open == Store::at(u).open, Store::at(t).frames == Store::at(u).frames
+{
+}
+
+lemma shape_taken(t: &[u64], u: &[u64])
+    requires shape_right(t) == true, t.len() == u.len(), Store::at(t).open == Store::at(u).open + 1,
+        forall j in 0..t.len(): j != Store::open ==> t[j] == u[j]
+    ensures shape_right(u) == true, Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask,
+        Store::at(t).frames == Store::at(u).frames, CELLS + Store::at(u).mask + 1 == Store::at(u).stack,
+        Store::at(u).stack + Store::at(u).open < u.len()
+{
+}
+
+lemma cache_moved(t: &[u64], u: &[u64], a: &[u8], b: &[u8], g: usize)
+    requires cache_right(t, a) == true, t.len() == u.len(), a.len() == b.len(),
+        forall j in Store::hand..Store::held_txn: t[j] == u[j], Store::at(t).dirty == Store::at(u).dirty, Store::at(t).file == Store::at(u).file,
+        forall j in CELLS..t.len(): t[j] == u[j],
+        seats(t, g, Store::at(t).mask + 1) == 0, forall j in 0..a.len(): j < PAGE * g || PAGE * g + PAGE <= j ==> a[j] == b[j]
+    ensures cache_right(u, b) == true, seats(u, g, Store::at(u).mask + 1) == 0, shape_right(u) == true,
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).open == Store::at(u).open,
+        CELLS <= Store::at(u).stack, Store::at(u).stack + Store::at(u).open <= u.len(),
+        forall j in Store::at(u).stack..Store::at(u).stack + Store::at(u).open: u[j] == t[j]
+{
+    shape_same(t, u);
+    counts_same(t, u, g);
+    stack_same(t, u, Store::at(t).open);
+    frames_moved(t, u, a, b, FRAME_MOST, g);
+}
+
+lemma tree_known(p: &[u8])
+    requires p.len() == PAGE, page_kept(p) == true, Page::at(p).kind == TREE
+    ensures Page::at(p).count <= 508, cells_safe(p, cells(p)) == true
+{
+}
+
+
+lemma frame_taken(t: &[u64], u: &[u64], a: &[u8], f: usize, g: usize)
+    requires frame_right(t, a, f) == true, f < FRAME_MOST, Store::at(t).open == Store::at(u).open + 1,
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).frames == Store::at(u).frames,
+        t[Store::at(t).stack + Store::at(u).open] == g, seat_fits(t, g) == true, frame_kept(a, g) == true,
+        forall j in Store::at(t).stack..Store::at(t).stack + Store::at(u).open: t[j] == u[j],
+        seats(u, f, Store::at(u).mask + 1) <= seats(t, f, Store::at(t).mask + 1) + hit(g, f)
+    ensures frame_right(u, a, f) == true
+{
+    stacked_same(t, u, f, Store::at(u).open);
+    assert stacked(t, f, Store::at(u).open + 1) == stacked(t, f, Store::at(u).open) + hit(g, f);
+    if f == g { assert hit(g, f) == 1; } else { assert hit(g, f) == 0; }
+}
+
+lemma frames_taken(t: &[u64], u: &[u64], a: &[u8], n: usize, g: usize)
+    requires frames_right(t, a, n) == true, n <= FRAME_MOST, Store::at(t).open == Store::at(u).open + 1,
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).frames == Store::at(u).frames,
+        t[Store::at(t).stack + Store::at(u).open] == g, seat_fits(t, g) == true, frame_kept(a, g) == true,
+        forall j in Store::at(t).stack..Store::at(t).stack + Store::at(u).open: t[j] == u[j],
+        forall f in 0..FRAME_MOST: seats(u, f, Store::at(u).mask + 1) <= seats(t, f, Store::at(t).mask + 1) + hit(g, f)
+    ensures frames_right(u, a, n) == true
+{
+    induction n;
+    frame_known(t, a, n, n - 1);
+    frame_taken(t, u, a, n - 1, g);
+}
+
+lemma cache_taken(t: &[u64], u: &[u64], a: &[u8], g: usize)
+    requires cache_right(t, a) == true, shape_right(u) == true, Store::at(t).open == Store::at(u).open + 1,
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).frames == Store::at(u).frames,
+        t[Store::at(t).stack + Store::at(u).open] == g, frame_kept(a, g) == true,
+        forall j in Store::at(t).stack..Store::at(t).stack + Store::at(u).open: t[j] == u[j],
+        forall f in 0..FRAME_MOST: seats(u, f, Store::at(u).mask + 1) <= seats(t, f, Store::at(t).mask + 1) + hit(g, f)
+    ensures cache_right(u, a) == true
+{
+    stack_known(t, Store::at(t).open, Store::at(u).open);
+    stack_same(t, u, Store::at(u).open);
+    frames_taken(t, u, a, FRAME_MOST, g);
+}
+
+lemma cache_free(t: &[u64], area: &[u8])
+    requires cache_right(t, area) == true, 0 < Store::at(t).open
+    ensures seat_fits(t, t[Store::at(t).stack + Store::at(t).open - 1]) == true,
+        t[Store::at(t).stack + Store::at(t).open - 1] < FRAME_MOST,
+        t[Store::at(t).stack + Store::at(t).open - 1] * PAGE + PAGE <= area.len(),
+        seats(t, t[Store::at(t).stack + Store::at(t).open - 1], Store::at(t).mask + 1) == 0
+{
+    stack_known(t, Store::at(t).open, Store::at(t).open - 1);
+    stacked_top(t, Store::at(t).open);
+    assert shape_right(t) == true;
+    assert Store::at(t).frames <= 268435000;
+    assert t[Store::at(t).stack + Store::at(t).open - 1] < FRAME_MOST;
+    frame_known(t, area, FRAME_MOST, t[Store::at(t).stack + Store::at(t).open - 1]);
+}
+
+lemma word_used(cell: usize)
+    requires cell <= TOP_WORD, cell & USED == 0, cell != 0
+    ensures cell | USED == cell + 1, seat_in(cell | USED) == seat_in(cell), cell | USED != 0
+{
+}
+
+lemma word_place(cell: usize)
+    ensures (cell & PLACE) << 8 == seat_in(cell) * PAGE
+{
+}
+
+lemma frame_counted(t: &[u64], u: &[u64], a: &[u8], f: usize)
+    requires frame_right(t, a, f) == true, Store::at(t).frames == Store::at(u).frames,
+        seats(u, f, Store::at(u).mask + 1) == seats(t, f, Store::at(t).mask + 1),
+        stacked(u, f, Store::at(u).open) == stacked(t, f, Store::at(t).open)
+    ensures frame_right(u, a, f) == true
+{
+}
+
+lemma frames_counted(t: &[u64], u: &[u64], a: &[u8], n: usize)
+    requires frames_right(t, a, n) == true, n <= FRAME_MOST,
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).open == Store::at(u).open,
+        Store::at(t).frames == Store::at(u).frames,
+        forall j in Store::at(t).stack..Store::at(t).stack + Store::at(t).open: t[j] == u[j],
+        forall f in 0..FRAME_MOST: seats(u, f, Store::at(u).mask + 1) == seats(t, f, Store::at(t).mask + 1)
+    ensures frames_right(u, a, n) == true
+{
+    induction n;
+    frame_known(t, a, n, n - 1);
+    stacked_same(t, u, n - 1, Store::at(t).open);
+    frame_counted(t, u, a, n - 1);
+}
+
+lemma cache_marked(t: &[u64], u: &[u64], a: &[u8], c: usize)
+    requires cache_right(t, a) == true, t.len() == u.len(), CELLS <= c, c <= CELLS + Store::at(t).mask,
+        t[c] != 0, u[c] != 0, seat_in(u[c]) == seat_in(t[c]), forall j in 0..c: t[j] == u[j], forall j in c + 1..t.len(): t[j] == u[j]
+    ensures cache_right(u, a) == true, shape_right(u) == true, forall j in 0..CELLS: t[j] == u[j]
+{
+    assert shape_right(t) == true;
+    assert CELLS + (c - CELLS) == c;
+    shape_same(t, u);
+    forall f in 0..FRAME_MOST: seats_moved(t, u, f, Store::at(t).mask + 1, c - CELLS);
+    stack_same(t, u, Store::at(t).open);
+    frames_counted(t, u, a, FRAME_MOST);
+}
+
+lemma frame_found(t: &[u64], area: &[u8], c: usize)
+    requires cache_right(t, area) == true, CELLS <= c, c <= CELLS + Store::at(t).mask, t[c] != 0
+    ensures frame_kept(area, seat_in(t[c])) == true, seat_fits(t, seat_in(t[c])) == true, seat_in(t[c]) * PAGE + PAGE <= area.len(),
+        FIRST_FRAME <= seat_in(t[c]), PAGE * FIRST_FRAME <= seat_in(t[c]) * PAGE, seat_in(t[c]) < FRAME_MOST
+{
+    assert CELLS + (c - CELLS) == c;
+    seat_counted(t, c - CELLS, Store::at(t).mask + 1);
+    frame_known(t, area, FRAME_MOST, seat_in(t[c]));
+}
+
+lemma cell_sealed(a: &[u8], b: &[u8], i: usize)
+    requires a.len() == PAGE, b.len() == PAGE, forall j in 4..PAGE: j != 22 ==> a[j] == b[j],
+        cell_safe(a, i) == true, Page::SIZE + Slot::SIZE * i + Slot::SIZE <= Page::at(a).top
+    ensures cell_safe(b, i) == true
+{
+    assert cell_place(a, i) == cell_place(b, i), key_long(a, i) == key_long(b, i), is_far(a, i) == is_far(b, i);
+    assert Page::at(a).top == Page::at(b).top, Page::at(a).skip == Page::at(b).skip, Page::at(a).level == Page::at(b).level;
+    assert a.read_u16_le(cell_place(a, i)) == b.read_u16_le(cell_place(a, i));
+}
+
+lemma cells_sealed(a: &[u8], b: &[u8], n: usize)
+    requires a.len() == PAGE, b.len() == PAGE, forall j in 4..PAGE: j != 22 ==> a[j] == b[j],
+        cells_safe(a, n) == true, Page::SIZE + Slot::SIZE * n <= Page::at(a).top
+    ensures cells_safe(b, n) == true
+{
+    induction n;
+    cell_sealed(a, b, n - 1);
+}
+
+lemma page_sealed(a: &[u8], b: &[u8])
+    requires a.len() == PAGE, b.len() == PAGE, forall j in 4..PAGE: j != 22 ==> a[j] == b[j], page_kept(a) == true
+    ensures page_kept(b) == true
+{
+    assert Page::at(a).kind == Page::at(b).kind, Page::at(a).count == Page::at(b).count, Page::at(a).top == Page::at(b).top;
+    if Page::at(a).kind == TREE { cells_sealed(a, b, cells(a)); }
+}
+
+lemma frame_sealed(a: &[u8], b: &[u8], f: usize, g: usize)
+    requires a.len() == b.len(), forall j in 0..a.len(): j < PAGE * g || PAGE * g + 4 <= j && j != PAGE * g + 22 ==> a[j] == b[j]
+    ensures f < a.len() / PAGE && frame_kept(a, f) == true ==> frame_kept(b, f) == true
+{
+    if f < a.len() / PAGE {
+        if frame_kept(a, f) == true {
+            if f == g { page_sealed(a[PAGE * f..PAGE * f + PAGE], b[PAGE * f..PAGE * f + PAGE]); } else { frame_same(a, b, f); }
+        }
+    }
+}
+
+lemma frame_above(a: &[u8], b: &[u8], f: usize)
+    requires a.len() == b.len(), forall j in PAGE * FIRST_FRAME..a.len(): a[j] == b[j]
+    ensures FIRST_FRAME <= f && f < a.len() / PAGE && frame_kept(a, f) == true ==> frame_kept(b, f) == true
+{
+    if FIRST_FRAME <= f {
+        if f < a.len() / PAGE { frame_same(a, b, f); }
+    }
+}
+
+lemma frame_carried(t: &[u64], u: &[u64], a: &[u8], b: &[u8], f: usize)
+    requires frame_right(t, a, f) == true, Store::at(t).frames == Store::at(u).frames,
+        FIRST_FRAME + Store::at(t).frames <= a.len() / PAGE,
+        seats(u, f, Store::at(u).mask + 1) == seats(t, f, Store::at(t).mask + 1),
+        stacked(u, f, Store::at(u).open) == stacked(t, f, Store::at(t).open),
+        FIRST_FRAME <= f && f < a.len() / PAGE && frame_kept(a, f) == true ==> frame_kept(b, f) == true
+    ensures frame_right(u, b, f) == true
+{
+    if seats(t, f, Store::at(t).mask + 1) == 0 { assert seats(u, f, Store::at(u).mask + 1) == 0; } else {
+        assert seat_fits(t, f) == true, frame_kept(a, f) == true;
+        assert FIRST_FRAME <= f, f < a.len() / PAGE;
+        assert seat_fits(u, f) == true, frame_kept(b, f) == true;
+    }
+}
+
+lemma frames_carried(t: &[u64], u: &[u64], a: &[u8], b: &[u8], n: usize)
+    requires frames_right(t, a, n) == true, n <= FRAME_MOST, Store::at(t).frames == Store::at(u).frames,
+        FIRST_FRAME + Store::at(t).frames <= a.len() / PAGE,
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).open == Store::at(u).open,
+        forall j in 0..Store::at(t).mask + 1: t[CELLS + j] == u[CELLS + j],
+        forall j in Store::at(t).stack..Store::at(t).stack + Store::at(t).open: t[j] == u[j],
+        forall f in 0..FRAME_MOST: FIRST_FRAME <= f && f < a.len() / PAGE && frame_kept(a, f) == true ==> frame_kept(b, f) == true
+    ensures frames_right(u, b, n) == true
+{
+    induction n;
+    frame_known(t, a, n, n - 1);
+    seats_same(t, u, n - 1, Store::at(t).mask + 1);
+    stacked_same(t, u, n - 1, Store::at(t).open);
+    frame_carried(t, u, a, b, n - 1);
+}
+
+lemma shape_known(t: &[u64], area: &[u8])
+    requires cache_right(t, area) == true
+    ensures shape_right(t) == true
+{
+}
+
+lemma shape_less(t: &[u64], u: &[u64])
+    requires shape_right(t) == true, t.len() == u.len(), Store::at(u).dirty <= Store::at(t).dirty, Store::at(t).file == Store::at(u).file,
+        forall j in Store::hand..Store::held_txn: t[j] == u[j]
+    ensures shape_right(u) == true, Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask,
+        Store::at(t).open == Store::at(u).open, Store::at(t).frames == Store::at(u).frames
+{
+}
+
+lemma cache_carried(t: &[u64], u: &[u64], a: &[u8], b: &[u8])
+    requires cache_right(t, a) == true, shape_right(u) == true, t.len() == u.len(), a.len() == b.len(),
+        Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask, Store::at(t).open == Store::at(u).open,
+        Store::at(t).frames == Store::at(u).frames, forall j in CELLS..Store::at(t).list: t[j] == u[j],
+        forall f in 0..FRAME_MOST: FIRST_FRAME <= f && f < a.len() / PAGE && frame_kept(a, f) == true ==> frame_kept(b, f) == true
+    ensures cache_right(u, b) == true
+{
+    assert shape_right(t) == true;
+    stack_same(t, u, Store::at(t).open);
+    frames_carried(t, u, a, b, FRAME_MOST);
+}
+
+lemma word_clean(cell: usize)
+    requires cell <= TOP_WORD, cell & SOILED != 0, FIRST_FRAME <= seat_in(cell)
+    ensures SOILED <= cell, seat_in(cell - SOILED) == seat_in(cell), cell - SOILED != 0
+{
+    assert cell / 2 % 2 == 1;
+    assert cell / 2 % 8 >= 1;
+    assert (cell - SOILED) / 2 == cell / 2 - 1;
+    assert (cell - SOILED) / 2 / 8 == cell / 2 / 8;
+    assert cell / 2 / 8 == cell / 16;
+    assert (cell - SOILED) / 2 / 8 == (cell - SOILED) / 16;
+    assert (cell - SOILED) / 16 == cell / 16;
+}
+
+lemma word_rested(cell: usize)
+    requires cell <= TOP_WORD, cell & USED != 0, FIRST_FRAME <= seat_in(cell)
+    ensures USED <= cell, seat_in(cell - USED) == seat_in(cell), cell - USED != 0
+{
+}
+
+spec fn cells_in(t: &[u64], n: usize) -> bool {
+    if n == 0 { true } else {
+        cells_in(t, n - 1) == true && (t[CELLS + n - 1] == 0 || seat_fits(t, seat_in(t[CELLS + n - 1])) == true)
+    }
+}
+
+spec fn cache_ready(t: &[u64], area: &[u8]) -> bool {
+    shape_right(t) == true && FIRST_FRAME + Store::at(t).frames <= area.len() / PAGE
+        && stack_right(t, Store::at(t).open) == true && cells_in(t, Store::at(t).mask + 1) == true
+        && frames_right(t, area, FIRST_FRAME + Store::at(t).frames) == true
+}
+
+lemma seats_out(t: &[u64], f: usize, n: usize)
+    requires cells_in(t, n) == true, seat_fits(t, f) == false
+    ensures seats(t, f, n) == 0
+{
+    induction n;
+}
+
+lemma stacked_out(t: &[u64], f: usize, n: usize)
+    requires stack_right(t, n) == true, seat_fits(t, f) == false
+    ensures stacked(t, f, n) == 0
+{
+    induction n;
+}
+
+lemma frames_wide(t: &[u64], area: &[u8], n: usize)
+    requires cache_ready(t, area) == true
+    ensures FIRST_FRAME + Store::at(t).frames <= n ==> frames_right(t, area, n) == true
+{
+    induction n;
+    if FIRST_FRAME + Store::at(t).frames <= n - 1 {
+        assert seat_fits(t, n - 1) == false;
+        seats_out(t, n - 1, Store::at(t).mask + 1);
+        stacked_out(t, n - 1, Store::at(t).open);
+        assert frame_right(t, area, n - 1) == true;
+    }
+}
+
+lemma cache_opened(t: &[u64], area: &[u8])
+    requires cache_ready(t, area) == true
+    ensures cache_right(t, area) == true
+{
+    assert shape_right(t) == true;
+    frames_wide(t, area, FRAME_MOST);
+}
+
+lemma frames_fewer(t: &[u64], area: &[u8], m: usize, n: usize)
+    requires frames_right(t, area, n) == true, m <= n
+    ensures frames_right(t, area, m) == true
+{
+    induction n;
+}
+
+lemma cells_right_in(t: &[u64], area: &[u8], n: usize)
+    requires cache_right(t, area) == true, n <= Store::at(t).mask + 1
+    ensures cells_in(t, n) == true
+{
+    induction n;
+    if t[CELLS + n - 1] != 0 { frame_found(t, area, CELLS + n - 1); }
+}
+
+lemma cache_closed(t: &[u64], area: &[u8])
+    requires cache_right(t, area) == true
+    ensures cache_ready(t, area) == true
+{
+    assert shape_right(t) == true;
+    cells_right_in(t, area, Store::at(t).mask + 1);
+    frames_fewer(t, area, FIRST_FRAME + Store::at(t).frames, FRAME_MOST);
+}
+
+spec fn bucket_home(t: &[u64], number: usize) -> usize { number.wrapping_mul(GOLD) >> Store::at(t).shift }
+
+spec fn ahead(m: usize, h: usize, k: usize) -> usize { if k == 0 { h } else { ahead(m, h, k - 1) + 1 & m } }
+
+spec fn packed(t: &[u64], h: usize, k: usize) -> bool {
+    if k == 0 { true } else { packed(t, h, k - 1) == true && t[CELLS + ahead(Store::at(t).mask, h, k - 1)] != 0 }
+}
+
+spec fn met(t: &[u64], h: usize, k: usize, number: usize) -> bool {
+    if k == 0 { false } else {
+        met(t, h, k - 1, number) == true || packed(t, h, k) == true && t[CELLS + ahead(Store::at(t).mask, h, k - 1)] >> 32 == number
+    }
+}
+
+spec fn known(t: &[u64], number: usize) -> bool { met(t, bucket_home(t, number), Store::at(t).mask + 1, number) }
+
+lemma ahead_fits(m: usize, h: usize, k: usize)
+    requires h <= m
+    ensures ahead(m, h, k) <= m
+{
+    induction k;
+}
+
+lemma packed_not(t: &[u64], h: usize, k: usize, n: usize)
+    requires t[CELLS + ahead(Store::at(t).mask, h, k)] == 0
+    ensures k < n ==> packed(t, h, n) == false
+{
+    induction n;
+}
+
+lemma met_not(t: &[u64], h: usize, k: usize, n: usize, number: usize)
+    requires t[CELLS + ahead(Store::at(t).mask, h, k)] == 0, met(t, h, k, number) == false
+    ensures k <= n ==> met(t, h, n, number) == false
+{
+    induction n;
+    packed_not(t, h, k, n);
+}
+
+lemma met_later(t: &[u64], h: usize, k: usize, n: usize, number: usize)
+    requires met(t, h, k, number) == true
+    ensures k <= n ==> met(t, h, n, number) == true
+{
+    induction n;
+}
+
+lemma packed_kept(t: &[u64], u: &[u64], h: usize, k: usize)
+    requires packed(t, h, k) == true, h <= Store::at(t).mask, Store::at(u).mask == Store::at(t).mask, CELLS + Store::at(t).mask + 1 <= t.len(), t.len() == u.len(),
+        forall j in CELLS..CELLS + Store::at(t).mask + 1: t[j] != 0 ==> u[j] == t[j]
+    ensures packed(u, h, k) == true
+{
+    induction k;
+    ahead_fits(Store::at(t).mask, h, k - 1);
+}
+
 inline fn hash_of(t: &[u64], number: usize) -> usize
-    requires t.len() >= CELLS
+    requires t.len() >= CELLS, Store::at(t).shift < 64, TOP_WORD >> Store::at(t).shift == Store::at(t).mask
+    ensures result <= Store::at(t).mask, result == bucket_home(t, number)
 {
     return number.wrapping_mul(GOLD) >> Store::at(t).shift;
 }
 
 fn bucket_of(t: &[u64], number: usize) -> usize
-    requires t.len() >= CELLS
+    requires t.len() >= CELLS, shape_right(t) == true
+    ensures result != 0 ==> CELLS <= result && result <= CELLS + Store::at(t).mask && t[result] >> 32 == number && t[result] != 0,
+        known(t, number) == true ==> result != 0, result != 0 ==> known(t, number) == true
 {
     let mask = Store::at(t).mask;
     let mut b = hash_of(t, number);
     let mut fuel = mask + 1;
-    while fuel > 0 {
+    while fuel > 0
+        invariant b <= mask, fuel <= mask + 1, b == ahead(mask, bucket_home(t, number), mask + 1 - fuel),
+            packed(t, bucket_home(t, number), mask + 1 - fuel) == true, met(t, bucket_home(t, number), mask + 1 - fuel, number) == false
+    {
         fuel = fuel - 1;
         let cell = t[CELLS + b];
-        if cell == 0 { return 0; }
-        if cell >> 32 == number { return CELLS + b; }
+        if cell == 0 {
+            met_not(t, bucket_home(t, number), mask - fuel, mask + 1, number);
+            return 0;
+        }
+        if cell >> 32 == number {
+            assert met(t, bucket_home(t, number), mask + 1 - fuel, number) == true;
+            met_later(t, bucket_home(t, number), mask + 1 - fuel, mask + 1, number);
+            return CELLS + b;
+        }
         b = b + 1 & mask;
     }
     return 0;
 }
 
+lemma packed_like(t: &[u64], u: &[u64], h: usize, k: usize)
+    requires packed(t, h, k) == true, h <= Store::at(t).mask, Store::at(u).mask == Store::at(t).mask, CELLS + Store::at(t).mask + 1 <= t.len(), t.len() == u.len(),
+        forall j in CELLS..CELLS + Store::at(t).mask + 1: t[j] != 0 ==> u[j] != 0 && u[j] >> 32 == t[j] >> 32
+    ensures packed(u, h, k) == true
+{
+    induction k;
+    ahead_fits(Store::at(t).mask, h, k - 1);
+}
+
+lemma met_like(t: &[u64], u: &[u64], h: usize, k: usize, number: usize)
+    requires h <= Store::at(t).mask, Store::at(u).mask == Store::at(t).mask, CELLS + Store::at(t).mask + 1 <= t.len(), t.len() == u.len(),
+        forall j in CELLS..CELLS + Store::at(t).mask + 1: t[j] != 0 ==> u[j] != 0 && u[j] >> 32 == t[j] >> 32
+    ensures met(t, h, k, number) == true ==> met(u, h, k, number) == true
+{
+    induction k;
+    ahead_fits(Store::at(t).mask, h, k - 1);
+    if packed(t, h, k) == true { packed_like(t, u, h, k); }
+}
+
+lemma known_like(t: &[u64], u: &[u64], c: usize, number: usize)
+    requires shape_right(t) == true, t.len() == u.len(), Store::at(u).mask == Store::at(t).mask, Store::at(u).shift == Store::at(t).shift,
+        forall j in CELLS..CELLS + Store::at(t).mask + 1: j != c ==> u[j] == t[j], u[c] != 0, u[c] >> 32 == t[c] >> 32
+    ensures known(t, number) == true ==> known(u, number) == true
+{
+    met_like(t, u, bucket_home(t, number), Store::at(t).mask + 1, number);
+}
+
+lemma met_new(t: &[u64], u: &[u64], h: usize, k: usize, number: usize)
+    requires packed(t, h, k) == true, h <= Store::at(t).mask, k <= Store::at(t).mask, Store::at(u).mask == Store::at(t).mask,
+        CELLS + Store::at(t).mask + 1 <= t.len(), t.len() == u.len(),
+        forall j in CELLS..CELLS + Store::at(t).mask + 1: t[j] != 0 ==> u[j] == t[j],
+        u[CELLS + ahead(Store::at(t).mask, h, k)] != 0, u[CELLS + ahead(Store::at(t).mask, h, k)] >> 32 == number
+    ensures met(u, h, Store::at(u).mask + 1, number) == true
+{
+    packed_kept(t, u, h, k);
+    assert packed(u, h, k + 1) == true;
+    assert met(u, h, k + 1, number) == true;
+    met_later(u, h, k + 1, Store::at(u).mask + 1, number);
+}
+
 fn enter(t: &mut [u64], number: usize, frame: usize, flags: usize) -> usize
-    requires t.len() >= CELLS
+    requires t.len() >= CELLS, shape_right(t) == true, 0 < number, number <= LOW32, frame < 268435456, flags < 4
+    ensures result == 0 || CELLS <= result && result <= CELLS + Store::at(t).mask,
+        result != 0 ==> t[result] == number * 4294967296 + frame * 16 + flags && known(t, number) == true,
+        forall f in 0..268435456: seats(t, f, Store::at(t).mask + 1) <= old(seats(t, f, Store::at(t).mask + 1)) + hit(frame, f),
+        forall j in 0..CELLS: t[j] == old(t[j]),
+        forall j in CELLS + Store::at(t).mask + 1..t.len(): t[j] == old(t[j]),
+        forall j in CELLS..CELLS + Store::at(t).mask + 1: result == 0 || j != result ==> t[j] == old(t[j])
 {
     let mask = Store::at(t).mask;
     let mut b = hash_of(t, number);
     let mut fuel = mask + 1;
-    while fuel > 0 {
+    while fuel > 0
+        invariant b <= mask, mask == Store::at(t).mask, forall j in 0..t.len(): t[j] == old(t[j]),
+            fuel <= mask + 1, b == ahead(mask, bucket_home(t, number), mask + 1 - fuel), packed(t, bucket_home(t, number), mask + 1 - fuel) == true,
+            forall f in 0..268435456: seats(t, f, mask + 1) == old(seats(t, f, Store::at(t).mask + 1))
+    {
         fuel = fuel - 1;
         if t[CELLS + b] == 0 {
+            snapshot u = t;
             t[CELLS + b] = number << 32 | frame << 4 | flags;
+            assert Store::at(t).mask == mask, t[CELLS + b] == number * 4294967296 + frame * 16 + flags;
+            assert t[CELLS + b] / 16 == number * 268435456 + frame;
+            assert seat_in(t[CELLS + b]) == frame;
+            forall f in 0..268435456: seats_added(t, u, f, mask + 1, b, frame);
+            assert forall f in 0..268435456: seats(t, f, mask + 1) <= seats(u, f, mask + 1) + hit(frame, f);
+            assert t[CELLS + b] >> 32 == number;
+            met_new(u, t, bucket_home(u, number), mask - fuel, number);
             return CELLS + b;
         }
         b = b + 1 & mask;
@@ -91,48 +737,278 @@ fn enter(t: &mut [u64], number: usize, frame: usize, flags: usize) -> usize
 }
 
 fn leave(t: &mut [u64], bucket: usize) -> usize
-    requires t.len() >= CELLS, bucket >= CELLS
+    requires t.len() >= CELLS, shape_right(t) == true, bucket >= CELLS, bucket <= CELLS + Store::at(t).mask, t[bucket] != 0
+    ensures shape_right(t) == true, forall j in 0..CELLS: t[j] == old(t[j]),
+        forall j in CELLS + Store::at(t).mask + 1..t.len(): t[j] == old(t[j]),
+        forall f in 0..268435456: seats(t, f, Store::at(t).mask + 1) + hit(seat_in(old(t[bucket])), f) == old(seats(t, f, Store::at(t).mask + 1))
 {
+    snapshot o = t;
     let mask = Store::at(t).mask;
     let mut hole = bucket - CELLS;
     let mut b = hole;
     let mut fuel = mask + 1;
-    while fuel > 0 {
+    while fuel > 0
+        invariant b <= mask, hole <= mask, mask == Store::at(t).mask, t[CELLS + hole] != 0,
+            forall j in 0..CELLS: t[j] == old(t[j]),
+            forall j in CELLS + mask + 1..t.len(): t[j] == old(t[j]),
+            forall f in 0..268435456: seats(t, f, mask + 1) + hit(seat_in(old(t[bucket])), f)
+                == old(seats(t, f, Store::at(t).mask + 1)) + hit(seat_in(t[CELLS + hole]), f)
+    {
         fuel = fuel - 1;
         b = b + 1 & mask;
         let cell = t[CELLS + b];
         if cell == 0 { break; }
         let home = hash_of(t, cell >> 32);
         if (b + mask + 1 - home & mask) >= (b + mask + 1 - hole & mask) {
+            snapshot u = t;
             t[CELLS + hole] = cell;
+            forall f in 0..268435456: seats_moved(t, u, f, mask + 1, hole);
             hole = b;
         }
     }
+    snapshot w = t;
     t[CELLS + hole] = 0;
+    forall f in 0..268435456: seats_moved(t, w, f, mask + 1, hole);
+    shape_same(o, t);
     return 0;
 }
 
+spec fn less(a: usize, b: usize) -> usize { if a < b { 1 } else { 0 } }
+
+spec fn heaped(t: &[u64], m: usize, n: usize) -> usize {
+    if m == 0 { 0 } else { heaped(t, m - 1, n) + stacked(t, m - 1, n) }
+}
+
+lemma stacked_none(t: &[u64], f: usize, n: usize)
+    requires forall k in 0..n: t[Store::at(t).stack + k] != f
+    ensures stacked(t, f, n) == 0
+{
+    induction n;
+}
+
+lemma heaped_none(t: &[u64], m: usize)
+    ensures heaped(t, m, 0) == 0
+{
+    induction m;
+}
+
+lemma heaped_next(t: &[u64], m: usize, n: usize)
+    requires 0 < n
+    ensures heaped(t, m, n) == heaped(t, m, n - 1) + less(t[Store::at(t).stack + n - 1], m)
+{
+    induction m;
+}
+
+lemma heaped_full(t: &[u64], m: usize, n: usize)
+    requires forall k in 0..n: t[Store::at(t).stack + k] < m
+    ensures heaped(t, m, n) == n
+{
+    induction n;
+    heaped_none(t, m);
+    if 0 < n { heaped_next(t, m, n); }
+}
+
+lemma heaped_room(t: &[u64], m: usize, n: usize, g: usize)
+    requires FIRST_FRAME <= g, stacked(t, g, n) == 0, forall f in 0..m: stacked(t, f, n) <= 1,
+        forall f in 0..FIRST_FRAME: stacked(t, f, n) == 0
+    ensures m <= FIRST_FRAME ==> heaped(t, m, n) == 0, FIRST_FRAME <= m ==> heaped(t, m, n) + FIRST_FRAME + less(g, m) <= m
+{
+    induction m;
+}
+
+lemma stacked_low(t: &[u64], area: &[u8], f: usize)
+    requires cache_right(t, area) == true, f < FIRST_FRAME
+    ensures stacked(t, f, Store::at(t).open) == 0
+{
+    forall k in 0..Store::at(t).open: stack_known(t, Store::at(t).open, k);
+    stacked_none(t, f, Store::at(t).open);
+}
+
+lemma stack_room(t: &[u64], area: &[u8], c: usize)
+    requires cache_right(t, area) == true, CELLS <= c, c <= CELLS + Store::at(t).mask, t[c] != 0
+    ensures Store::at(t).open < Store::at(t).frames
+{
+    assert shape_right(t) == true;
+    frame_found(t, area, c);
+    seat_counted(t, c - CELLS, Store::at(t).mask + 1);
+    frame_known(t, area, FRAME_MOST, seat_in(t[c]));
+    forall k in 0..Store::at(t).open: stack_known(t, Store::at(t).open, k);
+    forall f in 0..FIRST_FRAME: stacked_low(t, area, f);
+    forall f in 0..FRAME_MOST: frame_known(t, area, FRAME_MOST, f);
+    heaped_full(t, FIRST_FRAME + Store::at(t).frames, Store::at(t).open);
+    heaped_room(t, FIRST_FRAME + Store::at(t).frames, Store::at(t).open, seat_in(t[c]));
+}
+
+lemma frame_given(t: &[u64], u: &[u64], a: &[u8], f: usize, g: usize)
+    requires frame_right(t, a, f) == true, Store::at(u).open == Store::at(t).open + 1, Store::at(t).stack == Store::at(u).stack,
+        Store::at(t).mask == Store::at(u).mask, Store::at(t).frames == Store::at(u).frames, u[Store::at(t).stack + Store::at(t).open] == g,
+        forall j in Store::at(t).stack..Store::at(t).stack + Store::at(t).open: t[j] == u[j],
+        seats(u, f, Store::at(u).mask + 1) + hit(g, f) == seats(t, f, Store::at(t).mask + 1)
+    ensures frame_right(u, a, f) == true
+{
+    stacked_same(t, u, f, Store::at(t).open);
+    assert stacked(u, f, Store::at(t).open + 1) == stacked(u, f, Store::at(t).open) + hit(g, f);
+}
+
+lemma frames_given(t: &[u64], u: &[u64], a: &[u8], n: usize, g: usize)
+    requires frames_right(t, a, n) == true, n <= FRAME_MOST, Store::at(u).open == Store::at(t).open + 1, Store::at(t).stack == Store::at(u).stack,
+        Store::at(t).mask == Store::at(u).mask, Store::at(t).frames == Store::at(u).frames, u[Store::at(t).stack + Store::at(t).open] == g,
+        forall j in Store::at(t).stack..Store::at(t).stack + Store::at(t).open: t[j] == u[j],
+        forall f in 0..FRAME_MOST: seats(u, f, Store::at(u).mask + 1) + hit(g, f) == seats(t, f, Store::at(t).mask + 1)
+    ensures frames_right(u, a, n) == true
+{
+    induction n;
+    frame_known(t, a, n, n - 1);
+    frame_given(t, u, a, n - 1, g);
+}
+
+lemma cache_given(t: &[u64], u: &[u64], a: &[u8], g: usize)
+    requires cache_right(t, a) == true, shape_right(u) == true, seat_fits(t, g) == true,
+        Store::at(u).open == Store::at(t).open + 1, Store::at(t).stack == Store::at(u).stack,
+        Store::at(t).mask == Store::at(u).mask, Store::at(t).frames == Store::at(u).frames, u[Store::at(t).stack + Store::at(t).open] == g,
+        forall j in Store::at(t).stack..Store::at(t).stack + Store::at(t).open: t[j] == u[j],
+        forall f in 0..FRAME_MOST: seats(u, f, Store::at(u).mask + 1) + hit(g, f) == seats(t, f, Store::at(t).mask + 1)
+    ensures cache_right(u, a) == true
+{
+    stack_same(t, u, Store::at(t).open);
+    assert stack_right(u, Store::at(t).open + 1) == true;
+    frames_given(t, u, a, FRAME_MOST, g);
+}
+
+lemma word_seat(cell: usize)
+    ensures (cell & PLACE) >> 4 == seat_in(cell)
+{
+}
+
+lemma shape_grown(t: &[u64], u: &[u64], k: usize)
+    requires shape_right(t) == true, t.len() == u.len(), Store::at(u).open == Store::at(t).open + 1, Store::at(t).open < Store::at(t).frames,
+        k == Store::at(t).stack + Store::at(t).open, Store::at(t).file == Store::at(u).file, Store::at(t).hand == Store::at(u).hand,
+        Store::at(t).dirty == Store::at(u).dirty, forall j in Store::frames..Store::held_txn: t[j] == u[j]
+    ensures shape_right(u) == true, Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask,
+        Store::at(t).frames == Store::at(u).frames, CELLS + Store::at(t).mask < k, k < Store::at(t).list, k < t.len()
+{
+}
+
 fn forget(t: &mut [u64], bucket: usize) -> usize
-    requires t.len() >= CELLS, bucket >= CELLS
+    requires t.len() >= CELLS, shape_right(t) == true, Store::at(t).open < Store::at(t).frames,
+        bucket >= CELLS, bucket <= CELLS + Store::at(t).mask, t[bucket] != 0
+    ensures shape_right(t) == true, Store::at(t).open == old(Store::at(t).open) + 1, Store::at(t).stack == old(Store::at(t).stack),
+        Store::at(t).mask == old(Store::at(t).mask), Store::at(t).frames == old(Store::at(t).frames),
+        Store::at(t).hand == old(Store::at(t).hand), Store::at(t).dirty == old(Store::at(t).dirty), forall j in 0..Store::hand: t[j] == old(t[j]),
+        t[Store::at(t).stack + old(Store::at(t).open)] == seat_in(old(t[bucket])),
+        forall j in Store::at(t).stack..Store::at(t).stack + old(Store::at(t).open): t[j] == old(t[j]),
+        forall f in 0..268435456: seats(t, f, Store::at(t).mask + 1) + hit(seat_in(old(t[bucket])), f) == old(seats(t, f, Store::at(t).mask + 1))
 {
     let store = Store::at(t);
+    snapshot o = t;
+    word_seat(t[bucket]);
     t[store.stack + store.open] = (t[bucket] & PLACE) >> 4;
     store.tail = 0;
     store.open = store.open + 1;
+    shape_grown(o, t, Store::at(o).stack + Store::at(o).open);
+    assert forall j in CELLS..CELLS + store.mask + 1: t[j] == o[j];
+    forall f in 0..FRAME_MOST: seats_same(t, o, f, store.mask + 1);
     return leave(t, bucket);
 }
 
+spec fn digit(x: usize, s: usize) -> usize { x >> s & 255 }
+
+spec fn times(t: &[u64], a: usize, s: usize, d: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { times(t, a, s, d, n - 1) + hit(digit(t[a + n - 1], s), d) }
+}
+
+spec fn under(t: &[u64], a: usize, s: usize, d: usize, n: usize) -> usize {
+    if d == 0 { 0 } else { under(t, a, s, d - 1, n) + times(t, a, s, d - 1, n) }
+}
+
+lemma times_grow(t: &[u64], a: usize, s: usize, d: usize, k: usize, n: usize)
+    requires k <= n
+    ensures times(t, a, s, d, k) <= times(t, a, s, d, n)
+{
+    induction n;
+}
+
+lemma under_none(t: &[u64], a: usize, s: usize, d: usize)
+    ensures under(t, a, s, d, 0) == 0
+{
+    induction d;
+}
+
+lemma under_next(t: &[u64], a: usize, s: usize, d: usize, n: usize)
+    requires 0 < n
+    ensures under(t, a, s, d, n) == under(t, a, s, d, n - 1) + less(digit(t[a + n - 1], s), d)
+{
+    induction d;
+}
+
+lemma under_most(t: &[u64], a: usize, s: usize, d: usize, n: usize)
+    ensures under(t, a, s, d, n) <= n
+{
+    induction n;
+    under_none(t, a, s, d);
+    if 0 < n { under_next(t, a, s, d, n); }
+}
+
+lemma place_fits(t: &[u64], a: usize, s: usize, k: usize, n: usize)
+    requires k < n
+    ensures under(t, a, s, digit(t[a + k], s), n) + times(t, a, s, digit(t[a + k], s), k) < n
+{
+    times_grow(t, a, s, digit(t[a + k], s), k + 1, n);
+    under_most(t, a, s, digit(t[a + k], s) + 1, n);
+}
+
+
+lemma place_known(t: &[u64], a: usize, s: usize, k: usize, n: usize, x: usize)
+    requires k < n, t[a + k] == x
+    ensures under(t, a, s, x >> s & 255, n) + times(t, a, s, x >> s & 255, k) < n,
+        forall d in 0..256: times(t, a, s, d, k + 1) == times(t, a, s, d, k) + hit(x >> s & 255, d)
+{
+    place_fits(t, a, s, k, n);
+}
+
+lemma kept_beside(t: &[u64], u: &[u64], a: usize, n: usize, w: usize)
+    requires w < a || a + n <= w, a + n <= t.len(), t.len() == u.len(), forall j in 0..t.len(): j != w ==> t[j] == u[j]
+    ensures forall j in a..a + n: t[j] == u[j]
+{
+}
+
+lemma tally_grown(t: &[u64], q: &[u64], v: &[u64], a: usize, s: usize, k: usize)
+    requires forall e in 0..256: q[Store::tally + e] == times(v, a, s, e, k),
+        forall e in 0..256: t[Store::tally + e] == q[Store::tally + e] + hit(v[a + k] >> s & 255, e)
+    ensures forall e in 0..256: t[Store::tally + e] == times(v, a, s, e, k + 1)
+{
+}
+
+lemma tally_next(t: &[u64], q: &[u64], v: &[u64], a: usize, s: usize, n: usize, k: usize, x: usize)
+    requires v[a + k] == x,
+        forall e in 0..256: q[Store::tally + e] == under(v, a, s, e, n) + times(v, a, s, e, k),
+        forall e in 0..256: t[Store::tally + e] == q[Store::tally + e] + hit(x >> s & 255, e)
+    ensures forall e in 0..256: t[Store::tally + e] == under(v, a, s, e, n) + times(v, a, s, e, k + 1)
+{
+}
+
 fn sort(t: &mut [u64], n: usize) -> usize
-    requires t.len() >= CELLS
+    requires t.len() >= CELLS, shape_right(t) == true, n <= Store::at(t).frames
+    ensures forall j in 0..Store::tally: t[j] == old(t[j]),
+        forall j in Store::tally + 256..old(Store::at(t).list): t[j] == old(t[j]),
+        forall j in old(Store::at(t).list + 2 * Store::at(t).frames)..t.len(): t[j] == old(t[j])
 {
     let store = Store::at(t);
     let from = store.list;
     if n <= 32 {
         let mut i = 1;
-        while i < n {
+        while i < n
+            invariant forall j in 0..Store::tally: t[j] == old(t[j]),
+            forall j in Store::tally + 256..from: t[j] == old(t[j]),
+            forall j in from + 2 * old(Store::at(t).frames)..t.len(): t[j] == old(t[j])
+        {
             let x = t[from + i];
             let mut k = i;
-            while k > 0 {
+            while k > 0
+                invariant k <= i, forall j in 0..Store::tally: t[j] == old(t[j]),
+                forall j in Store::tally + 256..from: t[j] == old(t[j]),
+                forall j in from + 2 * old(Store::at(t).frames)..t.len(): t[j] == old(t[j])
+            {
                 if t[from + k - 1] <= x { break; }
                 t[from + k] = t[from + k - 1];
                 k = k - 1;
@@ -152,24 +1028,68 @@ fn sort(t: &mut [u64], n: usize) -> usize
     let mut a = from;
     let mut b = other;
     let mut shift = 0;
-    while shift < 32 {
+    while shift < 32
+        invariant shift <= 40, a == from && b == other || a == other && b == from, CELLS <= a, CELLS <= b,
+            forall j in 0..Store::tally: t[j] == old(t[j]),
+            forall j in Store::tally + 256..from: t[j] == old(t[j]),
+            forall j in from + 2 * old(Store::at(t).frames)..t.len(): t[j] == old(t[j])
+    {
         if all >> shift == 0 { break; }
-        for k in 0..256 { t[Store::tally + k] = 0; }
-        for k in 0..n {
+        snapshot v = t;
+        for k in 0..256
+            invariant forall d in 0..k: t[Store::tally + d] == 0, forall j in a..a + n: t[j] == v[j],
+                forall j in 0..Store::tally: t[j] == old(t[j]),
+                forall j in Store::tally + 256..from: t[j] == old(t[j]),
+                forall j in from + 2 * old(Store::at(t).frames)..t.len(): t[j] == old(t[j])
+        { t[Store::tally + k] = 0; }
+        for k in 0..n
+            invariant forall d in 0..256: t[Store::tally + d] == times(v, a, shift, d, k), forall j in a..a + n: t[j] == v[j],
+                forall j in 0..Store::tally: t[j] == old(t[j]),
+                forall j in Store::tally + 256..from: t[j] == old(t[j]),
+                forall j in from + 2 * old(Store::at(t).frames)..t.len(): t[j] == old(t[j])
+        {
+            place_known(v, a, shift, k, n, t[a + k]);
             let d = Store::tally + (t[a + k] >> shift & 255);
+            snapshot q = t;
             t[d] = t[d] + 1;
+            assert forall e in 0..256: t[Store::tally + e] == q[Store::tally + e] + hit(v[a + k] >> shift & 255, e);
+            tally_grown(t, q, v, a, shift, k);
         }
         let mut sum = 0;
-        for k in 0..256 {
+        for k in 0..256
+            invariant sum == under(v, a, shift, k, n), forall d in 0..k: t[Store::tally + d] == under(v, a, shift, d, n),
+                forall d in k..256: t[Store::tally + d] == times(v, a, shift, d, n), forall j in a..a + n: t[j] == v[j],
+                forall j in 0..Store::tally: t[j] == old(t[j]),
+                forall j in Store::tally + 256..from: t[j] == old(t[j]),
+                forall j in from + 2 * old(Store::at(t).frames)..t.len(): t[j] == old(t[j])
+        {
+            under_most(v, a, shift, k + 1, n);
             let c = t[Store::tally + k];
             t[Store::tally + k] = sum;
             sum = sum + c;
         }
-        for k in 0..n {
+        for k in 0..n
+            invariant forall d in 0..256: t[Store::tally + d] == under(v, a, shift, d, n) + times(v, a, shift, d, k),
+                forall j in a..a + n: t[j] == v[j],
+                forall j in 0..Store::tally: t[j] == old(t[j]),
+                forall j in Store::tally + 256..from: t[j] == old(t[j]),
+                forall j in from + 2 * old(Store::at(t).frames)..t.len(): t[j] == old(t[j])
+        {
             let x = t[a + k];
+            place_known(v, a, shift, k, n, x);
             let d = Store::tally + (x >> shift & 255);
+            assert t[d] < n, CELLS <= b + t[d], d < CELLS, b + t[d] < a || a + n <= b + t[d];
+            snapshot q = t;
             t[b + t[d]] = x;
+            assert forall e in 0..256: t[Store::tally + e] == q[Store::tally + e];
+            kept_beside(t, q, a, n, b + q[d]);
+            snapshot u = t;
             t[d] = t[d] + 1;
+            assert forall j in a..a + n: t[j] == u[j];
+            assert forall e in 0..256: t[Store::tally + e] == u[Store::tally + e] + hit(x >> shift & 255, e);
+            assert forall e in 0..256: t[Store::tally + e] == q[Store::tally + e] + hit(x >> shift & 255, e);
+            assert forall j in a..a + n: t[j] == q[j];
+            tally_next(t, q, v, a, shift, n, k, x);
         }
         let c = a;
         a = b;
@@ -177,21 +1097,62 @@ fn sort(t: &mut [u64], n: usize) -> usize
         shift = shift + 8;
     }
     if a != from {
-        for k in 0..n { t[from + k] = t[a + k]; }
+        for k in 0..n
+            invariant forall j in 0..Store::tally: t[j] == old(t[j]),
+                forall j in Store::tally + 256..from: t[j] == old(t[j]),
+                forall j in from + 2 * old(Store::at(t).frames)..t.len(): t[j] == old(t[j])
+        { t[from + k] = t[a + k]; }
     }
     return 0;
 }
 
+lemma dirty_bound(t: &[u64])
+    requires shape_right(t) == true
+    ensures CELLS <= Store::at(t).list, Store::at(t).list + Store::at(t).dirty <= t.len(), Store::at(t).dirty <= Store::at(t).frames,
+        Store::at(t).file < 4294967296, Store::at(t).stack + Store::at(t).frames == Store::at(t).list,
+        CELLS + Store::at(t).mask + 1 == Store::at(t).stack, Store::at(t).open <= Store::at(t).frames
+{
+}
+
+lemma cells_stay(o: &[u64], g: &[u64], t: &[u64], b: usize, n: usize)
+    requires CELLS + n <= t.len(), g.len() == t.len(), o.len() == t.len(), forall j in CELLS..CELLS + n: o[j] != 0 ==> g[j] != 0,
+        t[b] != 0, forall j in CELLS..b: t[j] == g[j], forall j in b + 1..t.len(): t[j] == g[j]
+    ensures forall j in CELLS..CELLS + n: o[j] != 0 ==> t[j] != 0
+{
+}
+
+lemma cells_kept(o: &[u64], z: &[u64], t: &[u64], n: usize)
+    requires CELLS + n <= t.len(), z.len() == t.len(), o.len() == t.len(), forall j in CELLS..CELLS + n: o[j] != 0 ==> z[j] != 0,
+        forall j in CELLS..CELLS + n: t[j] == z[j]
+    ensures forall j in CELLS..CELLS + n: o[j] != 0 ==> t[j] != 0
+{
+}
+
 fn write_batch(t: &mut [u64], area: &mut [u8], n: usize) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true, n <= Store::at(t).dirty
+    ensures cache_right(t, area) == true, forall j in Store::hand..Store::held_txn: t[j] == old(t[j]), forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+        forall j in CELLS..CELLS + old(Store::at(t).mask) + 1: old(t[j]) != 0 ==> t[j] != 0,
+        forall j in 0..STAGE: area[j] == old(area[j]), result == 0 ==> Store::at(t).dirty + n == old(Store::at(t).dirty),
+        Store::at(t).dirty <= old(Store::at(t).dirty)
 {
     let store = Store::at(t);
+    dirty_bound(t);
+    snapshot o = t;
     sort(t, n);
+    assert forall j in Store::hand..Store::held_txn: o[j] == t[j], Store::at(o).dirty == store.dirty;
+    shape_same(o, t);
+    cache_carried(o, t, area, area);
     let list = store.list;
     let mut start = 0;
     let mut count = 0;
     let mut i = 0;
-    while i < n {
+    while i < n
+        invariant i <= n, count <= STAGE_PAGES, count > 0 ==> start <= LOW32, cache_right(t, area) == true, shape_right(t) == true,
+            forall j in Store::hand..Store::held_txn: t[j] == old(t[j]), forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+            Store::at(t).dirty == old(Store::at(t).dirty), forall j in 0..STAGE: area[j] == old(area[j]),
+            forall j in CELLS..CELLS + old(Store::at(t).mask) + 1: old(t[j]) != 0 ==> t[j] != 0
+    {
+        dirty_bound(t);
         let number = t[list + i];
         i = i + 1;
         let b = bucket_of(t, number);
@@ -201,88 +1162,269 @@ fn write_batch(t: &mut [u64], area: &mut [u8], n: usize) -> error with io
         if count > 0 && (number != start + count || count == STAGE_PAGES) {
             write_to(store.file, area[STAGE..STAGE + PAGE * count], PAGE * start)?;
             count = 0;
+            assert cache_right(t, area) == true;
         }
+        assert cache_right(t, area) == true;
+        assert t[b] <= TOP_WORD, number == t[b] >> 32, number <= LOW32;
         if count == 0 { start = number; }
+        assert start <= LOW32;
+        frame_found(t, area, b);
+        word_place(cell);
+        word_clean(cell);
         let p = (cell & PLACE) << 8;
+        snapshot a = area;
+        assert forall j in 0..area.len(): a[j] <= 255;
+        snapshot g = t;
+        assert forall j in Store::active..Store::spilled: o[j] == g[j];
+        assert forall j in CELLS..CELLS + Store::at(o).mask + 1: o[j] != 0 ==> g[j] != 0;
         Page::at(area, p).mark = 0;
         let sum = xxh32(area[p + 4..p + PAGE]);
         area.write_u32_le(p, sum);
+        assert forall j in 0..STAGE: a[j] == area[j];
+        forall f in 0..FRAME_MOST: frame_sealed(a, area, f, seat_in(cell));
+        cache_carried(t, t, a, area);
+        snapshot d = area;
         let to = STAGE + PAGE * count;
+        assert forall j in 0..t.len(): t[j] == g[j];
+        assert count < STAGE_PAGES, to + PAGE <= PAGE * FIRST_FRAME, PAGE * FIRST_FRAME <= p, p + PAGE <= area.len();
         copy(area[to..to + PAGE], area[p..p + PAGE]);
+        assert forall j in PAGE * FIRST_FRAME..area.len(): d[j] == area[j];
+        assert forall j in 0..STAGE: d[j] == area[j];
+        assert forall j in 0..STAGE: a[j] == area[j];
+        assert forall j in 0..t.len(): t[j] == g[j];
+        forall f in 0..FRAME_MOST: frame_above(d, area, f);
+        cache_carried(t, t, d, area);
+        snapshot v = t;
+        snapshot s = area;
         t[b] = cell - SOILED;
-        store.wrote = store.wrote + 1;
-        store.writes = store.writes + 1;
+        cache_marked(v, t, s, b);
+        snapshot w = t;
+        store.wrote = store.wrote.wrapping_add(1);
+        store.writes = store.writes.wrapping_add(1);
+        assert forall j in Store::hand..Store::held_txn: w[j] == t[j], Store::at(w).dirty == store.dirty, Store::at(w).file == store.file;
+        assert forall j in CELLS..t.len(): w[j] == t[j], forall j in Store::active..Store::spilled: w[j] == t[j];
+        assert forall j in 0..area.len(): s[j] == area[j];
+        shape_same(w, t);
+        forall f in 0..FRAME_MOST: frame_above(s, area, f);
+        cache_carried(w, t, s, area);
+        assert forall j in Store::hand..Store::held_txn: t[j] == g[j], store.dirty == Store::at(g).dirty;
+        assert forall j in Store::active..Store::spilled: t[j] == g[j];
+        assert forall j in Store::active..Store::spilled: o[j] == t[j];
+        assert t[b] != 0, forall j in CELLS..b: t[j] == g[j], forall j in b + 1..t.len(): t[j] == g[j];
+        cells_stay(o, g, t, b, Store::at(o).mask + 1);
+        assert forall j in 0..STAGE: a[j] == area[j];
         count = count + 1;
     }
     if count > 0 {
         write_to(store.file, area[STAGE..STAGE + PAGE * count], PAGE * start)?;
     }
+    dirty_bound(t);
     let left = store.dirty - n;
+    snapshot z = t;
+    snapshot e = area;
+    assert forall j in Store::active..Store::spilled: o[j] == z[j];
+    assert forall j in CELLS..CELLS + Store::at(o).mask + 1: o[j] != 0 ==> z[j] != 0;
     let mut k = 0;
-    while k < left {
+    while k < left
+        invariant k <= left, forall j in 0..list: t[j] == z[j], forall j in 0..area.len(): e[j] == area[j]
+    {
         t[list + k] = t[list + n + k];
         k = k + 1;
     }
     store.dirty = left;
+    assert forall j in 0..area.len(): e[j] == area[j];
+    shape_less(z, t);
+    forall f in 0..FRAME_MOST: frame_above(e, area, f);
+    cache_carried(z, t, e, area);
+    assert forall j in Store::active..Store::spilled: t[j] == z[j];
+    assert forall j in CELLS..CELLS + Store::at(o).mask + 1: t[j] == z[j];
+    cells_kept(o, z, t, Store::at(o).mask + 1);
     return 0;
 }
 
 fn spill(t: &mut [u64], area: &mut [u8], n: usize) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true, n <= Store::at(t).dirty
+    ensures cache_right(t, area) == true, forall j in Store::hand..Store::held_txn: t[j] == old(t[j]), forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+        forall j in CELLS..CELLS + old(Store::at(t).mask) + 1: old(t[j]) != 0 ==> t[j] != 0,
+        forall j in 0..STAGE: area[j] == old(area[j]), result == 0 ==> Store::at(t).dirty + n == old(Store::at(t).dirty),
+        Store::at(t).dirty <= old(Store::at(t).dirty)
 {
     let store = Store::at(t);
+    snapshot o = t;
     store.spilled = 1;
+    shape_known(o, area);
+    shape_same(o, t);
+    cache_carried(o, t, area, area);
+    snapshot a = area;
     let error = write_batch(t, area, n);
-    if error != 0 { store.bad = error; }
+    assert forall j in 0..STAGE: a[j] == area[j];
+    snapshot w = t;
+    if error != 0 {
+        store.bad = error;
+        shape_known(w, area);
+        shape_same(w, t);
+        cache_carried(w, t, area, area);
+    }
     return error;
 }
 
+lemma word_soiled(cell: usize)
+    requires cell <= TOP_WORD, cell & SOILED == 0, cell != 0
+    ensures cell | SOILED == cell + 2, seat_in(cell | SOILED) == seat_in(cell), cell | SOILED != 0
+{
+    assert cell | SOILED == cell + 2, cell / 2 % 2 == 0;
+    assert cell == 4 * (cell / 4) + cell % 4, cell % 4 < 2;
+    assert (cell + 2) / 4 == cell / 4;
+    assert (cell + 2) / 4 / 4 == (cell + 2) / 16, cell / 4 / 4 == cell / 16;
+}
+
+lemma page_marked(a: &[u8], b: &[u8], p: usize, g: usize)
+    requires a.len() == b.len(), p + PAGE <= a.len(), p % PAGE == 0, forall j in 0..a.len(): j != PAGE * g + 22 ==> a[j] == b[j],
+        page_kept(a[p..p + PAGE]) == true
+    ensures page_kept(b[p..p + PAGE]) == true, a.read_u64_le(p + 8) == b.read_u64_le(p + 8)
+{
+    assert PAGE * (p / PAGE) == p, p / PAGE < a.len() / PAGE;
+    assert frame_kept(a, p / PAGE) == true;
+    frame_sealed(a, b, p / PAGE, g);
+    assert frame_kept(b, p / PAGE) == true;
+    if p / PAGE < g { assert p + PAGE <= PAGE * g; } else {
+        if g < p / PAGE { assert PAGE * g + PAGE <= p; } else { assert p == PAGE * g; }
+    }
+}
+
+lemma shape_more(t: &[u64], u: &[u64])
+    requires shape_right(t) == true, t.len() == u.len(), Store::at(u).dirty <= Store::at(t).frames, Store::at(t).file == Store::at(u).file,
+        forall j in Store::hand..Store::held_txn: t[j] == u[j]
+    ensures shape_right(u) == true, Store::at(t).stack == Store::at(u).stack, Store::at(t).mask == Store::at(u).mask,
+        Store::at(t).open == Store::at(u).open, Store::at(t).frames == Store::at(u).frames
+{
+}
+
 fn soil(t: &mut [u64], area: &mut [u8], bucket: usize) -> usize
-    requires t.len() >= CELLS, bucket >= CELLS
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true, CELLS <= bucket,
+        bucket <= CELLS + Store::at(t).mask, t[bucket] != 0, Store::at(t).dirty < Store::at(t).frames
+    ensures cache_right(t, area) == true, forall j in 0..Store::dirty: t[j] == old(t[j]),
+        forall j in 0..area.len(): j != PAGE * seat_in(old(t[bucket])) + 22 ==> area[j] == old(area[j]),
+        forall j in 0..PAGE * FIRST_FRAME: area[j] == old(area[j])
 {
     let store = Store::at(t);
     let cell = t[bucket];
     if cell & SOILED != 0 { return 0; }
+    snapshot o = t;
+    snapshot a = area;
+    dirty_bound(t);
+    assert store.list + store.dirty < t.len(), store.list >= CELLS + store.mask + 1;
+    frame_found(t, area, bucket);
+    word_place(cell);
+    word_soiled(cell);
     Page::at(area, (cell & PLACE) << 8).mark = 1;
+    forall f in 0..FRAME_MOST: frame_sealed(a, area, f, seat_in(cell));
+    cache_carried(o, t, a, area);
+    snapshot b = area;
     t[bucket] = cell | SOILED;
+    cache_marked(o, t, b, bucket);
+    snapshot w = t;
+    dirty_bound(t);
     t[store.list + store.dirty] = cell >> 32;
     store.dirty = store.dirty + 1;
+    assert store.file == Store::at(w).file, store.dirty <= Store::at(w).frames, forall j in Store::hand..Store::held_txn: w[j] == t[j];
+    shape_more(w, t);
+    assert forall j in CELLS..store.list: w[j] == t[j], forall j in 0..Store::dirty: w[j] == t[j];
+    assert shape_right(t) == true;
+    assert forall j in 0..area.len(): b[j] == area[j];
+    forall f in 0..FRAME_MOST: frame_above(b, area, f);
+    cache_carried(w, t, b, area);
     return 0;
 }
 
+lemma cache_turned(t: &[u64], u: &[u64], a: &[u8], b: &[u8])
+    requires cache_right(t, a) == true, t.len() == u.len(), a.len() == b.len(), Store::at(u).hand <= Store::at(t).mask,
+        forall j in 0..Store::hand: t[j] == u[j], forall j in Store::hand + 1..t.len(): t[j] == u[j], forall j in 0..a.len(): a[j] == b[j]
+    ensures cache_right(u, b) == true, shape_right(u) == true, Store::at(u).mask == Store::at(t).mask, forall j in 0..Store::hand: t[j] == u[j]
+{
+    assert shape_right(t) == true;
+    assert shape_right(u) == true;
+    forall f in 0..FRAME_MOST: frame_above(a, b, f);
+    cache_carried(t, u, a, b);
+}
+
 fn reserve(t: &mut [u64], area: &mut [u8], want: usize) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true, want <= 1024
+    ensures cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+        forall j in 0..STAGE: area[j] == old(area[j]), Store::at(t).frames == old(Store::at(t).frames),
+        result == 0 ==> want <= Store::at(t).open && Store::at(t).dirty + want <= Store::at(t).frames
 {
     let store = Store::at(t);
+    dirty_bound(t);
     if store.open >= want && store.dirty + want <= store.frames { return 0; }
+    snapshot r = t;
+    snapshot q = area;
     if store.dirty + want > store.frames {
         spill(t, area, store.dirty)?;
+        assert store.dirty == 0, store.frames == Store::at(r).frames;
     }
+    assert cache_right(t, area) == true, store.frames == Store::at(r).frames, store.dirty == 0 || store.dirty + want <= store.frames;
+    assert forall j in 0..STAGE: q[j] == area[j], forall j in Store::active..Store::spilled: r[j] == t[j];
     let mask = store.mask;
+    dirty_bound(t);
     let mut fuel = 6 * mask + 6;
-    while fuel > 0 && store.open < want {
+    while fuel > 0 && store.open < want
+        invariant cache_right(t, area) == true, shape_right(t) == true, mask == Store::at(t).mask, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+            forall j in 0..STAGE: area[j] == old(area[j]), Store::at(t).frames == old(Store::at(t).frames),
+            Store::at(t).dirty == 0 || Store::at(t).dirty + want <= Store::at(t).frames
+    {
         fuel = fuel - 1;
+        dirty_bound(t);
         let b = store.hand;
         let cell = t[CELLS + b];
+        snapshot v = t;
+        snapshot a = area;
         if cell == 0 {
             store.hand = b + 1 & mask;
+            cache_turned(v, t, a, area);
+            assert forall j in 0..STAGE: a[j] == area[j];
             continue;
         }
+        frame_found(t, area, CELLS + b);
         if cell & USED != 0 {
+            word_rested(cell);
             t[CELLS + b] = cell - USED;
+            cache_marked(v, t, a, CELLS + b);
+            snapshot w = t;
             store.hand = b + 1 & mask;
+            cache_turned(w, t, a, area);
+            assert forall j in 0..STAGE: a[j] == area[j];
             continue;
         }
         if cell & SOILED != 0 {
             let mut n = store.dirty;
             if n > 256 { n = 128 + n / 4; }
             spill(t, area, n)?;
+            assert store.frames == Store::at(v).frames, store.dirty <= Store::at(v).dirty;
+            shape_known(t, area);
             if t[CELLS + b] & SOILED != 0 {
+                snapshot x = t;
+                snapshot y = area;
                 store.hand = b + 1 & mask;
+                cache_turned(x, t, y, area);
+                assert forall j in 0..STAGE: a[j] == area[j];
                 continue;
             }
         }
+        assert cache_right(t, area) == true, shape_right(t) == true, t[CELLS + b] != 0, mask == store.mask;
+        assert forall j in Store::active..Store::spilled: t[j] == v[j], forall j in 0..STAGE: a[j] == area[j];
+        assert store.frames == Store::at(v).frames, store.dirty <= Store::at(v).dirty;
+        stack_room(t, area, CELLS + b);
+        frame_found(t, area, CELLS + b);
+        snapshot o = t;
+        snapshot c = area;
         forget(t, CELLS + b);
+        cache_given(o, t, c, seat_in(o[CELLS + b]));
+        assert forall j in 0..area.len(): c[j] == area[j];
+        forall f in 0..FRAME_MOST: frame_above(c, area, f);
+        cache_carried(t, t, c, area);
+        assert forall j in Store::active..Store::spilled: t[j] == o[j];
+        assert forall j in 0..STAGE: a[j] == area[j];
     }
     if store.open < want { return CROWDED; }
     return 0;
@@ -290,6 +1432,7 @@ fn reserve(t: &mut [u64], area: &mut [u8], want: usize) -> error with io
 
 fn page_fits(p: &[u8]) -> bool
     requires p.len() == PAGE
+    ensures result == true ==> page_kept(p) == true
 {
     if Page::at(p).kind == TREE { return cells_fit(p); }
     let n = Page::at(p).count;
@@ -298,38 +1441,102 @@ fn page_fits(p: &[u8]) -> bool
 }
 
 fn fetch(t: &mut [u64], area: &mut [u8], number: usize, want: usize) -> (usize, error) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, want < 281474976710656
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, want < 281474976710656,
+        cache_right(t, area) == true
+    ensures cache_right(t, area) == true,
+        result.1 == 0 ==> result.0 <= area.len() - PAGE && area.read_u64_le(result.0 + 8) % 281474976710656 == want
+            && page_kept(area[result.0..result.0 + PAGE]) == true,
+        result.1 == 0 ==> known(t, number) == true && result.0 % PAGE == 0 && PAGE * FIRST_FRAME <= result.0,
+        forall j in 0..PAGE * FIRST_FRAME: area[j] == old(area[j]), forall j in 0..Store::open: t[j] == old(t[j]),
+        forall j in Store::frames..Store::loads: t[j] == old(t[j]), Store::at(t).dirty == old(Store::at(t).dirty)
 {
     let store = Store::at(t);
     if number < 2 || number >= store.pages || number > LOW32 { return (0, DAMAGED); }
     if store.open == 0 { return (0, CROWDED); }
     let frame = t[store.stack + store.open - 1];
+    cache_free(t, area);
     let p = frame * PAGE;
+    assert p + PAGE <= area.len(), frame < FRAME_MOST, FIRST_FRAME <= frame, PAGE * FIRST_FRAME <= p;
+    snapshot v = t;
+    snapshot a = area;
     let error = read_from(store.file, area[p..p + PAGE], number * PAGE);
+    cache_moved(v, t, a, area, frame);
+    assert t[store.stack + store.open - 1] == frame;
+    assert forall j in 0..PAGE * FIRST_FRAME: a[j] == area[j];
     if error == STUCK { return (0, DAMAGED); }
     if error != 0 { return (0, error); }
-    store.loads = store.loads + 1;
+    snapshot u = t;
+    store.loads = store.loads.wrapping_add(1);
+    cache_moved(u, t, area, area, frame);
+    assert t[store.stack + store.open - 1] == frame;
     if area.read_u32_le(p) != xxh32(area[p + 4..p + PAGE]) || Page::at(area, p).number != number { return (0, DAMAGED); }
     if area.read_u64_le(p + Page::stamp) & 281474976710655 != want { return (0, DAMAGED); }
     if page_fits(area[p..p + PAGE]) == false { return (0, DAMAGED); }
+    snapshot w = t;
+    snapshot b = area;
     if Page::at(area, p).kind == TREE {
-        if cells_apart(area[p..p + PAGE], t[Store::tally..Store::tally + 65]) == false { return (0, DAMAGED); }
+        tree_known(area[p..p + PAGE]);
+        if cells_apart(area[p..p + PAGE], t[Store::tally..Store::tally + 65]) == false {
+            cache_moved(w, t, b, area, frame);
+            return (0, DAMAGED);
+        }
     }
+    assert forall j in Store::hand..Store::held_txn: w[j] == t[j], Store::at(w).dirty == store.dirty, Store::at(w).file == store.file, forall j in CELLS..t.len(): w[j] == t[j];
+    assert forall j in 0..area.len(): b[j] == area[j];
+    cache_moved(w, t, b, area, frame);
+    assert t[store.stack + store.open - 1] == frame;
+    assert forall j in 0..PAGE * FIRST_FRAME: a[j] == area[j];
+    assert forall j in 0..Store::open: v[j] == t[j], forall j in Store::frames..Store::loads: v[j] == t[j], Store::at(v).dirty == store.dirty;
+    snapshot x = t;
     store.open = store.open - 1;
-    enter(t, number, frame, USED);
+    shape_taken(x, t);
+    snapshot y = t;
+    forall f in 0..FRAME_MOST: seats_same(t, x, f, store.mask + 1);
+    let bucket = enter(t, number, frame, USED);
+    shape_same(y, t);
+    assert forall j in store.stack..store.stack + store.open: x[j] == y[j];
+    assert forall j in store.stack..store.stack + store.open: y[j] == t[j];
+    assert forall j in 0..area.len(): b[j] == area[j];
+    page_same(b[p..p + PAGE], area[p..p + PAGE]);
+    cache_taken(x, t, area, frame);
+    assert forall j in 0..PAGE * FIRST_FRAME: a[j] == area[j];
+    assert forall j in 0..Store::open: x[j] == y[j], forall j in Store::frames..Store::loads: x[j] == y[j], Store::at(x).dirty == Store::at(y).dirty;
+    assert forall j in 0..Store::open: v[j] == t[j], forall j in Store::frames..Store::loads: v[j] == t[j], Store::at(v).dirty == store.dirty;
+    if bucket == 0 { return (0, CROWDED); }
     return (p, 0);
 }
 
 fn load(t: &mut [u64], area: &mut [u8], number: usize, want: usize) -> (usize, error) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, want < 281474976710656
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, want < 281474976710656,
+        cache_right(t, area) == true
+    ensures cache_right(t, area) == true,
+        result.1 == 0 ==> result.0 <= area.len() - PAGE && area.read_u64_le(result.0 + 8) % 281474976710656 == want
+            && page_kept(area[result.0..result.0 + PAGE]) == true,
+        result.1 == 0 ==> known(t, number) == true && result.0 % PAGE == 0 && PAGE * FIRST_FRAME <= result.0,
+        forall j in 0..PAGE * FIRST_FRAME: area[j] == old(area[j]), forall j in 0..Store::open: t[j] == old(t[j]),
+        forall j in Store::frames..Store::loads: t[j] == old(t[j]), Store::at(t).dirty == old(Store::at(t).dirty)
 {
     let b = bucket_of(t, number);
     if b == 0 {
         let (p, error) = fetch(t, area, number, want);
         return (p, error);
     }
+    assert known(t, number) == true;
     let cell = t[b];
-    if cell & USED == 0 { t[b] = cell | USED; }
+    frame_found(t, area, b);
+    word_place(cell);
+    snapshot v = t;
+    if cell & USED == 0 {
+        word_used(cell);
+        t[b] = cell | USED;
+        cache_marked(v, t, area, b);
+        assert cell / 2 * 2 == cell;
+        assert t[b] >> 32 == cell >> 32;
+        known_like(v, t, b, number);
+        assert known(t, number) == true;
+        assert cache_right(t, area) == true;
+    }
+    assert cache_right(t, area) == true, known(t, number) == true;
     let p = (cell & PLACE) << 8;
     if area.read_u64_le(p + Page::stamp) & 281474976710655 != want { return (0, DAMAGED); }
     return (p, 0);
@@ -337,12 +1544,53 @@ fn load(t: &mut [u64], area: &mut [u8], number: usize, want: usize) -> (usize, e
 
 inline fn tree_want(stamp: usize, level: usize) -> usize
     requires stamp <= LOW32, level < 256
+    ensures result == stamp + 4294967296 + level * 1099511627776, result < 281474976710656
 {
     return stamp + 4294967296 + (level << 40);
 }
 
 const LONG_WANT: usize = 8589934592;
 const SPACE_WANT: usize = 12884901888;
+
+lemma stamp_split(x: usize, s: usize, k: usize, l: usize)
+    requires s < 4294967296, k < 256, l < 256, x % 281474976710656 == s + 4294967296 * k + l * 1099511627776
+    ensures x / 4294967296 % 256 == k, x / 1099511627776 % 256 == l
+{
+    assert x == x / 281474976710656 * 281474976710656 + x % 281474976710656;
+    assert x == s + 4294967296 * (k + 256 * l + 65536 * (x / 281474976710656));
+    assert x / 4294967296 == k + 256 * (l + 256 * (x / 281474976710656));
+    assert x == (s + 4294967296 * k) + 1099511627776 * (l + 256 * (x / 281474976710656));
+    assert x / 1099511627776 == l + 256 * (x / 281474976710656);
+}
+
+lemma byte_twelve(p: &[u8])
+    requires p.len() == PAGE
+    ensures p.read_u64_le(8) / 4294967296 % 256 == p[12], p.read_u64_le(8) / 1099511627776 % 256 == p[13]
+{
+}
+
+lemma stamp_known(p: &[u8], s: usize, k: usize, l: usize)
+    requires p.len() == PAGE, s < 4294967296, k < 256, l < 256, p.read_u64_le(8) % 281474976710656 == s + 4294967296 * k + l * 1099511627776
+    ensures p[12] == k, p[13] == l
+{
+    byte_twelve(p);
+    stamp_split(p.read_u64_le(8), s, k, l);
+}
+
+lemma want_tree(p: &[u8], stamp: usize, level: usize)
+    requires p.len() == PAGE, page_kept(p) == true, stamp <= LOW32, level < 256,
+        p.read_u64_le(8) % 281474976710656 == stamp + 4294967296 + level * 1099511627776
+    ensures Page::at(p).kind == TREE, Page::at(p).level == level, page_safe(p) == true
+{
+    stamp_known(p, stamp, TREE, level);
+}
+
+lemma want_long(p: &[u8], stamp: usize)
+    requires p.len() == PAGE, page_kept(p) == true, stamp <= LOW32, p.read_u64_le(8) % 281474976710656 == LONG_WANT + stamp
+    ensures Page::at(p).kind == LONG, Page::at(p).count <= PAGE - Chain::SIZE
+{
+    stamp_known(p, stamp, LONG, 0);
+}
 
 fn next_number(t: &mut [u64], area: &mut [u8]) -> (usize, error) with io
     requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
@@ -592,12 +1840,17 @@ fn settle_free(t: &mut [u64], area: &mut [u8]) -> error with io
 }
 
 fn put_record(t: &mut [u64], area: &mut [u8], at: usize, sure: usize, fresh: usize) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, at < 2
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, at < 2, Store::at(t).file < 4294967296
+    ensures forall j in 0..Store::writes: t[j] == old(t[j]), forall j in Store::writes + 1..t.len(): t[j] == old(t[j]),
+        forall j in PAGE * FIRST_FRAME..area.len(): area[j] == old(area[j]), forall j in 0..HEAD_ROOM: area[j] == old(area[j])
 {
     let store = Store::at(t);
     let h = HEAD_ROOM;
     let mut i = 0;
-    while i < PAGE {
+    while i < PAGE
+        invariant i % 8 == 0, i <= PAGE, forall j in PAGE * FIRST_FRAME..area.len(): area[j] == old(area[j]), forall j in 0..HEAD_ROOM: area[j] == old(area[j]),
+            forall j in 0..t.len(): t[j] == old(t[j])
+    {
         area.write_u64_le(h + i, 0);
         i = i + 8;
     }
@@ -605,40 +1858,95 @@ fn put_record(t: &mut [u64], area: &mut [u8], at: usize, sure: usize, fresh: usi
     area.write_u64_le(h + 8, PAGE + (at << 32));
     area.write_u64_le(h + 16, store.txn);
     area.write_u64_le(h + 24, store.now);
-    for k in Store::root..Store::kept { area.write_u64_le(h + 32 + 8 * (k - Store::root), t[k]); }
+    for k in Store::root..Store::kept
+        invariant forall j in PAGE * FIRST_FRAME..area.len(): area[j] == old(area[j]), forall j in 0..HEAD_ROOM: area[j] == old(area[j]),
+            forall j in 0..t.len(): t[j] == old(t[j])
+    {
+        area.write_u64_le(h + 32 + 8 * (k - Store::root), t[k]);
+    }
     area.write_u64_le(h + 120, sure);
     area.write_u64_le(h + 128, fresh);
     area.write_u32_le(h + 136, xxh32(area[h..h + 136]));
-    store.writes = store.writes + 1;
+    store.writes = store.writes.wrapping_add(1);
     return write_to(store.file, area[h..h + PAGE], PAGE * at);
 }
 
 fn settle_disk(t: &mut [u64]) -> error with io
     requires t.len() >= CELLS
+    ensures forall j in 0..Store::syncs: t[j] == old(t[j]), forall j in Store::syncs + 1..t.len(): t[j] == old(t[j])
 {
     let store = Store::at(t);
-    store.syncs = store.syncs + 1;
+    store.syncs = store.syncs.wrapping_add(1);
     return sync_bytes(store.file);
 }
 
-fn undo(t: &mut [u64], area: &[u8]) -> usize
-    requires t.len() >= CELLS
+fn restore_pages(t: &mut [u64], area: &[u8]) -> usize
+    requires t.len() >= CELLS, cache_right(t, area) == true
+    ensures forall j in Store::root..Store::kept: t[j] == old(t[Store::kept + j]),
+        cache_right(t, area) == true, Store::at(t).changes == old(Store::at(t).changes),
+        Store::at(t).active == 0, Store::at(t).bad == 0, Store::at(t).dirty == 0
 {
     let store = Store::at(t);
-    if store.active == 0 { return 0; }
-    for k in Store::root..Store::kept { t[k] = t[Store::kept + k]; }
+    snapshot o = t;
+    for k in Store::root..Store::kept
+        invariant forall j in Store::root..k: t[j] == o[Store::kept + j],
+            forall j in 0..Store::root: t[j] == o[j], forall j in Store::kept..t.len(): t[j] == o[j]
+    {
+        t[k] = t[Store::kept + k];
+    }
+    cache_beside(o, t, area, area);
     let mask = store.mask;
     let mut b = 0;
-    while b <= mask {
+    let mut fuel = mask + 1 + store.frames - store.open;
+    while fuel > 0 && b <= mask
+        invariant cache_right(t, area) == true, shape_right(t) == true, mask == store.mask, b <= mask + 1,
+            fuel + b + store.open == mask + 1 + store.frames, store.changes == Store::at(o).changes,
+            forall j in Store::root..Store::kept: t[j] == o[Store::kept + j]
+    {
+        fuel = fuel - 1;
         let cell = t[CELLS + b];
-        if cell != 0 && Page::at(area, (cell & PLACE) << 8).stamp == store.now { forget(t, CELLS + b); } else {
+        if cell == 0 {
+            b = b + 1;
+            continue;
+        }
+        frame_found(t, area, CELLS + b);
+        word_place(cell);
+        if Page::at(area, (cell & PLACE) << 8).stamp == store.now {
+            stack_room(t, area, CELLS + b);
+            snapshot v = t;
+            forget(t, CELLS + b);
+            cache_given(v, t, area, seat_in(cell));
+        } else {
             b = b + 1;
         }
     }
+    assert b == mask + 1;
+    snapshot w = t;
     store.dirty = 0;
     store.active = 0;
     store.bad = 0;
+    shape_less(w, t);
+    cache_carried(w, t, area, area);
+    return 0;
+}
+
+fn undo(t: &mut [u64], area: &[u8]) -> usize
+    requires t.len() >= CELLS, cache_ready(t, area) == true,
+        Store::at(t).active != 0 ==> Store::at(t).changes < TOP_WORD
+    ensures forall j in Store::root..Store::kept: old(Store::at(t).active) != 0 ==> t[j] == old(t[Store::kept + j]),
+        forall j in 0..t.len(): old(Store::at(t).active) == 0 ==> t[j] == old(t[j]),
+        result == 0, cache_ready(t, area) == true, Store::at(t).active == 0,
+        old(Store::at(t).active) != 0 ==> Store::at(t).bad == 0 && Store::at(t).dirty == 0
+            && Store::at(t).changes == old(Store::at(t).changes) + 1
+{
+    let store = Store::at(t);
+    if store.active == 0 { return 0; }
+    cache_opened(t, area);
+    restore_pages(t, area);
+    snapshot o = t;
     store.changes = store.changes + 1;
+    cache_beside(o, t, area, area);
+    cache_closed(t, area);
     return 0;
 }
 
@@ -673,7 +1981,59 @@ fn finish(t: &mut [u64], area: &mut [u8]) -> error with io
     return 0;
 }
 
-fn arrange(t: &mut [u64], size: usize) -> error {
+lemma top_shift(b: usize)
+    requires 1 <= b, b <= 63
+    ensures TOP_WORD >> 64 - b == (1 << b) - 1
+{
+}
+
+lemma seats_empty(t: &[u64], f: usize, n: usize)
+    requires forall j in 0..n: t[CELLS + j] == 0
+    ensures seats(t, f, n) == 0
+{
+    induction n;
+}
+
+lemma stacked_fresh(t: &[u64], f: usize, top: usize, n: usize)
+    requires n <= top, forall j in 0..n: t[Store::at(t).stack + j] == top - 1 - j
+    ensures stacked(t, f, n) <= 1, f + n < top ==> stacked(t, f, n) == 0
+{
+    induction n;
+}
+
+lemma stack_fresh(t: &[u64], n: usize)
+    requires n <= Store::at(t).frames, forall j in 0..n: t[Store::at(t).stack + j] == FIRST_FRAME + Store::at(t).frames - 1 - j
+    ensures stack_right(t, n) == true
+{
+    induction n;
+}
+
+lemma frames_fresh(t: &[u64], area: &[u8], n: usize)
+    requires Store::at(t).open == Store::at(t).frames, forall j in 0..Store::at(t).mask + 1: t[CELLS + j] == 0,
+        forall j in 0..Store::at(t).frames: t[Store::at(t).stack + j] == FIRST_FRAME + Store::at(t).frames - 1 - j
+    ensures frames_right(t, area, n) == true
+{
+    induction n;
+    seats_empty(t, n - 1, Store::at(t).mask + 1);
+    stacked_fresh(t, n - 1, FIRST_FRAME + Store::at(t).frames, Store::at(t).frames);
+}
+
+lemma cache_fresh(t: &[u64], area: &[u8])
+    requires shape_right(t) == true, FIRST_FRAME + Store::at(t).frames <= area.len() / PAGE,
+        Store::at(t).open == Store::at(t).frames, forall j in 0..Store::at(t).mask + 1: t[CELLS + j] == 0,
+        forall j in 0..Store::at(t).frames: t[Store::at(t).stack + j] == FIRST_FRAME + Store::at(t).frames - 1 - j
+    ensures cache_right(t, area) == true
+{
+    stack_fresh(t, Store::at(t).frames);
+    frames_fresh(t, area, FRAME_MOST);
+}
+
+fn arrange(t: &mut [u64], size: usize) -> error
+    ensures result == 0 ==> CELLS <= t.len() && 2 * PAGE * FIRST_FRAME <= size && shape_right(t) == true
+        && FIRST_FRAME + Store::at(t).frames <= size / PAGE && Store::at(t).open == Store::at(t).frames,
+        forall j in 0..Store::at(t).mask + 1: result == 0 ==> t[CELLS + j] == 0,
+        forall j in 0..Store::at(t).frames: result == 0 ==> t[Store::at(t).stack + j] == FIRST_FRAME + Store::at(t).frames - 1 - j
+{
     let store = Store::at(t);
     if t.len() < CELLS || size < 2 * PAGE * FIRST_FRAME || size > 281474976710656 { return SMALL; }
     let mut frames = size / PAGE - FIRST_FRAME;
@@ -681,39 +2041,79 @@ fn arrange(t: &mut [u64], size: usize) -> error {
     if frames < 128 { return SMALL; }
     if frames > 268435000 { frames = 268435000; }
     let bits = 65 - frames.leading_zeros();
-    for k in 0..CELLS { t[k] = 0; }
+    for k in 0..CELLS
+        invariant forall j in 0..k: t[j] == 0
+    {
+        t[k] = 0;
+    }
     store.shift = 64 - bits;
     store.mask = (1 << bits) - 1;
-    for k in 0..store.mask + 1 { t[CELLS + k] = 0; }
+    assert 1 << bits <= 4 * frames, CELLS + (1 << bits) + 3 * frames <= t.len(), store.mask + 1 == 1 << bits;
+    snapshot m = t;
+    for k in 0..store.mask + 1
+        invariant forall j in 0..CELLS: t[j] == m[j], forall j in 0..k: t[CELLS + j] == 0
+    {
+        t[CELLS + k] = 0;
+    }
     store.stack = CELLS + (1 << bits);
     store.list = store.stack + frames;
     store.frames = frames;
     store.open = frames;
     let from = store.stack;
-    for k in 0..frames { t[from + k] = FIRST_FRAME + frames - 1 - k; }
+    top_shift(bits);
+    assert shape_right(t) == true;
+    snapshot o = t;
+    for k in 0..frames
+        invariant forall j in 0..from: t[j] == o[j],
+            forall j in 0..k: t[from + j] == FIRST_FRAME + frames - 1 - j
+    {
+        t[from + k] = FIRST_FRAME + frames - 1 - k;
+    }
     return 0;
 }
 
 fn empty_cache(t: &mut [u64]) -> usize
-    requires t.len() >= CELLS
+    requires t.len() >= CELLS, shape_right(t) == true
+    ensures shape_right(t) == true, Store::at(t).frames == old(Store::at(t).frames), Store::at(t).open == Store::at(t).frames,
+        forall j in 0..Store::at(t).mask + 1: t[CELLS + j] == 0,
+        forall j in 0..Store::at(t).frames: t[Store::at(t).stack + j] == FIRST_FRAME + Store::at(t).frames - 1 - j,
+        forall j in 0..Store::hand: t[j] == old(t[j])
 {
     let store = Store::at(t);
     let from = store.stack;
     let frames = store.frames;
-    for k in 0..store.mask + 1 { t[CELLS + k] = 0; }
-    for k in 0..frames { t[from + k] = FIRST_FRAME + frames - 1 - k; }
+    dirty_bound(t);
+    snapshot o = t;
+    for k in 0..store.mask + 1
+        invariant forall j in 0..CELLS: t[j] == o[j], forall j in 0..k: t[CELLS + j] == 0
+    {
+        t[CELLS + k] = 0;
+    }
+    for k in 0..frames
+        invariant forall j in 0..CELLS: t[j] == o[j], forall j in 0..Store::at(o).mask + 1: t[CELLS + j] == 0,
+            forall j in 0..k: t[from + j] == FIRST_FRAME + frames - 1 - j
+    {
+        t[from + k] = FIRST_FRAME + frames - 1 - k;
+    }
     store.open = frames;
     store.dirty = 0;
     return 0;
 }
 
+spec fn record_fair(r: &[u8]) -> bool {
+    r.read_u64_le(24) <= LOW32 && r.read_u64_le(40) <= LOW32 && r.read_u64_le(48) <= DEEPEST
+}
+
 fn record_right(r: &[u8], at: usize) -> bool
     requires r.len() == PAGE, at < 2
+    ensures result == true ==> record_fair(r) == true
 {
     if r.read_u64_le(0) != MAGIC || r.read_u64_le(8) != PAGE + (at << 32) { return false; }
     if r.read_u32_le(136) != xxh32(r[0..136]) { return false; }
     if r.read_u64_le(24) > LOW32 || r.read_u64_le(48) > DEEPEST || r.read_u64_le(56) < 2 || r.read_u64_le(56) > LOW32 { return false; }
-    for k in 4..15 {
+    for k in 4..15
+        invariant k > 5 ==> r.read_u64_le(40) <= LOW32
+    {
         if k != 8 && k != 14 && r.read_u64_le(8 * k) > LOW32 { return false; }
     }
     return true;
@@ -721,26 +2121,64 @@ fn record_right(r: &[u8], at: usize) -> bool
 
 fn take_record(t: &mut [u64], r: &[u8]) -> usize
     requires t.len() >= CELLS, r.len() == PAGE
+    ensures forall j in 0..Store::txn: t[j] == old(t[j]), forall j in Store::now + 1..t.len(): t[j] == old(t[j]),
+        record_fair(r) == true ==> Store::at(t).now <= LOW32 && Store::at(t).root_stamp <= LOW32 && Store::at(t).depth <= DEEPEST
 {
     let store = Store::at(t);
     store.txn = r.read_u64_le(16);
     store.now = r.read_u64_le(24);
-    for k in Store::root..Store::kept { t[k] = r.read_u64_le(32 + 8 * (k - Store::root)); }
+    snapshot o = t;
+    for k in Store::root..Store::kept
+        invariant forall j in 0..Store::root: t[j] == o[j], forall j in Store::kept..t.len(): t[j] == o[j],
+            forall j in Store::root..k: t[j] == r.read_u64_le(32 + 8 * (j - Store::root))
+    {
+        t[k] = r.read_u64_le(32 + 8 * (k - Store::root));
+    }
+    return 0;
+}
+
+lemma want_free(p: &[u8], stamp: usize)
+    requires p.len() == PAGE, page_kept(p) == true, stamp <= LOW32, p.read_u64_le(8) % 281474976710656 == SPACE_WANT + stamp
+    ensures Page::at(p).kind == SPACE
+{
+    stamp_known(p, stamp, SPACE, 0);
+}
+
+fn soil_page(t: &mut [u64], area: &mut [u8], number: usize, p: usize) -> usize
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true, known(t, number) == true,
+        Store::at(t).dirty < Store::at(t).frames, p % PAGE == 0, p + PAGE <= area.len(), page_kept(area[p..p + PAGE]) == true
+    ensures cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+        forall j in 0..PAGE * FIRST_FRAME: area[j] == old(area[j]), page_kept(area[p..p + PAGE]) == true,
+        area.read_u64_le(p + 8) == old(area.read_u64_le(p + 8))
+{
+    shape_known(t, area);
+    snapshot o = t;
+    snapshot a = area;
+    let b = bucket_of(t, number);
+    soil(t, area, b);
+    page_marked(a, area, p, seat_in(o[b]));
     return 0;
 }
 
 fn visit_long(t: &mut [u64], area: &mut [u8], first: usize, left: usize) -> (usize, error) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true, Store::at(t).now <= LOW32
+    ensures cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+        forall j in 0..STAGE: area[j] == old(area[j]), result.0 <= left
 {
     let store = Store::at(t);
     let mut number = first;
     let mut count = 0;
-    while number != 0 && count < left {
+    while count < left && number != 0
+        invariant cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+            forall j in 0..STAGE: area[j] == old(area[j]), count <= left
+    {
         let error = reserve(t, area, 4);
         if error != 0 { return (count, error); }
         let (p, lost) = load(t, area, number, LONG_WANT + store.now);
         if lost != 0 { return (count, lost); }
-        if store.mode == EDITS { soil(t, area, bucket_of(t, number)); }
+        if store.mode == EDITS { soil_page(t, area, number, p); }
+        assert cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+            forall j in 0..STAGE: area[j] == old(area[j]);
         count = count + 1;
         number = Chain::at(area, p).link;
     }
@@ -748,29 +2186,48 @@ fn visit_long(t: &mut [u64], area: &mut [u8], first: usize, left: usize) -> (usi
     return (count, 0);
 }
 
+lemma far_known(p: &[u8], i: usize)
+    requires p.len() == PAGE, cells_safe(p, cells(p)) == true, i < cells(p), is_far(p, i) == true
+    ensures cell_place(p, i) + 2 + key_long(p, i) + 12 <= PAGE
+{
+    cell_known(p, cells(p), i);
+}
+
 fn visit(t: &mut [u64], area: &mut [u8], number: usize, level: usize, left: usize) -> (usize, error) with io
     decreases level
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, level < 256
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, level < 256, cache_right(t, area) == true, Store::at(t).now <= LOW32
+    ensures cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+        forall j in 0..STAGE: area[j] == old(area[j]), result.0 <= left
 {
     let store = Store::at(t);
     if left == 0 { return (0, DAMAGED); }
     let mut count = 1;
     let mut i = 0;
     let mut fuel = 510;
-    while fuel > 0 {
+    while fuel > 0
+        invariant cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+            forall j in 0..STAGE: area[j] == old(area[j]), count <= left, i + fuel <= 510
+    {
         fuel = fuel - 1;
         let error = reserve(t, area, 4);
         if error != 0 { return (count, error); }
         let (p, lost) = load(t, area, number, tree_want(store.now, level));
         if lost != 0 { return (count, lost); }
-        if i == 0 && store.mode == EDITS { soil(t, area, bucket_of(t, number)); }
+        if i == 0 && store.mode == EDITS { soil_page(t, area, number, p); }
+        assert cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+            forall j in 0..STAGE: area[j] == old(area[j]), page_kept(area[p..p + PAGE]) == true,
+            area.read_u64_le(p + 8) % 281474976710656 == store.now + 4294967296 + level * 1099511627776;
+        want_tree(area[p..p + PAGE], store.now, level);
+        tree_known(area[p..p + PAGE]);
         let n = Page::at(area, p).count;
         if level == 0 {
             if i >= n { return (count, 0); }
-            let slot = area.read_u64_le(p + Page::SIZE + 8 * i);
+            let slot = slot_at(area[p..p + PAGE], i);
             i = i + 1;
             if slot & FAR == 0 { continue; }
             let at = p + tail_at(area[p..p + PAGE], i - 1);
+            far_known(area[p..p + PAGE], i - 1);
+            assert at + 12 <= p + PAGE;
             if area.read_u32_le(at + 8) != store.now { continue; }
             let (more, torn) = visit_long(t, area, area.read_u32_le(at + 4), left - count);
             count = count + more;
@@ -789,18 +2246,25 @@ fn visit(t: &mut [u64], area: &mut [u8], number: usize, level: usize, left: usiz
 }
 
 fn visit_free(t: &mut [u64], area: &mut [u8], left: usize) -> (usize, error) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true, Store::at(t).now <= LOW32
+    ensures cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+        forall j in 0..STAGE: area[j] == old(area[j]), result.0 <= left
 {
     let store = Store::at(t);
     let mut number = store.held;
     let mut stamp = store.held_stamp;
     let mut count = 0;
-    while number != 0 && stamp == store.now && count < left {
+    while count < left && number != 0 && stamp == store.now
+        invariant cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+            forall j in 0..STAGE: area[j] == old(area[j]), count <= left
+    {
         let error = reserve(t, area, 4);
         if error != 0 { return (count, error); }
         let (p, lost) = load(t, area, number, SPACE_WANT + stamp);
         if lost != 0 { return (count, lost); }
-        if store.mode == EDITS { soil(t, area, bucket_of(t, number)); }
+        if store.mode == EDITS { soil_page(t, area, number, p); }
+        assert cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j]),
+            forall j in 0..STAGE: area[j] == old(area[j]);
         count = count + 1;
         number = Chain::at(area, p).link;
         stamp = Chain::at(area, p).link_stamp;
@@ -811,11 +2275,22 @@ fn visit_free(t: &mut [u64], area: &mut [u8], left: usize) -> (usize, error) wit
 
 fn verify(t: &mut [u64], area: &mut [u8], r: usize) -> error with io
     stack 4096
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, r == HEAD_ROOM || r == UP_ROOM
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, r == HEAD_ROOM || r == UP_ROOM, cache_right(t, area) == true,
+        record_fair(area[r..r + PAGE]) == true
+    ensures cache_right(t, area) == true, Store::at(t).root_stamp <= LOW32, Store::at(t).depth <= DEEPEST,
+        forall j in 0..STAGE: area[j] == old(area[j]), forall j in Store::begins..Store::spilled: t[j] == old(t[j])
 {
     let store = Store::at(t);
+    shape_known(t, area);
+    snapshot o = t;
     empty_cache(t);
+    cache_fresh(t, area);
+    snapshot e = t;
     take_record(t, area[r..r + PAGE]);
+    assert store.now <= LOW32, store.root_stamp <= LOW32, store.depth <= DEEPEST;
+    assert forall j in Store::begins..Store::spilled: o[j] == t[j];
+    shape_same(e, t);
+    cache_carried(e, t, area, area);
     if area.read_u64_le(r + 120) != 0 { return 0; }
     let fresh = area.read_u64_le(r + 128);
     if fresh > BRIEF { return DAMAGED; }
@@ -826,19 +2301,61 @@ fn verify(t: &mut [u64], area: &mut [u8], r: usize) -> error with io
         if torn != 0 { return torn; }
         count = some;
     }
+    assert cache_right(t, area) == true, store.now <= LOW32, store.root_stamp <= LOW32, store.depth <= DEEPEST, count <= fresh,
+        forall j in 0..STAGE: area[j] == old(area[j]), forall j in Store::begins..Store::spilled: o[j] == t[j];
     let more = visit_free(t, area, fresh - count)?;
     if count + more != fresh { return DAMAGED; }
     return 0;
 }
 
+lemma cache_beside(t: &[u64], u: &[u64], a: &[u8], b: &[u8])
+    requires cache_right(t, a) == true, t.len() == u.len(), a.len() == b.len(), forall j in Store::hand..Store::held_txn: t[j] == u[j],
+        Store::at(t).dirty == Store::at(u).dirty, Store::at(t).file == Store::at(u).file, forall j in CELLS..t.len(): t[j] == u[j],
+        forall j in PAGE * FIRST_FRAME..a.len(): a[j] == b[j]
+    ensures cache_right(u, b) == true, shape_right(u) == true
+{
+    shape_known(t, a);
+    shape_same(t, u);
+    forall f in 0..FRAME_MOST: frame_above(a, b, f);
+    cache_carried(t, u, a, b);
+}
+
+lemma record_same(a: &[u8], b: &[u8])
+    requires a.len() == PAGE, b.len() == PAGE, forall j in 0..PAGE: a[j] == b[j]
+    ensures record_fair(a) == true ==> record_fair(b) == true
+{
+}
+
+fn save_record(t: &mut [u64], area: &mut [u8], sure: usize, fresh: usize) -> error with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true, Store::at(t).record <= 1
+    ensures cache_right(t, area) == true, forall j in 0..Store::writes: t[j] == old(t[j])
+{
+    shape_known(t, area);
+    snapshot x = t;
+    snapshot e = area;
+    let kept = put_record(t, area, Store::at(t).record, sure, fresh);
+    cache_beside(x, t, e, area);
+    if kept != 0 { return kept; }
+    snapshot y = t;
+    let error = settle_disk(t);
+    cache_beside(y, t, area, area);
+    return error;
+}
+
 fn recover(t: &mut [u64], area: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true
+    ensures result == 0 ==> cache_right(t, area) == true && Store::at(t).root_stamp <= LOW32 && Store::at(t).depth <= DEEPEST
 {
     let store = Store::at(t);
+    shape_known(t, area);
+    snapshot q = t;
+    snapshot c = area;
     let mut a = HEAD_ROOM;
     let mut b = UP_ROOM;
     let first = read_from(store.file, area[a..a + PAGE], 0);
     let second = read_from(store.file, area[b..b + PAGE], PAGE);
+    cache_beside(q, t, c, area);
+    snapshot o = t;
     if first != 0 && first != STUCK { return first; }
     if second != 0 && second != STUCK { return second; }
     let mut good = true;
@@ -846,7 +2363,9 @@ fn recover(t: &mut [u64], area: &mut [u8]) -> error with io
     if first != 0 { good = false; }
     if second != 0 { other = false; }
     if good { good = record_right(area[a..a + PAGE], 0); }
+    assert good == true ==> record_fair(area[HEAD_ROOM..HEAD_ROOM + PAGE]) == true, cache_right(o, area) == true;
     if other { other = record_right(area[b..b + PAGE], 1); }
+    assert other == true ==> record_fair(area[UP_ROOM..UP_ROOM + PAGE]) == true, cache_right(o, area) == true;
     if good == false && other == false { return DAMAGED; }
     if good == false || other == false { store.fell = 1; }
     let mut swap = false;
@@ -855,42 +2374,78 @@ fn recover(t: &mut [u64], area: &mut [u8]) -> error with io
         if area.read_u64_le(a + 16) < area.read_u64_le(b + 16) { swap = true; }
         if area.read_u64_le(a + 16) == area.read_u64_le(b + 16) && area.read_u64_le(b + 120) != 0 { swap = true; }
     }
+    assert swap == true ==> other == true, swap == false ==> good == true, cache_right(o, area) == true;
     store.record = 0;
     if swap {
         a = UP_ROOM;
         b = HEAD_ROOM;
         store.record = 1;
     }
+    assert record_fair(area[a..a + PAGE]) == true, good == true && other == true ==> record_fair(area[b..b + PAGE]) == true,
+        a == HEAD_ROOM || a == UP_ROOM, b == HEAD_ROOM || b == UP_ROOM, store.record <= 1, cache_right(o, area) == true,
+        forall j in 0..Store::record: t[j] == o[j], forall j in Store::spilled..Store::fell: t[j] == o[j],
+        forall j in Store::fell + 1..t.len(): t[j] == o[j];
+    cache_beside(o, t, area, area);
+    snapshot d = area;
     let mut error = verify(t, area, a);
     let mut sure = area.read_u64_le(a + 120);
     let mut fresh = area.read_u64_le(a + 128);
     if error == DAMAGED && good && other && sure == 0 {
+        record_same(d[b..b + PAGE], area[b..b + PAGE]);
         error = verify(t, area, b);
         sure = area.read_u64_le(b + 120);
         fresh = area.read_u64_le(b + 128);
+        snapshot v = t;
         store.record = 1 - store.record;
         store.fell = 1;
+        cache_beside(v, t, area, area);
     }
+    assert cache_right(t, area) == true, store.root_stamp <= LOW32, store.depth <= DEEPEST, store.record <= 1;
     if error != 0 { return error; }
+    snapshot w = t;
     store.unsure = 1;
     if sure == 1 { store.unsure = 0; }
+    assert forall j in 0..Store::unsure: t[j] == w[j], forall j in Store::unsure + 1..t.len(): t[j] == w[j];
+    cache_beside(w, t, area, area);
     if store.mode == READS {
         return 0;
     }
     write_batch(t, area, store.dirty)?;
-    put_record(t, area, store.record, sure, fresh)?;
-    settle_disk(t)?;
+    assert store.record <= 1, store.root_stamp <= LOW32, store.depth <= DEEPEST;
+    save_record(t, area, sure, fresh)?;
+    assert store.root_stamp <= LOW32, store.depth <= DEEPEST;
     if store.fell == 0 { return 0; }
+    snapshot y = t;
     store.record = 1 - store.record;
     store.unsure = 0;
-    put_record(t, area, store.record, 1, 0)?;
-    return settle_disk(t);
+    assert forall j in 0..Store::record: t[j] == y[j], forall j in Store::hand..Store::unsure: t[j] == y[j],
+        forall j in Store::unsure + 1..t.len(): t[j] == y[j];
+    cache_beside(y, t, area, area);
+    assert store.root_stamp <= LOW32, store.depth <= DEEPEST;
+    let last = save_record(t, area, 1, 0);
+    assert store.root_stamp <= LOW32, store.depth <= DEEPEST;
+    return last;
+}
+
+lemma cache_begun(o: &[u64], t: &[u64], area: &[u8])
+    requires shape_right(o) == true, FIRST_FRAME + Store::at(o).frames <= area.len() / PAGE, Store::at(o).open == Store::at(o).frames,
+        forall j in 0..Store::at(o).mask + 1: o[CELLS + j] == 0,
+        forall j in 0..Store::at(o).frames: o[Store::at(o).stack + j] == FIRST_FRAME + Store::at(o).frames - 1 - j,
+        o.len() == t.len(), Store::at(t).file < 4294967296, Store::at(t).dirty == Store::at(o).dirty,
+        forall j in Store::hand..Store::held_txn: t[j] == o[j], forall j in CELLS..o.len(): t[j] == o[j]
+    ensures cache_right(t, area) == true
+{
+    assert shape_right(t) == true;
+    cache_fresh(t, area);
 }
 
 fn draw_salt(t: &mut [u64], area: &mut [u8]) -> error with io
     requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    ensures forall j in 0..Store::salt: t[j] == old(t[j]), forall j in Store::salt + 1..t.len(): t[j] == old(t[j])
 {
-    loop {
+    loop
+        invariant forall j in 0..t.len(): t[j] == old(t[j])
+    {
         let (_, error) = random(area[HEAD_ROOM..HEAD_ROOM + 8]);
         if error == 0 {
             Store::at(t).salt = area.read_u32_le(HEAD_ROOM);

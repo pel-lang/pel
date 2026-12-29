@@ -68,6 +68,8 @@ spec fn key_byte(p: &[u8], i: usize, k: usize) -> usize {
     if k < key_long(p, i) { p[cell_place(p, i) + 2 + k] } else { 0 }
 }
 
+spec fn slot_head(p: &[u8], i: usize) -> usize { Slot::at(p, Page::SIZE + Slot::SIZE * i).head }
+
 spec fn head_right(p: &[u8], i: usize, k: usize) -> bool {
     Slot::at(p, Page::SIZE + Slot::SIZE * i).head
         == ((key_byte(p, i, k) * 256 + key_byte(p, i, k + 1)) * 256 + key_byte(p, i, k + 2)) * 256 + key_byte(p, i, k + 3)
@@ -93,13 +95,36 @@ spec fn page_right(p: &[u8]) -> bool {
         && Page::at(p).top + cells_long(p, cells(p)) + Page::at(p).dead == PAGE && slots_right(p, cells(p)) == true
 }
 
+spec fn tail_kept(p: &[u8], i: usize) -> bool {
+    if Page::at(p).level > 0 { is_far(p, i) == false && p.read_u16_le(cell_place(p, i)) == 8 } else {
+        is_far(p, i) == false || p.read_u16_le(cell_place(p, i)) == 12
+    }
+}
+
+spec fn cell_safe(p: &[u8], i: usize) -> bool {
+    Page::at(p).top <= cell_place(p, i) && cell_place(p, i) + 2 + key_long(p, i) <= PAGE
+        && cell_place(p, i) + cell_long(p, i) <= PAGE && key_long(p, i) <= KEY_MOST
+        && Page::at(p).skip <= key_long(p, i) && tail_kept(p, i) == true
+}
+
+spec fn cells_safe(p: &[u8], n: usize) -> bool {
+    if n == 0 { true } else {
+        Page::SIZE + Slot::SIZE * n <= p.len() && cells_safe(p, n - 1) == true && cell_safe(p, n - 1) == true
+    }
+}
+
+spec fn page_safe(p: &[u8]) -> bool { page_frame(p) == true && cells_safe(p, cells(p)) == true }
+
 fn copy(to: &mut [u8], from: &[u8]) -> usize
     requires from.len() <= to.len()
+    ensures result == from.len(), forall j in 0..from.len(): to[j] == from[j],
+        forall j in from.len()..to.len(): to[j] == old(to[j])
 {
     let n = from.len();
     let mut i = 0;
     while n - i >= 16
-        invariant i <= n
+        invariant i <= n, forall j in 0..i: to[j] == from[j],
+            forall j in n..to.len(): to[j] == old(to[j])
     {
         to.write_u64_le(i, from.read_u64_le(i));
         to.write_u64_le(i + 8, from.read_u64_le(i + 8));
@@ -113,7 +138,10 @@ fn copy(to: &mut [u8], from: &[u8]) -> usize
         to.write_u32_le(i, from.read_u32_le(i));
         i = i + 4;
     }
-    while i < n {
+    while i < n
+        invariant i <= n, forall j in 0..i: to[j] == from[j],
+            forall j in n..to.len(): to[j] == old(to[j])
+    {
         to[i] = from[i];
         i = i + 1;
     }
@@ -121,19 +149,23 @@ fn copy(to: &mut [u8], from: &[u8]) -> usize
 }
 
 fn common(a: &[u8], b: &[u8]) -> usize
-    ensures result <= a.len(), result <= b.len()
+    ensures result <= a.len(), result <= b.len(),
+        result < a.len() && result < b.len() ==> a[result] != b[result],
+        forall j in 0..result: a[j] == b[j]
 {
     let mut n = a.len();
     if b.len() < n { n = b.len(); }
     let mut i = 0;
     while n - i >= 8
-        invariant i <= n
+        invariant i <= n, forall j in 0..i: a[j] == b[j]
     {
         let x = a.read_u64_le(i) ^ b.read_u64_le(i);
         if x != 0 { return i + (x.trailing_zeros() >> 3); }
         i = i + 8;
     }
-    while i < n {
+    while i < n
+        invariant i <= n, forall j in 0..i: a[j] == b[j]
+    {
         if a[i] != b[i] { return i; }
         i = i + 1;
     }
@@ -142,8 +174,42 @@ fn common(a: &[u8], b: &[u8]) -> usize
 
 enum Order { Less, Same, More }
 
-fn order(a: &[u8], b: &[u8]) -> Order {
+const LESS: usize = 0;
+const SAME: usize = 1;
+const MORE: usize = 2;
+
+spec fn byte_order(a: &[u8], b: &[u8], i: usize) -> usize {
+    if i == a.len() {
+        if i == b.len() { SAME } else { LESS }
+    } else { if i == b.len() { MORE } else { if a[i] < b[i] { LESS } else { MORE } } }
+}
+
+spec fn compare_from(a: &[u8], b: &[u8], i: usize, n: usize) -> usize {
+    if n == 0 { byte_order(a, b, i) } else {
+        if i < b.len() && a[i] == b[i] { compare_from(a, b, i + 1, n - 1) } else { byte_order(a, b, i) }
+    }
+}
+
+spec fn compare_bytes(a: &[u8], b: &[u8]) -> usize { compare_from(a, b, 0, a.len()) }
+
+lemma compare_prefix(a: &[u8], b: &[u8], i: usize, n: usize, k: usize)
+    requires i + n == a.len(), i <= k, k <= a.len(), k <= b.len(),
+        k < a.len() && k < b.len() ==> a[k] != b[k],
+        forall j in i..k: a[j] == b[j]
+    ensures compare_from(a, b, i, n) == byte_order(a, b, k)
+{
+    induction n;
+    if i < k { compare_prefix(a, b, i + 1, n - 1, k); }
+}
+
+fn order(a: &[u8], b: &[u8]) -> Order
+    ensures result == Order::Same ==> a == b, a == b ==> result == Order::Same,
+        result == Order::Less ==> compare_bytes(a, b) == LESS,
+        result == Order::Same ==> compare_bytes(a, b) == SAME,
+        result == Order::More ==> compare_bytes(a, b) == MORE
+{
     let n = common(a, b);
+    compare_prefix(a, b, 0, a.len(), n);
     if n == a.len() {
         if n == b.len() { return Order::Same; }
         return Order::Less;
@@ -153,18 +219,77 @@ fn order(a: &[u8], b: &[u8]) -> Order {
     return Order::More;
 }
 
+spec fn probe_byte(key: &[u8], i: usize) -> usize {
+    if i < key.len() { key[i] } else { 0 }
+}
+
+spec fn head_bytes(key: &[u8], skip: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { head_bytes(key, skip, n - 1) * 256 + probe_byte(key, skip + (n - 1)) }
+}
+
+lemma unpack_word(x: usize, a: usize, b: usize, c: usize, d: usize)
+    requires a < 256, b < 256, c < 256, d < 256, x == a + 256 * (b + 256 * (c + 256 * d))
+    ensures x % 256 == a, x / 256 % 256 == b, x / 65536 % 256 == c, x / 16777216 == d
+{}
+
+lemma alternate_bytes(x: usize)
+    ensures x & 16711935 == x % 256 + x / 65536 % 256 * 65536
+{}
+
+lemma interleaved(x: usize, y: usize)
+    requires x <= LOW32, y <= LOW32, x & 16711935 == 0
+    ensures x | (y & 16711935) == x + (y & 16711935)
+{
+    assert x & (y & 16711935) == (x & 16711935) & y;
+    assert x & (y & 16711935) == 0;
+}
+
+lemma shift_mask(x: usize, a: usize, b: usize)
+    requires a < 256, b < 256, x == a + b * 65536
+    ensures x << 8 & 16711935 == 0, x << 8 == x * 256, x << 8 <= LOW32
+{
+    alternate_bytes(x << 8);
+}
+
+lemma rotate_halves(x: usize)
+    requires x <= LOW32
+    ensures (x << 16 | x >> 16) & LOW32 == (x % 65536) * 65536 + x / 65536
+{
+    assert (x << 16 | x >> 16) / 4294967296 == x / 65536;
+}
+
+lemma reverse_word(x: usize, a: usize, b: usize, c: usize, d: usize)
+    requires a < 256, b < 256, c < 256, d < 256, x == a + 256 * (b + 256 * (c + 256 * d))
+    ensures ((((x & 16711935) << 8 | x >> 8 & 16711935) << 16 | ((x & 16711935) << 8 | x >> 8 & 16711935) >> 16) & LOW32)
+        == ((a * 256 + b) * 256 + c) * 256 + d
+{
+    unpack_word(x, a, b, c, d);
+    alternate_bytes(x);
+    alternate_bytes(x / 256);
+    shift_mask(x & 16711935, a, c);
+    interleaved((x & 16711935) << 8, x >> 8);
+    assert ((x & 16711935) << 8 | x >> 8 & 16711935) / 65536 == c * 256 + d;
+    rotate_halves((x & 16711935) << 8 | x >> 8 & 16711935);
+}
+
 fn head_of(key: &[u8], skip: usize) -> usize
-    ensures result <= LOW32
+    requires skip <= key.len()
+    ensures result <= LOW32, result == head_bytes(key, skip, 4)
 {
     if skip + 4 <= key.len() {
         let x = key.read_u32_le(skip);
+        reverse_word(x, key[skip], key[skip + 1], key[skip + 2], key[skip + 3]);
         let y = (x & 16711935) << 8 | x >> 8 & 16711935;
         return (y << 16 | y >> 16) & LOW32;
     }
     let mut h = 0;
     let mut i = skip;
     let mut k = 0;
-    while k < 4 {
+    while k < 4
+        invariant k <= 4, i <= key.len(), i <= skip + k, i < key.len() ==> i == skip + k,
+            h == head_bytes(key, skip, k), h <= LOW32, k < 4 ==> h < 16777216,
+            k < 3 ==> h < 65536, k < 2 ==> h < 256, k == 0 ==> h == 0
+    {
         h = h << 8;
         if i < key.len() {
             h = h | key[i];
@@ -177,6 +302,8 @@ fn head_of(key: &[u8], skip: usize) -> usize
 
 inline fn slot_at(p: &[u8], i: usize) -> usize
     requires p.len() == PAGE, i < 508
+    ensures result >> 32 == slot_head(p, i), result >> 16 & 65535 == cell_place(p, i), result & 32767 == key_long(p, i),
+        result & FAR == 0 ==> is_far(p, i) == false, result & FAR != 0 ==> is_far(p, i) == true
 {
     return p.read_u64_le(Page::SIZE + Slot::SIZE * i);
 }
@@ -187,77 +314,279 @@ inline fn key_size(slot: usize) -> usize { return slot & 32767; }
 
 inline fn key_at(slot: usize) -> usize { return (slot >> 16 & 65535) + 2; }
 
-fn tail_at(p: &[u8], i: usize) -> usize
-    requires p.len() == PAGE, i < Page::at(p).count, Page::at(p).count <= 508
+lemma tie_step(half: usize, limit: usize, head: usize)
+    requires head <= LOW32, LOW32 <= limit, limit <= 8589934591
+    ensures half * (limit - head >> 32) <= half,
+        head < limit - LOW32 ==> half * (limit - head >> 32) == half,
+        limit - LOW32 <= head ==> half * (limit - head >> 32) == 0
 {
+    if limit - head >> 32 == 0 { assert half * (limit - head >> 32) == 0; } else { assert limit - head >> 32 == 1; }
+}
+
+lemma cell_known(p: &[u8], n: usize, i: usize)
+    requires cells_safe(p, n) == true, i < n
+    ensures cell_safe(p, i) == true, cell_place(p, i) + 2 + key_long(p, i) <= PAGE,
+        cell_place(p, i) + cell_long(p, i) <= PAGE, Page::at(p).skip <= key_long(p, i),
+        Page::at(p).level > 0 ==> cell_place(p, i) + 2 + key_long(p, i) <= PAGE - 8
+{
+    induction n;
+}
+
+fn tail_at(p: &[u8], i: usize) -> usize
+    requires p.len() == PAGE, i < Page::at(p).count, Page::at(p).count <= 508, cells_safe(p, cells(p)) == true
+    ensures result == cell_place(p, i) + 2 + key_long(p, i), result <= PAGE
+{
+    cell_known(p, cells(p), i);
     let slot = slot_at(p, i);
     return key_at(slot) + key_size(slot);
 }
 
 fn cell_size(p: &[u8], i: usize) -> usize
-    requires p.len() == PAGE, i < Page::at(p).count, Page::at(p).count <= 508
+    requires p.len() == PAGE, i < Page::at(p).count, Page::at(p).count <= 508, cells_safe(p, cells(p)) == true
+    ensures result == cell_long(p, i), cell_place(p, i) + result <= PAGE
 {
+    cell_known(p, cells(p), i);
     let slot = slot_at(p, i);
     return 2 + key_size(slot) + p.read_u16_le(cell_of(slot));
 }
 
 fn child_at(p: &[u8], i: usize) -> usize
-    requires p.len() == PAGE, i <= Page::at(p).count, Page::at(p).count <= 508
+    requires p.len() == PAGE, i <= Page::at(p).count, Page::at(p).count <= 508,
+        cells_safe(p, cells(p)) == true, Page::at(p).level > 0
     ensures result <= PAGE - 8
 {
     if i == 0 { return Page::child; }
+    cell_known(p, cells(p), i - 1);
     return tail_at(p, i - 1);
 }
 
-fn first_tie(p: &[u8], n: usize, limit: usize) -> usize
-    requires p.len() == PAGE, 0 < n, n <= 508, limit <= 8589934591
-    ensures result <= n
+spec fn heads_ordered(p: &[u8], n: usize) -> bool {
+    if n == 0 { true } else {
+        heads_ordered(p, n - 1) == true && (n == 1 || slot_head(p, n - 2) <= slot_head(p, n - 1))
+    }
+}
+
+spec fn head_rank(p: &[u8], n: usize, x: usize) -> usize {
+    if n == 0 { 0 } else { if slot_head(p, n - 1) < x { n } else { head_rank(p, n - 1, x) } }
+}
+
+lemma head_last(p: &[u8], i: usize, n: usize)
+    requires heads_ordered(p, n) == true, i < n
+    ensures slot_head(p, i) <= slot_head(p, n - 1)
 {
+    induction n;
+}
+
+lemma head_position(p: &[u8], n: usize, x: usize, i: usize)
+    ensures head_rank(p, n, x) <= n,
+        heads_ordered(p, n) == true && i < n && i < head_rank(p, n, x) ==> slot_head(p, i) < x,
+        heads_ordered(p, n) == true && i < n && head_rank(p, n, x) <= i ==> x <= slot_head(p, i)
+{
+    induction n;
+    if heads_ordered(p, n) == true && i < n { head_last(p, i, n); }
+}
+
+fn first_tie(p: &[u8], n: usize, limit: usize) -> usize
+    requires p.len() == PAGE, 0 < n, n <= 508, LOW32 <= limit, limit <= 8589934591
+    ensures result <= n, heads_ordered(p, n) == true ==> result == head_rank(p, n, limit - LOW32)
+{
+    head_position(p, n, limit - LOW32, 0);
     let mut low = 0;
     let mut size = n;
     while size > 1
-        invariant 1 <= size, low + size <= n
+        invariant 1 <= size, low + size <= n,
+            heads_ordered(p, n) == true ==> low <= head_rank(p, n, limit - LOW32),
+            heads_ordered(p, n) == true ==> head_rank(p, n, limit - LOW32) <= low + size
     {
         let half = size >> 1;
+        head_position(p, n, limit - LOW32, low + half - 1);
+        tie_step(half, limit, p.read_u64_le(Page::SIZE - Slot::SIZE + Slot::SIZE * (low + half)) >> 32);
         low = low + half * (limit - (p.read_u64_le(Page::SIZE - Slot::SIZE + Slot::SIZE * (low + half)) >> 32) >> 32);
         size = size - half;
     }
+    head_position(p, n, limit - LOW32, low);
+    tie_step(1, limit, p.read_u64_le(Page::SIZE + Slot::SIZE * low) >> 32);
     return low + (limit - (p.read_u64_le(Page::SIZE + Slot::SIZE * low) >> 32) >> 32);
 }
 
+spec fn compare_cell(p: &[u8], key: &[u8], i: usize) -> usize {
+    compare_bytes(p[cell_place(p, i) + 2..cell_place(p, i) + 2 + key_long(p, i)], key)
+}
+
+spec fn key_rank(p: &[u8], key: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        key_rank(p, key, n - 1) + if compare_cell(p, key, n - 1) == LESS { 1 } else { 0 }
+    }
+}
+
+spec fn key_present(p: &[u8], key: &[u8], n: usize) -> bool {
+    if n == 0 { false } else { key_present(p, key, n - 1) == true || compare_cell(p, key, n - 1) == SAME }
+}
+
+spec fn after_key(p: &[u8], key: &[u8], n: usize) -> usize {
+    key_rank(p, key, n) + if key_present(p, key, n) == true { 1 } else { 0 }
+}
+
+spec fn keys_partitioned(p: &[u8], key: &[u8], n: usize) -> bool {
+    if n == 0 { true } else {
+        keys_partitioned(p, key, n - 1) == true
+            && (compare_cell(p, key, n - 1) == MORE || key_rank(p, key, n - 1) == n - 1)
+    }
+}
+
+lemma key_position(p: &[u8], key: &[u8], n: usize, i: usize)
+    requires keys_partitioned(p, key, n) == true
+    ensures key_rank(p, key, n) <= after_key(p, key, n), after_key(p, key, n) <= n,
+        i < n && compare_cell(p, key, i) == LESS ==> i < key_rank(p, key, n),
+        i < n && compare_cell(p, key, i) == SAME ==> i == key_rank(p, key, n) && key_present(p, key, n) == true,
+        i < n && compare_cell(p, key, i) == MORE ==> after_key(p, key, n) <= i
+{
+    induction n;
+}
+
+spec fn prefix_length(key: &[u8], skip: usize) -> usize {
+    if key.len() < skip { key.len() } else { skip }
+}
+
+spec fn prefix_order(p: &[u8], key: &[u8]) -> usize {
+    compare_bytes(key[0..prefix_length(key, Page::at(p).skip)],
+        p[cell_place(p, 0) + 2..cell_place(p, 0) + 2 + Page::at(p).skip])
+}
+
+spec fn query_head(p: &[u8], key: &[u8]) -> usize { head_bytes(key, Page::at(p).skip, 4) }
+
+spec fn directory_agrees(p: &[u8], key: &[u8], n: usize, side: usize, head: usize) -> bool {
+    if n == 0 { true } else {
+        directory_agrees(p, key, n - 1, side, head) == true && if side == LESS { compare_cell(p, key, n - 1) == MORE } else {
+            if side == MORE { compare_cell(p, key, n - 1) == LESS } else {
+                if slot_head(p, n - 1) < head { compare_cell(p, key, n - 1) == LESS } else {
+                    slot_head(p, n - 1) == head || compare_cell(p, key, n - 1) == MORE
+                }
+            }
+        }
+    }
+}
+
+spec fn indexed_for(p: &[u8], key: &[u8], n: usize) -> bool {
+    n == 0 || (heads_ordered(p, n) == true && keys_partitioned(p, key, n) == true
+        && directory_agrees(p, key, n, prefix_order(p, key), query_head(p, key)) == true)
+}
+
+lemma key_window(p: &[u8], key: &[u8], n: usize, side: usize, head: usize)
+    requires keys_partitioned(p, key, n) == true, directory_agrees(p, key, n, side, head) == true
+    ensures key_rank(p, key, n) <= after_key(p, key, n), after_key(p, key, n) <= n,
+        side == LESS ==> after_key(p, key, n) == 0,
+        side == MORE ==> key_rank(p, key, n) == n,
+        side == SAME ==> head_rank(p, n, head) <= key_rank(p, key, n),
+        side == SAME ==> after_key(p, key, n) <= head_rank(p, n, head + 1)
+{
+    induction n;
+    key_position(p, key, n, n - 1);
+}
+
+lemma locate_key(p: &[u8], key: &[u8], n: usize, i: usize)
+    requires i < n
+    ensures indexed_for(p, key, n) == true ==> heads_ordered(p, n) == true,
+        indexed_for(p, key, n) == true ==> key_rank(p, key, n) <= after_key(p, key, n) && after_key(p, key, n) <= n,
+        indexed_for(p, key, n) == true && prefix_order(p, key) == LESS ==> key_rank(p, key, n) == 0 && key_present(p, key, n) == false,
+        indexed_for(p, key, n) == true && prefix_order(p, key) == MORE ==> key_rank(p, key, n) == n && key_present(p, key, n) == false,
+        indexed_for(p, key, n) == true && prefix_order(p, key) == SAME ==> head_rank(p, n, query_head(p, key)) <= key_rank(p, key, n),
+        indexed_for(p, key, n) == true && prefix_order(p, key) == SAME ==> after_key(p, key, n) <= head_rank(p, n, query_head(p, key) + 1),
+        indexed_for(p, key, n) == true && compare_cell(p, key, i) == LESS ==> i < key_rank(p, key, n),
+        indexed_for(p, key, n) == true && compare_cell(p, key, i) == SAME ==> i == key_rank(p, key, n) && key_present(p, key, n) == true,
+        indexed_for(p, key, n) == true && compare_cell(p, key, i) == MORE ==> after_key(p, key, n) <= i
+{
+    if indexed_for(p, key, n) == true {
+        key_window(p, key, n, prefix_order(p, key), query_head(p, key));
+        key_position(p, key, n, i);
+    }
+}
+
+lemma head_stop(p: &[u8], n: usize, x: usize, i: usize)
+    requires i <= n
+    ensures head_rank(p, n, x + 1) <= n,
+        i < n && heads_ordered(p, n) == true && head_rank(p, n, x) <= i && slot_head(p, i) != x ==> head_rank(p, n, x + 1) <= i
+{
+    head_position(p, n, x, i);
+    head_position(p, n, x + 1, i);
+}
+
+lemma gap_at(p: &[u8], key: &[u8], n: usize, i: usize)
+    ensures i <= key_rank(p, key, n) && after_key(p, key, n) <= i ==> i == key_rank(p, key, n) && key_present(p, key, n) == false
+{}
+
+lemma prefix_decision(p: &[u8], key: &[u8], at: usize, skip: usize, k: usize)
+    requires at == cell_place(p, 0) + 2, skip == Page::at(p).skip,
+        k <= key.len(), k <= skip, at + skip <= p.len(),
+        k < key.len() && k < skip ==> key[k] != p[at + k],
+        forall j in 0..k: key[j] == p[at + j]
+    ensures k == skip ==> prefix_order(p, key) == SAME,
+        k < skip && k == key.len() ==> prefix_order(p, key) == LESS,
+        k < skip && k < key.len() && key[k] < p[at + k] ==> prefix_order(p, key) == LESS,
+        k < skip && k < key.len() && p[at + k] <= key[k] ==> prefix_order(p, key) == MORE
+{
+    compare_prefix(key[0..prefix_length(key, skip)], p[at..at + skip], 0, prefix_length(key, skip), k);
+}
+
+lemma cell_order(p: &[u8], key: &[u8], i: usize, at: usize, length: usize)
+    requires at == cell_place(p, i) + 2, length == key_long(p, i)
+    ensures compare_cell(p, key, i) == compare_bytes(p[at..at + length], key)
+{}
+
 fn find(p: &[u8], key: &[u8]) -> (usize, bool)
-    requires p.len() == PAGE, Page::at(p).count <= 508
+    requires p.len() == PAGE, page_safe(p) == true
+    ensures result.0 <= cells(p), result.1 == true ==> result.0 < cells(p),
+        result.1 == true ==> p[cell_place(p, result.0) + 2..cell_place(p, result.0) + 2 + key_long(p, result.0)] == key,
+        indexed_for(p, key, cells(p)) == true ==> result.0 == key_rank(p, key, cells(p)),
+        indexed_for(p, key, cells(p)) == true ==> result.1 == key_present(p, key, cells(p))
 {
     let page = Page::at(p);
     let n = page.count;
     if n == 0 { return (0, false); }
     let skip = page.skip;
+    cell_known(p, cells(p), 0);
+    locate_key(p, key, n, 0);
     if skip > 0 {
         let at = key_at(slot_at(p, 0));
         let same = common(key, p[at..at + skip]);
+        prefix_decision(p, key, at, skip, same);
         if same < skip {
             if same == key.len() { return (0, false); }
             if key[same] < p[at + same] { return (0, false); }
             return (n, false);
         }
     }
+    assert skip <= key.len(), prefix_order(p, key) == SAME;
     let head = head_of(key, skip);
+    assert head == query_head(p, key);
     let mut low = first_tie(p, n, head + LOW32);
+    gap_at(p, key, n, low);
     if low == n { return (n, false); }
+    head_stop(p, n, head, low);
     let slot = slot_at(p, low);
     if slot >> 32 != head { return (low, false); }
+    head_stop(p, n, head, low + 1);
     let mut high = low + 1;
     if high < n {
         if slot_at(p, high) >> 32 == head { high = first_tie(p, n, head + LOW32 + 1); }
     }
-    while low < high {
+    assert heads_ordered(p, n) == true ==> head_rank(p, n, head + 1) <= high;
+    while low < high
+        invariant low <= n, high <= n,
+            indexed_for(p, key, n) == true ==> low <= key_rank(p, key, n),
+            indexed_for(p, key, n) == true ==> after_key(p, key, n) <= high
+    {
         let middle = low + high >> 1;
+        cell_known(p, cells(p), middle);
+        locate_key(p, key, n, middle);
         let here = slot_at(p, middle);
         let at = key_at(here);
+        cell_order(p, key, middle, at, here & 32767);
         let way = order(p[at..at + key_size(here)], key);
         if way == Order::Same { return (middle, true); }
         if way == Order::Less { low = middle + 1; } else { high = middle; }
     }
+    gap_at(p, key, n, low);
     return (low, false);
 }
 
@@ -418,6 +747,7 @@ fn keep_cells(p: &mut [u8], n: usize, spare: &mut [u8]) -> usize
 
 fn cells_fit(p: &[u8]) -> bool
     requires p.len() == PAGE
+    ensures result == true ==> page_safe(p) == true
 {
     let page = Page::at(p);
     let n = page.count;
@@ -428,7 +758,9 @@ fn cells_fit(p: &[u8]) -> bool
     if Page::SIZE + Slot::SIZE * n > top { return false; }
     let mut used = 0;
     let mut i = 0;
-    while i < n {
+    while i < n
+        invariant i <= n, cells_safe(p, i) == true, used <= PAGE * i
+    {
         let slot = slot_at(p, i);
         let at = cell_of(slot);
         let size = key_size(slot);
@@ -447,12 +779,15 @@ fn cells_fit(p: &[u8]) -> bool
 }
 
 fn cells_apart(p: &[u8], m: &mut [u64]) -> bool
-    requires p.len() == PAGE, m.len() == 65, Page::at(p).count <= 508
+    requires p.len() == PAGE, m.len() == 65, Page::at(p).count <= 508, cells_safe(p, cells(p)) == true
 {
     let n = Page::at(p).count;
     for k in 0..65 { m[k] = 0; }
     let mut i = 0;
-    while i < n {
+    while i < n
+        invariant i <= n
+    {
+        cell_known(p, cells(p), i);
         let at = cell_of(slot_at(p, i));
         let bit = 1 << at % 64;
         if m[at / 64] & bit != 0 { return false; }
@@ -460,12 +795,17 @@ fn cells_apart(p: &[u8], m: &mut [u64]) -> bool
         i = i + 1;
     }
     i = 0;
-    while i < n {
+    while i < n
+        invariant i <= n
+    {
+        cell_known(p, cells(p), i);
         let from = cell_of(slot_at(p, i)) + 1;
         let to = from - 1 + cell_size(p, i);
         let mut w = from / 64;
         let mut x = m[w] >> from % 64 << from % 64;
-        while w < to / 64 {
+        while w < to / 64
+            invariant w <= to / 64
+        {
             if x != 0 { return false; }
             w = w + 1;
             x = m[w];

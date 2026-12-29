@@ -203,7 +203,8 @@ qed"#,
             let given = format!(" {TRY}").repeat(known);
             let arrive = " { simp [UPDATE_def] }".repeat(count);
             let run = go("H", "r", "h");
-            format!("have ready \"hold{tag} H G{tables} R W r h\" {{ unfold [hold{tag}_def]; conjs >> assumption }}\n  {open}\n  {run}{given} {{ apply arrive{first}{arrive} {{ intro; have away \"~(j = 31)\" {{ assumption }}; simp [UPDATE_def, away] }} {{ simp [UPDATE_def] }} {{ apply still_same; assumption }} }}\n")
+            let initial = self.start_execution();
+            format!("have ready \"hold{tag} H G{tables} R W r h\" {{ unfold [hold{tag}_def]; conjs >> assumption }}\n  {open}\n  {run}{given} {{ apply arrive{first}{initial}{arrive} {{ intro; have away \"~(j = 31)\" {{ assumption }}; simp [UPDATE_def, away] }} {{ simp [UPDATE_def] }} {{ apply still_same; assumption }} }}\n")
         };
         let steps = self.sinks();
         let start = place(4 * steps.len());
@@ -385,7 +386,7 @@ qed"#,
         let (second, open) = match count {
             1 => (String::new(), "expected_def, promises_def"),
             _ => (
-                "  split { rewrite [second_def]; assumption }\n".into(),
+                "  split { rewrite [second_def]; conjs >> assumption }\n".into(),
                 "expected_def",
             ),
         };

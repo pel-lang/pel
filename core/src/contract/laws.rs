@@ -73,6 +73,26 @@ impl<E> super::Terms<'_, E> {
     }
 }
 
+impl Model {
+    pub(crate) fn frame_proof(&self, version: Version) -> Result<String, String> {
+        let mut proof = String::new();
+        for store in self.writes(version).into_iter().rev() {
+            let member = self.signature.allows(store.region)?;
+            if store.size == Size::Byte {
+                writeln!(proof, "    apply frame_store {{ {member} }}").unwrap();
+            } else {
+                writeln!(proof, "    apply frame_packed {{ intro; {member} }}").unwrap();
+            }
+        }
+        if self.base(version) == Version::Loop {
+            proof.push_str("    apply live_frame; assumption");
+        } else {
+            proof.push_str("    apply frame_empty");
+        }
+        Ok(proof)
+    }
+}
+
 struct Derivation<'a> {
     model: &'a Model,
     phase: Phase,
@@ -125,19 +145,8 @@ impl Derivation<'_> {
         }
         if self.model.signature.has_writes() {
             self.proof.push_str("  {\n");
-            for store in self.model.writes(version).into_iter().rev() {
-                let member = self.model.signature.allows(store.region)?;
-                if store.size == Size::Byte {
-                    writeln!(self.proof, "    apply frame_store {{ {member} }}").unwrap();
-                } else {
-                    writeln!(self.proof, "    apply frame_packed {{ intro; {member} }}").unwrap();
-                }
-            }
-            if self.model.base(version) == Version::Loop {
-                self.proof.push_str("    apply live_frame; assumption }\n");
-            } else {
-                self.proof.push_str("    apply frame_empty }\n");
-            }
+            self.proof.push_str(&self.model.frame_proof(version)?);
+            self.proof.push_str(" }\n");
         } else {
             self.proof.push_str("  { simp | close }\n");
         }

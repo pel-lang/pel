@@ -348,7 +348,15 @@ impl Maker<'_> {
         let spec = &self.specs[k];
         self.first.insert((k, at), self.made.len());
         let first = self.made.len();
-        for end in ends.into_iter().take(WAYS) {
+        let mut ways = ends
+            .iter()
+            .take(WAYS)
+            .map(|e| vec![e.clone()])
+            .collect::<Vec<_>>();
+        if (2..=WAYS).contains(&ends.len()) {
+            ways.push(ends);
+        }
+        for ends in ways {
             let call = |own: &str| {
                 let args = spec.params.iter().enumerate();
                 let args = args.map(|(i, p)| name(if i == at { own } else { &p.0 }));
@@ -370,7 +378,8 @@ impl Maker<'_> {
                 let [a, b] = [&own, &twin].map(|n| Expr::Length(n.clone()));
                 requires.push(claim(None, Vec::new(), Condition(a, Cmp::Eq, b)));
             }
-            let guard = Condition(end, Cmp::Le, name(&most));
+            let below = |end: Expr| Condition(end, Cmp::Le, name(&most));
+            let guards = ends.into_iter().map(below).collect();
             let goal = Condition(call(&own), Cmp::Eq, call(&twin));
             let mut names = (1..).map(|n| match n {
                 1 => format!("{}_keeps_{own}", spec.name),
@@ -378,7 +387,7 @@ impl Maker<'_> {
             });
             let own_name = names.find(|n| taken.insert(n.clone())).expect("a name");
             let mut params = spec.params.clone();
-            params.push((twin.clone(), BYTES));
+            params.push((twin.clone(), spec.params[at].1));
             params.push((most.clone(), Kind::Scalar(Width::Word)));
             let index = self.made.len();
             let steps = steps
@@ -389,7 +398,7 @@ impl Maker<'_> {
                     name: own_name,
                     params,
                     requires,
-                    ensures: vec![claim(None, vec![guard], goal)],
+                    ensures: vec![claim(None, guards, goal)],
                     induction: Some(down.clone()),
                     steps: steps.collect(),
                     rule: None,
@@ -427,7 +436,8 @@ pub(super) fn made(function: &Function, known: &dyn Fn(usize) -> bool) -> Vec<Ma
             continue;
         }
         for (at, (_, kind)) in spec.params.iter().enumerate() {
-            if *kind == BYTES {
+            let wide = matches!(kind, Kind::Slice(_)) && !known(k);
+            if *kind == BYTES || wide {
                 maker.one(k, at, known(k), &mut taken);
             }
         }
@@ -484,8 +494,7 @@ pub(super) fn proved(made: Vec<Made>, good: &dyn Fn(&str) -> bool) -> Vec<Made> 
     let mut spots = BTreeSet::new();
     sifted(made, &mut |own| {
         let spot = own.lemma.keeps.map(|spot| (spot, own.lemma.joins));
-        let new = spot.is_none_or(|spot| spots.insert(spot));
-        new && good(&own.lemma.name)
+        good(&own.lemma.name) && spot.is_none_or(|spot| spots.insert(spot))
     })
 }
 

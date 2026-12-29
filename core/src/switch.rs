@@ -1,4 +1,5 @@
-const SWITCHES: [(&str, &str); 6] = [
+const SWITCHES: [(&str, &str); 7] = [
+    ("PEL_DISPATCH", "1"),
     ("PEL_JUMP", "1"),
     ("PEL_FIND", "1"),
     ("PEL_BLOCKS", "1"),

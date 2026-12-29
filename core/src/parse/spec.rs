@@ -10,7 +10,7 @@ pub enum Kind {
     Scalar(Width),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
     Leaf(Expr),
     Fields(Vec<Self>),
@@ -18,7 +18,7 @@ pub enum Body {
     If(Guard, Box<Self>, Box<Self>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spec {
     pub name: String,
     pub params: Vec<(String, Kind)>,
@@ -27,6 +27,7 @@ pub struct Spec {
     pub body: Body,
     pub rules: Vec<Arc<Lemma>>,
     pub fine: bool,
+    pub(crate) texts: Option<Arc<[u8]>>,
     pub line: usize,
 }
 
@@ -45,7 +46,7 @@ impl Spec {
 
 type Range = (String, Expr, Expr);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Call(usize, Vec<Expr>, Option<Range>),
     If(Guard, Vec<Self>, Vec<Self>),
@@ -64,7 +65,7 @@ impl Step {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lemma {
     pub name: String,
     pub params: Vec<(String, Kind)>,
@@ -465,8 +466,7 @@ impl Parser<'_> {
 
     fn release(&mut self, signature: &Signature) -> Result<Vec<Claim>, String> {
         let mut depth = 0;
-        let mut rest = self.tokens[self.pos..].iter().map(|t| t.1);
-        let guarded = rest.find(|&t| {
+        let guarded = self.tokens.read_from(self.pos).map(|t| t.1).find(|&t| {
             match t {
                 "(" | "[" => depth += 1,
                 ")" | "]" => depth -= 1,
@@ -609,6 +609,7 @@ impl Parser<'_> {
             body: Body::Leaf(Expr::Num(0)),
             rules: Vec::new(),
             fine: false,
+            texts: None,
             line,
         }));
         if self.ruled() {
@@ -684,8 +685,12 @@ impl Parser<'_> {
             }
         }
         let start = self.pos;
-        let mut ahead = self.tokens[self.pos..].iter().map(|t| t.1);
-        let truth = ahead.find(|&t| t != "(") == Some("!");
+        let truth = self
+            .tokens
+            .read_from(self.pos)
+            .map(|t| t.1)
+            .find(|&t| t != "(")
+            == Some("!");
         let value = self.expr(0);
         if !truthful {
             let value = value?;

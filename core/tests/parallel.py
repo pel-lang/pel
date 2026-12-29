@@ -19,10 +19,21 @@ import build_obligations
 import command
 import component_guards
 import components
+import contract_disclosure
+import execution_budget
+import execution_calls
+import execution_replay
+import execution_sharing
+import execution_stack
+import execution_tree
+import execution_words
 import header_names
 import host_calls
 from paused import checked
+import program_symbols
+import read_claims
 import shared
+import stack_planning
 import submission
 import verification
 import switches
@@ -32,9 +43,20 @@ SUITES = {
     "applications": (applications, applications.Applications),
     "component_guards": (component_guards, component_guards.ComponentGuards),
     "components": (components, components.Components),
+    "contract_disclosure": (contract_disclosure, contract_disclosure.ContractDisclosure),
+    "execution_budget": (execution_budget, execution_budget.ExecutionBudget),
+    "execution_calls": (execution_calls, execution_calls.ExecutionCalls),
+    "execution_replay": (execution_replay, execution_replay.ExecutionReplay),
+    "execution_sharing": (execution_sharing, execution_sharing.ExecutionSharing),
+    "execution_stack": (execution_stack, execution_stack.ExecutionStack),
+    "execution_tree": (execution_tree, execution_tree.OrdinaryTree),
+    "execution_words": (execution_words, execution_words.ExecutionWords),
+    "program_symbols": (program_symbols, program_symbols.ProgramSymbols),
+    "read_claims": (read_claims, read_claims.ReadClaims),
     "header_names": (header_names, header_names.HeaderNames),
     "host_calls": (host_calls, host_calls.HostCalls),
     "verification": (verification, verification.Verification),
+    "stack_planning": (stack_planning, stack_planning.StackPlanning),
     "submission": (submission, submission.Submission),
     "command": (command, command.Command),
     "build_obligations": (build_obligations, build_obligations.BuildObligations),

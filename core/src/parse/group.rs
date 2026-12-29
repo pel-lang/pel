@@ -1,7 +1,7 @@
 use super::array::path;
 use super::{head, Access, Expr, Line, Parser, Shape, Signature, Stmt, Unit};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Member {
     pub name: String,
     pub shape: Shape,
@@ -35,7 +35,7 @@ impl Output {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Layout {
     pub fields: usize,
     pub values: usize,
@@ -50,6 +50,7 @@ impl Layout {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Group {
     pub name: String,
     members: Vec<Member>,

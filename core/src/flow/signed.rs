@@ -260,8 +260,8 @@ impl Flow {
             Some(small) if n != MAX => Some((a, near, Side::Small(small))),
             Some(small) => Some((a, near, Side::Small(small))),
             None => {
-                let word = self.ids.get(&Node::Num(n))?;
-                Some((a, op, Side::Word(*word)))
+                let word = self.interned(Node::Num(n))?;
+                Some((a, op, Side::Word(word)))
             }
         }
     }
@@ -383,7 +383,7 @@ impl Flow {
     }
 
     fn raised(&self, v: Term, bits: u64) -> Option<Term> {
-        let id = |n: Node| self.ids.get(&n).copied();
+        let id = |n| self.interned(n);
         let half = id(Node::Num(1 << (bits - 1)))?;
         let size = id(Node::Num(1 << bits))?;
         id(Node::Mod(id(Node::Add(v, half))?, size))

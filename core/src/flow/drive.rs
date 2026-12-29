@@ -42,7 +42,9 @@ pub enum Goal {
     Needed,
     Outline,
     Proof,
+    Execution,
     Apart,
+    Feedback,
     Program(crate::parse::Kernel, RunChecks),
 }
 
@@ -94,18 +96,81 @@ pub fn constants(src: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(named.map(|b| (b.name.clone(), b.held())).collect())
 }
 
+const EDIT: usize = 1_000_000;
+
+#[derive(Default)]
+pub struct Feedback {
+    edits: cache::Edits,
+    helpers: std::cell::RefCell<Helpers>,
+    previous: Option<(String, String)>,
+}
+
+impl Feedback {
+    pub fn search(&mut self, src: String) -> Result<String, String> {
+        if let Some((_, text)) = self.previous.as_ref().filter(|(last, _)| last == &src) {
+            return Ok(format!("unchanged\n{text}"));
+        }
+        let places = crate::parse::place::Places::of(&src);
+        let run = |fine| {
+            self.edits.run(fine, |memo| {
+                compact(
+                    &src,
+                    Goal::Feedback,
+                    &BTreeSet::new(),
+                    Some(usize::MAX),
+                    (None, Some(EDIT), fine),
+                    memo,
+                    (&separate::Plan::default(), Some(&self.helpers)),
+                )
+            })
+        };
+        let found = refined(run);
+        if crate::heap::gave() {
+            self.edits = cache::Edits::default();
+            self.helpers = std::cell::RefCell::default();
+        }
+        let found = found.map_err(|e| places.told(&e))?;
+        let text = places.table(&found.left, '\t', 0);
+        let (helpers, all) = self.helpers.borrow().metrics();
+        let searches = self.edits.metrics();
+        let reply = format!("{helpers}/{all} helpers, {searches} reused\n{text}");
+        if !crate::heap::gave() {
+            self.previous = Some((src, text));
+        }
+        Ok(reply)
+    }
+}
+
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
-    let made = compiled(src, goal, false);
+    let selected = (goal == Goal::Execution)
+        .then(|| super::behavior(src))
+        .transpose()?;
+    let unit = refined(|fine| compiled(src, goal, fine))?;
+    if let Some(selected) = selected {
+        if selected.reference != unit.reference || selected.demands != unit.demands {
+            return Err(
+                "the optimized graph needs a separate proof against the selected execution".into(),
+            );
+        }
+    }
+    Ok(unit)
+}
+
+fn refined<T>(mut run: impl FnMut(bool) -> Result<T, String>) -> Result<T, String> {
+    let made = run(false);
     let outside = |e: &String| e.contains(super::carry::OUTSIDE);
     match made.as_ref().err().filter(|e| outside(e)) {
         None => made,
-        Some(_) => compiled(src, goal, true).or_else(|e| if outside(&e) { Err(e) } else { made }),
+        Some(_) => run(true).or_else(|e| if outside(&e) { Err(e) } else { made }),
     }
 }
 
 fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
     let memo = &cache::Memo::default();
-    if !matches!(goal, Goal::Proof | Goal::Apart) {
+    if goal == Goal::Feedback {
+        return attempted(src, goal, (None, Some(EDIT), fine), memo);
+    }
+    if !matches!(goal, Goal::Proof | Goal::Apart | Goal::Execution) {
         return attempted(src, goal, (None, None, fine), memo);
     }
     let brief = Some(BRIEF);
@@ -208,14 +273,19 @@ pub(super) fn announce(src: &str, origins: &str, goal: usize, text: &str) {
     let places = crate::parse::place::Places::of(src);
     let line = cells[1].parse().map(|n| places.line(n));
     let line = line.map_or_else(|_| cells[1].to_string(), |n| n.to_string());
-    eprintln!("\u{1d}{line}\t{}\t{}", cells[2], places.told(text));
+    eprintln!(
+        "\u{1d}{line}\t{}\t{}",
+        places.told(cells[2]),
+        places.told(text)
+    );
 }
 
 type Asked<'a> = (Option<&'a grow::Asked>, Option<usize>, bool);
 
 fn attempted(src: &str, goal: Goal, grown: Asked, memo: &cache::Memo) -> Result<Unit, String> {
     let (mut typed, mut limit) = (BTreeSet::new(), usize::MAX);
-    let mut found = compact(src, goal, &typed, Some(limit), grown, memo)?;
+    let empty = &separate::Plan::default();
+    let mut found = compact(src, goal, &typed, Some(limit), grown, memo, (empty, None))?;
     for _ in 0..ROUNDS {
         if !found.partial {
             return Ok(found);
@@ -223,13 +293,25 @@ fn attempted(src: &str, goal: Goal, grown: Asked, memo: &cache::Memo) -> Result<
         limit = found.unsolved;
         let mut wider = typed.clone();
         wider.extend(found.failed);
-        found = match compact(src, goal, &wider, Some(limit), grown, memo) {
+        found = match compact(src, goal, &wider, Some(limit), grown, memo, (empty, None)) {
             Ok(next) if !next.partial || next.unsolved < limit => next,
             _ => break,
         };
         typed = wider;
     }
-    compact(src, goal, &typed, None, grown, memo)
+    compact(src, goal, &typed, None, grown, memo, (empty, None))
+}
+
+pub(super) fn separate(src: &str, goal: Goal, plan: &separate::Plan) -> Result<Unit, String> {
+    compact(
+        src,
+        goal,
+        &BTreeSet::new(),
+        None,
+        (None, None, false),
+        &cache::Memo::default(),
+        (plan, None),
+    )
 }
 
 fn compact(
@@ -239,10 +321,12 @@ fn compact(
     limit: Option<usize>,
     grown: Asked,
     memo: &cache::Memo,
+    (separate, reuse): (&separate::Plan, Option<&std::cell::RefCell<Helpers>>),
 ) -> Result<Unit, String> {
     let bare = std::cell::RefCell::default();
     let (grown, purse, fine) = grown;
     let probe = proof::Probe {
+        separate,
         typed,
         limit,
         grown,
@@ -251,35 +335,64 @@ fn compact(
         memo,
         src,
         bare: &bare,
+        reuse,
     };
-    match settle(src, goal, true, &probe) {
+    layout(goal, &probe, false).map(|(unit, _)| unit)
+}
+
+pub(crate) fn measured(src: &str) -> Result<(Unit, u64), String> {
+    refined(|fine| {
+        let probe = proof::Probe {
+            src,
+            separate: &Default::default(),
+            typed: &Default::default(),
+            limit: None,
+            grown: None,
+            purse: usize::MAX,
+            fine,
+            memo: &Default::default(),
+            bare: &Default::default(),
+            reuse: None,
+        };
+        layout(Goal::Image, &probe, true)
+    })
+}
+
+fn layout(goal: Goal, probe: &proof::Probe, measure: bool) -> Result<(Unit, u64), String> {
+    let src = probe.src;
+    let settle = |deep| {
+        let plan = |tight| loop {
+            let before = probe.bare.borrow().len();
+            let made = allocate(
+                crate::parse::parse(src)?,
+                goal,
+                (tight, deep),
+                probe,
+                measure,
+            );
+            if made.is_ok() || probe.bare.borrow().len() == before {
+                return made;
+            }
+        };
+        match plan(false) {
+            Err(e) if e.contains(emit::PRESSURE) => plan(true).map_err(|again| {
+                if again.contains(emit::PRESSURE) {
+                    e
+                } else {
+                    again
+                }
+            }),
+            found => found,
+        }
+    };
+    match settle(true) {
         Err(e) if e.contains(EXCEEDED) => {
             let told = |again: String| match again.contains(emit::PRESSURE) {
                 true => e,
                 false => again,
             };
-            settle(src, goal, false, &probe).map_err(told)
+            settle(false).map_err(told)
         }
-        found => found,
-    }
-}
-
-fn settle(src: &str, goal: Goal, deep: bool, probe: &proof::Probe) -> Result<Unit, String> {
-    let plan = |tight| loop {
-        let before = probe.bare.borrow().len();
-        let made = arrange(src, goal, (tight, deep), probe);
-        if made.is_ok() || probe.bare.borrow().len() == before {
-            return made;
-        }
-    };
-    match plan(false) {
-        Err(e) if e.contains(emit::PRESSURE) => plan(true).map_err(|again| {
-            if again.contains(emit::PRESSURE) {
-                e
-            } else {
-                again
-            }
-        }),
         found => found,
     }
 }
@@ -325,21 +438,22 @@ fn typed(lemma: &crate::parse::Lemma) -> crate::parse::Lemma {
     lemma
 }
 
-fn arrange(
-    src: &str,
+pub(super) fn arranged(
+    function: crate::parse::Function,
     goal: Goal,
-    (tight, deep): (bool, bool),
+    mode: (bool, bool),
     probe: &proof::Probe,
 ) -> Result<Unit, String> {
-    arranged(crate::parse::parse(src)?, goal, (tight, deep), probe)
+    allocate(function, goal, mode, probe, false).map(|(unit, _)| unit)
 }
 
-pub(super) fn arranged(
+fn allocate(
     mut function: crate::parse::Function,
     goal: Goal,
     (tight, deep): (bool, bool),
     probe: &proof::Probe,
-) -> Result<Unit, String> {
+    measure: bool,
+) -> Result<(Unit, u64), String> {
     let src = probe.src;
     let (goal, target) = goal.split();
     if probe.fine {
@@ -372,7 +486,7 @@ pub(super) fn arranged(
         return Err("together needs a selected function 'with io'".into());
     }
     let words = bare.stacked();
-    let mut facts = inline::expand(&mut function)?;
+    let mut facts = inline::expand(&mut function, probe.separate)?;
     prefix::expand(&mut function);
     if kernel.is_none()
         && function.helpers.iter().all(|f| f.system.is_none())
@@ -413,9 +527,8 @@ pub(super) fn arranged(
         }
     }
     frame::policy(&function, drafted && adopt::given().is_none())?;
-    let function = function;
-    if function.others.len() > 1 {
-        return Err("a public function returns at most two values".into());
+    if function.others.len() > 1 && function.signature.cleared {
+        return Err("a cleared function returns at most two values".into());
     }
     let checked = matches!(goal, Goal::Checked | Goal::Needed);
     let early = match goal {
@@ -430,13 +543,68 @@ pub(super) fn arranged(
     let mut stage = build::Stage::default();
     let mut woven = BTreeSet::new();
     let mut opened = Vec::<turn::Summary>::new();
+    let mut reuse = reuse::start(probe, &mut function, goal, (kernel, tight, deep, shaded));
+    let function = function;
+    let tall = function.signature.stack.is_some() || measure;
+    let mut stages = reuse
+        .as_mut()
+        .map(|cache| cache.stages.take().unwrap_or_default());
+    if let Some(held) = &mut stages {
+        for stage in held.iter_mut() {
+            stage.keep_prefix = goal == Goal::Image;
+        }
+        held[1].watch_text = goal == Goal::Image;
+    }
+    let resident = matches!(goal, Goal::Image | Goal::Feedback) && stages.is_some();
+    let focus = (reuse.is_some() && goal == Goal::Feedback).then(|| {
+        super::only::index(&function)
+            .ok()
+            .flatten()
+            .unwrap_or(function.helpers.len())
+    });
+    let mut offsets = Vec::new();
     let all = function.helpers.iter().chain([&function]);
     for (index, part) in all.enumerate() {
+        if let Some(cache) = &mut reuse {
+            cache.before(index, &parts, &opened, &chains, &woven);
+            offsets.push(facts.len());
+            if let Some(saved) = cache.get(index) {
+                parts.push(saved.part(focus.is_some_and(|k| k != index)));
+                opened.push(saved.summary.clone());
+                chains.push(saved.chain.clone());
+                if saved.woven {
+                    woven.insert(index);
+                }
+                facts.push_str(&saved.facts);
+                continue;
+            }
+        }
         let private = index < function.helpers.len();
+        let stage = match &mut stages {
+            Some(held) => {
+                let [public, helpers] = &mut **held;
+                if private {
+                    helpers
+                } else {
+                    if goal == Goal::Image {
+                        public.share_definitions(helpers, part);
+                    }
+                    public
+                }
+            }
+            None => &mut stage,
+        };
+        let mut declare = |f: &crate::parse::Function| {
+            if resident {
+                crate::model::declare_with(f, || prepared_library(f, stage))
+            } else {
+                crate::model::declare(f)
+            }
+        };
         let mut law = if drafted && private {
             crate::model::outline(part)?
         } else {
-            crate::model::declare(part)?
+            declare(part)?
         };
         if private {
             law.library.demand = None;
@@ -446,13 +614,13 @@ pub(super) fn arranged(
         }
         lane::passes(part)?;
         if !private && !part.tables.is_empty() {
-            crate::model::declare(&part.bare())?;
+            declare(&part.bare())?;
         }
         let recursive = part.decreases.is_some();
         if recursive && !private {
             return Err("only a private function can be recursive".into());
         }
-        if !part.locals.is_empty() && function.signature.stack.is_none() {
+        if !part.locals.is_empty() && !tall {
             return Err("a local array needs a stack bound on the selected function".into());
         }
         if part.team.is_some() && function.signature.stack.is_none() {
@@ -480,14 +648,36 @@ pub(super) fn arranged(
         let known = index + usize::from(recursive);
         let spent = parts.iter().map(|p| p.spent).collect::<Vec<_>>();
         let brief = (private, checked);
+        let isolated = probe.separate.body(part);
+        let declaration = isolated.filter(|_| !drafted).map(|_| {
+            let mut declaration = part.clone();
+            adopt::signature_only(&mut declaration);
+            declaration
+        });
         let mut flow = build(
-            part,
+            declaration.as_ref().unwrap_or(part),
             &function.helpers[..known],
             private,
             &spent,
             brief,
-            &mut stage,
+            stage,
         )?;
+        if !drafted && law.library.example.is_empty() {
+            for block in &flow.blocks {
+                let End::Call(index, args, _) = &block.end else {
+                    continue;
+                };
+                let Some(callee) = parts.get(*index) else {
+                    continue;
+                };
+                if args.len() == callee.law.signature.slots() {
+                    law.suggest(&callee.law, |slot| match flow.node(*args.get(slot)?) {
+                        Node::Arg(actual) => Some(actual),
+                        _ => None,
+                    });
+                }
+            }
+        }
         flow.strips = strips(part, &function.helpers);
         flow.shaded = shaded;
         opened.push(
@@ -525,7 +715,6 @@ pub(super) fn arranged(
             }
             continue;
         }
-        let tall = function.signature.stack.is_some();
         if checked {
             for lemma in &part.lemmas {
                 if lemma.line > 0 {
@@ -577,6 +766,25 @@ pub(super) fn arranged(
         } else if !part.effects && open(part) && flow.accelerate() {
             facts.extend(std::mem::take(&mut flow.licences));
             flow.infer();
+        }
+        if probe.separate.has_entry(&part.name) {
+            opened[index] = None;
+        }
+        if let Some(body) = isolated.filter(|_| drafted) {
+            let code = body.code();
+            chains.push(BTreeSet::new());
+            let mut selected = Part {
+                flow,
+                law,
+                inner: None,
+                code,
+                system: None,
+                spent: used,
+                calm: false,
+            };
+            selected.release();
+            parts.push(selected);
+            continue;
         }
         let calls = flow.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
         let codes = parts.iter().map(|p| &p.code).collect::<Vec<_>>();
@@ -651,12 +859,26 @@ pub(super) fn arranged(
             spent: used,
             calm: false,
         });
+        if let Some(body) = isolated {
+            body.attach(&mut parts[index])?;
+        }
         if let Some(part) = parts.last_mut().filter(|_| drafted && private) {
             part.release();
         }
     }
+    if let Some(cache) = &mut reuse {
+        cache.stages = stages;
+        cache.retain_helpers(
+            &function.helpers,
+            &parts,
+            &opened,
+            &chains,
+            &woven,
+            (&facts, &offsets),
+        );
+    }
     let needed = parts.last().map_or(0, |p| p.code.depth.base);
-    if needed > 0 && function.signature.stack.is_none() && !checked && adopt::given().is_none() {
+    if needed > 0 && !tall && !checked && adopt::given().is_none() {
         return Err(format!(
             "'{}' needs a stack bound of {needed} bytes",
             function.name
@@ -673,7 +895,9 @@ pub(super) fn arranged(
     }
     let last = parts.len() - 1;
     let mut data = data::Data::new(&function, &parts[last].flow, checked)?;
+    probe.separate.retain_calls(&mut parts)?;
     data.place(&mut parts)?;
+    probe.separate.place(&parts);
     if drafted {
         let mut unit = proof::unproven(&parts, &data);
         if checked {
@@ -684,7 +908,7 @@ pub(super) fn arranged(
             unit.left = left::report(&left, early.tests, &places);
         }
         unit.facts = facts;
-        return Ok(unit);
+        return Ok((unit, needed));
     }
     proof::crew::check(&parts)?;
     let calls = parts.iter().any(|p| p.system.is_some());
@@ -695,14 +919,33 @@ pub(super) fn arranged(
             segment.entry.extend(state);
         }
     }
-    let solve = (goal != Goal::Outline, goal == Goal::Apart);
-    let mut unit = proof::unit(&mut parts, &data, &function, words, solve, probe)?;
+    let mut declarations = match goal {
+        Goal::Proof | Goal::Apart | Goal::Execution if function.system.is_none() => {
+            stage.declarations()
+        }
+        _ => None,
+    };
+    let mut unit = proof::unit(
+        &mut parts,
+        &data,
+        &function,
+        declarations.as_mut(),
+        words,
+        goal,
+        probe,
+    )?;
+    if goal == Goal::Feedback {
+        if let Some(mut cache) = reuse {
+            cache.restore(parts);
+        }
+        return Ok((unit, needed));
+    }
     let texts = unit.files.iter().map(|f| f.text.as_str());
     let texts = texts.chain([unit.candidate.as_str()]).collect::<Vec<_>>();
     unit.found = grown + &super::keep::told(&function, &texts);
     unit.found += &super::climb::told(&function.name, &texts, (&unit.origins, &unit.reasons));
     unit.facts = facts;
-    Ok(unit)
+    Ok((unit, needed))
 }
 
 fn crowd(
@@ -808,11 +1051,21 @@ pub(crate) fn scans(src: &str) -> bool {
     )
     .is_ok_and(|mut flow| {
         flow.infer();
-        blocks::wanted() && flow.weave(&[]) || flow.accelerate()
+        flow.has_finite_map()
+            || !flow.dispatch_exits.is_empty()
+            || blocks::wanted() && flow.weave(&[])
+            || flow.accelerate()
     })
 }
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
+    prepared_library(function, &mut build::Stage::default())
+}
+
+fn prepared_library(
+    function: &crate::parse::Function,
+    stage: &mut build::Stage,
+) -> Result<crate::model::Library, String> {
     let example = function.example()?;
     if function.plain_contract() {
         return Ok(crate::model::Library {
@@ -820,13 +1073,14 @@ pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model:
             ..Default::default()
         });
     }
-    let mut flow = build::contract(function, false)?;
+    let mut flow = build::prepared(function, false, stage)?;
     let claims = std::mem::take(&mut flow.ensures);
     let lines = flow.blocks[0].stated.iter().map(|x| x.0).collect();
     let stated = flow.blocks[0].stated.iter();
     let needs = stated.map(|(_, c)| c.clone()).collect::<Vec<_>>();
     Ok(crate::model::Library {
         example,
+        candidates: Vec::new(),
         lines,
         definitions: flow.library(),
         functions: flow
@@ -848,9 +1102,12 @@ pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model:
 }
 
 pub fn sizes(src: &str) -> Result<Vec<Option<u64>>, String> {
+    Ok(super::Entry::parse(src, None)?.sizes())
+}
+
+pub(super) fn size_hints(function: &crate::parse::Function) -> Vec<Option<u64>> {
     use crate::model::Cmp;
     use crate::parse::{constant, Expr};
-    let function = crate::parse::parse(src)?.bare();
     let rooms = function.signature.real().skip(1);
     let size = |name: &str| {
         function.requires.iter().find_map(|(_, claim)| {
@@ -863,12 +1120,14 @@ pub fn sizes(src: &str) -> Result<Vec<Option<u64>>, String> {
             fixed.then(|| constant::value(count).ok())?
         })
     };
-    Ok(rooms.map(|b| size(&b.name)).collect())
+    rooms.map(|b| size(&b.name)).collect()
 }
 
 pub fn fits(src: &str, rooms: &[u64]) -> Result<(), String> {
-    let function = crate::parse::parse(src)?;
-    let flow = build::contract(&function.bare(), false)?;
+    super::Entry::parse(src, None)?.fits(rooms)
+}
+
+pub(super) fn fits_contract(flow: &Flow, rooms: &[u64]) -> Result<(), String> {
     let given = |r: usize| match r {
         crate::model::WORDS.. => Some(0),
         2.. if r % 2 == 1 => rooms.get(r / 2 - 1).copied(),
@@ -880,7 +1139,7 @@ pub fn fits(src: &str, rooms: &[u64]) -> Result<(), String> {
         _ => None,
     };
     for (line, claim) in flow.duties.clone() {
-        let blank = super::span::Span::new(&flow, &given).claim(&claim);
+        let blank = super::span::Span::new(flow, &given).claim(&claim);
         let demand = sample::Demand::new(flow.clone(), vec![claim]);
         let why = match (blank, demand.holds(&look)) {
             (Some(true), _) | (_, Ok(())) => continue,
@@ -927,15 +1186,20 @@ impl Flow {
                 _ => return Err("the depth of a call varies, so state a stack bound here".into()),
             });
         }
-        let base = frame + inner;
+        let base = frame
+            .checked_add(inner)
+            .ok_or("the stack exceeds the address space")?;
+        let total = base
+            .checked_add(above)
+            .ok_or("the stack exceeds the address space")?;
         let unit = if self.measure.is_some() { frame } else { 0 };
         match bound {
             None => Ok(emit::Depth { unit, base }),
             Some(_) if unit > 0 => {
                 Err("the measure of a recursive function bounds its stack already".into())
             }
-            Some(n) if base + above > n && self.checks.is_empty() => {
-                Err(format!("needs {} {EXCEEDED} {n}", base + above))
+            Some(n) if total > n && self.checks.is_empty() => {
+                Err(format!("needs {total} {EXCEEDED} {n}"))
             }
             Some(n) => Ok(emit::Depth {
                 unit,

@@ -3,7 +3,7 @@ use super::{place, Part, Simulation, Writer, TRY};
 use crate::arm::{input, state_index, word, Reg, FRAME, FUEL};
 use crate::flow::solve::{Known, Solver};
 use crate::flow::spec::Actual;
-use crate::flow::{plain, Claim, End, Fact, Item, Names, Node, Slot, Term};
+use crate::flow::{plain, Claim, End, Fact, Flow, Item, Names, Node, Slot, Term};
 use crate::model::{Cmp, Count, Reason, Region, Size, GHOST};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -43,7 +43,161 @@ fn cleared(text: &str) -> Option<String> {
     (!ends.is_empty()).then(|| format!("{}rewrite [{names}]", known.collect::<String>()))
 }
 
+impl Flow {
+    fn observation_bounds(&mut self, claim: &Claim) -> Vec<Claim> {
+        let mut out = Vec::new();
+        if claim.bound.is_some() || claim.guards.is_empty() {
+            return out;
+        }
+        let mut terms = Vec::new();
+        self.subterms(claim.goal.0, &mut terms);
+        self.subterms(claim.goal.2, &mut terms);
+        for x in terms {
+            let Node::Spec(k, list) = self.node(x) else {
+                continue;
+            };
+            for need in self.specs[k].carry.needs.clone() {
+                if need.bound.is_none() {
+                    let mut bound = self.rebase_claim(&need, list, None);
+                    bound.guards.extend(&claim.guards);
+                    out.push(bound);
+                }
+            }
+        }
+        out
+    }
+
+    fn supported_at_returns(&mut self, claim: &Claim) -> bool {
+        let mut seen = false;
+        for k in self.order.clone() {
+            let End::Return(_, mut answer) = self.blocks[k].end.clone() else {
+                continue;
+            };
+            let Some(left) = self.blocks[k].left else {
+                return false;
+            };
+            answer.extend(self.blocks[k].state.iter().skip(1));
+            let given = self.finished(claim, &answer, left);
+            let mut facts = self.facts_after(k);
+            facts.extend(&self.globals);
+            if given
+                .guards
+                .iter()
+                .any(|&g| self.entails(&facts, g.invert()))
+            {
+                continue;
+            }
+            seen |= given.guards.iter().all(|&g| self.entails(&facts, g));
+            facts.extend(&given.guards);
+            if !self.entails(&facts, given.goal) {
+                return false;
+            }
+        }
+        seen
+    }
+}
+
+pub(super) fn supply_bounds(parts: &mut [Part]) {
+    let mut sites = vec![Vec::new(); parts.len()];
+    for (caller, part) in parts.iter().enumerate() {
+        for &k in &part.flow.order {
+            if let End::Call(index, _, next) = part.flow.blocks[k].end {
+                sites[index].push((caller, next));
+            }
+        }
+    }
+    for (index, sites) in sites.into_iter().enumerate().take(parts.len() - 1) {
+        if parts[index].system.is_some()
+            || parts[index].inner.is_some()
+            || sites.iter().any(|&(caller, _)| caller == index)
+        {
+            continue;
+        }
+        for i in (0..parts[index].flow.ensures.len()).rev() {
+            let changes = sites.iter().any(|&(caller, next)| {
+                let block = &parts[caller].flow.blocks[next];
+                block
+                    .raised
+                    .get(i)
+                    .is_some_and(|raw| *raw != block.stated[i].1)
+            });
+            if !changes {
+                continue;
+            }
+            let flow = &mut parts[index].flow;
+            let claim = flow.ensures[i].clone();
+            let bounds = flow.observation_bounds(&claim);
+            let add = bounds
+                .iter()
+                .enumerate()
+                .filter_map(|(j, c)| {
+                    (!flow.ensures.contains(c) && flow.supported_at_returns(c)).then_some(j)
+                })
+                .collect::<Vec<_>>();
+            if add.is_empty() {
+                continue;
+            }
+            let raised = sites.iter().map(|&(caller, next)| {
+                let flow = &mut parts[caller].flow;
+                let raw = flow.blocks[next].raised.get(i)?.clone();
+                let extra = flow.observation_bounds(&raw);
+                (extra.len() == bounds.len()).then_some(extra)
+            });
+            let Some(raised) = raised.collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            for ((caller, next), extra) in sites.iter().copied().zip(raised) {
+                let block = &mut parts[caller].flow.blocks[next];
+                let line = block.stated[i].0;
+                for &j in add.iter().rev() {
+                    block.stated.insert(i, (line, extra[j].clone()));
+                    block.raised.insert(i, extra[j].clone());
+                }
+            }
+            for &j in add.iter().rev() {
+                parts[index].flow.ensures.insert(i, bounds[j].clone());
+            }
+        }
+    }
+}
+
 impl Writer<'_> {
+    fn gained(&self, next: usize, held: &[Claim]) -> Vec<Claim> {
+        let mut gained = self.known(next).claims;
+        gained.retain(Claim::is_plain);
+        gained.extend(held.iter().filter(|c| !c.is_plain()).cloned());
+        gained
+    }
+
+    pub(super) fn keep_snapshots(&mut self) {
+        for k in self.sequence().into_iter().rev() {
+            let End::Call(_, _, next) = self.flow.blocks[k].end else {
+                continue;
+            };
+            let mut held = self.known(k).claims;
+            held.extend(self.flow.blocks[k].items.iter().filter_map(Item::claim));
+            let mut gained = self.gained(next, &held);
+            let raised = self.flow.blocks[next].raised.clone();
+            for (i, raw) in raised.into_iter().enumerate() {
+                let mut claim = self.flow.blocks[next].stated[i].1.clone();
+                if claim.is_plain() {
+                    continue;
+                }
+                if raw != claim {
+                    let mark = self.flow.mark();
+                    let attempt = self.swaps(&raw, &claim, &gained, &plain);
+                    self.flow.forget(mark);
+                    if let Err(why) = attempt {
+                        self.flow.titles.snapshots.push((raw.clone(), claim, why));
+                        self.flow.blocks[next].stated[i].1 = raw.clone();
+                        claim = raw;
+                    }
+                }
+                gained.push(claim);
+            }
+        }
+    }
+
     fn swaps(
         &mut self,
         raw: &Claim,
@@ -120,8 +274,14 @@ impl Writer<'_> {
             if let (Node::Spec(k, a), Node::Spec(_, b)) = (self.flow.node(from), self.flow.node(to))
             {
                 if let Some(why) = self.flow.unframed(k, a, &facts) {
-                    let needs = self.supplied(k, [a, b], held, &facts, names, spots)?;
-                    before.push_str(&needs.ok_or(why)?);
+                    let direct = self.flow.specs[k].fine && {
+                        before.push_str(&self.granted(held, &mut facts, names));
+                        self.flow.framed_here(k, a, &facts)
+                    };
+                    if !direct {
+                        let needs = self.supplied(k, [a, b], held, &facts, names, spots)?;
+                        before.push_str(&needs.ok_or(why)?);
+                    }
                 }
             }
             let text = self.flow.state(Fact(from, Cmp::Eq, to), names);
@@ -366,6 +526,14 @@ impl Writer<'_> {
                 last.push_str(&self.ordered(&mut near, real.goal, names));
             }
             if !self.flow.entails(&near, real.goal) {
+                for (fact, whole, size) in self.flow.floors(&real.guards) {
+                    let part = self.flow.state(fact, names);
+                    let whole = self.flow.show(whole, names);
+                    write!(last, "have known \"{part}\" {{ note parts div_mod \"{whole}\" \"{size}\"; arith }}; ").unwrap();
+                    near.push(fact);
+                }
+            }
+            if !self.flow.entails(&near, real.goal) {
                 return Ok(None);
             }
             let swaps = self.swaps_near([&raw, &real], held, Some(&outer), names, spots)?;
@@ -593,6 +761,9 @@ impl Writer<'_> {
         }
         let known = facts.texts(self.flow, &plain);
         premises.extend(known.iter().cloned());
+        if let Some(at) = self.behavior.at.get(&k) {
+            premises.push(at.clone());
+        }
         let loops = self.flow.blocks[k].loops.clone();
         for &h in &loops {
             premises.push(format!("({})", self.again(h, 'y', "q", None)));
@@ -982,9 +1153,7 @@ impl Writer<'_> {
         let stated = self.flow.blocks[next].stated.clone();
         let raws = &callee.flow.ensures;
         let raised = self.flow.blocks[next].raised.clone();
-        let mut gained = self.known(next).claims;
-        gained.retain(Claim::is_plain);
-        gained.extend(held.iter().filter(|c| !c.is_plain()).cloned());
+        let mut gained = self.gained(next, &held);
         for (i, (_, claim)) in stated.iter().enumerate() {
             let real = self.flow.announce(claim, &here);
             let shifted = raised.get(i).unwrap_or(claim);
@@ -1146,7 +1315,12 @@ impl Writer<'_> {
         close.push_str(&format!(" {TRY}").repeat(state.claims.len()));
         close.push_str(&" { assumption }".repeat(state.cases.len() + state.live.len()));
         let count = self.code.segments[&next].entry.len() + self.kept().len();
-        write!(close, " {{ apply arrive{next}{} {{ intro; have near \"u j = q j\" {{ apply after >> assumption }}; have old \"q j = r j\" {{ apply calm >> assumption }}; arith }}{} }}", " { assumption | arith | simp }".repeat(count), if self.tall { " { assumption } { assumption }" } else { "" }).unwrap();
+        let visited = self
+            .behavior
+            .step
+            .get(&(k, next))
+            .map_or_else(String::new, |proof| format!(" {{ {proof} }}"));
+        write!(close, " {{ apply arrive{next}{visited}{} {{ intro; have near \"u j = q j\" {{ apply after >> assumption }}; have old \"q j = r j\" {{ apply calm >> assumption }}; arith }}{} }}", " { assumption | arith | simp }".repeat(count), if self.tall { " { assumption } { assumption }" } else { "" }).unwrap();
         close.push_str(&" { assumption }".repeat(self.flow.blocks[next].loops.len()));
         line(close);
         text.push_str("qed\n");
@@ -1167,8 +1341,10 @@ impl Writer<'_> {
             far.map_or("", |_| " \"dist\"")
         ));
         let links = far.map_or(0, |_| 2);
-        let mut close =
-            self.basics() + &" { assumption }".repeat(links + known.len() + loops.len());
+        let mut close = self.basics()
+            + &" { assumption }".repeat(
+                links + known.len() + loops.len() + usize::from(self.behavior.at.contains_key(&k)),
+            );
         let rules = m.rules();
         let fuel = if self.manner.fueled() {
             m.fueled(&[30])

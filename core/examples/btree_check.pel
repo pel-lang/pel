@@ -76,8 +76,6 @@ spec fn either(a: usize, b: usize, x: usize, y: usize) -> usize { if a == b { x 
 
 spec fn below_kind(kind: usize) -> usize { if kind <= 1 { 0 } else { kind - 1 } }
 
-spec fn hit(a: usize, b: usize) -> usize { if a == b { 1 } else { 0 } }
-
 spec fn reached(d: &[u8], x: usize, kind: usize, i: usize, q: usize, n: usize) -> usize {
     if n == 0 { 0 } else {
         if i >= refs(d, x, kind) { 0 } else {
@@ -219,22 +217,12 @@ spec fn file_right(d: &[u8], r: usize) -> bool {
             == field(d, r, Store::frees)
 }
 
-spec fn seat_of(t: &[u64], b: usize) -> usize { t[CELLS + b] / 16 % 268435456 }
-
 spec fn home_of(t: &[u64], number: usize) -> usize { number.wrapping_mul(GOLD) >> Store::at(t).shift }
 
 spec fn no_gap(t: &[u64], from: usize, b: usize, n: usize) -> bool {
     if n == 0 { false } else {
         t[CELLS + from] != 0 && (from == b || no_gap(t, (from + 1) % (Store::at(t).mask + 1), b, n - 1) == true)
     }
-}
-
-spec fn seats(t: &[u64], f: usize, n: usize) -> usize {
-    if n == 0 { 0 } else { if t[CELLS + n - 1] == 0 { seats(t, f, n - 1) } else { seats(t, f, n - 1) + hit(seat_of(t, n - 1), f) } }
-}
-
-spec fn stacked(t: &[u64], f: usize, n: usize) -> usize {
-    if n == 0 { 0 } else { stacked(t, f, n - 1) + hit(t[Store::at(t).stack + n - 1], f) }
 }
 
 spec fn noted(t: &[u64], number: usize, n: usize) -> bool {

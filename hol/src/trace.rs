@@ -1,4 +1,5 @@
 mod pack;
+pub mod segment;
 
 use crate::term::{FxMap, Kind, Name, Term, Type};
 use crate::thm::{events_from, Event, Step, Thm};
@@ -1058,6 +1059,26 @@ mod tests {
         let text = made(0);
         assert_eq!(text, made(1000));
         assert_eq!(variables(&text), ["%0", "%1", "%0", "x", "%0", "%1"]);
+    }
+
+    #[test]
+    fn a_revision_keeps_short_names_without_confusing_new_variables() {
+        let mut names = segment::Aliases::default();
+        written("prior-names", || {
+            let first = seal(&Thm::assume(&truth("a%0"))?)?;
+            let second = seal(&Thm::assume(&truth("b%1"))?)?;
+            names = segment::Aliases::capture();
+            Thm::deduct(&first, &second)
+        }).unwrap();
+        let text = written("later-names", || {
+            names.reserve();
+            let first = seal(&Thm::assume(&truth("c%0"))?)?;
+            names.reserve();
+            let second = seal(&Thm::assume(&truth("b%1"))?)?;
+            let last = seal(&Thm::assume(&truth("a%0"))?)?;
+            Thm::deduct(&Thm::deduct(&first, &second)?, &last)
+        }).unwrap();
+        assert!(variables(&text).starts_with(&["%2", "%1", "%0"]));
     }
 
     #[test]

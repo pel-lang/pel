@@ -254,6 +254,10 @@ impl Flow {
     }
 
     pub(super) fn routes(&self, header: usize) -> Vec<Route> {
+        self.loop_paths(header, false)
+    }
+
+    pub(super) fn loop_paths(&self, header: usize, writes: bool) -> Vec<Route> {
         let mut out = Vec::new();
         let mut open = vec![Route {
             at: header,
@@ -264,7 +268,7 @@ impl Flow {
             let quiet = block
                 .items
                 .iter()
-                .all(|i| !matches!(i, Item::Write(_) | Item::Lane(_)));
+                .all(|i| !matches!(i, Item::Lane(_)) && (writes || !matches!(i, Item::Write(_))));
             if !quiet || block.loops.last() != Some(&header) || out.len() > 64 {
                 continue;
             }
@@ -340,7 +344,7 @@ impl Flow {
         self.blocks.len() - 1
     }
 
-    pub(super) fn settle(&mut self, from: usize, to: usize, args: Vec<Term>) {
+    pub(super) fn establish_invariants(&mut self, from: usize, to: usize, args: &[Term]) {
         let map = self.blocks[to].params.iter().copied();
         let memory = self.blocks[to].fresh.zip(self.blocks[from].left);
         let map = map.zip(args.iter().copied()).chain(memory).collect();
@@ -349,6 +353,10 @@ impl Flow {
             let need = Item::Need(line, Reason::Invariant, claim);
             self.blocks[from].items.push(need);
         }
+    }
+
+    pub(super) fn settle(&mut self, from: usize, to: usize, args: Vec<Term>) {
+        self.establish_invariants(from, to, &args);
         self.blocks[to].entries.push(from);
         self.blocks[from].end = End::Jump(to, args);
     }

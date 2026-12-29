@@ -461,6 +461,8 @@ impl Flow {
         let source = Mutex::new(self.clone());
         let limit = *purse;
         let workers = super::proof::workers().min(jobs.len());
+        let ascent = if rising { ASCENT } else { 0 };
+        let trials = super::cache::session().and_then(|s| s.trials(self, most, ascent));
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
@@ -476,15 +478,23 @@ impl Flow {
                         let mut spent = 0;
                         let open = goals.iter().find(|(known, goal, _)| {
                             let base = &flow.globals;
-                            let own = Reach::of(&lean, (known, base, goal)).flow(&lean);
-                            let (good, cost) = Solver::fairly(&own, known, base, goal, most);
+                            let asked: super::alone::Asked = (known, base, goal);
+                            let reach = Reach::of(&lean, asked);
+                            let check = || {
+                                let own = reach.flow(&lean);
+                                let (good, cost) = Solver::fairly(&own, known, base, goal, most);
+                                if good || !rising {
+                                    return (good, cost);
+                                }
+                                let (found, more) = Solver::climbs(&own, asked, ASCENT);
+                                (found.is_some(), cost + more)
+                            };
+                            let (good, cost) = match &trials {
+                                Some(t) => t.check(&flow, &lean, &reach, asked, check),
+                                None => check(),
+                            };
                             spent += cost;
-                            if good || !rising {
-                                return !good;
-                            }
-                            let (found, cost) = Solver::climbs(&own, (known, base, goal), ASCENT);
-                            spent += cost;
-                            found.is_none()
+                            !good
                         });
                         let open = open.map(|goal| goal.2.clone());
                         let mut done = done.lock().expect("candidates");

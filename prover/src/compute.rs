@@ -270,6 +270,48 @@ pub fn eval(code: &Rc<Code>, t: &Term) -> Res<Thm> {
     run(code, t)
 }
 
+pub fn reductions(goal: &Term, names: &[String], eqs: &[Thm]) -> Res<Vec<Thm>> {
+    if !on() {
+        return Err("reduce: compute is off".into());
+    }
+    let mut heads = Constants::default();
+    for eq in eqs {
+        let (_, open) = spec_all(eq)?;
+        let (left, _) = open.concl().dest_eq().ok_or("reduce: expected a code equation")?;
+        heads.insert(crate::syntax::strip_app(left).0);
+    }
+    let mut todo = vec![goal];
+    let mut seen = Constants::default();
+    let mut rules = vec![];
+    while let Some(t) = todo.pop() {
+        if !seen.insert(t.clone()) {
+            continue;
+        }
+        match t.kind() {
+            Kind::App(f, x) => {
+                if t.is_closed() {
+                    let (head, args) = crate::syntax::strip_app(t);
+                    if heads.contains(&head) && args.iter().all(|a| matches!(numeral(a), Ok(Some(_)))) {
+                        let code = code_for(names, eqs, t)?;
+                        if let Ok(th) = run(&code, t) {
+                            let value = rhs(&th)?;
+                            if t != &value && (numeral(&value)?.is_some() || crate::syntax::is_const(&value, "T") || crate::syntax::is_const(&value, "F")) {
+                                rules.push(th);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                todo.push(f);
+                todo.push(x);
+            }
+            Kind::Abs(_, body) => todo.push(body),
+            _ => {}
+        }
+    }
+    Ok(rules)
+}
+
 pub fn prove(goal: &Term, names: &[String], eqs: &[Thm]) -> Res<Thm> {
     if !on() {
         return Err("compute: off".into());

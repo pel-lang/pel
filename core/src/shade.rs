@@ -39,6 +39,7 @@ struct Name {
 }
 
 pub struct Shade {
+    answers: usize,
     names: Vec<Name>,
     data: bool,
 }
@@ -104,7 +105,11 @@ impl Shade {
         });
         let data = !function.tables.is_empty();
         let names = names.collect::<Vec<_>>();
-        (!names.is_empty()).then_some(Self { names, data })
+        (!names.is_empty()).then_some(Self {
+            names,
+            data,
+            answers: function.others.len() + 1,
+        })
     }
 
     fn binders(&self, from: usize) -> String {
@@ -265,15 +270,16 @@ impl Shade {
         let chosen = !self.chosen(reference)?.is_empty();
         let (head, _) = body(reference, "agreed")?;
         let formals = &head["define agreed".len()..];
-        let pair = formals.contains("answer1");
-        let also = if pair { "exists \"also1\"; " } else { "" };
-        let plain = if pair { "answer answer1" } else { "answer" };
+        let also = (1..self.answers)
+            .map(|k| format!("exists \"also{k}\"; "))
+            .collect::<String>();
+        let plain = (1..self.answers).fold("answer".to_string(), |s, k| format!("{s} answer{k}"));
         let chosen = if chosen { ", ghosts_chosen_def" } else { "" };
         let kind = self.kind();
         let calm = body(reference, "request")?.1.starts_with("covered ");
         let (weaker, last) = match calm {
             true => (
-                "covered_weaker \"16\" \"admitted_low\" \"expected_low\" \"LAW\"".replace("LAW", if pair { "(\\r h answer after. T)" } else { "agreed_low" }),
+                "covered_weaker \"16\" \"admitted_low\" \"expected_low\" \"LAW\"".replace("LAW", if self.answers > 1 { "(\\r h answer after. T)" } else { "agreed_low" }),
                 format!("intro; unfold_at h2 [expected_low_def, promises_def, agreed_same]; unfold [expected_def, promises_def]; split {{ exists \"v\"; {also}exists \"m\"; conjs >> assumption }} {{ exists \"v\"; exists \"m\"; conjs >> {{ assumption | simp }} }}"),
             ),
             false => (

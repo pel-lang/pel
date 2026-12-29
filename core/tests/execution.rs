@@ -1,0 +1,231 @@
+use pel_core::flow::{behavior, compile, Goal};
+
+fn check(src: &str) -> String {
+    let chosen = behavior(src).unwrap();
+    let unit = compile(src, Goal::Execution).unwrap();
+    assert_eq!(chosen.reference, unit.reference);
+    assert_eq!(chosen.demands, unit.demands);
+    assert_eq!(unit.image, compile(src, Goal::Image).unwrap().image);
+    assert!(unit.candidate.contains("follow_rule1"));
+    assert!(unit.reference.contains("inductive follow [rules]:"));
+    assert!(unit.demands.contains("follow r h"));
+    chosen.reference
+}
+
+#[test]
+fn source_execution_distinguishes_results_without_an_ensures_clause() {
+    let first = check("fn value(x: usize) -> usize { return x; }");
+    let second = check("fn value(x: usize) -> usize { return 0; }");
+    assert_ne!(first, second);
+    assert!(first.contains("follow r h 1 (r 0) h"));
+    assert!(second.contains("follow r h 1 0 h"));
+}
+
+#[test]
+fn branch_and_checked_evaluation() {
+    let src = "fn distance(x: usize, y: usize) -> usize {
+        if x < y { return y - x; }
+        return x - y;
+    }";
+    let rules = check(src);
+    assert!(rules.contains("(r 0) < (r 1)"));
+    assert!(rules.contains("(r 1) <= (r 0)"));
+    let small = "fn bump(x: usize) -> usize requires x < 9 { return x + 1; }";
+    let checked = check(small);
+    let wrapping = behavior(&small.replace("x + 1", "x.wrapping_add(1)")).unwrap();
+    assert_ne!(checked, wrapping.reference);
+    assert!(checked.contains("((r 0) + 1) <= 18446744073709551615"));
+}
+
+#[test]
+fn two_writes_observe_the_original_first_value() {
+    let src = "fn exchange(s: &mut [u8]) -> usize requires s.len() >= 2 {
+        let x = s[0];
+        s[0] = s[1];
+        s[1] = x;
+        return x;
+    }";
+    let rules = check(src);
+    assert!(rules.contains("put (put h"));
+    assert_ne!(
+        rules,
+        behavior(&src.replace("s[1] = x;", "")).unwrap().reference
+    );
+}
+
+#[test]
+fn loop_reaches_the_return_with_both_evaluation_and_progress_conditions() {
+    let src = "fn count(s: &[u8]) -> usize {
+        let mut n = 0;
+        for i in 0..s.len() { n = n.wrapping_add(s[i]); }
+        return n;
+    }";
+    let rules = check(src);
+    assert!(rules.contains("MOD"));
+    assert!(rules.contains("< (r 1)"));
+    assert!(rules.contains("(h ((r 0) +"));
+}
+
+#[test]
+fn a_block_copy_obligation_is_chosen_before_acceleration() {
+    let src = "fn zero(s: &mut [u8], k: usize) -> usize requires k <= s.len() {
+        for i in 0..k { s[i] = 0; }
+        return k;
+    }";
+    let chosen = behavior(src).unwrap();
+    assert_eq!(chosen.reference.matches("(put ").count(), 1);
+    if let Ok(unit) = compile(src, Goal::Execution) {
+        assert_eq!(chosen.reference, unit.reference);
+        assert_eq!(chosen.demands, unit.demands);
+    }
+}
+
+#[test]
+fn evidence_cannot_remove_an_evaluation_condition() {
+    for (arguments, requires, condition, expression) in [
+        (
+            "x: usize, d: usize",
+            "",
+            "0 < d",
+            "let lost = x / d; return x;",
+        ),
+        (
+            "x: usize, d: usize",
+            "",
+            "d <= x",
+            "let lost = x - d; return x;",
+        ),
+        ("x: usize, d: usize", "", "d <= 63", "return x >> d;"),
+        (
+            "s: &[u8], i: usize",
+            "",
+            "i < s.len()",
+            "let lost = s[i]; return 7;",
+        ),
+        ("s: &[u8], i: usize", "", "i < s.len()", "return s[i];"),
+        (
+            "s: &mut [u8], i: usize",
+            "",
+            "i < s.len()",
+            "s[i] = 3; return 17;",
+        ),
+        (
+            "s: &mut [u8], c: usize",
+            "requires s.len() > 0",
+            "c <= 255",
+            "s[0] = c; return c;",
+        ),
+    ] {
+        let make = |prefix: &str| {
+            format!("fn eval({arguments}) -> usize {requires} {{ {prefix} {expression} }}")
+        };
+        let ordinary = behavior(&make("")).unwrap();
+        let marked = behavior(&make(&format!("assert {condition};"))).unwrap();
+        assert_eq!(ordinary.reference, marked.reference, "{expression}");
+        assert_eq!(ordinary.demands, marked.demands);
+    }
+    let src = "fn read(x:usize, d:usize) -> usize { return x; }";
+    let eager = src.replace("return", "assert 0 < d; let lost = x / d; return");
+    let plain = behavior(src).unwrap();
+    let guarded = behavior(&eager).unwrap();
+    assert_ne!(plain.reference, guarded.reference);
+    assert!(guarded.reference.contains("(0 < (r 1))"));
+}
+
+#[test]
+fn vector_search_justifies_the_scalar_path() {
+    let source = r"spec fn rank(a: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if a[n - 1] == 0 { rank(a, n - 1) + 1 } else { rank(a, n - 1) }
+}
+
+fn word_end(a: &[u8], from: usize, k: usize) -> usize
+    requires from <= a.len(), rank(a, from) == k
+    ensures from <= result, result <= a.len(), rank(a, result) == k, result < a.len() ==> a[result] == 0
+{
+    let mut at = from;
+    while at < a.len()
+        invariant from <= at, at <= a.len(), rank(a, at) == k
+    {
+        if a[at] == 0 { return at; }
+        at = at + 1;
+    }
+    return at;
+}";
+    let original = behavior(source).unwrap();
+    let unit = compile(source, Goal::Execution).unwrap();
+    assert_eq!(unit.reference, original.reference);
+    assert_eq!(unit.demands, original.demands);
+    assert_eq!(unit.image, compile(source, Goal::Image).unwrap().image);
+    assert!(unit.candidate.contains("theorem climb"));
+    assert!(!unit.reference.contains("theorem climb"));
+    assert_ne!(
+        unit.reference,
+        behavior(&source.replace("a[at] == 0", "a[at] == 1"))
+            .unwrap()
+            .reference
+    );
+}
+
+#[test]
+fn a_chunk_replays_the_guard_on_each_skipped_index() {
+    let src = "fn delimiter(data: &[u8], from: usize) -> usize
+    requires from <= data.len()
+    ensures from <= result, result <= data.len()
+{
+    let mut i = from;
+    while i < data.len()
+        invariant from <= i, i <= data.len()
+    {
+        if data[i] == 10 || data[i] == 13 { return i; }
+        i = i + 1;
+    }
+    return i;
+}";
+    let unit = compile(src, Goal::Execution).unwrap();
+    assert!(unit.candidate.contains("theorem span"));
+    assert_eq!(unit.reference, behavior(src).unwrap().reference);
+    assert_eq!(unit.image, compile(src, Goal::Image).unwrap().image);
+    let changed = behavior(&src.replace("== 13", "== 32")).unwrap();
+    assert_ne!(unit.reference, changed.reference);
+}
+
+#[test]
+fn scalar_accumulation_is_the_only_reference_for_the_vector_sum() {
+    let src = include_str!("../examples/checksum.pel");
+    let unit = compile(src, Goal::Execution).unwrap();
+    assert!(unit.candidate.contains("theorem span"));
+    assert!(unit.candidate.contains("lane_sum"));
+    assert!(!unit.reference.contains("lane_sum"));
+    assert_eq!(unit.reference, behavior(src).unwrap().reference);
+    assert_eq!(unit.image, compile(src, Goal::Image).unwrap().image);
+}
+
+#[test]
+fn vector_writes_cover_the_interval_and_preserve_the_frame() {
+    let template = r"fn move_region(a: &mut [u8], d: usize, b: &[u8], f: usize, n: usize) -> usize
+    requires d + n <= a.len(), f + n <= b.len()
+{
+    let mut i = 0;
+    while i < n
+        invariant i <= n
+    {
+        a[d + i] = b[f + i];
+        i = i + 1;
+    }
+    return i;
+}";
+    for size in ["u8", "u16", "u32"] {
+        let src = template.replace("u8", size);
+        let unit = compile(&src, Goal::Execution).unwrap();
+        let chosen = behavior(&src).unwrap();
+        assert_eq!(unit.image, compile(&src, Goal::Image).unwrap().image);
+        assert_eq!(unit.reference, chosen.reference);
+        assert_eq!(unit.demands, chosen.demands);
+        assert!(unit.candidate.contains("theorem span"));
+        assert!(unit.candidate.contains("have across"));
+        assert!(!unit.reference.contains("have across"));
+        assert!(!unit.reference.contains("prefix_store"));
+        let other = behavior(&src.replace("[d + i]", "[i]")).unwrap();
+        assert_ne!(chosen.reference, other.reference);
+    }
+}

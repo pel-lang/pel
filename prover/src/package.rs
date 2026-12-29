@@ -6,15 +6,22 @@ use crate::Res;
 use pel_hol::term::{Kind, Term, Type};
 use pel_hol::thm::Thm;
 
+mod rules;
+
 pub fn item(s: &mut Script, word: &str, p: &mut Parser) -> Res<()> {
     match word {
         "inductive" => {
-            let (name, t) = clauses(p)?;
-            inductive(s, &name, &t)
+            let name = p.id()?;
+            let rules = p.eat("[");
+            if rules {
+                p.need("rules")?;
+                p.need("]")?;
+            }
+            inductive_with(s, &name, &clauses(p)?, !rules)
         }
         "primrec" => {
-            let (name, t) = clauses(p)?;
-            primrec(s, &name, &t)
+            let name = p.id()?;
+            primrec(s, &name, &clauses(p)?)
         }
         "datatype" => {
             let mut params = vec![];
@@ -59,12 +66,11 @@ pub fn item(s: &mut Script, word: &str, p: &mut Parser) -> Res<()> {
     }
 }
 
-fn clauses(p: &mut Parser) -> Res<(String, Term)> {
-    let name = p.id()?;
+fn clauses(p: &mut Parser) -> Res<Term> {
     p.need(":")?;
     let t = p.statement()?;
     p.need(";")?;
-    Ok((name, t))
+    Ok(t)
 }
 
 fn prove(s: &Script, goal: &Term, script: &str) -> Res<Thm> {
@@ -80,10 +86,17 @@ fn prove_text(s: &mut Script, name: &str, goal: &str, script: &str, simp: bool) 
 }
 
 fn conjs(t: &Term) -> Vec<Term> {
-    match dest_binary("/\\", t) {
-        Some((a, b)) => [conjs(&a), conjs(&b)].concat(),
-        None => vec![t.clone()],
+    let mut pending = vec![t.clone()];
+    let mut all = Vec::new();
+    while let Some(next) = pending.pop() {
+        if let Some((left, right)) = dest_binary("/\\", &next) {
+            pending.push(right);
+            pending.push(left);
+        } else {
+            all.push(next);
+        }
     }
+    all
 }
 
 fn strip_all(t: &Term) -> Res<(Vec<Term>, Term)> {
@@ -123,6 +136,20 @@ fn relation(name: &str, t: &Term) -> Res<Term> {
 }
 
 pub fn inductive(s: &mut Script, name: &str, t: &Term) -> Res<()> {
+    inductive_with(s, name, t, true)
+}
+
+fn exact_closure(def: &Thm, args: &[Term], r: &Term, closed: &Term) -> Res<(Thm, Thm)> {
+    let at = args.iter().try_fold(def.clone(), |th, x| spec(x, &th))?;
+    let (forward, back) = eq_imp(&at)?;
+    let (relation, _) = at.dest_eq().ok_or("expected a relation definition")?;
+    let instance = spec(r, &undisch(&forward)?)?;
+    let step = mp(&instance, &Thm::assume(closed)?)?;
+    let each = gen_all(args, &disch(relation, &step)?)?;
+    Ok((gen(r, &disch(closed, &each)?)?, gen_all(args, &back)?))
+}
+
+fn inductive_with(s: &mut Script, name: &str, t: &Term, cases: bool) -> Res<()> {
     let rel = relation(name, t)?;
     let (mut ty, mut args) = (rel.ty().clone(), vec![]);
     while let Some((a, b)) = ty.dest_fun().map(|(a, b)| (a.clone(), b.clone())) {
@@ -139,10 +166,27 @@ pub fn inductive(s: &mut Script, name: &str, t: &Term) -> Res<()> {
     let list = conjs(t);
     let n = list.len();
     let (def, induct) = (format!("{name}_def"), format!("{name}_induct"));
+    if !cases {
+        let (induction, fold) = exact_closure(&s.ctx.thms[&def], &args, &r, &closed_r)?;
+        let rules = rules::derive(&list, &rel, &c, &r, &closed_r, &induction, &fold)?;
+        s.save(&induct, &induction, false)?;
+        for (i, proof) in rules.iter().enumerate() {
+            s.save(&format!("{name}_rule{}", i + 1), proof, false)?;
+        }
+        return Ok(());
+    }
     let each = all_of(&args, &binary("==>", &call(&c)?, &call(&r)?)?, "!")?;
     let goal = quant("!", &r, &binary("==>", &closed_r, &each)?)?;
     let h = n + 1;
-    let th = prove(s, &goal, &format!("intro; unfold_at h{h} [{def}]; apply h{h} >> assumption"))?;
+    let script = format!("intro; unfold_at h{h} [{def}]; apply h{h} >> assumption");
+    let (th, fold) = match prove(s, &goal, &script) {
+        Ok(th) => (th, None),
+        Err(e) if crate::heap::gave() => return Err(e),
+        Err(_) => {
+            let (th, fold) = exact_closure(&s.ctx.thms[&def], &args, &r, &closed_r)?;
+            (th, Some(fold))
+        }
+    };
     s.save(&induct, &th, false)?;
     let (mut choices, mut bare) = (vec![], vec![]);
     for (i, clause) in list.iter().enumerate() {
@@ -154,13 +198,19 @@ pub fn inductive(s: &mut Script, name: &str, t: &Term) -> Res<()> {
             body = b;
         }
         let quoted: String = vars.iter().map(|v| format!(" \"{}\"", show(v))).collect();
-        let script = format!(
-            "intro; unfold [{def}]; intro; note ind {induct} \"closed__\"; \
-             apply h{}{quoted} >> assumption | apply ind >> assumption",
+        let close = format!(
+            "intro; note ind {induct} \"closed__\"; apply h{}{quoted} >> assumption | apply ind >> assumption",
             prems.len() + i + 1
         );
         let rule = format!("{name}_rule{}", i + 1);
-        let th = prove(s, &clause, &script)?;
+        let th = match &fold {
+            Some(fold) => {
+                let goal = binary("==>", fold.concl(), &clause)?;
+                let script = format!("take restore; intro; apply restore; {close}");
+                mp(&prove(s, &goal, &script)?, fold)?
+            }
+            None => prove(s, &clause, &format!("intro; unfold [{def}]; {close}"))?,
+        };
         s.save(&rule, &th, false)?;
         bare.push(vars.is_empty() && prems.is_empty());
         let mut parts = vec![];

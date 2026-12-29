@@ -170,11 +170,15 @@ fn tcp_stop(t: &mut [u64]) -> error with io
 fn tcp_install(t: &mut [u64], file: usize) -> error with io
     requires tcp_layout(t) == true
 {
+    let mut on: [u8; 4];
     for slot in 0..t[TCP_COUNT] {
         let p = TCP_HEADER + slot * TCP_FIELDS;
         if t[p + TCP_PHASE] == TCP_FREE {
             let (_, blocked) = never_wait(file);
             if blocked != 0 { return blocked; }
+            on.write_u32_le(0, 1);
+            let (_, delayed) = send_early(file, on);
+            if delayed != 0 { return delayed; }
             let status = tcp_watch(t[TCP_QUEUE], file, slot + 1, COMES);
             if status != 0 { return status; }
             t[p + TCP_FILE] = file;

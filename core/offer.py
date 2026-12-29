@@ -20,6 +20,7 @@ from verify import (
     Worker,
     basis,
     declare,
+    explain,
     imports,
 )
 
@@ -125,22 +126,44 @@ qed
 
 
 def caller(args, out):
-    if len(args.source) > 8:
+    sources = [load(args, source) for source in args.source]
+    return prepare_callers(args.bin, load(args, args.interface), sources, out)
+
+
+def layers(compiler, dependency, sources):
+    if len(sources) > 8:
         raise Rejected("expected at most eight callers")
+    outputs = ("policy.thy", "interface.peli", "caller.thy", "front.bin", "saved", "origins.tsv")
+    saved = LEAF.encode("ascii")
+    for level, source in enumerate(sources, 1):
+        outer = level == len(sources)
+        law, dependency, script, front, saved, origins = compiler.render(
+            outputs,
+            "caller",
+            str(level),
+            source,
+            OUTPUT,
+            dependency,
+            saved.decode("ascii"),
+            "outer" if outer else "inner",
+        )
+        yield law, dependency, script, front, origins
+
+
+def prepare_callers(binaries, dependency, sources, out):
     with (
         tempfile.TemporaryDirectory() as tmp,
-        contextlib.closing(Worker(args.bin / "pel-prover", "--worker")) as worker,
+        contextlib.closing(Worker(binaries / "pel-prover", "--worker")) as worker,
     ):
         store = Path(tmp)
-        compiler = Compiler(args.bin / "pel-core", store)
+        compiler = Compiler(binaries / "pel-core", store)
         prover = Prover(worker, store)
         model = basis(prover, ROOT / "prover/theories")
-        dependency = load(args, args.interface)
         (text,) = compiler.render(("policy.thy",), "interface", dependency, OUTPUT)
         policy, _ = prover.build("policy", model[:3], [text])
         for node in [*model[3:], policy]:
             shutil.copyfile(node.path, out / node.path.name)
-        if not args.source:
+        if not sources:
             law, script = adapter(compiler, text, dependency)
             selected, _ = prover.build("policy1", model[:3], [law])
             operation, _ = prover.build(
@@ -149,35 +172,28 @@ def caller(args, out):
             shutil.copyfile(operation.path, out / operation.path.name)
             (out / "front1.bin").write_bytes(b"")
             return
-        outputs = ("policy.thy", "interface.peli", "caller.thy", "front.bin", "saved")
-        saved = LEAF.encode("ascii")
-        for level, source in enumerate(args.source, 1):
-            outer = level == len(args.source)
-            law, dependency, script, front, saved = compiler.render(
-                outputs,
-                "caller",
-                str(level),
-                load(args, source),
-                OUTPUT,
-                dependency,
-                saved.decode("ascii"),
-                "outer" if outer else "inner",
-            )
-            if outer:
-                law = public_names(law, level)
-                script = public_names(script, level)
+        for level, layer in enumerate(layers(compiler, dependency, sources), 1):
+            law, dependency, script, front, origins = layer
             selected, _ = prover.build(f"policy{level}", model[:3], [law])
-            operation, _ = prover.build(
-                f"caller{level}",
-                [*model, policy, selected],
-                [script],
-                f"transforms{level}",
-            )
-            if not outer:
+            try:
+                operation, _ = prover.build(
+                    f"caller{level}",
+                    [*model, policy, selected],
+                    [script],
+                    f"transforms{level}",
+                )
+            except Rejected as error:
+                reason = explain(error, origins.decode())
+                raise Rejected(f"caller {level}, {reason}", reason.inner) from error
+            path = operation.path
+            if level == len(sources):
+                (out / path.name).write_bytes(public_names(path.read_bytes(), level))
+            else:
                 shutil.copyfile(selected.path, out / selected.path.name)
-            shutil.copyfile(operation.path, out / operation.path.name)
+                shutil.copyfile(path, out / path.name)
             (out / f"front{level}.bin").write_bytes(front)
             policy = selected
+        return dependency
 
 
 def pieces(source):

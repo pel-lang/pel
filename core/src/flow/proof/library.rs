@@ -1,8 +1,52 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|word| !word.is_empty())
+}
+
+pub(in crate::flow) fn execution_vectors(steps: &mut String) -> Result<(), String> {
+    execution_imports(steps, super::vector::RULES, "lane_")
+}
+
+pub(in crate::flow) fn execution_imports(
+    steps: &mut String,
+    definitions: &str,
+    prefix: &str,
+) -> Result<(), String> {
+    let mut needed = words(steps)
+        .filter(|word| word.starts_with(prefix))
+        .collect::<BTreeSet<_>>();
+    let mut selected = Vec::new();
+    for line in definitions.split_inclusive('\n').rev() {
+        let Some((name, body)) = line.strip_prefix("define ").and_then(|s| s.split_once(' '))
+        else {
+            continue;
+        };
+        if needed.remove(name) {
+            needed.extend(words(body));
+            selected.push(line);
+        }
+    }
+    if let Some(name) = needed.iter().find(|name| name.starts_with(prefix)) {
+        return Err(format!("no execution definition is available for '{name}'"));
+    }
+    selected.reverse();
+    steps.insert_str(0, &selected.concat());
+    Ok(())
+}
+
+pub(super) fn local_definitions(out: &mut String, steps: &str) {
+    let known = steps
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("define "))
+        .collect::<BTreeSet<_>>();
+    if !known.is_empty() {
+        *out = out
+            .split_inclusive('\n')
+            .filter(|line| !known.contains(line))
+            .collect();
+    }
 }
 
 fn declarations(text: &str) -> Option<Vec<(Option<&str>, &str)>> {
@@ -72,8 +116,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn execution_imports_only_the_reachable_vector_definitions() {
+        use crate::flow::{behavior, compile, Goal};
+        let source = "fn pair(a: &[u8], b: &[u8]) -> usize
+            requires a.len() >= 16, b.len() >= 16
+        {
+            let v = a.read_u32x4(0).wrapping_add(b.read_u32x4(0));
+            return v[2];
+        }";
+        let pinned = behavior(source).unwrap();
+        let unit = compile(source, Goal::Execution).unwrap();
+        assert_eq!(unit.reference, pinned.reference);
+        assert_eq!(unit.demands, pinned.demands);
+        assert_eq!(unit.image, compile(source, Goal::Image).unwrap().image);
+        let (before, _) = pinned
+            .reference
+            .split_once("inductive follow [rules]:")
+            .unwrap();
+        let names = before
+            .lines()
+            .map(|line| line.split_whitespace().nth(1).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            ["vbyte", "vnum", "vlane", "lane_at", "vput", "lane_two", "lane_add"]
+        );
+        assert!(before.lines().all(|line| !unit.candidate.contains(line)));
+        assert!(unit.candidate.contains("theorem vbyte_small:"));
+    }
+
+    #[test]
+    fn vector_references_require_whole_local_names() {
+        let mut scalar = "inductive follow [rules]: spec_lane_look;\n".to_string();
+        execution_vectors(&mut scalar).unwrap();
+        assert_eq!(scalar, "inductive follow [rules]: spec_lane_look;\n");
+        let mut late = "inductive follow [rules]: lane_look;\n".to_string();
+        execution_vectors(&mut late).unwrap();
+        assert!(late.contains("define lane_look "));
+        assert!(late.contains("define vbyte "));
+        assert!(!late.contains("theorem "));
+        assert!(!late.contains("define lane_at "));
+        let mut unknown = "inductive follow [rules]: lane_missing;\n".to_string();
+        assert!(execution_vectors(&mut unknown).is_err());
+    }
+
+    #[test]
     fn definitions_and_transitive_imports_keep_their_order() {
-        let earlier = "theorem first: A\nproof x qed\ndefine count = 0;\ntheorem other: B\nproof y qed\n";
+        let earlier =
+            "theorem first: A\nproof x qed\ndefine count = 0;\ntheorem other: B\nproof y qed\n";
         let later = "theorem second: C\nproof apply first qed\ntheorem last: D\nproof z qed\n";
         let scripts = [earlier, later];
         assert_eq!(
@@ -88,7 +178,11 @@ mod tests {
 
     #[test]
     fn bundled_theories_are_indexed_in_full() {
-        for text in [super::super::FOREIGN, super::super::BATCHES] {
+        for text in [
+            super::super::FOREIGN,
+            super::super::BATCHES,
+            super::super::DIGITS,
+        ] {
             let decls = declarations(text).unwrap();
             let count = decls.iter().filter(|(name, _)| name.is_some()).count();
             assert_eq!(count, text.matches("theorem ").count());

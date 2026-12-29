@@ -1392,3 +1392,57 @@ func TestThawAcrossScratchSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestReuseAcrossDeclarations(t *testing.T) {
+	defer enter(nil)
+	path := filepath.Join(t.TempDir(), "candidate.holproof")
+	plain := "begin\nta bool\nv q 0\n" + strings.Repeat("ASSUME 0\n", 9) + "seal 1 8\n"
+	prefix := "begin\nta bool\nta fun 0 0\nb 0 0\nl 1 0\ndefine ident 1\n"
+	changed := "begin\nta bool\nta fun 0 0\nb 0 0\nl 1 0\na 1 0\nl 1 2\ndefine ident 3\n"
+	step := "begin\n" + strings.Repeat("DEF ident\n", 9) + "seal 2 8\n"
+	used := "begin\nSEALED 1\nSEALED 2\nseal 3 1\n"
+	run := func(text string, old *obligations, inputs ...*delta) *reuse {
+		t.Helper()
+		data := []byte(proofHeader + text + "end\n")
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		r := &reuse{sequence: true, old: old}
+		st := &state{reuse: r, axioms: map[string]bool{}, digest: fmt.Sprintf("%x", sha256.Sum256(data))}
+		_, steps, _, digest := readDelta(path, inputs, st)
+		if steps != 20 || r.saved != 9*r.hits || digest != st.digest {
+			t.Fatalf("wrong accounting for %d steps (%d hits)", steps, r.hits)
+		}
+		return r
+	}
+	text := plain + prefix + step + used
+	a := run(text, nil)
+	if a.hits != 0 || len(a.next.proofs) != 2 {
+		t.Fatal("did not retain both used blocks")
+	}
+	b := run(text, a.next)
+	if b.hits != 2 {
+		t.Fatal("unchanged blocks were replayed")
+	}
+	if run(plain+changed+step+used, b.next).hits != 1 {
+		t.Fatal("a changed definition must invalidate DEF")
+	}
+	if run(prefix+plain+step+used, b.next).hits != 1 {
+		t.Fatal("used a block under different declarations")
+	}
+	env := newDelta()
+	env.consts["extra"] = BOOL
+	if run(text, b.next, env).hits != 0 {
+		t.Fatal("reused a changed input signature")
+	}
+	rejectTerm(t, func() { run(plain+step+used, b.next) })
+	rejectTerm(t, func() { run(plain+strings.ReplaceAll(prefix, "ident", "other")+step+used, b.next) })
+	rejectTerm(t, func() { run(plain+prefix+step+strings.Replace(used, "SEALED 2", "SEALED 4", 1), b.next) })
+	rejectTerm(t, func() { run(plain+prefix+strings.Replace(step, "seal 2 8", "seal 2 9", 1)+used, b.next) })
+	typed := "begin\nta bool\nta fun 0 0\nc ident 1\n" + strings.Repeat("REFL 0\n", 9) + "seal 2 8\n"
+	c := run(plain+prefix+typed+used, nil)
+	rejectTerm(t, func() { run(plain+strings.Replace(prefix, "ta bool", "ta ind", 1)+typed+used, c.next) })
+	if run(plain+prefix+typed+used, c.next).hits != 2 {
+		t.Fatal("failure invalidated a previously checked result")
+	}
+}

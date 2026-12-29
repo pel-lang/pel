@@ -70,15 +70,21 @@ fn drop_long(t: &mut [u64], area: &mut [u8], first: usize, first_stamp: usize) -
 }
 
 fn read_long(t: &mut [u64], area: &mut [u8], first: usize, first_stamp: usize, full: usize, out: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, out.len() <= full
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, out.len() <= full,
+        cache_right(t, area) == true, first_stamp <= LOW32
+    ensures cache_right(t, area) == true, forall j in Store::root_stamp..Store::pages: t[j] == old(t[j])
 {
     let mut number = first;
     let mut stamp = first_stamp;
     let mut at = 0;
-    while at < out.len() {
+    while at < out.len()
+        invariant at <= out.len(), stamp <= LOW32, cache_right(t, area) == true,
+            forall j in Store::root_stamp..Store::pages: t[j] == old(t[j])
+    {
         reserve(t, area, 4)?;
         let (p, lost) = load(t, area, number, LONG_WANT + stamp);
         if lost != 0 { return lost; }
+        want_long(area[p..p + PAGE], stamp);
         let size = Page::at(area, p).count;
         if size == 0 || size > full - at { return DAMAGED; }
         number = Chain::at(area, p).link;
@@ -577,14 +583,25 @@ pub fn btree_commit(t: &mut [u64], area: &mut [u8]) -> error with io
 }
 
 pub fn btree_undo(t: &mut [u64], area: &mut [u8]) -> usize
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_ready(t, area) == true,
+        Store::at(t).mode != LOST && Store::at(t).active != 0 ==> Store::at(t).changes < TOP_WORD
+    example t.len() == 517, area.len() == 282624, t[Store::mode] == EDITS, t[Store::active] == 1, t[Store::frames] == 1,
+        t[Store::shift] == 63, t[Store::mask] == 1, t[Store::stack] == 514, t[Store::list] == 515, t[CELLS] == 8589935682
+    ensures forall j in Store::root..Store::kept: result == 0 && old(Store::at(t).active) != 0 ==> t[j] == old(t[Store::kept + j]),
+        forall j in 0..t.len(): old(Store::at(t).mode) == LOST || old(Store::at(t).active) == 0 ==> t[j] == old(t[j]),
+        forall j in 0..area.len(): area[j] == old(area[j]),
+        cache_ready(t, area) == true, old(Store::at(t).mode) == LOST ==> result == BROKEN,
+        old(Store::at(t).mode) != LOST ==> result == 0 && Store::at(t).active == 0,
+        result == 0 && old(Store::at(t).active) != 0 ==> Store::at(t).bad == 0 && Store::at(t).dirty == 0
+            && Store::at(t).changes == old(Store::at(t).changes) + 1
 {
     if Store::at(t).mode == LOST { return BROKEN; }
     return undo(t, area);
 }
 
 fn may_read(t: &mut [u64], area: &mut [u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true
+    ensures cache_right(t, area) == true, forall j in Store::active..Store::spilled: t[j] == old(t[j])
 {
     let store = Store::at(t);
     if store.mode == 0 { return CLOSED; }
@@ -593,9 +610,34 @@ fn may_read(t: &mut [u64], area: &mut [u8]) -> error with io
     return reserve(t, area, DEEPEST + 1);
 }
 
-fn give_value(t: &mut [u64], area: &mut [u8], p: usize, slot: usize, out: &mut [u8]) -> (usize, usize) with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+spec fn slot_fits(p: &[u8], slot: usize) -> bool {
+    (slot >> 16 & 65535) + 2 + (slot & 32767) + p.read_u16_le(slot >> 16 & 65535) <= PAGE
+        && (slot & FAR == 0 || p.read_u16_le(slot >> 16 & 65535) == 12)
+}
+
+lemma slot_known(p: &[u8], i: usize, slot: usize)
+    requires p.len() == PAGE, page_safe(p) == true, Page::at(p).level == 0, i < cells(p),
+        slot >> 16 & 65535 == cell_place(p, i), slot & 32767 == key_long(p, i), slot & FAR != 0 ==> is_far(p, i) == true
+    ensures slot_fits(p, slot) == true
 {
+    cell_known(p, cells(p), i);
+}
+
+fn give_value(t: &mut [u64], area: &mut [u8], p: usize, slot: usize, out: &mut [u8]) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_right(t, area) == true,
+        p <= area.len() - PAGE, slot_fits(area[p..p + PAGE], slot) == true
+    ensures cache_right(t, area) == true, forall j in Store::root_stamp..Store::pages: t[j] == old(t[j]),
+        result.1 <= LOW32, result.0 == 0 ==> result.1 <= out.len(),
+        result.1 > out.len() ==> result.0 == SMALL,
+        slot & FAR == 0 ==> result.1 == old(area.read_u16_le(p + (slot >> 16 & 65535))),
+        slot & FAR == 0 && result.1 <= out.len() ==> result.0 == 0,
+        slot & FAR != 0 ==> result.1 == old(area.read_u32_le(p + (slot >> 16 & 65535) + 2 + (slot & 32767))),
+        forall j in 0..result.1: slot & FAR == 0 && result.0 == 0 ==>
+            out[j] == old(area[p + (slot >> 16 & 65535) + 2 + (slot & 32767) + j]),
+        forall j in result.1..out.len(): out[j] == old(out[j]),
+        forall j in 0..out.len(): result.1 > out.len() ==> out[j] == old(out[j])
+{
+    assert slot_fits(area[p..p + PAGE], slot) == true;
     let at = p + key_at(slot) + key_size(slot);
     if slot & FAR == 0 {
         let size = area.read_u16_le(p + cell_of(slot));
@@ -610,22 +652,38 @@ fn give_value(t: &mut [u64], area: &mut [u8], p: usize, slot: usize, out: &mut [
 }
 
 pub fn btree_get(t: &mut [u64], area: &mut [u8], key: &[u8], out: &mut [u8]) -> Answer with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_ready(t, area) == true,
+        Store::at(t).root_stamp <= LOW32, Store::at(t).depth <= DEEPEST
+    example t.len() == 514, area.len() == 278528, t[Store::shift] == 63, t[Store::mask] == 1, t[Store::stack] == 514,
+        t[Store::list] == 514
+    ensures cache_right(t, area) == true, Store::at(t).root_stamp == old(Store::at(t).root_stamp),
+        Store::at(t).depth == old(Store::at(t).depth),
+        result.size <= LOW32, result.status == 0 ==> result.size <= out.len(),
+        result.size > out.len() ==> result.status == SMALL,
+        forall j in result.size..out.len(): out[j] == old(out[j]),
+        forall j in 0..out.len(): result.size > out.len() ==> out[j] == old(out[j])
 {
+    cache_opened(t, area);
     let store = Store::at(t);
     let refused = may_read(t, area);
     if refused != 0 { return Answer { status: refused, size: 0 }; }
     let mut number = store.root;
     let mut stamp = store.root_stamp;
     let mut level = store.depth;
-    while level > 0 {
+    while level > 0
+        invariant cache_right(t, area) == true, stamp <= LOW32, level <= DEEPEST,
+            forall j in Store::root_stamp..Store::pages: t[j] == old(t[j]),
+            forall j in 0..out.len(): out[j] == old(out[j])
+    {
         level = level - 1;
         let (p, error) = load(t, area, number, tree_want(stamp, level));
         if error != 0 { return Answer { status: error, size: 0 }; }
+        want_tree(area[p..p + PAGE], stamp, level);
         let (i, same) = find(area[p..p + PAGE], key);
         if level == 0 {
             if same == false { return Answer { status: ABSENT, size: 0 }; }
             let slot = slot_at(area[p..p + PAGE], i);
+            slot_known(area[p..p + PAGE], i, slot);
             let (status, size) = give_value(t, area, p, slot, out);
             return Answer { status: status, size: size };
         }
@@ -849,9 +907,12 @@ pub fn btree_value(t: &mut [u64], area: &mut [u8], c: &[u64], out: &mut [u8]) ->
 
 fn folder_of(path: &[u8], room: &mut [u8]) -> usize
     requires path.len() < 4000, room.len() == PAGE
+    ensures 0 < result, result <= PAGE, room[result - 1] == 0
 {
     let mut at = path.len();
-    while at > 0 {
+    while at > 0
+        invariant at <= path.len()
+    {
         if path[at - 1] == b'/' {
             copy(room, path[0..at]);
             room[at] = 0;
@@ -865,22 +926,31 @@ fn folder_of(path: &[u8], room: &mut [u8]) -> usize
 }
 
 fn create_file(t: &mut [u64], area: &mut [u8], path: &[u8]) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, 0 < path.len(), path.len() < 4000, path[path.len() - 1] == 0
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, 0 < path.len(), path.len() < 4000, path[path.len() - 1] == 0,
+        Store::at(t).file < 4294967296
+    ensures Store::at(t).file < 4294967296, forall j in Store::hand..Store::held_txn: t[j] == old(t[j]),
+        Store::at(t).dirty == old(Store::at(t).dirty), forall j in CELLS..t.len(): t[j] == old(t[j])
 {
     let store = Store::at(t);
     let n = path.len() + 4;
     copy(area[KEY_ROOM..KEY_ROOM + path.len()], path);
     area.write(KEY_ROOM + path.len() - 1, b".new\0");
+    assert area[KEY_ROOM + n - 1] == 0;
     let (_, gone) = remove(area[KEY_ROOM..KEY_ROOM + n]);
     if gone != 0 && gone != MISSING { return gone; }
     let (file, made) = create(area[KEY_ROOM..KEY_ROOM + n]);
     if made != 0 { return made; }
     store.file = file;
     store.pages = 2;
+    snapshot o = t;
     let (_, held) = lock(file);
     let mut error = held;
     if error == 0 { error = put_record(t, area, 0, 1, 0); }
+    assert area[KEY_ROOM + n - 1] == 0, store.file == file, store.dirty == Store::at(o).dirty,
+        forall j in Store::hand..Store::held_txn: t[j] == o[j], forall j in CELLS..t.len(): t[j] == o[j];
     if error == 0 { error = put_record(t, area, 1, 1, 0); }
+    assert area[KEY_ROOM + n - 1] == 0, store.file == file, store.dirty == Store::at(o).dirty,
+        forall j in Store::hand..Store::held_txn: t[j] == o[j], forall j in CELLS..t.len(): t[j] == o[j];
     if error == 0 { error = sync_file(file); }
     if error != 0 { return error; }
     let (_, moved) = rename(area[KEY_ROOM..KEY_ROOM + n], path);
@@ -890,13 +960,17 @@ fn create_file(t: &mut [u64], area: &mut [u8], path: &[u8]) -> error with io
 
 fn keep_name(area: &mut [u8], path: &[u8]) -> error with io
     requires area.len() >= PAGE * FIRST_FRAME, 0 < path.len(), path.len() < 4000
+    ensures forall j in PAGE * FIRST_FRAME..area.len(): area[j] == old(area[j])
 {
     let size = folder_of(path, area[UP_ROOM..UP_ROOM + PAGE]);
     return sync_folder(area[UP_ROOM..UP_ROOM + size]);
 }
 
 fn open_file(t: &mut [u64], area: &mut [u8], path: &[u8], mode: usize) -> error with io
-    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, 0 < path.len(), path.len() < 4000, path[path.len() - 1] == 0
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, 0 < path.len(), path.len() < 4000, path[path.len() - 1] == 0,
+        Store::at(t).file < 4294967296
+    ensures Store::at(t).file < 4294967296, forall j in Store::hand..Store::held_txn: t[j] == old(t[j]),
+        Store::at(t).dirty == old(Store::at(t).dirty), forall j in CELLS..t.len(): t[j] == old(t[j])
 {
     let store = Store::at(t);
     if mode == READS {
@@ -920,26 +994,42 @@ fn open_file(t: &mut [u64], area: &mut [u8], path: &[u8], mode: usize) -> error 
 pub fn btree_open(t: &mut [u64], area: &mut [u8], path: &[u8], mode: usize) -> error with io
     stack 8192
     requires mode == EDITS || mode == READS
+    ensures result == 0 ==> CELLS <= t.len() && PAGE * FIRST_FRAME <= area.len() && cache_ready(t, area) == true
+        && Store::at(t).root_stamp <= LOW32 && Store::at(t).depth <= DEEPEST
 {
     let store = Store::at(t);
     arrange(t, area.len())?;
     if path.len() == 0 || path.len() >= 4000 { return LARGE; }
     if path[path.len() - 1] != 0 { return LARGE; }
+    snapshot o = t;
     store.file = LOW32;
     let mut error = open_file(t, area, path, mode);
+    assert forall j in Store::hand..Store::held_txn: t[j] == o[j], store.dirty == Store::at(o).dirty,
+        forall j in CELLS..t.len(): t[j] == o[j], store.file < 4294967296;
     if error == 0 {
         store.mode = mode;
         error = draw_salt(t, area);
+        cache_begun(o, t, area);
     }
+    assert error == 0 ==> cache_right(t, area) == true;
     if error == 0 { error = recover(t, area); }
-    if error == 0 && mode == EDITS && store.txn == 0 { error = keep_name(area, path); }
+    assert error == 0 ==> cache_right(t, area) == true && store.root_stamp <= LOW32 && store.depth <= DEEPEST;
+    if error == 0 && mode == EDITS && store.txn == 0 {
+        snapshot a = area;
+        assert forall j in 0..area.len(): a[j] <= 255;
+        error = keep_name(area, path);
+        cache_beside(t, t, a, area);
+    }
+    assert error == 0 ==> cache_right(t, area) == true && store.root_stamp <= LOW32 && store.depth <= DEEPEST;
     if error != 0 {
         store.mode = 0;
         if store.file != LOW32 {
             let (_, kept) = close(store.file);
             if kept != 0 { return error; }
         }
+        return error;
     }
+    cache_closed(t, area);
     return error;
 }
 

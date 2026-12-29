@@ -11,6 +11,7 @@ name = "pel-core"
 version = "0.1.1"
 dependencies = [
  "pel-digest",
+ "pel-logic",
 ]
 
 [[package]]
@@ -19,6 +20,10 @@ version = "0.1.1"
 
 [[package]]
 name = "pel-hol"
+version = "0.1.1"
+
+[[package]]
+name = "pel-logic"
 version = "0.1.1"
 
 [[package]]

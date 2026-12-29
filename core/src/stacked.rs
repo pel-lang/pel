@@ -124,14 +124,14 @@ define definition_ok = safe_steps /\\ offered;"
         out
     }
 
-    fn source(&self, text: &str, events: bool) -> Result<String, String> {
+    fn source(&self, text: &str, reference: &str, events: bool) -> Result<String, String> {
         let kind = self.kind();
         let out = Narrow::inner(text);
         let out = out
             .replace(POSSIBLE, "possible")
             .replace(ADMITTED, "admitted");
         let calm = self.calm();
-        let (shared, pointwise, public) = match (events, Still::told(text)) {
+        let (shared, pointwise, public) = match (events, Still::told(text, reference)) {
             (true, _) => (
                 String::new(),
                 String::new(),
@@ -339,9 +339,9 @@ qed
             ..unit
         };
         if !out.reference.is_empty() {
+            out.source = self.source(&out.source, &out.reference, out.kernel.is_some())?;
             out.reference = self.reference(&out.reference, out.kernel);
             out.demands = self.demands(&out.demands);
-            out.source = self.source(&out.source, out.kernel.is_some())?;
         }
         if !out.candidate.is_empty() {
             out.candidate = self.candidate(&out.candidate, out.kernel.is_some());

@@ -389,7 +389,7 @@ pub struct Graph<E> {
     pub effect: E,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Given {
     pub slot: usize,
     pub bytes: Option<(u64, Size)>,
@@ -399,6 +399,7 @@ pub(crate) struct Given {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Library {
     pub example: Vec<Given>,
+    pub candidates: Vec<Vec<Given>>,
     pub lines: Vec<usize>,
     pub definitions: String,
     pub functions: Vec<(String, String)>,
@@ -486,6 +487,7 @@ impl<E> Graph<E> {
 enum Binding {
     Scalar(Id),
     Mutable(Id),
+    Length(Id),
     Snapshot((Region, Version)),
 }
 type Env = BTreeMap<String, Binding>;
@@ -684,6 +686,11 @@ impl<'a> Builder<'a> {
             };
             return Ok((buffer.region, version));
         }
+        if let Some(Binding::Length(_)) = s.names.get(name) {
+            return Err(format!(
+                "accessing page data in '{name}' needs a memory proof"
+            ));
+        }
         if let Some(Binding::Snapshot(v)) = s.names.get(name) {
             if mode == Mode::Ghost {
                 return Ok(*v);
@@ -770,6 +777,9 @@ impl<'a> Builder<'a> {
                 Value::Read(v, region, index, size)
             }
             Expr::Length(n) => {
+                if let Some(Binding::Length(id)) = s.names.get(n) {
+                    return Ok(*id);
+                }
                 let (region, _) = self.region(s, n, mode)?;
                 return Ok(self.count(region));
             }
@@ -1197,11 +1207,18 @@ fn builder(f: &Function) -> Builder<'_> {
 }
 
 pub fn declare(f: &Function) -> Result<Declaration, String> {
+    declare_with(f, || crate::flow::library(f))
+}
+
+pub(crate) fn declare_with(
+    f: &Function,
+    library: impl FnOnce() -> Result<Library, String>,
+) -> Result<Declaration, String> {
     f.signature
         .validate()
         .map_err(|e| format!("line {}: {e}", f.line))?;
     let mut m = outline(f)?;
-    m.library = crate::flow::library(f)?;
+    m.library = library()?;
     Ok(m)
 }
 
@@ -1219,7 +1236,50 @@ pub fn elaborate(f: &Function) -> Result<Model, String> {
     using(f, None)
 }
 
+pub fn page_body(src: &str, name: &str) -> Result<Model, String> {
+    let chosen = crate::parse::module::project(src, name, &[])?;
+    let mut f = crate::parse::parse(&chosen)?;
+    if f.name != name || f.pages.is_empty() {
+        return Err(format!("'{name}' needs a helper with a pages allocation"));
+    }
+    let sig = &f.signature;
+    if !sig.buffers.is_empty()
+        || sig.shaded()
+        || sig.scalars.iter().any(|s| s.width != Width::Word)
+        || !f.others.is_empty()
+        || f.system.is_some()
+        || f.team.is_some()
+        || !f.releases.is_empty()
+    {
+        return Err("the page body needs word arguments and a single error result".into());
+    }
+    sig.exported(false)?;
+    let lengths = std::mem::take(&mut f.pages);
+    f.signature.stack = None;
+    f.effects = false;
+    let scalar = body(&f, None, &lengths);
+    let [page] = lengths.as_slice() else {
+        return scalar;
+    };
+    if scalar.is_ok()
+        || page.unit != Unit::BYTE
+        || matches!(page.count, crate::parse::Word::Num(n) if n >= LONGEST)
+    {
+        return scalar;
+    }
+    page.bind(&mut f.signature);
+    body(&f, None, &[])
+}
+
 pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Model, String> {
+    body(f, import, &[])
+}
+
+fn body<'a>(
+    f: &'a Function,
+    import: Option<&'a Declaration>,
+    lengths: &[crate::parse::Pages],
+) -> Result<Model, String> {
     if !f.specs.is_empty() || f.ensures.iter().any(|(_, c)| c.specified()) {
         return Err("specification functions need a control graph".into());
     }
@@ -1250,7 +1310,15 @@ pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Mod
     let mut b = builder(f);
     b.import = import;
     f.signature.validate()?;
-    b.build(|builder, s| {
+    b.build(|builder, mut s| {
+        for page in lengths {
+            let count = match page.count {
+                crate::parse::Word::Slot(i) => Value::Argument(i),
+                crate::parse::Word::Num(n) => Value::Num(n),
+            };
+            let n = builder.term(count);
+            builder.bind(&mut s, &page.name, Binding::Length(n))?;
+        }
         let entry = builder.block(s, f.body.iter().rev().map(Task::Statement).collect())?;
         builder.traverse(entry)
     })

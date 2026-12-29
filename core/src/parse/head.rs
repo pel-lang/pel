@@ -1,4 +1,4 @@
-use super::{scan, scope, Parse, Parser, Token};
+use super::{scan, scope, Guard, Parse, Parser, Token};
 use crate::model::{Size, Width};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -15,13 +15,13 @@ const KINDS: [&str; 9] = [
     "releases",
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Count {
     Fixed(u64),
     Named(String, u64, u64),
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Head {
     pub name: String,
     pub own: Range<usize>,
@@ -31,13 +31,39 @@ pub(crate) struct Head {
     pub passed: Vec<Vec<(String, &'static str)>>,
     pub given: Vec<Vec<(String, &'static str)>>,
     pub stack: Option<Range<usize>>,
+    pub(super) allowance: usize,
     pub clauses: Vec<(&'static str, Range<usize>)>,
     pub frames: Vec<String>,
+    pub(super) collecting: bool,
+    pub(super) guards: Vec<Vec<Guard>>,
     words: Vec<String>,
     closed: bool,
 }
 
 impl Head {
+    pub(crate) fn offsets(&self, src: &str) -> Result<(usize, usize), String> {
+        let tokens = scan(src)?;
+        let heading = tokens
+            .get(self.own.clone())
+            .ok_or("missing function heading")?;
+        let until = heading
+            .get(..self.allowance)
+            .ok_or("missing stack position")?;
+        let (_, word, at) = until.last().ok_or("missing result type")?;
+        Ok((until[0].2, at + word.len()))
+    }
+
+    pub(super) fn operand(&mut self, depth: usize, guard: &Guard) {
+        if self.collecting {
+            if depth == 0 {
+                self.guards.push(Vec::new());
+            }
+            if let Some(chain) = self.guards.last_mut() {
+                chain.push(guard.clone());
+            }
+        }
+    }
+
     fn source_names(&mut self, tokens: &[Token]) -> Result<(), String> {
         for (part, passed) in self.parameters.iter().zip(&mut self.passed) {
             let at = parameter(part, tokens);
@@ -169,21 +195,32 @@ impl Parser<'_> {
 }
 
 pub(crate) struct Told {
+    pub function: super::Function,
     pub heads: Vec<Head>,
     pub tables: Vec<String>,
 }
 
 pub(crate) fn told(src: &str, declaration: bool) -> Result<Told, String> {
-    let renamed = match declaration {
-        true => None,
-        false => scope::renamed(src)?,
+    read(
+        src,
+        if declaration {
+            Parse::Declaration
+        } else {
+            Parse::Program
+        },
+    )
+}
+
+pub(super) fn definition(src: &str) -> Result<Told, String> {
+    read(src, Parse::Definition)
+}
+
+fn read(src: &str, mode: Parse) -> Result<Told, String> {
+    let renamed = match mode {
+        Parse::Declaration => None,
+        _ => scope::renamed(src)?,
     };
     let text = renamed.as_deref().unwrap_or(src);
-    let mode = if declaration {
-        Parse::Declaration
-    } else {
-        Parse::Program
-    };
     let (found, heads) = super::equal::headed(text, mode)?;
     let own = scan(src)?;
     let mut places = BTreeMap::new();
@@ -231,5 +268,6 @@ pub(crate) fn told(src: &str, declaration: bool) -> Result<Told, String> {
     Ok(Told {
         heads: heads.collect::<Result<_, String>>()?,
         tables: tables.collect(),
+        function: found,
     })
 }

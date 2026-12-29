@@ -18,6 +18,22 @@ fn base() -> Script {
     s
 }
 
+#[test]
+fn reduce_numeric_calls_under_a_binder() {
+    let mut script = base();
+    script.load(r#"
+define bundled p q = (p + 1) * q;
+theorem match_constant: !v. v < 5 ==> v + bundled 2 3 < 14
+proof reduce [bundled_def] >> { intro; arith } qed
+theorem match_context: !k. bundled k 8 = bundled k (bundled 3 2)
+proof reduce [bundled_def] >> simp qed
+"#).unwrap();
+    assert!(script.load(r#"
+theorem stale_constant: !v. v < 5 ==> v + bundled 2 3 < 13
+proof reduce [bundled_def] >> { intro; arith } qed
+"#).is_err());
+}
+
 struct Rng(u64);
 
 impl Rng {

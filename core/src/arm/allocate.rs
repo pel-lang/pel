@@ -86,13 +86,13 @@ impl Insn<usize> {
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
-            Movz(..) | Movn(..) | Adr(..) | Table(..) | Base(..) | Hole | Raw(_) | Plain(_) | Outer(_)
-            | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Bge(_) | Blt(_) | Recall(..)
-            | Fill(..) | Lanes(_) | Vector(_) | Trap(_) | Stop | Word(_) | Lower(_) | Raise(_)
-            | Near(..) => vec![],
+            Movz(..) | Movn(..) | Adr(..) | Table(..) | Base(..) | Hole | Raw(_) | Plain(_)
+            | Outer(_) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Bge(_) | Blt(_)
+            | Recall(..) | Fill(..) | Lanes(_) | Vector(_) | Trap(_) | Stop | Word(_)
+            | Lower(_) | Raise(_) | Near(..) => vec![],
         }
     }
-    fn color(self, reg: &[Reg]) -> Insn {
+    pub(super) fn color(self, reg: &[Reg]) -> Insn {
         use Insn::*;
         match self {
             Movz(d, v) => Movz(reg[d], v),

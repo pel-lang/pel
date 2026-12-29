@@ -1800,6 +1800,10 @@ impl Context {
         Ok(th)
     }
 
+    pub(crate) fn simp_rules(&self) -> &[Thm] {
+        &self.simpset
+    }
+
     pub(crate) fn add_simp(&mut self, th: Thm) {
         self.simpset.insert(0, th);
         self.base.take();
@@ -4950,6 +4954,22 @@ impl Context {
                 let names = list(args);
                 let facts = names.iter().map(|n| self.lookup(g, n)).collect::<Res<Vec<Thm>>>()?;
                 crate::ring::prove(&g.concl, &facts)
+            }
+            ("reduce", [Arg::List(names)]) => {
+                let eqs = names.iter().map(|n| self.lookup(g, n)).collect::<Res<Vec<Thm>>>()?;
+                let rules = crate::compute::reductions(&g.concl, names, &eqs)?;
+                if rules.is_empty() {
+                    return Err("reduce: no closed calls found".into());
+                }
+                let eq = Simp::based(&rules, &self.base_rules()?)?.conv(&g.concl)?;
+                let new = rhs(&eq)?;
+                if is_const(&new, "T") {
+                    return eqt_elim(&eq);
+                }
+                if new == g.concl {
+                    return Err("reduce: unchanged goal".into());
+                }
+                Thm::eq_mp(&sym(&eq)?, &k(&g.to(&new))?)
             }
             ("compute", [Arg::List(names)]) => {
                 let eqs = names.iter().map(|n| self.lookup(g, n)).collect::<Res<Vec<Thm>>>()?;

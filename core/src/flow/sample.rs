@@ -55,25 +55,32 @@ struct Sample<'a> {
 }
 
 pub(super) fn constant(flow: &Flow, spec: usize, at: u64) -> Option<u64> {
-    let mut flow = flow.clone();
-    let at = flow.constant(at);
-    let list = flow.list(vec![Actual::Scalar(at)]);
-    let x = flow.term(Node::Spec(spec, list));
     let sample = Sample {
-        flow: &flow,
+        flow,
         look: &|_| None,
         next: &|| (),
         most: 64,
-        fuel: Cell::new(1 << 16),
-        depth: Cell::new(0),
+        fuel: Cell::new((1 << 16) - 2),
+        depth: Cell::new(1),
         deep: Default::default(),
     };
-    sample.value(x, &Frame::default()).ok()
+    let frame = Frame {
+        words: vec![Word::Value(at)],
+        ..Frame::default()
+    };
+    sample.apply(spec, frame).ok()
 }
 
 impl Demand {
     pub fn new(flow: Flow, claims: Vec<Claim>) -> Self {
         Self { flow, claims }
+    }
+
+    pub fn reads_words(&self) -> bool {
+        self.flow
+            .nodes
+            .iter()
+            .any(|n| matches!(n, Node::Load(_, _, _, size) if size.bytes() > 1))
     }
 
     pub fn numbers(&self, most: usize) -> Vec<u64> {
@@ -105,6 +112,9 @@ impl Demand {
         let mut steps = 0;
         let equal = self.flow.specs.iter().filter(|def| def.equates());
         rules.extend(equal.map(|def| def.opened()));
+        if self.flow.nodes.iter().any(|n| matches!(n, Node::Pow2(_))) {
+            rules.push("pow2_num".into());
+        }
         for (k, def) in self.flow.specs.iter().enumerate() {
             let own = reached.iter().filter(|r| r.0 == k).map(|r| r.1);
             let own = own.collect::<Vec<_>>();
@@ -144,11 +154,14 @@ impl Demand {
     }
 
     pub fn special(&self, look: Look<'_>) -> Vec<(String, Vec<u64>)> {
-        let seen = Cell::new(false);
+        let seen = RefCell::new(BTreeSet::new());
         let watch = |gap: &Gap| {
             let found = look(gap);
-            let cell = !matches!(gap, Gap::Argument(_));
-            seen.set(seen.get() || cell && found.is_some_and(|x| x > 0));
+            if found.is_some_and(|x| x > 0) {
+                if let Gap::Byte(region, _) | Gap::Cell(region, _, _) = gap {
+                    seen.borrow_mut().insert(*region);
+                }
+            }
             found
         };
         let sample = self.widely(&watch);
@@ -156,17 +169,29 @@ impl Demand {
         let found = bounds.filter_map(|(claim, (p, lo, hi))| {
             let mut frame = Frame::default();
             let (lo, hi) = (sample.value(lo, &frame), sample.value(hi, &frame));
-            let mut places = Vec::new();
-            for n in lo.ok()?..hi.ok()? {
-                seen.set(false);
+            let (lo, hi) = (lo.ok()?, hi.ok()?);
+            if hi.saturating_sub(lo) > sample.most {
+                return None;
+            }
+            let mut touches = BTreeMap::<Region, Vec<u64>>::new();
+            for n in lo..hi {
+                seen.borrow_mut().clear();
                 frame.params.insert(p, n);
                 sample.clause(claim, &frame).ok()?;
-                if seen.get() {
-                    places.push(n);
+                for region in seen.borrow().iter() {
+                    let places = touches.entry(*region).or_default();
+                    if places.len() <= 64 {
+                        places.push(n);
+                    }
                 }
             }
+            let places: BTreeSet<_> = touches
+                .into_values()
+                .filter(|cells| cells.len() <= 64)
+                .flatten()
+                .collect();
             let name = super::plain(super::Slot::Param(p));
-            (places.len() <= 64).then_some((name, places))
+            (places.len() <= 64).then(|| (name, places.into_iter().collect()))
         });
         found.collect()
     }
@@ -315,6 +340,14 @@ impl Sample<'_> {
             Node::Mul(a, b) => pair(a, b).map(|(a, b)| a.checked_mul(b))?,
             Node::Div(a, b) => pair(a, b).map(|(a, b)| a.checked_div(b))?,
             Node::Mod(a, b) => pair(a, b).map(|(a, b)| a.checked_rem(b))?,
+            Node::Pow2(a) => u32::try_from(self.value(a, frame)?)
+                .ok()
+                .and_then(|n| 1u64.checked_shl(n)),
+            Node::Wrap(a) => match self.flow.node(a) {
+                Node::Add(a, b) => pair(a, b).map(|(a, b)| Some(a.wrapping_add(b)))?,
+                Node::Mul(a, b) => pair(a, b).map(|(a, b)| Some(a.wrapping_mul(b)))?,
+                _ => Some(self.value(a, frame)?),
+            },
             Node::Bits(op, a, b) => pair(a, b).map(|(a, b)| match op {
                 Logic::And => Some(a & b),
                 Logic::Or => Some(a | b),
@@ -376,6 +409,10 @@ impl Sample<'_> {
                 Actual::Scalar(x) => next.words.push(word(x)?),
             }
         }
+        self.apply(k, next)
+    }
+
+    fn apply(&self, k: usize, mut next: Frame) -> Result<u64, Gap> {
         let def = &self.flow.specs[k];
         if def.least() {
             return Err(Gap::Invalid);

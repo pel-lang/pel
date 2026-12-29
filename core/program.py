@@ -1,6 +1,7 @@
 import argparse
 import ast
 import operator
+import os
 import re
 import struct
 import subprocess
@@ -10,7 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import switches
-from verify import ROOT, SYSTEM, compiled, used_files
+from verify import ROOT, SYSTEM, Worker, compiled, decided, digest, left_out, word
+from verify import shared_cache, tool_hashes, toolchain, used_files
 
 TOOL = ROOT / "target/release/pel-core"
 CODE = 0x400000
@@ -196,10 +198,12 @@ def guards(system, k, size):
 
 
 def parameters(text, function):
-    found = re.search(rf"\bpub fn {function}\(([^)]*)\) -> usize with io\b", text)
+    found = re.search(rf"^[ \t]*pub fn {re.escape(function)}\(([^)]*)\) -> usize with io\b", text, re.MULTILINE)
     if not found:
         raise ValueError(f"expected 'pub fn {function}(...) -> usize with io'")
     parts = [p.strip() for p in found[1].split(",") if p.strip()]
+    if any(":" not in part for part in parts):
+        raise ValueError(f"expected named parameters for '{function}'")
     kinds = [re.sub(r"\s+", " ", p.split(":", 1)[1].strip()) for p in parts]
     names = [p.split(":", 1)[0].strip() for p in parts]
     if kinds[:1] != ["&[u8]"]:
@@ -294,22 +298,98 @@ def start(system, rooms):
     return text.replace("    .p2align 4\n8:\n", "    .p2align 2\n" + STUBS[system] + ENTRY) if crew else text
 
 
-def linux(body, rooms, folder):
+def code_ranges(body, symbols, system, rooms):
+    symbols = tuple(symbols)
+    if not symbols:
+        return []
+    names = {"_mh_execute_header"} if system == "macos" else {"_start"}
+    if system != "linux":
+        names.add("main")
+        if any(room[3] for room in rooms):
+            names.update(("spawn", "finish", "pthread_create", "pthread_join"))
+    ranges = []
+    for row in symbols:
+        try:
+            name, offset, size = row
+        except (TypeError, ValueError):
+            raise ValueError("a function symbol needs a name, byte offset and size") from None
+        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,254}", name):
+            raise ValueError(f"invalid function name {name!r}")
+        if name in names:
+            raise ValueError(f"function name '{name}' is already used")
+        if type(offset) is not int or type(size) is not int or offset < 0 or size <= 0 or offset % 4 or size % 4:
+            raise ValueError(f"'{name}' needs a nonempty range of whole instructions")
+        if offset + size > len(body):
+            raise ValueError(f"'{name}' extends past the program body")
+        names.add(name)
+        ranges.append((offset, size, name))
+    ranges.sort()
+    for (offset, size, name), (next_offset, _, other) in zip(ranges, ranges[1:]):
+        if next_offset < offset + size:
+            raise ValueError(f"'{name}' overlaps '{other}'")
+    return ranges
+
+
+def linux_sections(table, length, base, ranges):
+    labels = b"\0.text\0.symtab\0.strtab\0.shstrtab\0"
+    names = bytearray(b"\0")
+    symbols = bytearray(24)
+    for offset, size, name in ranges:
+        symbols.extend(struct.pack("<IBBHQQ", len(names), 0x12, 0, 1, base + offset, size))
+        names.extend(name.encode() + b"\0")
+    row = struct.Struct("<IIQQQQIIQQ")
+    functions = table + 5 * row.size
+    strings = functions + len(symbols)
+    sections = bytes(row.size)
+    sections += row.pack(labels.index(b".text"), 1, 6, CODE + HEAD, HEAD, length, 0, 0, 16, 0)
+    sections += row.pack(labels.index(b".symtab"), 2, 0, 0, functions, len(symbols), 3, 1, 8, 24)
+    sections += row.pack(labels.index(b".strtab"), 3, 0, 0, strings, len(names), 0, 0, 1, 0)
+    sections += row.pack(labels.index(b".shstrtab"), 3, 0, 0, strings + len(names), len(labels), 0, 0, 1, 0)
+    return sections + symbols + names + labels
+
+
+def prefix(text, folder):
+    return section(assemble(text, folder, "linux").read_bytes(), b".text")
+
+
+def linux(body, rooms, folder, *, symbols=(), startup=prefix):
+    ranges = code_ranges(body, symbols, "linux", rooms)
     text = start("linux", rooms)
-    code = section(assemble(text, folder, "linux").read_bytes(), b".text") + body
+    code = startup(text, folder) + body
     ident = b"\x7fELF\x02\x01\x01"
     entry, size = CODE + HEAD, HEAD + len(code)
+    table = (size + 7) & ~7 if ranges else 0
+    sections = (64, 5, 4) if ranges else (0, 0, 0)
     head = struct.pack(
-        "<16sHHIQQQIHHHHHH", ident, 2, 183, 1, entry, 64, 0, 0, 64, 56, 2, 0, 0, 0
+        "<16sHHIQQQIHHHHHH", ident, 2, 183, 1, entry, 64, table, 0, 64, 56, 2, *sections
     )
     head += struct.pack("<IIQQQQQQ", 1, 5, 0, CODE, CODE, size, size, 0x10000)
     head += struct.pack("<IIQQQQQQ", 0x6474E551, 6, 0, 0, 0, 0, 0, 16)
-    return head.ljust(HEAD, b"\0") + code
+    image = head.ljust(HEAD, b"\0") + code
+    if not ranges:
+        return image
+    return image.ljust(table, b"\0") + linux_sections(table, len(code), CODE + size - len(body), ranges)
 
 
-def hosted(body, rooms, folder, out, system, *more, local_name=False):
-    words = struct.iter_unpack("<I", body)
-    text = start(system, rooms) + "".join(f".long {w:#x}\n" for (w,) in words)
+def instructions(data):
+    end = len(data) & ~3
+    words = struct.iter_unpack("<I", data[:end])
+    text = "".join(f".long {w:#x}\n" for (w,) in words)
+    return text + "".join(f".byte {b:#x}\n" for b in data[end:])
+
+
+def hosted(body, rooms, folder, out, system, *more, local_name=False, symbols=()):
+    ranges = code_ranges(body, symbols, system, rooms)
+    parts = [start(system, rooms)]
+    at = 0
+    for offset, size, name in ranges:
+        parts.append(instructions(body[at:offset]))
+        parts.append(f"_{name}:\n" if system == "macos" else f".type {name}, %function\n{name}:\n")
+        at = offset + size
+        parts.append(instructions(body[offset:at]))
+        parts.append(f"pel.end.{at}:\n" if system == "macos" else f".size {name}, {size}\n")
+    parts.append(instructions(body[at:]))
+    text = "".join(parts)
     made = assemble(text, folder, system)
     cwd, name = (out.parent, out.name) if local_name else (None, out)
     subprocess.run(["cc", "-pthread", made, *more, "-o", name], check=True, cwd=cwd)
@@ -394,6 +474,16 @@ def guesses(count, grow):
 
 
 def fitting(folder, names, given, rooms, grow):
+    def check(counts):
+        met = [TOOL, "rooms", folder / "chosen.pel", *map(str, counts)]
+        met = subprocess.run(met, capture_output=True, text=True)
+        if met.returncode:
+            return met.stderr.strip()
+
+    return place_rooms(names, given, rooms, grow, check)
+
+
+def place_rooms(names, given, rooms, grow, check):
     refused = ""
     for more in guesses(sum(n == "-" for n in given), grow):
         more = iter(more)
@@ -403,36 +493,190 @@ def fitting(folder, names, given, rooms, grow):
             sizes.append((rooms.get(name, size), width, crew))
         if any(not 0 < n <= 1 << 40 for n, *_ in sizes):
             raise ValueError("a room has 1 to 2^40 bytes")
-        counts = [str(size // width) for size, width, _ in sizes]
-        met = [TOOL, "rooms", folder / "chosen.pel", *counts]
-        met = subprocess.run(met, capture_output=True, text=True)
-        if not met.returncode:
+        error = check([size // width for size, width, _ in sizes])
+        if error is None:
             return sizes
-        refused = refused or met.stderr.strip()
+        refused = refused or error
     raise Unfit(refused)
 
 
-def shown(path):
-    rows = [row.split("\t") for row in path.read_text().splitlines()]
-    for line, fact, text in sorted(rows, key=lambda row: int(row[0])):
-        print(f"line {line}: {fact}: {text}")
-    if not rows:
-        print("nothing was changed")
-
-
-def build(source, function, system, out, rooms, checks=None, grow=False, say=None, without="", facts=False, report=None):
-    if checks and system != SYSTEM:
-        raise ValueError("tests at run time need the system of this machine")
-    switches.check(TOOL.parent)
-    if report is not None:
-        source = report.paths[0]
-    text = Path(source).read_text()
+def room_parameters(text, function, rooms):
     names = parameters(text, function)
     unknown = set(rooms) - {name for name, *_ in names}
     if unknown:
         raise ValueError(f"unknown room '{min(unknown)}'")
     if len(names) > 5:
         raise ValueError("a program has up to five rooms")
+    return names
+
+
+def room_lengths(texts, function, names, given):
+    if "-" not in given:
+        return given
+    sizes = stated(texts, function, [name for name, *_ in names])
+    return [
+        str(sizes[name]) if n == "-" and name in sizes else n
+        for (name, *_), n in zip(names, given, strict=True)
+    ]
+
+
+def regions(text, isolate):
+    symbols = []
+    for line in text.splitlines():
+        name, offset, length = line.split("\t")
+        symbols.append((name, int(offset), int(length)))
+    if sorted(s[0] for s in symbols) != sorted(name.removeprefix("@") for name in isolate):
+        raise ValueError("the selected functions are missing from the executable")
+    return symbols
+
+
+def counted(data):
+    return word(len(data)) + data
+
+
+def exchange(worker, request, offer=None):
+    pipe = worker.process.stdin
+    pipe.write(request)
+    pipe.flush()
+    status = worker.read(1)
+    if status == b"\2" and offer is not None:
+        parts = [(worker.read(worker.count()).decode(), worker.read(worker.count()))
+                 for _ in range(worker.count())]
+        offer(parts)
+        status = worker.read(1)
+    elif offer is not None and status == b"\0":
+        raise RuntimeError("missing compiler selection")
+    if status == b"\1":
+        return worker.read(worker.count()).decode()
+    if status != b"\0":
+        raise RuntimeError("unexpected compiler response")
+
+
+class Builder:
+    def __init__(self, function, system, rooms, without, isolate):
+        self.function = function
+        self.system = system
+        self.rooms = rooms
+        self.without = without
+        self.isolate = isolate
+        hashes = tool_hashes(TOOL, TOOL.parent)
+        self.watch = switches.Watch(TOOL.parent, TOOL, hashes)
+        self.tools = toolchain(hashes, TOOL.parent, os.environ)
+        self.entry = Worker(TOOL, "launch", function, system, *isolate)
+        self.stub = self.completed = None
+        self.images = None
+        self.previous = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if kind is not None:
+            self.entry.stop()
+            if self.images:
+                self.images.stop()
+        try:
+            self.entry.close()
+        finally:
+            if self.images:
+                self.images.close()
+
+    def observe(self):
+        workers = (self.entry, self.images) if self.images else (self.entry,)
+        self.watch.observe(workers)
+
+    def check(self, counts):
+        return exchange(self.entry, b"!" + word(len(counts)) + b"".join(struct.pack(">Q", n) for n in counts))
+
+    def prepare(self, inputs, offer=None):
+        text = inputs.source.decode()
+        names = room_parameters(text, self.function, self.rooms)
+        used = inputs.imports()
+        action = b"+" if offer is not None else b"?"
+        query = action + word(len(used)) + counted(inputs.source) + b"".join(map(counted, used))
+        error = exchange(self.entry, query, offer)
+        if error is not None:
+            raise ValueError(error)
+        chosen = self.entry.read(self.entry.count())
+        given = self.entry.read(self.entry.count()).decode().split()
+        if "-" in given:
+            given = room_lengths([data.decode() for data in used] + [text], self.function, names, given)
+        sizes = place_rooms(names, given, self.rooms, True, self.check)
+        return chosen, [(name, *size) for (name, *_), size in zip(names, sizes, strict=True)]
+
+    def compile(self, chosen):
+        found = None if self.isolate else decided(shared_cache(), chosen, self.tools, self.without)
+        options = left_out(self.without, found["plain"] if found else "")
+        key = chosen, options
+        if self.completed is not None and self.completed[0] == key:
+            _, body, facts, symbols, total = self.completed
+            return body, facts, symbols, total, total
+        if options:
+            if self.images is None or options != self.previous:
+                if self.images:
+                    old, self.images = self.images, None
+                    old.close()
+                self.images = Worker(TOOL, *options, "images", self.system, *self.isolate)
+                self.previous = options
+                self.observe()
+            worker, request = self.images, counted(chosen)
+        else:
+            worker, request = self.entry, b"="
+        error = exchange(worker, request)
+        if error is not None:
+            raise ValueError(error)
+        rebuilt, total = worker.count(), worker.count()
+        body, facts, table = (worker.read(worker.count()) for _ in range(3))
+        symbols = regions(table.decode(), self.isolate)
+        self.completed = key, body, facts, symbols, total
+        return body, facts, symbols, total - rebuilt, total
+
+    def startup(self, text, folder):
+        if self.stub is None or self.stub[0] != text:
+            self.stub = text, prefix(text, folder)
+        return self.stub[1]
+
+    def build(self, inputs, folder, out, local_name, offer=None):
+        self.observe()
+        chosen, sizes = self.prepare(inputs, offer)
+        body, facts, symbols, reused, total = self.compile(chosen)
+        link(body, sizes, folder, out, self.system, local_name, symbols, self.startup)
+        self.observe()
+        return facts, reused, total
+
+
+def link(body, sizes, folder, out, system, local_name, symbols, startup=prefix):
+    if system == "macos":
+        hosted(body, sizes, folder, out, "macos", local_name=local_name, symbols=symbols)
+    else:
+        Path(out).write_bytes(linux(body, sizes, folder, symbols=symbols, startup=startup))
+        Path(out).chmod(0o755)
+
+
+def shown(path):
+    show_facts(path.read_text())
+
+
+def show_facts(text):
+    def location(row):
+        line, _, module = row[0].partition(" of ")
+        return module, int(line)
+
+    rows = [row.split("\t", 2) for row in text.splitlines()]
+    for line, fact, detail in sorted(rows, key=location):
+        print(f"line {line}: {fact}: {detail}")
+    if not rows:
+        print("nothing was changed")
+
+
+def build(source, function, system, out, rooms, checks=None, grow=False, say=None, without="", facts=False, report=None, isolate=()):
+    if checks and system != SYSTEM:
+        raise ValueError("tests at run time need the system of this machine")
+    switches.check(TOOL.parent)
+    if report is not None:
+        source = report.paths[0]
+    text = Path(source).read_text()
+    names = room_parameters(text, function, rooms)
     used = used_files(Path(source), system) if report is None else report.paths[1:]
     found = None
     with tempfile.TemporaryDirectory() as folder:
@@ -443,11 +687,7 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
         given = given.stdout.split()
         if grow:
             texts = [p.read_text() for p in used] + [text]
-            sizes = stated(texts, function, [name for name, *_ in names])
-            given = [
-                str(sizes[name]) if n == "-" and name in sizes else n
-                for (name, *_), n in zip(names, given, strict=True)
-            ]
+            given = room_lengths(texts, function, names, given)
             open_rooms = [
                 name
                 for (name, *_), n in zip(names, given, strict=True)
@@ -460,11 +700,22 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
                 raise Unfit(str(e), open_rooms) from None
             raise
         checks = "checked" if checks is True else checks
+        symbols = []
+        if checks and isolate:
+            raise ValueError("cannot add runtime checks to isolated functions")
         if checks:
             command = [TOOL, f"compile-{checks}", folder / "chosen.pel", folder, "--system", system]
             subprocess.run(command, check=True)
         else:
-            image = compiled(TOOL, folder / "chosen.pel", folder, without, system)
+            if isolate:
+                command = [TOOL, *left_out(without, ""), "compile-isolated", folder / "chosen.pel", folder, system, *isolate]
+                result = subprocess.run(command, capture_output=True, text=True)
+                if result.returncode:
+                    raise ValueError(result.stderr.strip() or "could not isolate the requested functions")
+                symbols = regions((folder / "symbols.tsv").read_text(), isolate)
+                image = f"image {digest((folder / 'body.bin').read_bytes())}, no proof checked"
+            else:
+                image = compiled(TOOL, folder / "chosen.pel", folder, without, system)
             if say:
                 say(image)
             if facts:
@@ -478,11 +729,8 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
             found = (folder / "checks.txt").read_text()
             own = "macos" if system == "macos" else "hosted"
             hosted(body, sizes, folder, out, own, ROOT / "core/checks.c", local_name=local_name)
-        elif system == "macos":
-            hosted(body, sizes, folder, out, "macos", local_name=local_name)
         else:
-            Path(out).write_bytes(linux(body, sizes, folder))
-            Path(out).chmod(0o755)
+            link(body, sizes, folder, out, system, local_name, symbols)
     return found
 
 

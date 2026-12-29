@@ -8,10 +8,12 @@ mod fields;
 mod foreign;
 mod frame;
 mod glide;
-mod library;
+pub(super) mod library;
 mod local;
 mod manner;
+mod position;
 mod rooms;
+mod span;
 mod split;
 mod system;
 mod turn;
@@ -23,6 +25,7 @@ pub use split::File;
 use split::{mark, Place};
 
 use super::alone::{Lean, Reach};
+use super::behavior;
 use super::cache::{self, Question};
 use super::data::Data;
 use super::emit::{Chain, Choice, Code, Joined, Segment, Table};
@@ -30,7 +33,7 @@ use super::rounds::{Board, Left};
 use super::signed::up;
 use super::solve::{touched, Known, Solver, TRY};
 use super::spec::{Proved, Reasoning, FORMAL};
-use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Part, Slot, Term, Unit};
+use super::{plain, Claim, End, Fact, Flow, Goal, Item, Names, Node, Part, Slot, Term, Unit};
 use crate::arm::{
     cell, input, mask, state_index, word, Gate, Insn, Lanes, Reg, FRAME, FUEL, HIGH, SLOT, TOP,
 };
@@ -46,6 +49,8 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+const ADDRESSES: &str = include_str!("../../proof/addresses.thy");
+const DIGITS: &str = include_str!("../../proof/digits.thy");
 const FOREIGN: &str = include_str!("../../proof/foreign.thy");
 const BATCHES: &str = concat!(include_str!("../../proof/batches.thy"), "\n");
 const NUMBERS: usize = 1_000_000;
@@ -239,6 +244,49 @@ proof
   have ready "x * pow2 (DIFF 64 (alen 64 x)) < pow2 (alen 64 x) * pow2 (DIFF 64 (alen 64 x)) /\ pow2 (alen 64 x) * pow2 (DIFF 64 (alen 64 x)) <= 2 * (x * pow2 (DIFF 64 (alen 64 x)))" { apply sides >> { assumption | arith } }
   split >> arith
 qed
+theorem zeros_width: !x. x < 18446744073709551616 ==> 0 < x ==> ?n. n + 1 + aone 1 4 x = 64 /\ x < pow2 (n + 1) /\ pow2 (n + 1) <= 2 * x
+proof
+  intro; simp [aone_def, aclz_def, abits_def]
+  have size "pow2 64 = 18446744073709551616" { simp [pow2_num] }
+  have cover "x < pow2 (alen 64 x) /\ pow2 (alen 64 x) <= 2 * x" { apply length_cover { rewrite [size]; assumption } { assumption } }
+  note most length_most "64" "x"
+  have whole "64 = alen 64 x + DIFF 64 (alen 64 x)" { apply diff_spec; assumption }
+  have next "SUC 63 = 64" { simp }
+  have some "alen (SUC 63) x = 1 + alen 63 (DIV x 2)" { apply length_some; assumption }
+  unfold_at some [next]
+  have same "alen 63 (DIV x 2) + 1 = alen 64 x" { arith }
+  exists "alen 63 (DIV x 2)"
+  rewrite [same]; split >> { assumption | arith }
+qed
+theorem zeros_exact: !x k n. x < 18446744073709551616 ==> pow2 k <= x ==> x < 2 * pow2 k ==> k + 1 + n = 64 ==> aone 1 4 x = n
+proof
+  intro
+  note some pow2_pos "k"
+  have w "?m. m + 1 + aone 1 4 x = 64 /\ x < pow2 (m + 1) /\ pow2 (m + 1) <= 2 * x" { apply zeros_width >> { assumption | arith } }
+  cases w
+  note next power_step "m"
+  note other power_step "k"
+  cases "m < k"
+  { have less "pow2 (m + 1) <= pow2 k" { apply pow2_mono; arith }; arith }
+  { cases "k < m"
+    { have more "pow2 (k + 1) <= pow2 m" { apply pow2_mono; arith }; arith }
+    { have same "m = k" { arith }; arith } }
+qed
+theorem zeros_63: !x. x < 18446744073709551616 ==> 0 < x ==> pow2 (DIFF 63 (aone 1 4 x)) <= x /\ x < pow2 (DIFF 63 (aone 1 4 x)) * 2
+proof
+  intro; have w "?n. n + 1 + aone 1 4 x = 64 /\ x < pow2 (n + 1) /\ pow2 (n + 1) <= 2 * x" { apply zeros_width >> assumption }
+  cases w; have e "DIFF 63 (aone 1 4 x) = n" { diffs; arith }; note next power_step "n"; rewrite [e]; split >> arith
+qed
+theorem zeros_64: !x. x < 18446744073709551616 ==> 0 < x ==> pow2 (DIFF 64 (aone 1 4 x)) <= x * 2 /\ x < pow2 (DIFF 64 (aone 1 4 x))
+proof
+  intro; have w "?n. n + 1 + aone 1 4 x = 64 /\ x < pow2 (n + 1) /\ pow2 (n + 1) <= 2 * x" { apply zeros_width >> assumption }
+  cases w; have e "DIFF 64 (aone 1 4 x) = n + 1" { diffs; arith }; note next power_step "n"; rewrite [e]; split >> arith
+qed
+theorem zeros_65: !x. x < 18446744073709551616 ==> 0 < x ==> pow2 (DIFF 65 (aone 1 4 x)) <= x * 4 /\ x * 2 < pow2 (DIFF 65 (aone 1 4 x))
+proof
+  intro; have w "?n. n + 1 + aone 1 4 x = 64 /\ x < pow2 (n + 1) /\ pow2 (n + 1) <= 2 * x" { apply zeros_width >> assumption }
+  cases w; have e "DIFF 65 (aone 1 4 x) = n + 1 + 1" { diffs; arith }; note next power_step "n + 1"; rewrite [e]; split >> arith
+qed
 theorem zeros_step: !x. x < WORD ==> MOD (aone 1 4 (MOD x WORD)) WORD = aone 1 4 x
 proof
   intro
@@ -252,6 +300,37 @@ proof
   intro
   have small "MOD x WORD = x" { apply within_word; assumption }
   rewrite [small]; rewrite [WORD_def]
+qed
+theorem power_pair: !c z. z <= c ==> pow2 (DIFF c z) * pow2 z = pow2 c
+proof
+  intro
+  have whole "c = z + DIFF c z" { apply diff_spec; assumption }
+  have both "pow2 (DIFF c z + z) = pow2 (DIFF c z) * pow2 z" { apply power_sum }
+  have same "pow2 (DIFF c z + z) = pow2 c" { apply pow2_same; arith }
+  arith
+qed
+theorem mul_same: !a b c. a = b ==> a * c = b * c
+proof intro; rewrite [h1] qed
+theorem ones_shift: !c k a. k <= c ==> a + 1 = pow2 c ==> DIV a (pow2 k) = DIFF (pow2 (DIFF c k)) 1
+proof
+  intro
+  note pair power_pair "c" "k"
+  have both "pow2 (DIFF c k) * pow2 k = pow2 c" { apply pair; assumption }
+  note low pow2_pos "k"
+  note high pow2_pos "DIFF c k"
+  have one "pow2 (DIFF c k) = DIFF (pow2 (DIFF c k)) 1 + 1" { diffs; arith }
+  have less "pow2 k = DIFF (pow2 k) 1 + 1" { diffs; arith }
+  have parts "(DIFF (pow2 (DIFF c k)) 1 + 1) * pow2 k = DIFF (pow2 (DIFF c k)) 1 * pow2 k + pow2 k" { note add mult_add "DIFF (pow2 (DIFF c k)) 1" "1" "pow2 k"; arith }
+  have same "(DIFF (pow2 (DIFF c k)) 1 + 1) * pow2 k = pow2 (DIFF c k) * pow2 k" { apply mul_same; arith }
+  apply arith_div "a" "pow2 k" "DIFF (pow2 (DIFF c k)) 1" "DIFF (pow2 k) 1" >> arith
+qed
+theorem ones_kept: !c k a. k <= c ==> a + 1 = pow2 c ==> DIV a (pow2 (DIFF c k)) = DIFF (pow2 k) 1
+proof
+  intro
+  note gone ones_shift "c" "DIFF c k" "a"
+  have back "DIFF c (DIFF c k) = k" { diffs; arith }
+  unfold_at gone [back]
+  apply h3 >> { diffs; arith }
 qed
 theorem power_bounds: !b. b <= 63 ==> pow2 b <= 9223372036854775808
 proof intro; note m pow2_mono "b" "63"; have top "pow2 63 = 9223372036854775808" { simp [pow2_num] }; arith qed
@@ -499,10 +578,64 @@ fn nested(inner: &[Vec<super::Path>]) -> String {
     }
 }
 
-fn answer(k: usize) -> String {
+pub(super) fn answer(k: usize) -> String {
     match k {
         0 => "v".into(),
         k => format!("also{}", state_index(k)),
+    }
+}
+
+pub(super) struct Outcome {
+    pub(super) formals: String,
+    pub(super) expected: String,
+    pub(super) laws: String,
+    meaning: String,
+    settle: String,
+}
+
+pub(super) fn outcome(before: &mut String, count: usize, promise: &str) -> Outcome {
+    if count <= 1 {
+        return Outcome {
+            formals: String::new(),
+            expected: "promises 16 agreed r h t".into(),
+            laws: promise.into(),
+            meaning: "agreed r h answer after".into(),
+            settle: "{ assumption } { rewrite [same]; assumption }".into(),
+        };
+    }
+    let answers = (1..count).map(answer).collect::<Vec<_>>();
+    let names = answers.join(" ");
+    let replies = (1..count)
+        .map(|k| plain(Slot::Answer(k)))
+        .collect::<Vec<_>>();
+    let results = replies.join(" ");
+    let registers = answers
+        .iter()
+        .enumerate()
+        .map(|(i, x)| format!("r {} = {x}", i + 1))
+        .collect::<Vec<_>>()
+        .join(" /\\ ");
+    writeln!(before, "primrec second: (!r z c p h nf vf {names}. second (Mach r z c p h nf vf) {names} <=> {registers});").unwrap();
+    let formals = replies
+        .iter()
+        .map(|result| format!("({result}:num) "))
+        .collect::<String>();
+    let expected = format!(
+        "?v {names} m. observed t 16 r v m /\\ second t {names} /\\ agreed r h v {names} m"
+    );
+    let laws = format!("?{results}. {promise}");
+    let meaning = format!("(?{results}. agreed r h answer {results} after)");
+    let provide = answers
+        .iter()
+        .map(|name| format!("exists \"{name}\"; "))
+        .collect::<String>();
+    let settle = format!("{{ assumption }} {{ rewrite [same]; {provide}assumption }}");
+    Outcome {
+        formals,
+        expected,
+        laws,
+        meaning,
+        settle,
     }
 }
 
@@ -515,12 +648,14 @@ fn place(offset: usize) -> String {
 }
 
 struct Writer<'a> {
+    positions: &'a position::Positions,
     flow: &'a mut Flow,
     law: &'a Declaration,
     code: &'a Code,
     goals: Vec<(usize, usize)>,
     told: Told,
     scope: BTreeMap<usize, Vec<usize>>,
+    behavior: behavior::Execution,
     out: String,
     lemmas: String,
     guarded: Vec<(usize, String)>,
@@ -532,6 +667,7 @@ struct Writer<'a> {
     shifts: BTreeSet<(bool, u8)>,
     parts: BTreeSet<(u8, u8, u8, u8, bool)>,
     solve: bool,
+    feedback: bool,
     unsure: Vec<usize>,
     jobs: Vec<Job>,
     callees: &'a [Part],
@@ -562,19 +698,7 @@ impl Flow {
 
     fn scopes(&self, code: &Code) -> BTreeMap<usize, Vec<usize>> {
         if self.rich {
-            return self
-                .order
-                .iter()
-                .map(|&k| {
-                    let mut used = BTreeSet::new();
-                    let mut at = Some(k);
-                    while let Some(j) = at {
-                        used.extend(self.blocks[j].owned());
-                        at = self.blocks[j].above;
-                    }
-                    (k, used.into_iter().collect())
-                })
-                .collect();
+            return behavior::bindings(self);
         }
         let mut out = BTreeMap::<usize, BTreeSet<usize>>::new();
         for (&k, segment) in &code.segments {
@@ -677,6 +801,11 @@ pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
     let list = data.list(parts);
     Unit {
         kernel: None,
+        touched: parts
+            .iter()
+            .flat_map(|p| p.code.touched.iter().copied())
+            .chain(list.iter().flat_map(|op| op.written()))
+            .collect(),
         image: data.image(parts),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
         reference: String::new(),
@@ -699,6 +828,7 @@ pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
 }
 
 pub(super) struct Probe<'a> {
+    pub separate: &'a super::separate::Plan,
     pub typed: &'a BTreeSet<String>,
     pub limit: Option<usize>,
     pub grown: Option<&'a super::grow::Asked>,
@@ -707,6 +837,7 @@ pub(super) struct Probe<'a> {
     pub memo: &'a cache::Memo,
     pub src: &'a str,
     pub bare: &'a std::cell::RefCell<BTreeSet<String>>,
+    pub reuse: Option<&'a std::cell::RefCell<super::Helpers>>,
 }
 
 pub(super) fn gap(src: &str, line: usize, e: String) -> String {
@@ -750,14 +881,49 @@ fn failing(
     found.map(|l| l.name.clone()).collect()
 }
 
+fn heads(text: &str) -> impl Iterator<Item = &str> {
+    let lines = text.lines().filter_map(|l| l.strip_prefix("theorem "));
+    lines.filter_map(|l| Some(l.split_once(':')?.0))
+}
+
+fn calls(out: &str, shelf: &str) -> bool {
+    let names = heads(shelf).collect::<BTreeSet<_>>();
+    let word = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    let own = heads(out).collect::<BTreeSet<_>>();
+    out.split(word)
+        .any(|w| names.contains(w) && !own.contains(w))
+}
+
+fn supply(out: &mut String, shelves: &[&str]) {
+    let word = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    let mut used = out.split(word).map(str::to_string).collect::<BTreeSet<_>>();
+    let mut at = 0;
+    let held = shelves.iter().map(|text| {
+        let own = out[at..].starts_with(text);
+        at += if own { text.len() } else { 0 };
+        own
+    });
+    let held = held.collect::<Vec<_>>();
+    for (text, own) in shelves.iter().zip(held).rev() {
+        at -= if own { text.len() } else { 0 };
+        if !own && heads(text).any(|name| used.contains(name)) {
+            used.extend(text.split(word).map(str::to_string));
+            out.insert_str(at, text);
+        }
+    }
+}
+
 pub(super) fn unit(
     parts: &mut [Part],
     data: &Data,
     function: &Function,
+    mut declarations: Option<&mut Flow>,
     words: usize,
-    (solve, apart): (bool, bool),
+    goal: Goal,
     probe: &Probe,
 ) -> Result<Unit, String> {
+    let (solve, apart) = (goal != Goal::Outline, goal == Goal::Apart);
+    let feedback = goal == Goal::Feedback;
     let mut missing = Vec::new();
     let only = super::only::index(function)?;
     let search = Search {
@@ -765,10 +931,22 @@ pub(super) fn unit(
         purse: probe.purse,
         heard: None,
         only: only.map(|_| usize::MAX),
+        limits: None,
     };
+    let isolated = declarations.is_some();
     let mut out = String::new();
     let stack = parts.last().and_then(|p| p.law.signature.stack);
     let kernel = system::kernel(parts)?;
+    let mut execution = None;
+    let mut source = if goal == Goal::Execution {
+        let selected = crate::parse::parse(probe.src)?;
+        Some(behavior::Source::new(&selected)?)
+    } else {
+        None
+    };
+    if goal == Goal::Execution && (kernel.is_some() || data.front().is_some()) {
+        return Err("expected functions without stack clearing or system calls".into());
+    }
     if parts.iter().any(|p| p.flow.bitwise()) {
         out.push_str(BITS);
     }
@@ -801,22 +979,48 @@ pub(super) fn unit(
     let tags = tags.collect::<Vec<_>>();
     let manners = parts.iter().map(Part::manner).collect::<Vec<_>>();
     let crews = crew::shapes(parts);
-    let codes = (0..=last).map(|i| {
+    if probe.fine && kernel.is_none() && crews.iter().all(Option::is_none) {
+        call::supply_bounds(parts);
+    }
+    let positions = position::Positions::for_root(parts, goal, named);
+    let codes = (0..=last).filter(|_| !feedback).map(|i| {
         (
-            local::code(parts, i, tags[i], &tags),
+            local::code(parts, i, tags[i], &tags, &positions),
             local::sites(parts, i),
         )
     });
     let codes = codes.collect::<Vec<_>>();
     let mut joined = String::new();
-    local::image(&mut joined, parts, data, &tags, kernel);
-    joined.push_str(&data.fixed(&parts[last].flow));
-    joined.push_str(&local::join(parts, data, &tags));
+    if !feedback {
+        local::image(&mut joined, parts, data, &tags, kernel);
+        joined.push_str(&data.fixed(&parts[last].flow));
+        joined.push_str(&local::join(parts, data, &tags));
+    }
     let bare = match data.blocks.is_empty() {
         true => None,
-        false => Some(crate::model::declare(&function.bare())?),
+        false => {
+            let mut law = if goal == Goal::Execution {
+                behavior::literals::public(function, &parts[last].law)?
+            } else {
+                crate::model::declare(&function.bare())?
+            };
+            law.library.candidates = parts[last].law.library.candidates.clone();
+            Some(law)
+        }
     };
     let public = bare.as_ref().unwrap_or(&parts[last].law);
+    let mut entry = String::new();
+    if !feedback {
+        entry = public.witness("inhabited", "possible", "admitted", 0)?;
+        if words > 0 {
+            entry += &public.witness(
+                "seated",
+                crate::stacked::POSSIBLE,
+                crate::stacked::ADMITTED,
+                words,
+            )?;
+        }
+    }
     if public.library.definitions.is_empty() {
         out.push_str(&parts[last].flow.library());
     }
@@ -825,6 +1029,10 @@ pub(super) fn unit(
     let classes = parts.iter().flat_map(|p| &p.flow.classes);
     let classes = classes.map(glide::definition).collect::<BTreeSet<_>>();
     out.extend(classes);
+    if laned || parts.iter().any(|p| !p.flow.spots.is_empty()) {
+        out.push('\n');
+        out.push_str(ADDRESSES);
+    }
     if laned {
         out.push('\n');
         out.push_str(vector::RULES);
@@ -857,7 +1065,7 @@ pub(super) fn unit(
         let text = excerpt(probe.src, line);
         format!("{key}\u{1f}{line}\u{1f}{name}\u{1f}{text}\n")
     };
-    if solve {
+    if solve && !feedback {
         for (i, part) in function.helpers.iter().chain([function]).enumerate() {
             places.push(spot(&format!("fn{}", i + 1), part.line, &part.name));
         }
@@ -881,6 +1089,9 @@ pub(super) fn unit(
         }
     }
     for turn in 0..turns {
+        if feedback && turn != only.unwrap_or(last) + 1 {
+            continue;
+        }
         let index = turn.checked_sub(1).unwrap_or(last);
         let (before, rest) = parts.split_at_mut(index);
         let Part {
@@ -895,18 +1106,32 @@ pub(super) fn unit(
         let outer = &*law;
         let law = inner.as_ref().unwrap_or(outer);
         let manner = manners[index];
-        let scope = flow.scopes(code);
+        let scope = if turn == 0 {
+            BTreeMap::new()
+        } else if goal == Goal::Execution {
+            behavior::bindings(flow)
+        } else {
+            flow.scopes(code)
+        };
+        let flow = if turn == 0 {
+            declarations.take().unwrap_or(flow)
+        } else {
+            flow
+        };
         let doubtful = flow.doubtful();
         let mut w = Writer {
+            positions: &positions,
             flow,
             law,
             code,
             solve,
+            feedback,
             unsure: Vec::new(),
             jobs: Vec::new(),
             goals: Vec::new(),
             told: std::mem::take(&mut told),
             scope,
+            behavior: behavior::Execution::default(),
             out: String::new(),
             lemmas: String::new(),
             guarded: Vec::new(),
@@ -929,6 +1154,14 @@ pub(super) fn unit(
             spent: *spent,
             data,
         };
+        if feedback {
+            let left = w.feedback(probe)?;
+            return Ok(Unit {
+                left,
+                unsolved: 1,
+                ..unproven(parts, data)
+            });
+        }
         if turn == 0 {
             w.lemmas()?;
             spans = std::mem::take(&mut w.spans);
@@ -950,14 +1183,28 @@ pub(super) fn unit(
             w.unit(&codes[index].1, &tags);
         } else {
             mark(&mut w.out, Place::Common);
+            if let Some(source) = &mut source {
+                if !w.code.raw.is_empty() {
+                    return Err("execution proof needs direct inputs".into());
+                }
+                w.behavior = source.compiled(&outer.name, w.flow, &w.fused())?;
+                if index == last {
+                    let finish = w.behavior.project(bare.as_ref().unwrap_or(outer), w.flow)?;
+                    execution = Some((std::mem::take(&mut w.behavior.rules), finish));
+                }
+            }
             if let Some(tag) = w.private {
                 w.contract(tag);
             }
             w.meets();
             mark(&mut w.out, Place::Own(tags[index]));
             w.out.push_str(&codes[index].0);
+            if probe.fine {
+                w.keep_snapshots();
+            }
             w.states();
             w.slides()?;
+            w.spans()?;
             let fused = w.fused();
             for k in w.sequence().into_iter().filter(|k| !fused.contains(k)) {
                 let tag = w.private.map_or(String::new(), |t| format!("{t}_"));
@@ -1051,6 +1298,13 @@ pub(super) fn unit(
         drafts.push((text, w.jobs, own, w.goals));
         if turn == 0 {
             let numbers = Numbers::of_all(&drafts);
+            let limits = cache::session()
+                .filter(|_| isolated)
+                .and_then(|s| s.limits(&drafts[0].2, probe.purse));
+            let search = Search {
+                limits: limits.as_ref(),
+                ..search
+            };
             let (text, unsolved) = expand(std::mem::take(&mut drafts), &mut told, &search);
             out.push_str(&text);
             missing.extend(numbers.of(&unsolved));
@@ -1102,29 +1356,35 @@ pub(super) fn unit(
             (still && stack.is_some()).then_some(parts[last].flow.answers),
         ));
     }
-    if parts.iter().any(|p| !p.code.flat.is_empty()) {
+    if let Some((steps, _)) = &execution {
+        library::local_definitions(&mut out, steps);
+    }
+    supply(&mut out, &[BITS, WORDS, PRODUCTS]);
+    let flat = parts.iter().any(|p| !p.code.flat.is_empty());
+    if flat || calls(&out, FOREIGN) {
         let batches = if super::adopt::batched() { BATCHES } else { "" };
-        let imports = library::imports(&[FOREIGN, batches], [out.as_str()]);
+        let imports = library::imports(&[FOREIGN, batches, DIGITS], [out.as_str()]);
         out.insert_str(0, &imports);
     }
     let (files, out) = split::split(out, parts.len(), apart);
-    let pair = parts[last].flow.answers > 1;
-    let (mut before, mut extra) = (law.library.definitions.clone(), "");
-    let mut expected = "promises 16 agreed r h t";
-    let promise = law.published(&law.clauses());
-    let mut laws = promise.clone();
-    let mut meaning = "agreed r h answer after";
-    let mut settle = "{ assumption } { rewrite [same]; assumption }";
-    if pair {
-        before.push_str(
-            "primrec second: (!r z c p h nf vf w. second (Mach r z c p h nf vf) w <=> r 1 = w);\n",
-        );
-        extra = "(answer1:num) ";
-        expected = "?v also1 m. observed t 16 r v m /\\ second t also1 /\\ agreed r h v also1 m";
-        laws = format!("?answer1. {laws}");
-        meaning = "(?answer1. agreed r h answer answer1 after)";
-        settle = "{ assumption } { rewrite [same]; exists \"also1\"; assumption }";
+    let count = parts[last].flow.answers;
+    let pair = count > 1;
+    let mut before = law.library.definitions.clone();
+    let mut promise = law.published(&law.clauses());
+    if let Some((steps, final_state)) = execution {
+        before.push_str(&steps);
+        promise = behavior::promise(law, &final_state);
     }
+    let result = outcome(
+        &mut before,
+        if kernel.is_some() { 1 } else { count },
+        &promise,
+    );
+    let mut extra = result.formals.as_str();
+    let mut expected = result.expected.as_str();
+    let mut laws = result.laws;
+    let mut meaning = result.meaning.as_str();
+    let settle = result.settle;
     let hushed;
     if let (Some(front), Some(bound)) = (&front, stack) {
         before.push_str(wipe::CLEARED);
@@ -1141,7 +1401,7 @@ pub(super) fn unit(
     let mut systems = String::new();
     let (mut replies, mut fair) = (String::new(), String::new());
     let (mut met, mut sound) = ("", "");
-    let ended = system::ended(&parts[last].flow);
+    let ended = system::published(&parts[last].flow);
     if let (Manner::Weaving, Some(shape)) = (manners[last], crews.iter().flatten().next()) {
         let room = law.signature.crew().ok_or(crate::THREADS)?.0;
         asked = format!("conforms_crew {} {room} admitted expected image", shape.at);
@@ -1150,26 +1410,11 @@ pub(super) fn unit(
     }
     let far = !law.signature.beside.all.is_empty();
     if let (true, Some(room)) = (still, stack) {
-        asked = format!(
-            "{} expected {} {room} image",
-            if far {
-                "!p. covered_at p 16 (admitted_here p)"
-            } else {
-                "covered 16 admitted"
-            },
-            if pair {
-                "(\\r h answer after. T)"
-            } else {
-                "agreed"
-            }
-        );
+        asked = behavior::covered(room, pair, far);
         given = "request image".into();
         valid = if far { "apply h1" } else { "assumption" }.into();
     }
     if let Some(kernel) = kernel {
-        if pair {
-            return Err("a public io function returns one value".into());
-        }
         systems = system::reference(parts);
         extra = &ended.formals;
         expected = &ended.expected;
@@ -1190,18 +1435,10 @@ pub(super) fn unit(
             kernel.answer()
         );
     }
-    let seated = match words {
-        0 => String::new(),
-        _ => law.witness(
-            "seated",
-            crate::stacked::POSSIBLE,
-            crate::stacked::ADMITTED,
-            words,
-        )?,
-    };
     let finer = parts[last].flow.finely(&lacking);
     let mut unit = Unit {
         kernel,
+        touched: Default::default(),
         image: data.image(parts),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
         reference: format!(
@@ -1216,8 +1453,7 @@ pub(super) fn unit(
         demands: format!(
             "define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {laws};\ndefine possible = ?r h. admitted (\\i. T) (\\i. T) r h;\ndefine guaranteed image = {given};\ndefine offered = !image. request image ==> guaranteed image;\n{fair}define safe_steps = possible{met};\ndefine definition_ok = safe_steps /\\ offered;\n",
         ),
-        source: law.witness("inhabited", "possible", "admitted", 0)?
-            + &seated
+        source: entry
             + &replies
             + &format!(
                 r#"
@@ -1331,7 +1567,7 @@ impl Open {
         Some((n, text.split('\u{1f}').next()?.to_string()))
     }
 
-    fn tell(&self, answers: &mut [Option<String>]) -> Report {
+    fn tell(&self, answers: &mut [Option<String>], edits: Option<&cache::Edits>) -> Report {
         let mut spent = BTreeMap::new();
         for (at, answer) in answers.iter_mut().enumerate() {
             let why = match answer.as_deref() {
@@ -1360,7 +1596,7 @@ impl Open {
             if !solved {
                 asked += 1;
                 if asked <= HINTED {
-                    flow.narrower(known, base, goal, &mut text);
+                    flow.narrower(known, base, goal, &mut text, edits);
                 }
                 flow.role(at, &mut text);
                 text.push_str("\u{1f}open");
@@ -1386,7 +1622,7 @@ impl Open {
             let (known, base, goal) = &self.jobs[at];
             let mut text = format!("\u{1f}hint: `{}` is open", flow.voiced(known, goal));
             flow.role(at, &mut text);
-            flow.narrower(known, base, goal, &mut text);
+            flow.narrower(known, base, goal, &mut text, edits);
             extra.push((n, text));
         }
         Report { rows, spent, extra }
@@ -1447,21 +1683,13 @@ impl First {
 
 struct Search<'a> {
     memo: &'a cache::Memo,
+    limits: Option<&'a cache::Limits<'a>>,
     purse: usize,
     heard: Option<Heard<'a>>,
     only: Option<usize>,
 }
 
-fn solved(
-    drafts: Vec<Draft>,
-    told: &mut Told,
-    &Search {
-        memo,
-        purse,
-        heard,
-        only,
-    }: &Search,
-) -> (Vec<String>, Answers) {
+fn solved(drafts: Vec<Draft>, told: &mut Told, search: &Search) -> (Vec<String>, Answers) {
     let (mut texts, mut opens) = (Vec::new(), Vec::new());
     for (text, jobs, flow, goals) in drafts {
         opens.push(Open {
@@ -1474,11 +1702,27 @@ fn solved(
         });
         texts.push(text);
     }
+    let jobs = opens.iter().enumerate();
+    let jobs = jobs.filter(|(d, _)| search.only.is_none_or(|k| k == *d));
+    let jobs = jobs.flat_map(|(d, open)| (0..open.jobs.len()).map(move |at| (d, at)));
+    let jobs = jobs.collect();
+    let (answers, _) = searched(opens, jobs, told, search);
+    (texts, answers)
+}
+
+fn searched(
+    opens: Vec<Open>,
+    jobs: Vec<(usize, usize)>,
+    told: &mut Told,
+    &Search {
+        memo,
+        purse,
+        heard,
+        limits,
+        ..
+    }: &Search,
+) -> (Answers, Told) {
     let counts = opens.iter().map(|o| o.jobs.len()).collect::<Vec<_>>();
-    let jobs = counts.iter().enumerate();
-    let jobs = jobs.filter(|(d, _)| only.is_none_or(|k| k == *d));
-    let jobs = jobs.flat_map(|(d, &n)| (0..n).map(move |at| (d, at)));
-    let jobs = jobs.collect::<Vec<_>>();
     let next = AtomicUsize::new(0);
     let first = Mutex::new(First::default());
     let answers = counts.iter().map(|&n| vec![None; n]).collect::<Vec<_>>();
@@ -1516,14 +1760,28 @@ fn solved(
                     let (_, open, flow, lean, quiet) = held.as_ref().expect("solver");
                     let (known, base, goal) = &open.jobs[at];
                     let shared = (purse == usize::MAX).then_some((board, (d, at)));
-                    let stored = cache::session();
+                    let stored = memo.edits.is_none().then(cache::session).flatten();
                     let salt = stored.as_ref().map_or(&[][..], |c| c.salt());
                     let specs = if *quiet { &open.bare } else { &open.specs };
                     let specs = specs.get_or_init(|| cache::definitions(flow));
                     let asked = (known, &base[..], goal);
-                    let reach = Reach::of(lean, asked);
-                    let order = reach.order(lean);
-                    let question = Question::new(salt, specs, flow, asked, &order);
+                    let prepare = || {
+                        let reach = Reach::of(lean, asked);
+                        let order = reach.order(lean);
+                        let question = Question::new(salt, specs, flow, asked, &order);
+                        (reach, order, question)
+                    };
+                    let (existing, fresh);
+                    let (reach, order, question) = match &memo.edits {
+                        Some(edits) => {
+                            existing = edits.question(at, &open.jobs[at], prepare);
+                            &*existing
+                        }
+                        None => {
+                            fresh = prepare();
+                            &fresh
+                        }
+                    };
                     let paid = |purse: usize, (cost, answer): cache::Answer| match cost > purse {
                         true => Some(super::solve::STOPPED.to_string()),
                         false => answer,
@@ -1550,48 +1808,64 @@ fn solved(
                             flow.keeping = false;
                             cache::definitions(&flow)
                         });
-                        let question = Question::new(salt, specs, flow, asked, &order);
+                        let question = Question::new(salt, specs, flow, asked, order);
                         memo.recall(&question).map(|found| paid(purse, found))
                     });
                     let before = before.flatten().filter(|a| !missed(a.as_deref()));
-                    let mut answer = before
-                        .or_else(|| recalled(&question, purse))
-                        .unwrap_or_else(|| {
-                            if memo.poor(&question, purse) {
-                                return Some(super::solve::STOPPED.to_string());
-                            }
-                            let whole = &reach.flow(lean);
-                            let (mut answer, mut cost) =
-                                Solver::limited(whole, asked, purse, shared);
-                            let full =
-                                |text: &Option<String>| text.as_deref() == Some(super::solve::FULL);
-                            let again = missed(answer.as_deref()) && cost <= purse;
-                            let again = again && !full(&answer);
-                            if let Some(plain) = again.then(|| reach.plain(lean)).flatten() {
-                                let left = purse - cost;
-                                let (found, more) = Solver::limited(&plain, asked, left, None);
-                                cost = cost.saturating_add(more);
-                                answer = found.filter(|t| !missed(Some(t))).or(answer);
-                            }
-                            if full(&answer) {
-                                return answer;
-                            }
-                            match cost > purse {
-                                true => {
-                                    memo.tire();
-                                    memo.spend(&question, purse);
+                    let mut answer =
+                        before
+                            .or_else(|| recalled(question, purse))
+                            .unwrap_or_else(|| {
+                                if memo.poor(question, purse) {
+                                    return Some(super::solve::STOPPED.to_string());
                                 }
-                                false => learned(&question, (cost, answer.as_deref())),
-                            }
-                            paid(purse, (cost, answer))
-                        });
+                                let full = |text: &Option<String>| {
+                                    text.as_deref() == Some(super::solve::FULL)
+                                };
+                                let run = || {
+                                    let whole = &reach.flow(lean);
+                                    let (mut answer, mut cost) =
+                                        Solver::limited(whole, asked, purse, shared);
+                                    let again = missed(answer.as_deref()) && cost <= purse;
+                                    let again = again && !full(&answer);
+                                    if let Some(plain) = again.then(|| reach.plain(lean)).flatten()
+                                    {
+                                        let left = purse - cost;
+                                        let (found, more) =
+                                            Solver::limited(&plain, asked, left, None);
+                                        cost = cost.saturating_add(more);
+                                        answer = found.filter(|t| !missed(Some(t))).or(answer);
+                                    }
+                                    (cost, answer)
+                                };
+                                let (cost, answer) = match (&memo.edits, limits) {
+                                    (Some(edits), _) => {
+                                        edits.search(question, &reach.terms(lean), purse, run)
+                                    }
+                                    (_, Some(limits)) => {
+                                        limits.search(question, &reach.terms(lean), run)
+                                    }
+                                    _ => run(),
+                                };
+                                if full(&answer) {
+                                    return answer;
+                                }
+                                match cost > purse {
+                                    true => {
+                                        memo.tire();
+                                        memo.spend(question, purse);
+                                    }
+                                    false => learned(question, (cost, answer.as_deref())),
+                                }
+                                paid(purse, (cost, answer))
+                            });
                     let full = answer.as_deref() == Some(super::solve::FULL);
                     if full {
                         memo.tire();
                     }
                     if flow.climbing && missed(answer.as_deref()) && !full {
                         let salt = [salt, b"climb"].concat();
-                        let question = Question::new(&salt, specs, flow, asked, &order);
+                        let question = Question::new(&salt, specs, flow, asked, order);
                         let share = flow.share.min(purse);
                         let found = recalled(&question, share).unwrap_or_else(|| {
                             if memo.poor(&question, share) {
@@ -1623,7 +1897,8 @@ fn solved(
                         (left[d] == 0).then(|| std::mem::take(&mut answers[d]))
                     };
                     if let Some(mut own) = own {
-                        let Report { rows, spent, extra } = open.tell(&mut own);
+                        let Report { rows, spent, extra } =
+                            open.tell(&mut own, memo.edits.as_deref());
                         let mut found = found.lock().expect("solver");
                         found.0.extend(rows);
                         for (n, more) in extra {
@@ -1645,12 +1920,12 @@ fn solved(
     });
     let (known, spent) = found.into_inner().expect("solver");
     *told = known;
-    for (n, why) in spent {
-        if let Some(text) = told.get_mut(&n).filter(|t| !t.contains(&why)) {
+    for (n, why) in &spent {
+        if let Some(text) = told.get_mut(n).filter(|t| !t.contains(why)) {
             write!(text, "\u{1f}hint: {why}").unwrap();
         }
     }
-    (texts, answers.into_inner().expect("solver").0)
+    (answers.into_inner().expect("solver").0, spent)
 }
 
 struct Numbers(BTreeMap<(usize, usize), usize>);
@@ -1760,11 +2035,18 @@ impl Writer<'_> {
         self.out.push('\n');
     }
 
+    fn start_execution(&self) -> &str {
+        &self.behavior.entry
+    }
+
     fn states(&mut self) {
         for k in self.flow.order.clone() {
             let segment = &self.code.segments[&k];
             let (vars, typed) = (self.vars(k, &plain), self.typed(k));
             let mut facts = Vec::new();
+            if let Some(at) = self.behavior.at.get(&k) {
+                facts.push(at.clone());
+            }
             for (x, r) in self.entries(k) {
                 facts.push(match self.flow.wide.contains(&x) {
                     true => {
@@ -1788,7 +2070,7 @@ impl Writer<'_> {
                 "" => String::new(),
                 ghost => format!("{} ", ghost.trim_start()),
             };
-            let at = place(segment.offset + 4 * self.begins(k));
+            let at = self.positions.address(segment.offset + 4 * self.begins(k));
             let memory = self.memory(self.flow.blocks[k].memory, &plain);
             let memory = self.veiled("deep", &memory);
             writeln!(
@@ -1814,7 +2096,7 @@ qed"#,
         for k in 0..self.flow.blocks.len() {
             for stem in [
                 "at", "arrive", "go", "step", "cross", "part", "pick", "sift", "slide", "climb",
-                "primea", "primeb", "primec", "primed", "primee",
+                "primea", "primeb", "primec", "primed", "primee", "span",
             ] {
                 names.insert(format!("{stem}{k}"), format!("{stem}{tag}_{k}"));
             }
@@ -1869,7 +2151,11 @@ qed"#,
             let arms = s.choice.iter().flat_map(|c| c.arms);
             let links = s.chain.iter().flat_map(|c| c.links.iter().copied());
             let tests = s.table.iter().flat_map(|t| t.links.iter().copied());
-            links.chain(arms).chain(tests).collect::<Vec<_>>()
+            links
+                .chain(arms)
+                .chain(tests)
+                .chain(s.following)
+                .collect::<Vec<_>>()
         });
         links.chain(self.code.dead.iter().copied()).collect()
     }
@@ -1977,10 +2263,15 @@ qed"#,
         let mut out = vec![
             format!("{} R W r h", self.admitted()),
             self.whole(),
-            format!("p + {} < WORD", self.code.own),
+            self.positions.limit(self.code.own),
         ];
         out.extend(self.past());
-        out.extend(self.known(k).texts(self.flow, &plain));
+        let known = self.known(k);
+        let mut texts = known.texts(self.flow, &plain);
+        if self.merged(k) {
+            texts[known.claims.len() + known.cases.len() - 1] = format!("merge{k} r");
+        }
+        out.extend(texts);
         out.push(format!(
             "at{k}{} p r h{} s",
             self.ghost(),
@@ -2580,6 +2871,77 @@ qed"#,
         out
     }
 
+    fn feedback(mut self, probe: &Probe) -> Result<String, String> {
+        self.slides()?;
+        let fused = self.fused();
+        for k in self.sequence().into_iter().filter(|k| !fused.contains(k)) {
+            let line = self.flow.blocks[k].line;
+            heap::at(line);
+            let called = self.flow.called(k).unwrap_or(line);
+            self.block(k).map_err(|e| gap(probe.src, called, e))?;
+            self.out.clear();
+        }
+        let rows = self.origins.lines().filter_map(|row| {
+            let mut cells = row.split('\t');
+            let n = cells.next()?.parse::<usize>().ok()?;
+            let line = cells.next()?.parse::<usize>().ok()?;
+            Some((n, (line, cells.next()?)))
+        });
+        let rows = rows.collect::<BTreeMap<_, _>>();
+        let places = crate::parse::place::Places::of(probe.src);
+        let mut jobs = self.goals.clone();
+        jobs.sort_by_key(|&(_, n)| {
+            let (line, cause) = rows[&n];
+            let site = cause
+                .rsplit_once(" on line ")
+                .and_then(|(_, s)| s.parse().ok());
+            let (line, file) = places.origin(site.unwrap_or(line));
+            (file != ".", line)
+        });
+        let jobs = jobs.into_iter().map(|(at, _)| (0, at)).collect();
+        let owners = self
+            .goals
+            .iter()
+            .map(|(_, n)| format!("checked_{n}"))
+            .collect();
+        self.flow.memory = std::cell::RefCell::default();
+        self.flow.keeping = true;
+        if let Some(edits) = &probe.memo.edits {
+            edits.prepare(self.flow, self.jobs.len());
+        }
+        let open = Open {
+            jobs: self.jobs,
+            flow: Mutex::new(self.flow.clone()),
+            goals: self.goals,
+            owners,
+            specs: OnceLock::new(),
+            bare: OnceLock::new(),
+        };
+        let heard =
+            |n: usize, text: &str| super::drive::announce(probe.src, &self.origins, n, text);
+        let search = Search {
+            memo: probe.memo,
+            purse: probe.purse,
+            heard: crate::switch::early().then_some(&heard),
+            only: None,
+            limits: None,
+        };
+        let (_, pending) = searched(vec![open], jobs, &mut self.told, &search);
+        let mut out = format!("goals {}\n", rows.len());
+        for (n, (line, reason)) in rows {
+            let text = self.told.get(&n).map(String::as_str);
+            let state = match text {
+                None => "pending",
+                Some(_) if pending.contains_key(&n) => "pending",
+                Some(t) if t.split('\u{1f}').any(|s| s == "open") => "unproved",
+                Some(_) => continue,
+            };
+            let text = text.unwrap_or("needs a full check");
+            writeln!(out, "{line}\t{reason}\t{state}\t{text}").unwrap();
+        }
+        Ok(out)
+    }
+
     fn search(&mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
         if !self.solve {
             return None;
@@ -2588,12 +2950,35 @@ qed"#,
             let role = self.flow.titles.roles.entry(self.jobs.len());
             role.or_default().push(turn);
         }
+        if self.feedback && !known.cases.is_empty() {
+            let used = self.flow.claim_scope(goal);
+            let guard = known.cases.iter().rev().find_map(|paths| {
+                let [yes, no] = paths.as_slice() else {
+                    return None;
+                };
+                let test = *yes.facts.first()?;
+                let both = no.facts.contains(&test.invert());
+                (both && !used.is_disjoint(&self.flow.scope(test))).then_some(test)
+            });
+            if let Some(test) = guard {
+                let test = self.flow.voiced(known, &test.into());
+                let role = self.flow.titles.roles.entry(self.jobs.len());
+                role.or_default()
+                    .push(format!("check both branches of `{test}`"));
+            }
+        }
         self.jobs.push((known.clone(), base.to_vec(), goal.clone()));
         Some(format!("\0{}\n", self.jobs.len() - 1))
     }
 
-    fn cause(&self, k: usize, why: Reason) -> String {
-        match self.flow.called(k) {
+    fn cause(&self, k: usize, at: usize, why: Reason) -> String {
+        let place = (k, at);
+        let call = if self.feedback && !self.flow.sources.needs.contains_key(&place) {
+            self.flow.sources.inlined.get(&place).copied()
+        } else {
+            self.flow.called(k)
+        };
+        match call {
             Some(line) if why == Reason::Precondition => {
                 format!("{why:?} of the call on line {line}")
             }
@@ -2620,6 +3005,14 @@ qed"#,
             Some((known, own, ..)) => (known, Some(own), text.as_deref().unwrap_or(goal)),
             None => (known, claim, goal),
         };
+        if self.feedback {
+            if let Some(claim) = claim {
+                let globals = self.flow.globals.clone();
+                let _ = self.search(known, &globals, claim);
+                self.goals.push((self.jobs.len() - 1, n));
+            }
+            return (n, String::new());
+        }
         let mut premises = self.law.domain();
         premises.extend(self.law.requires.iter().map(|&t| self.law.predicate(t)));
         premises.extend(known.texts(self.flow, &plain));
@@ -2684,9 +3077,14 @@ proof
                 .join(" ==> ")
         )
         .unwrap();
+        let discharge = if premises.iter().any(|p| p == "T") {
+            "{ assumption | simp }"
+        } else {
+            "assumption"
+        };
         (
             n,
-            format!("apply checked_{n} \"r\" \"h\"{tables}{given} >> assumption"),
+            format!("apply checked_{n} \"r\" \"h\"{tables}{given} >> {discharge}"),
         )
     }
 
@@ -2748,8 +3146,13 @@ qed"#,
         let mut start = Vec::new();
         self.guarded.clear();
         let mut turns = BTreeMap::<usize, [Vec<Claim>; 2]>::new();
-        let mut items = self.flow.blocks[k].items.clone().into_iter().peekable();
-        while let Some(item) = items.next() {
+        let mut items = self.flow.blocks[k]
+            .items
+            .clone()
+            .into_iter()
+            .enumerate()
+            .peekable();
+        while let Some((at, item)) = items.next() {
             let turn = match item {
                 Item::Need(line, Reason::Invariant, _) => Some(line),
                 _ => None,
@@ -2772,7 +3175,7 @@ qed"#,
                 Item::Need(line, why, _) => {
                     if super::adopt::batched() && why == Reason::Assertion {
                         if let Some((script, tail)) =
-                            batches::paired(self.flow, &claim, items.peek())
+                            batches::paired(self.flow, &claim, items.peek().map(|(_, item)| item))
                         {
                             start.push(script);
                             facts.claims.extend([claim, tail]);
@@ -2780,8 +3183,8 @@ qed"#,
                             continue;
                         }
                     }
-                    let (n, proof) =
-                        self.check(line, self.cause(k, why), facts, &text, Some(&claim));
+                    let cause = self.cause(k, at, why);
+                    let (n, proof) = self.check(line, cause, facts, &text, Some(&claim));
                     if let Some((p, ..)) = claim.bound.filter(|_| !claim.guards.is_empty()) {
                         let spot = plain(Slot::Param(p));
                         let goal = self.flow.state(claim.goal, &plain);
@@ -2800,6 +3203,12 @@ qed"#,
                         proof = format!("intro; {proof}");
                     }
                     start.push(format!("have learned \"{text}\" {{ {proof} }}"));
+                }
+                Item::Forward(fact, side) => {
+                    start.extend(
+                        self.flow
+                            .read_rule(fact.0, side, None, &format!("read{at}")),
+                    );
                 }
                 Item::Typed(x, fact)
                     if !matches!(self.flow.node(x), Node::Load(..))
@@ -2864,6 +3273,7 @@ qed"#,
     }
 
     fn block(&mut self, k: usize) -> Result<(), String> {
+        self.merge_rules(k);
         let vars = self.vars(k, &plain);
         let header = self.flow.repeats(k);
         let name = if header { "step" } else { "go" };
@@ -2881,6 +3291,9 @@ qed"#,
         }
         match self.climbed(k) {
             Some(text) => {
+                if let Some(state) = self.behavior.at.get(&k) {
+                    start.push(format!("have start{k} \"{state}\" {{ have head \"at{k}{} p r h{vars} s\" {{ assumption }}; unfold_at head [at{k}_def]; assumption }}",self.ghost()));
+                }
                 start.push(text);
                 for claim in self.flow.blocks[k].items.iter().filter_map(Item::claim) {
                     let text = self.flow.announce(&claim, &plain);
@@ -2898,7 +3311,10 @@ qed"#,
         }
         self.guarded.clear();
         let segment = &self.code.segments[&k];
-        let at = place(segment.offset + 4 * self.begins(k));
+        let at = self.positions.address(segment.offset + 4 * self.begins(k));
+        if self.merged(k) {
+            self.line(format!("have paths \"merge{k} r\" {{ assumption }}\n  unfold_at paths [merge{k}_def]"));
+        }
         self.line("have maxword \"WORD = 18446744073709551616\" { simp [WORD_def] }\n  have allowed \"ADMITTED R W r h\" { assumption }\n  unfold_at allowed [ADMITTED_def]".replace("ADMITTED_def", &self.opened()).replace("ADMITTED", &self.admitted()));
         for (h, g) in &self.law.signature.twins {
             let [a, b] = [*h, *g].map(|slot| self.flow.ids.get(&Node::Arg(slot)).copied());
@@ -3009,6 +3425,13 @@ qed"#,
         Ok(())
     }
 
+    fn compare_small(&mut self, m: &mut Simulation, at: usize, n: Reg, k: u16) {
+        let x = m.read(n);
+        let rules = m.rules();
+        m.flags = Some((x.clone(), k.to_string()));
+        self.line(format!("apply compare_small \"{k}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {TRY} {{ arith }} {{ {} }}\n  intro", self.positions.address(at + 4), self.positions.travel(at, at + 4)));
+    }
+
     fn run(
         &mut self,
         k: usize,
@@ -3019,12 +3442,30 @@ qed"#,
     ) -> Result<(), String> {
         let segment = &self.code.segments[&k];
         let offset = segment.offset;
-        let code = segment.code.clone();
+        let mut code = segment.code.clone();
+        if let Some(last) = segment.epilogue {
+            let dest = &self.code.segments[&last];
+            if dest.offset != offset || !code.is_empty() || dest.code.first() != Some(&Insn::Ret) {
+                return Err("missing shared return".into());
+            }
+            let pick = self.picked(last);
+            self.line(format!("{pick}\n  unfold_at mine [part{last}_def]"));
+            if self.quiet() {
+                self.settled(0, &place(offset), &Insn::Ret.term());
+            }
+            code.push(Insn::Ret);
+        }
         while let Some(&op) = code.get(i) {
             let at = offset + 4 * i;
             if self.code.segments[&k].hops.contains(&i) {
                 i = self.leapt(k, m, i)?;
                 continue;
+            }
+            if let Some(proofs) = segment.step_proofs.get(&i) {
+                for (j, (fact, proof)) in proofs.iter().enumerate() {
+                    let text = self.flow.state(*fact, &plain);
+                    self.line(format!("have fact{i}_{j} \"{text}\" {{ {proof} }}"));
+                }
             }
             if self.code.segments[&k].passed.contains(&i) {
                 self.skipped(k, m, i)?;
@@ -3120,7 +3561,7 @@ qed"#,
                     return self.fork(k, m, i, op, facts);
                 }
                 Insn::Jump(d) => {
-                    self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+                    self.line(format!("apply enter \"{}\" {{ assumption }}", self.positions.instruction(at, op)));
                     self.advance(at, at + d as usize, "", m);
                     return self.arrive(k, m, to);
                 }
@@ -3165,12 +3606,7 @@ qed"#,
                         _ => unreachable!(),
                     });
                 }
-                Insn::Cmpi(n, k) => {
-                    let x = m.read(n);
-                    let rules = m.rules();
-                    m.flags = Some((x.clone(), k.to_string()));
-                    self.line(format!("apply compare_small \"{k}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {TRY} {{ arith }} {{ apply wadd_small >> arith }}\n  intro", place(at + 4)));
-                }
+                Insn::Cmpi(n, k) => self.compare_small(m, at, n, k),
                 Insn::Orelse(n, _) | Insn::OrelseSame(n, _) => {
                     let x = m.read(n);
                     let im = u8::from(matches!(op, Insn::Orelse(..)));
@@ -3183,7 +3619,7 @@ qed"#,
                     let flat =
                         format!("rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}]");
                     let read = format!("{{ simp [UPDATE_def{rules}, WORD_def] }}");
-                    self.line(format!("apply compare_joined \"{im}\" \"{v}\" \"{value}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {read} {{ arith }} {{ assumption | {{ {flat} >> {{ assumption | arith }} }} | simp }} {TRY} {{ arith }} {{ apply wadd_small >> arith }}\n  intro", place(at + 4)));
+                    self.line(format!("apply compare_joined \"{im}\" \"{v}\" \"{value}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {read} {{ arith }} {{ assumption | {{ {flat} >> {{ assumption | arith }} }} | simp }} {TRY} {{ arith }} {{ {} }}\n  intro", self.positions.address(at + 4), self.positions.travel(at, at + 4)));
                     let past = m.joined.take().unwrap_or_else(|| {
                         let (a, b) = m.flags.clone().unwrap_or_default();
                         format!("{a} = {b}")
@@ -3201,6 +3637,11 @@ qed"#,
         }
         let Some(sure) = self.code.segments[&k].sure else {
             let segment = &self.code.segments[&k];
+            if segment.following == Some(to) {
+                let text = self.picked(to);
+                self.line(format!("{text}\n  unfold_at mine [part{to}_def]"));
+                return self.run(to, m, 0, to, facts);
+            }
             let whole = segment.jumped.is_none() && segment.choice.is_none();
             let split = whole && matches!(self.flow.blocks[k].end, End::Branch(..));
             if split && !self.code.flat.is_empty() {
@@ -3316,7 +3757,16 @@ qed"#,
                 true => format!(" {{ only [side{i}]; simp }} |"),
                 false => String::new(),
             };
-            self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have side{i} \"{text}\" {{ assumption | arith }}\n  have means{i} \"!nf vf. aholds {test} {zero} {carry} nf vf = {told}\" {{ intro; simp [aholds_def] }}\n  have holds{i} \"!nf vf. {sign}(aholds {test} {zero} {carry} nf vf)\" {{ intro1; intro1; rewrite [means{i}]; {{ assumption |{alone} {{ simp; {{ assumption | arith }} }} | {{ simp [side{i}] }} | {{ only [side{i}]; simp }} }} }}\n  {pick}\n  have value{i} \"{raw} = {value}\" {{ {close} }}\n  apply enter \"{}\" {{ assumption }}", op.term()));
+            self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have side{i} \"{text}\" {{ assumption | arith }}\n  have means{i} \"!nf vf. aholds {test} {zero} {carry} nf vf = {told}\" {{ intro; simp [aholds_def] }}\n  have holds{i} \"!nf vf. {sign}(aholds {test} {zero} {carry} nf vf)\" {{ intro1; intro1; rewrite [means{i}]; {{ assumption |{alone} {{ simp; {{ assumption | arith }} }} | {{ simp [side{i}] }} | {{ only [side{i}]; simp }} }} }}\n  {pick}"));
+            let sum = choice.values[usize::from(!holds)];
+            if more && !zero_source && !self.flow.fits_after(k, sum) {
+                let mut known = self.known(arm);
+                for text in self.opening(arm, &mut known)? {
+                    self.line(text.replace(">> assumption }", &format!(">> {TRY} }}")));
+                }
+                self.guarded.clear();
+            }
+            self.line(format!("have value{i} \"{raw} = {value}\" {{ {close} }}\n  apply enter \"{}\" {{ assumption }}", op.term()));
             self.advance(at, at + 4, &format!(", pick{i}, value{i}"), m);
             let mut side = m.clone();
             side.write(d, value);
@@ -3406,7 +3856,7 @@ qed"#,
         match segment.code.get(i).copied() {
             None => {}
             Some(op @ Insn::Jump(d)) => {
-                self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+                self.line(format!("apply enter \"{}\" {{ assumption }}", self.positions.instruction(at, op)));
                 self.advance(at, at + d as usize, "", m);
             }
             Some(Insn::Back(d)) => self.rewind(at, d),
@@ -3417,11 +3867,13 @@ qed"#,
 
     fn advance(&mut self, at: usize, to: usize, extra: &str, m: &Simulation) {
         let rules = m.rules();
+        let label = self.positions.label(at);
         self.line(format!(
-            "have pc{at} \"WADD {} {} = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, select_yes, select_no, reflexive, UPDATE_def, pc{at}{extra}{rules}]",
-            place(at),
-            to - at,
-            place(to)
+            "have pc{label} \"WADD {} {} = {}\" {{ {} }}\n  rewrite [go_def, select_yes, select_no, reflexive, UPDATE_def, pc{label}{extra}{rules}]",
+            self.positions.address(at),
+            self.positions.distance(at, (to - at) as u64),
+            self.positions.address(to),
+            self.positions.travel(at, to)
         ));
     }
 
@@ -3497,8 +3949,9 @@ qed"#,
                     .map_err(|_| "expected a constant before a wide move")?;
                 let shift = 16 * lane;
                 let y = (x & !(0xffffu64 << shift)) | (u64::from(v) << shift);
-                self.line(format!("have literal{i} \"MOD (ains (MOD {x} WORD) {shift} 16 {v}) WORD = {y}\" {{ simp [ains_def, afield_def, WORD_def, pow2_num] }}"));
-                extra = format!(", ago_def, aget_def, aput_def, alim_def, literal{i}");
+                let at = self.positions.label(at);
+                self.line(format!("have literal_at{at} \"MOD (ains (MOD {x} WORD) {shift} 16 {v}) WORD = {y}\" {{ simp [ains_def, afield_def, WORD_def, pow2_num] }}"));
+                extra = format!(", ago_def, aget_def, aput_def, alim_def, literal_at{at}");
                 (d, y.to_string())
             }
             Insn::Add(d, n, _) | Insn::Addi(d, n, _) | Insn::Mul(d, n, _)
@@ -3554,21 +4007,34 @@ qed"#,
                     _ => unreachable!(),
                 };
                 let both = a.parse::<u64>().ok().zip(b.parse::<u64>().ok());
-                if let Some((x, y)) = both.filter(|(x, y)| x < y) {
+                let folded = m
+                    .made
+                    .get(&i)
+                    .filter(|_| !self.code.flat.is_empty() && both.is_none())
+                    .and_then(|&x| self.flow.number(x));
+                let rest = if let Some((x, y)) = both.filter(|(x, y)| x < y) {
                     let rest = x.wrapping_sub(y).to_string();
                     self.line(format!(
                         "have rest{i} \"WSUB {a} {b} = {rest}\" {{ simp [WSUB_def, WORD_def] }}"
                     ));
-                    extra = format!(", rest{i}");
-                    (d, rest)
+                    rest
+                } else if let Some(rest) = folded {
+                    self.line(format!(
+                        r#"have rest{i} "WSUB {a} {b} = {rest}"
+  {{ cases "{a} < {b}"
+    {{ have high "WSUB {a} {b} + {b} = {a} + 18446744073709551615 + 1" {{ apply minus_round >> {TRY} }}; arith }}
+    {{ have low "WSUB {a} {b} = DIFF {a} {b}" {{ apply minus_plain >> {TRY} }}; diffs; arith }} }}"#
+                    ));
+                    rest.to_string()
                 } else {
                     let rest = format!("(DIFF {a} {b})");
                     self.line(format!(
                         "have rest{i} \"WSUB {a} {b} = {rest}\" {{ apply checked_sub >> {TRY} }}"
                     ));
-                    extra = format!(", rest{i}");
-                    (d, rest)
-                }
+                    rest
+                };
+                extra = format!(", rest{i}");
+                (d, rest)
             }
             Insn::Mul(d, n, r) => {
                 let (a, b) = (m.read(n), m.read(r));
@@ -3883,9 +4349,12 @@ qed"#,
         [t, u, b]: [Reg; 3],
         far: u8,
     ) -> Result<(), String> {
-        let region = match m.spots.get(&b) {
-            Some(&region) => region,
-            None => self.region(&m.read(b))?,
+        let region = match m.made.get(&i).map(|&x| self.flow.node(x)) {
+            Some(Node::Store(_, region, ..)) => region,
+            _ => match m.spots.get(&b) {
+                Some(&region) => region,
+                None => self.region(&m.read(b))?,
+            },
         };
         let off = 8 * u16::from(far);
         let (base, len) = (region.0, self.law.signature.room(region));
@@ -3899,7 +4368,7 @@ qed"#,
             self.line(format!("unfold_at allow{i} [add_zero]"));
         }
         let place = format!("(WADD (r {b}) {off})");
-        self.line(format!("have zero{i} \"WADD {whole} {off} = {first}\" {{ rewrite [WADD_def, add_zero]; apply within_word; arith }}\n  have next{i} \"{first} + 8 = {second}\" {{ arith }}\n  have open{i} \"({first} + 16 <= WORD /\\ (!j. j < 16 ==> W ({first} + j))) = T\" {{ apply both_true {{ arith }} {{ have ok \"permits W {first} 16\" {{ assumption }}; unfold_at ok [permits_def]; assumption }} }}\n  have pair{i} \"!R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 0 {t} {u} {b} 0 {off}) R W r z c p h nf vf = (if {place} + 16 <= WORD /\\ (!j. j < 16 ==> W ({place} + j)) then Mach r z c (WADD p 4) (store 8 (store 8 h {place} (MOD (r {t}) WORD)) ({place} + 8) (MOD (r {u}) WORD)) nf vf else Mach r z c p h nf vf)\" {{ apply two_stores >> arith }}"));
+        self.line(format!("have zero{i} \"WADD {whole} {off} = {first}\" {{ apply wadd_small >> arith }}\n  have next{i} \"{first} + 8 = {second}\" {{ arith }}\n  have open{i} \"({first} + 16 <= WORD /\\ (!j. j < 16 ==> W ({first} + j))) = T\" {{ apply both_true {{ arith }} {{ have ok \"permits W {first} 16\" {{ assumption }}; unfold_at ok [permits_def]; assumption }} }}\n  have pair{i} \"!R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 0 {t} {u} {b} 0 {off}) R W r z c p h nf vf = (if {place} + 16 <= WORD /\\ (!j. j < 16 ==> W ({place} + j)) then Mach r z c (WADD p 4) (store 8 (store 8 h {place} (MOD (r {t}) WORD)) ({place} + 8) (MOD (r {u}) WORD)) nf vf else Mach r z c p h nf vf)\" {{ apply two_stores >> arith }}"));
         let mut extra = format!(", pair{i}, zero{i}, next{i}, open{i}");
         for (j, (d, k, spot)) in [(t, &index[0], &first), (u, &index[1], &second)]
             .into_iter()
@@ -4212,7 +4681,11 @@ qed"#,
             false => u64::from(jump),
         };
         let near = at + 4;
-        let (yes, no) = if taken { (jump, 4) } else { (4, jump) };
+        let positions = self.positions;
+        let label = positions.label(at);
+        let jump = positions.distance(at, jump);
+        let jump = jump.as_str();
+        let (yes, no) = if taken { (jump, "4") } else { ("4", jump) };
         let test = match op {
             Insn::Empty(n, _) => Some((n, "empty_test", "")),
             Insn::Filled(n, _) => Some((n, "filled_test", " { simp }")),
@@ -4222,7 +4695,7 @@ qed"#,
             let rules = m.rules();
             let small = if own.is_empty() { "" } else { TRY };
             move |to: usize, choice: &str| {
-                format!("apply {rule} \"{n}\" \"{}\" \"{}\" \"{jump}\" {{ assumption }}{own} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {small} {{ {choice} }}", a_text, place(to))
+                format!("apply {rule} \"{n}\" \"{}\" \"{}\" \"{jump}\" {{ assumption }}{own} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {small} {{ {choice} }}", a_text, positions.address(to))
             }
         });
         let rules = m.rules();
@@ -4239,7 +4712,7 @@ qed"#,
             _ => None,
         };
         if test.is_none() && contrast.is_none() {
-            self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+            self.line(format!("apply enter \"{}\" {{ assumption }}", positions.instruction(at, op)));
         }
         if back {
             let (here, there) = (place(at), place(far));
@@ -4251,15 +4724,16 @@ qed"#,
         };
         if let Some(sure) = sure {
             let jumps = sure == taken;
-            let (step, to) = if jumps { (jump, far) } else { (4, near) };
+            let (step, to) = if jumps { (jump, far) } else { ("4", near) };
+            let travel = positions.travel(at, to);
             if let Some(test) = &test {
                 let choose = if sure { "take_yes" } else { "take_no" };
                 self.line(test(
                     to,
-                    &format!("apply {choose} {{ simp }} {{ apply wadd_small >> arith }}"),
+                    &format!("apply {choose} {{ simp }} {{ {travel} }}"),
                 ));
             } else {
-                self.line(format!("have pc{at} \"WADD {} {step} = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, ago_def, aholds_def, select_yes, select_no, reflexive, pc{at}]", place(at), place(to)));
+                self.line(format!("have pc{label} \"WADD {} {step} = {}\" {{ {travel} }}\n  rewrite [go_def, ago_def, aholds_def, select_yes, select_no, reflexive, pc{label}]", positions.address(at), positions.address(to)));
             }
             return if jumps {
                 match beyond {
@@ -4284,14 +4758,13 @@ qed"#,
             } else {
                 ""
             };
-            let here = place(at);
+            let here = positions.address(at);
             let step = match back && positive == taken {
-                true => "assumption",
-                false => "apply wadd_small >> arith",
+                true => "assumption".into(),
+                false => positions.travel(at, to),
             };
             if let Some(test) = &test {
-                let choice =
-                    format!("apply {choose} {{ assumption }} {{ apply wadd_small >> arith }}");
+                let choice = format!("apply {choose} {{ assumption }} {{ {step} }}");
                 self.line(format!(
                     "{{ have guard{i} \"{guard}\" {{ assumption }}\n  {}",
                     test(to, &choice)
@@ -4319,7 +4792,7 @@ qed"#,
                 };
                 self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}{plain}\n  apply {rule} \"{a}\" \"{b}\" \"{jump}\" \"{}\" \"{here}\" {{ assumption }} {{ assumption }} {{ apply wadd_small \"{near}\" \"4\" >> arith }} {read} {other} {TRY} {TRY} {{ apply {choose} {{ unfold [up_def]; assumption }} {{ apply wadd_small >> arith }} }}\n  intro", place(to)));
             } else {
-                self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have pc{at} \"(if {cond} then WADD {here} {yes} else WADD {here} {no}) = {}\" {{ apply {choose} {{ assumption }} {{ {step} }} }}\n  rewrite [go_def{extra}, pc{at}]", place(to)));
+                self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have pc{label} \"(if {cond} then WADD {here} {yes} else WADD {here} {no}) = {}\" {{ apply {choose} {{ assumption }} {{ {step} }} }}\n  rewrite [go_def{extra}, pc{label}]", positions.address(to)));
             }
             let mut side = m.clone();
             let holds = if (positive == taken) == !swapped {
@@ -4539,6 +5012,10 @@ qed"#,
         for at in 0..cases {
             match entry.filter(|_| own > 0 && at + 1 == cases) {
                 None => premises.push_str(" { assumption }"),
+                Some(i) if self.merged(to) => {
+                    let close = nested(&self.flow.blocks[to].cases[i].inner);
+                    write!(premises, " {{ apply join{to}_{i}; conjs >> {close} }}").unwrap();
+                }
                 Some(i) => {
                     let turn = if i + 1 == own { "" } else { "left; " };
                     let skip = "right; ".repeat(i);
@@ -4573,8 +5050,13 @@ qed"#,
         } else {
             ""
         };
+        let next = self
+            .behavior
+            .step
+            .get(&(k, to))
+            .map_or_else(String::new, |rule| format!(" {{ {rule} }}"));
         premises.push_str(&format!(
-            " {{ apply arrive{to}{}{lits} {{ intro; {{ assumption | {{ apply saved >> assumption }} | {{ apply saved >> assumption }} | {{ ifs >> {{ arith | {{ apply saved >> assumption }} }} }} | {} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved >> assumption }} }} }}{soft} }} }}{} }}",
+            " {{ apply arrive{to}{next}{}{lits} {{ intro; {{ assumption | {{ apply saved >> assumption }} | {{ apply saved >> assumption }} | {{ ifs >> {{ arith | {{ apply saved >> assumption }} }} }} | {} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved >> assumption }} }} }}{soft} }} }}{} }}",
             format!(" {{ {g}{{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption{shifted} }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }}{fuel} }}").repeat(count),
             m.still(&[], self.manner.fueled()),
             if self.tall {
@@ -4695,6 +5177,18 @@ qed"#,
                 claim.as_ref(),
             );
             write!(proofs, "{{ {proof} }} | ").unwrap();
+            let sums = settled(&goal);
+            if !sums.is_empty() {
+                let steps = sums.iter().enumerate().map(|(k, (part, value))| {
+                    format!("have low{k} \"{part} = {value}\" {{ arith | {{ diffs; arith }} }}; unfold_at part [low{k}]; ")
+                });
+                let steps = steps.collect::<String>();
+                write!(
+                    proofs,
+                    "{{ have part \"{goal}\" {{ {proof} }}; {steps}assumption }} | "
+                )
+                .unwrap();
+            }
             let sum = goal.contains(" * 9223372036854775808)");
             if let Some(claim) = claim.as_ref().filter(|_| sum) {
                 let (end, first) = match claim.is_plain() {
@@ -4758,6 +5252,10 @@ qed"#,
             (true, false) => m.soft(),
         };
         let calm = calm.replace("SOFT", &soft);
+        if let Some(proof) = self.behavior.step.get(&(k, self.flow.blocks.len())) {
+            let result = rename(&bindings, &self.behavior.finish);
+            self.line(format!("have walked \"{result}\" {{ {proof} }}"));
+        }
         let value = values.join("\"; exists \"");
         if let (Some(tag), true) = (self.private, self.tall) {
             self.leave(tag, m, &value, &memory, &proofs, frame);
@@ -4772,7 +5270,7 @@ qed"#,
             .replace("u j = r j", "u i = r i")
             .replace("~scratch  j", "~scratch  i");
         if all.len() > 1 {
-            self.line(format!("unfold [expected_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ split\n  {{ simp [second_def, UPDATE_def{rules}] >> {{ assumption | arith | simp }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }} }}"));
+            self.line(format!("unfold [expected_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ split\n  {{ simp [second_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }} }}"));
             return Ok(());
         }
         self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }}"));
@@ -4850,7 +5348,7 @@ define give{tag} (r:num -> num) (h:num -> num) {formals}(after:num -> num) = {};
 define done{tag} (r:num -> num) (h:num -> num) s = ?{names} m. settles s (\u. {}) m (r 30) /\ give{tag} r h {names} m;"#,
             self.spots(),
             self.law.entry(),
-            self.promised().join(" /\\ "),
+            self.offered().join(" /\\ "),
             ends.join(" /\\ "),
         )
         .unwrap();
@@ -4869,6 +5367,7 @@ define done{tag} (r:num -> num) (h:num -> num) s = ?{names} m. settles s (\u. {}
     }
 
     fn close(&mut self) {
+        let initial = &self.behavior.entry;
         let (spots, tables) = (self.spots(), self.addresses());
         let given = self.given();
         if let Some(tag) = self.private {
@@ -4887,7 +5386,7 @@ theorem run{tag}: !f R W{spots} (r:num -> num) z c p (h:num -> num) nf vf.
   returns f R W (Mach r z c p h nf vf) (done{tag} r h)
 proof
   intro{open}
-  apply go{first} "f" "R" "W"{given} "r" "h" "p"{}{} {{ apply arrive{first}{} {{ intro; simp }} }}
+  apply go{first} "f" "R" "W"{given} "r" "h" "p"{}{} {{ apply arrive{first}{initial}{} {{ intro; simp }} }}
 qed"#,
                 self.whole(),
                 self.code.own,
@@ -4932,6 +5431,7 @@ qed"#,
             .unwrap();
             return;
         }
+        let space = self.positions.space();
         writeln!(
             self.out,
             r#"
@@ -4939,8 +5439,8 @@ theorem run0: !f R W{spots} (r:num -> num) z c p (h:num -> num) nf vf.
   {whole} ==> p + {n} < WORD ==> {admitted} R W r h ==>
   returns f R W (Mach r z c p h nf vf) (expected r h)
 proof
-  intro{open}
-  apply go{first} "f" "R" "W"{given} "r" "h" "p" {{ assumption }} {{ assumption }} {{ assumption }}{} {{ apply arrive{first}{} {{ intro; simp }} }}
+  intro{open}{space}
+  apply go{first} "f" "R" "W"{given} "r" "h" "p" {{ assumption }} {{ assumption }} {{ assumption }}{} {{ apply arrive{first}{initial}{} {{ intro; simp }} }}
 qed"#,
             format!(" {TRY}").repeat(known),
             " { simp }".repeat(count)
@@ -5148,6 +5648,33 @@ fn enclosed(text: &str) -> &str {
         depth >= 0
     };
     inner.filter(|t| t.chars().all(whole)).unwrap_or(text)
+}
+
+fn settled(text: &str) -> Vec<(String, u64)> {
+    let found = |text: &str| {
+        text.split('(').skip(1).find_map(|part| {
+            let inner = part.split_once(')')?.0;
+            let words = inner.split(' ').collect::<Vec<_>>();
+            let number = |k: usize| words[k].parse::<u64>().ok();
+            let [first, second, _] = words[..] else {
+                return None;
+            };
+            let value = match (first, second) {
+                ("DIFF", _) => number(1)?.saturating_sub(number(2)?),
+                (_, "+") => number(0)?.checked_add(number(2)?)?,
+                (_, "*") => number(0)?.checked_mul(number(2)?)?,
+                _ => return None,
+            };
+            Some((inner.to_string(), value))
+        })
+    };
+    let mut text = text.to_string();
+    let mut out = Vec::new();
+    while let Some((part, value)) = found(&text) {
+        text = text.replace(&format!("({part})"), &value.to_string());
+        out.push((part, value));
+    }
+    out
 }
 
 fn last_part(goal: &str, guards: usize) -> &str {

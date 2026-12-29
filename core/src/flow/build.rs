@@ -1,6 +1,8 @@
 mod borrow;
+mod dispatch;
 
 use super::sieve::Clause;
+use super::solve::ReadBack;
 use super::spec::{tag, Actual, Env, Tag};
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
 use crate::model::{
@@ -42,6 +44,7 @@ struct Plan<'a> {
 }
 
 const COPIES: usize = 24;
+const RECENT_WRITES: usize = 8;
 
 struct Loop<'a> {
     header: usize,
@@ -82,6 +85,9 @@ pub(super) struct Builder<'a> {
     spent: Vec<bool>,
     brief: bool,
     closing: bool,
+    evaluation: Option<BTreeMap<usize, Vec<Claim>>>,
+    local_reads: BTreeMap<usize, Vec<Term>>,
+    stating: bool,
     tested: bool,
     given: Option<Env>,
     shown: Vec<(usize, Claim)>,
@@ -161,6 +167,10 @@ struct Mixed {
 
 #[derive(Default)]
 pub(super) struct Stage {
+    pub(super) watch_text: bool,
+    pub(super) keep_prefix: bool,
+    before_text: Option<Box<Flow>>,
+    earlier: Option<(usize, Arc<[u64]>)>,
     specs: Vec<Arc<Spec>>,
     lemmas: Vec<Arc<Lemma>>,
     brief: bool,
@@ -169,8 +179,49 @@ pub(super) struct Stage {
     proved: Option<Flow>,
 }
 
-fn extends<T>(known: &[Arc<T>], all: &[Arc<T>]) -> bool {
-    known.len() <= all.len() && known.iter().zip(all).all(|(a, b)| Arc::ptr_eq(a, b))
+impl Stage {
+    pub(super) fn share_definitions(&mut self, earlier: &Self, f: &Function) {
+        if earlier.tested || earlier.specs != f.specs || self.specs == f.specs {
+            return;
+        }
+        self.specs.clone_from(&earlier.specs);
+        self.defined.clone_from(&earlier.defined);
+        self.before_text.clone_from(&earlier.before_text);
+        self.proved = None;
+    }
+
+    fn resume(&mut self, f: &Function, tested: bool) {
+        if self.tested == tested && f.specs.starts_with(&self.specs) {
+            return;
+        }
+        let prefix = self.before_text.take().filter(|flow| {
+            self.tested == tested && f.specs.starts_with(&self.specs[..flow.specs.len()])
+        });
+        self.specs
+            .truncate(prefix.as_ref().map_or(0, |flow| flow.specs.len()));
+        self.defined = prefix.map(|flow| *flow);
+        self.tested = tested;
+        self.proved = None;
+        self.earlier = None;
+    }
+
+    pub(super) fn declarations(self) -> Option<Flow> {
+        if self.brief || self.tested || self.lemmas.is_empty() {
+            return None;
+        }
+        let count = super::spec::needed(&self.lemmas, self.specs.len());
+        if count == self.specs.len() {
+            return self.proved;
+        }
+        let mut flow = Flow::default();
+        for (index, spec) in self.specs[..count].iter().enumerate() {
+            flow.define(index, spec).ok()?;
+        }
+        for lemma in &self.lemmas {
+            flow.prove(lemma, false).ok()?;
+        }
+        Some(flow)
+    }
 }
 
 fn builder<'a>(
@@ -222,6 +273,9 @@ fn builder<'a>(
         brief: false,
         tested: false,
         closing: false,
+        evaluation: None,
+        local_reads: BTreeMap::new(),
+        stating: false,
         given: None,
         shown: Vec::new(),
         broken: Vec::new(),
@@ -239,6 +293,28 @@ pub(super) fn build(
     let b = builder(function, helpers, private)?;
     let b = Builder { brief, tested, ..b };
     built(b, spent, stage)
+}
+
+pub(super) struct Body {
+    pub graph: Flow,
+    pub evaluation: BTreeMap<usize, Vec<Claim>>,
+    pub local_reads: BTreeMap<usize, Vec<Term>>,
+}
+
+pub(super) fn unoptimized(
+    function: &Function,
+    helpers: &[Function],
+    private: bool,
+) -> Result<Body, String> {
+    let mut b = builder(function, helpers, private)?;
+    b.evaluation = Some(BTreeMap::new());
+    b.run(&mut Stage::default())
+        .map_err(|e| format!("line {}: {e}", b.line))?;
+    Ok(Body {
+        graph: b.flow,
+        evaluation: b.evaluation.unwrap(),
+        local_reads: b.local_reads,
+    })
 }
 
 pub(super) fn closed(
@@ -267,8 +343,16 @@ fn built(mut b: Builder, spent: &[bool], stage: &mut Stage) -> Result<Flow, Stri
 }
 
 pub(super) fn contract(function: &Function, private: bool) -> Result<Flow, String> {
+    prepared(function, private, &mut Stage::default())
+}
+
+pub(super) fn prepared(
+    function: &Function,
+    private: bool,
+    stage: &mut Stage,
+) -> Result<Flow, String> {
     let mut b = builder(function, &[], private)?;
-    b.prepare(&mut Stage::default())
+    b.prepare(stage)
         .map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
 }
@@ -289,18 +373,23 @@ impl<'a> Builder<'a> {
             tested: self.tested,
             ..Flow::default()
         };
-        if stage.tested != self.tested || !extends(&stage.specs, &f.specs) {
-            *stage = Stage::default();
-        }
-        stage.tested = self.tested;
+        stage.resume(f, self.tested);
         let defined = stage.defined.get_or_insert_with(fresh);
         for (index, spec) in f.specs.iter().enumerate().skip(stage.specs.len()) {
             self.line = spec.line;
             stage.proved = None;
+            if spec.texts.is_some() {
+                if stage.keep_prefix && index > 0 {
+                    stage.before_text = Some(Box::new(defined.clone()));
+                }
+                if stage.watch_text {
+                    stage.earlier = Some((index, super::Numbers::prior_constants(defined)));
+                }
+            }
             defined.define(index, spec)?;
             stage.specs.push(spec.clone());
         }
-        if stage.brief != self.brief || !extends(&stage.lemmas, &f.lemmas) {
+        if stage.brief != self.brief || !f.lemmas.starts_with(&stage.lemmas) {
             stage.proved = None;
         }
         stage.brief = self.brief;
@@ -325,6 +414,10 @@ impl<'a> Builder<'a> {
             sizes: own.sizes,
             answers: own.answers,
             sources: own.sources,
+            numbers: stage
+                .earlier
+                .as_ref()
+                .map(|(k, all)| super::Numbers::for_helper(*k, all.clone(), proved.nodes.len())),
             ..proved.clone()
         };
         self.flow.units.extend(&proved.units);
@@ -692,7 +785,12 @@ impl<'a> Builder<'a> {
         let mut raised = stated[..answers.len()].to_vec();
         for (i, (_, c)) in callee.ensures.iter().enumerate() {
             let given = self.flow.claim(&raw, c)?;
-            raised.push(self.rebound(given, &stated[i + answers.len()]));
+            let local = &mut stated[i + answers.len()];
+            let at_call = self.rebound(given, local);
+            if *local != at_call && self.needs_call_memory(local) {
+                *local = at_call.clone();
+            }
+            raised.push(at_call);
         }
         self.flow.blocks[next].raised = raised;
         if given.has_writes() {
@@ -720,6 +818,18 @@ impl<'a> Builder<'a> {
         let names = s.names.clone();
         let answers = answers.into_iter().zip(kinds.into_iter().map(tag));
         Ok((Cursor { block: next, names }, answers.collect()))
+    }
+
+    fn needs_call_memory(&mut self, claim: &Claim) -> bool {
+        let mut terms = Vec::new();
+        for Fact(left, _, right) in claim.parts() {
+            self.flow.subterms(left, &mut terms);
+            self.flow.subterms(right, &mut terms);
+        }
+        terms.into_iter().any(|x| match self.flow.node(x) {
+            Node::Spec(k, _) => self.flow.specs[k].reach.is_none(),
+            _ => false,
+        })
     }
 
     fn rebound(&mut self, claim: Claim, like: &Claim) -> Claim {
@@ -1085,7 +1195,14 @@ impl<'a> Builder<'a> {
                 if matches!(&**lo, Expr::Num(0)) && matches!(&**hi, Expr::Length(n) if n == name) {
                     return Ok((region, base, end));
                 }
-                let all = self.flow.term(Node::Sub(end, base));
+                let table = self
+                    .function
+                    .table(region)
+                    .filter(|t| t.name == *name)
+                    .map(|t| t.spec);
+                let all = self
+                    .flow
+                    .implicit(table, |flow| flow.term(Node::Sub(end, base)));
                 let (lo, hi) = (self.scalar(s, lo)?, self.scalar(s, hi)?);
                 self.need(s.block, Reason::Range, Fact(lo, Cmp::Le, hi));
                 self.need(s.block, Reason::Range, Fact(hi, Cmp::Le, all));
@@ -1301,11 +1418,41 @@ impl<'a> Builder<'a> {
         if self.flow.blocks.len() > 4096 || self.flow.nodes.len() > 1 << 16 {
             return Err("function exceeds the control graph budget".into());
         }
+        if let Some(numbers) = &mut self.flow.numbers {
+            numbers.budget = numbers.budget.max(self.flow.nodes.len());
+        }
         self.flow.blocks[block].end = end;
         for to in self.flow.blocks[block].targets() {
             self.flow.blocks[to].entries.push(block);
         }
         Ok(())
+    }
+
+    fn evaluate(&mut self, block: usize, why: Reason, claim: impl FnOnce() -> Claim) {
+        let Some(checks) = &mut self.evaluation else {
+            return;
+        };
+        if self.stating {
+            return;
+        }
+        match why {
+            Reason::Access
+            | Reason::Range
+            | Reason::Length
+            | Reason::Disjoint
+            | Reason::Byte
+            | Reason::Narrowing
+            | Reason::Addition
+            | Reason::Multiplication
+            | Reason::Subtraction
+            | Reason::Division
+            | Reason::Shift => checks.entry(block).or_default().push(claim()),
+            Reason::Assertion
+            | Reason::Invariant
+            | Reason::Progress
+            | Reason::Postcondition
+            | Reason::Precondition => {}
+        }
     }
 
     fn require(&mut self, block: usize, line: usize, why: Reason, claim: Claim) {
@@ -1314,6 +1461,7 @@ impl<'a> Builder<'a> {
             self.need(block, why, claim.goal);
             self.line = before;
         } else {
+            self.evaluate(block, why, || claim.clone());
             self.flow.blocks[block]
                 .items
                 .push(Item::Need(line, why, claim));
@@ -1333,6 +1481,9 @@ impl<'a> Builder<'a> {
             (Some(a), Some(b)) => fact.1.test(a, b),
             _ => fact.0 == fact.2 && fact.1.test(0, 0),
         };
+        if !trivial {
+            self.evaluate(block, why, || fact.into());
+        }
         let mut items = self.flow.blocks[block].items.iter();
         let holds = |i: &Item| !self.tested || matches!(i, Item::Typed(..));
         if !trivial && !items.any(|i| i.fact() == Some(fact) && holds(i)) {
@@ -1387,10 +1538,25 @@ impl<'a> Builder<'a> {
                 let index = self.flow.term(Node::Add(start, within));
                 let memory = self.current(s.block, region);
                 let value = self.flow.term(Node::Load(memory, region, index, size));
+                if self.evaluation.is_some()
+                    && !self.stating
+                    && self.flow.arrays().any(|(slot, _)| slot == region.0)
+                {
+                    self.local_reads.entry(s.block).or_default().push(value);
+                }
                 if let Part::Lanes(lane) = *part {
                     self.flow.wide.insert(value);
                     self.made(s.block, value);
                     return Ok((value, Some(Width::Vector(lane))));
+                }
+                if self.evaluation.is_none()
+                    && !self.tested
+                    && !self.stating
+                    && self.function.table(region).is_none()
+                {
+                    if let Some(stored) = self.forward(s.block, value) {
+                        return Ok((stored, None));
+                    }
                 }
                 if let Ok(limit) = u64::try_from(size.limit() - 1) {
                     let limit = self.flow.constant(limit);
@@ -1459,8 +1625,10 @@ impl<'a> Builder<'a> {
     }
 
     fn count(&mut self, region: Region) -> Term {
-        match self.function.table(region).map(|t| t.count) {
-            Some(count) => self.flow.constant(count),
+        match self.function.table(region) {
+            Some(t) => self
+                .flow
+                .implicit(Some(t.spec), |flow| flow.constant(t.count)),
             None => self.flow.length(region),
         }
     }
@@ -1492,6 +1660,77 @@ impl<'a> Builder<'a> {
         }
         self.need(block, Reason::Access, fact);
         Ok((self.flow.spot(index, unit, offset), size))
+    }
+
+    fn fits_store(&self, value: Term, size: Size) -> bool {
+        if size == Size::Double {
+            return true;
+        }
+        let fits = |n| u128::from(n) < size.limit();
+        match self.flow.node(value) {
+            Node::Num(n) => fits(n),
+            Node::Load(.., own) => own.bytes() <= size.bytes(),
+            Node::Arg(slot) => self
+                .signature
+                .scalars
+                .iter()
+                .any(|s| s.slot == slot && fits(s.width.most(&self.function.enums))),
+            Node::Mod(_, limit) => self
+                .flow
+                .number(limit)
+                .is_some_and(|n| n != 0 && fits(n - 1)),
+            _ => false,
+        }
+    }
+
+    fn forward(&mut self, block: usize, x: Term) -> Option<Term> {
+        let Node::Load(mut memory, region, j, read) = self.flow.node(x) else {
+            return None;
+        };
+        if read == Size::Quad || !matches!(self.flow.node(memory), Node::Store(..)) {
+            return None;
+        }
+        let items = &self.flow.blocks[block].items;
+        let writes = items.iter().rev().filter_map(|item| match item {
+            Item::Write(m) => Some(*m),
+            _ => None,
+        });
+        let mut steps = Vec::new();
+        let mut source = None;
+        for m in writes.take(RECENT_WRITES) {
+            let Node::Store(before, at, i, value, wrote) = self.flow.node(m) else {
+                return None;
+            };
+            if m != memory || at != region || wrote == Size::Quad {
+                return None;
+            }
+            let side = self.flow.read_back(block, i, wrote, j, read)?;
+            steps.push((m, side));
+            if matches!(side, ReadBack::Same) {
+                source = self.fits_store(value, read).then_some(value);
+                break;
+            }
+            memory = before;
+            if self.flow.node(value) == Node::Load(memory, region, j, read) {
+                source = Some(value);
+                break;
+            }
+        }
+        let source = source?;
+        let mut result = source;
+        for (m, side) in steps.into_iter().rev() {
+            let load = self.flow.term(Node::Load(m, region, j, read));
+            let fact = Fact(load, Cmp::Eq, result);
+            let items = &mut self.flow.blocks[block].items;
+            if !items
+                .iter()
+                .any(|it| matches!(it, Item::Forward(f, _) if *f == fact))
+            {
+                items.push(Item::Forward(fact, side));
+            }
+            result = load;
+        }
+        Some(source)
     }
 
     fn write(
@@ -2221,7 +2460,14 @@ impl<'a> Builder<'a> {
                     let before = at.checked_sub(1).map(|k| &lines[k].1);
                     let level = matches!(before, Some(Stmt::Level(true)));
                     let soft = matches!(before, Some(Stmt::Level(false)));
-                    if level && self.agreed(&s, guard, yes)? {
+                    if self.evaluation.is_none()
+                        && !level
+                        && !soft
+                        && self.dispatch(&s, &lines[at..])?
+                    {
+                        return Ok(Vec::new());
+                    }
+                    if self.evaluation.is_none() && level && self.agreed(&s, guard, yes)? {
                         continue;
                     }
                     self.flow.blocks[split].level = level;
@@ -2352,7 +2598,10 @@ impl<'a> Builder<'a> {
     }
 
     fn stated(&mut self, s: &Cursor, c: &Condition) -> Result<Fact, String> {
-        self.condition(s, c).or_else(|e| {
+        self.stating = true;
+        let tested = self.condition(s, c);
+        self.stating = false;
+        tested.or_else(|e| {
             let env = self.environment(s);
             let fact = self.flow.compare(&env, c).map_err(|_| e)?;
             self.flow.rich = true;

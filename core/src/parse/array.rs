@@ -8,7 +8,7 @@ const WRITTEN: usize = 256;
 
 pub(super) type Counter = (String, Expr, Expr);
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Counters {
     open: Vec<String>,
     chosen: Vec<(String, u64)>,
@@ -169,7 +169,7 @@ impl Parser<'_> {
                 "}" if open == 1 => break,
                 "}" => open -= 1,
                 "let" if word(at + 1) == "(" => {
-                    let rest = self.tokens[at + 2..].iter().map(|t| t.1);
+                    let rest = self.tokens.read_from(at + 2).map(|t| t.1);
                     let rest = rest.take_while(|&t| t != ")");
                     names.extend(rest.filter(|t| !matches!(*t, "," | "mut" | "_")));
                 }

@@ -1010,13 +1010,18 @@ impl Writer<'_> {
                 let (a, b) = m.flags.clone().ok_or("missing compare")?;
                 let (cond, yes) = condition(test, m.low, &a, &b)?;
                 let parts = [&text[0], &text[1], &text[2]].map(String::as_str);
-                let (given, mut all) = self.decided(m, op, parts, holds)?;
                 let sign = if holds == yes { "" } else { "~" };
                 if way < 2 {
                     self.line(format!(
                         "have guard{i} \"{sign}({cond})\" {{ assumption | arith | {{ diffs; arith }} | {{ simp >> arith }} }}"
                     ));
-                } else {
+                    if self.named_choice(m, op, at, &cond, holds == yes, &value) {
+                        m.write(d, value);
+                        return Ok(());
+                    }
+                }
+                let (given, mut all) = self.decided(m, op, parts, holds)?;
+                if way >= 2 {
                     let (_, mut others) = self.decided(m, op, parts, !holds)?;
                     let (one, two) = (all.pop().ok_or(OPEN)?, others.pop().ok_or(OPEN)?);
                     let (from, to) = match holds {
@@ -1576,6 +1581,26 @@ impl Writer<'_> {
         Ok(())
     }
 
+    fn named_choice(
+        &mut self,
+        m: &Simulation,
+        op: Insn,
+        at: usize,
+        cond: &str,
+        positive: bool,
+        value: &str,
+    ) -> bool {
+        let (yes, no) = match op {
+            Insn::Select(_, 31, 31, 1, true) => (1, 0),
+            Insn::Select(_, 31, 31, 2, true) => (0, 1),
+            _ => return false,
+        };
+        let rule = if positive { "take_yes" } else { "take_no" };
+        self.line(format!("have bit{at} \"(if ({cond}) then {yes} else {no}) = {value}\" {{ apply {rule} >> {{ assumption | arith }} }}\n  apply enter \"{}\" {{ assumption }}", op.term()));
+        self.advance(at, at + 4, &format!(", bit{at}"), m);
+        true
+    }
+
     fn decided(
         &self,
         m: &Simulation,
@@ -1697,12 +1722,14 @@ impl Writer<'_> {
             let sign = if positive { "" } else { "~" };
             let text = self.flow.state(fact, &plain);
             let value = if holds { x.clone() } else { z.clone() };
-            let (given, all) = self.decided(m, op, [&x, &y, &z], holds)?;
             let guard = format!("{{ have guard{i} \"{sign}({cond})\" {{ assumption }}\n  have side{i} \"{text}\" {{ assumption | arith | {{ diffs; arith }} }}");
             self.line(guard);
-            self.apply("step_pick", &given, &place(at + 4), &all);
-            if !self.spills() {
-                self.line("rewrite [UPDATE_def]");
+            if !self.named_choice(m, op, at, &cond, positive, &value) {
+                let (given, all) = self.decided(m, op, [&x, &y, &z], holds)?;
+                self.apply("step_pick", &given, &place(at + 4), &all);
+                if !self.spills() {
+                    self.line("rewrite [UPDATE_def]");
+                }
             }
             let mut side = m.clone();
             side.write(d, value);

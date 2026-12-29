@@ -452,8 +452,8 @@ impl Flow {
         let roof = self.roof(x);
         let fits = |size: &Size| {
             let limit = u64::try_from(size.limit() - 1).expect("a small size");
-            let most = self.ids.get(&Node::Num(limit));
-            let shown = |&most: &Term| self.entails(&known, Fact(x, Cmp::Le, most));
+            let most = self.interned(Node::Num(limit));
+            let shown = |most| self.entails(&known, Fact(x, Cmp::Le, most));
             roof.is_some_and(|roof| roof <= limit) || most.is_some_and(shown)
         };
         sizes.into_iter().find(fits).unwrap_or(Size::Double)

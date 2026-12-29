@@ -1558,6 +1558,7 @@ func (p premise) current() (frozen, bool) {
 }
 
 type obligation struct {
+	epoch            int
 	reads            []premise
 	result           frozen
 	id, lines, steps int
@@ -1647,7 +1648,13 @@ func (o *obligation) relabel(old, fresh string) *obligation {
 	return &updated
 }
 
+type declaredConstant struct {
+	name string
+	kind int
+}
+
 type obligations struct {
+	extends          []declaredConstant
 	signature, types map[string]int
 	proofs           map[string]*obligation
 	aliases          map[string]string
@@ -1655,6 +1662,7 @@ type obligations struct {
 }
 
 type reuse struct {
+	sequence           bool
 	early              *reuse
 	prechecked         int
 	previewing         bool
@@ -1669,11 +1677,48 @@ type reuse struct {
 	added              []*node
 }
 
+func (r *reuse) stopSequence() {
+	r.sequence, r.transient = false, true
+	r.old, r.next, r.charged = nil, nil, nil
+}
+
+func snapshotSignature() *obligations {
+	return &obligations{signature: maps.Clone(consts), types: maps.Clone(arity), proofs: map[string]*obligation{}, aliases: map[string]string{}}
+}
+
+func (r *reuse) beginSequence() {
+	if len(consts)+len(arity) > 8192 {
+		r.stopSequence()
+		return
+	}
+	if r.old != nil && maps.Equal(consts, r.old.signature) && maps.Equal(arity, r.old.types) {
+		r.matching = true
+	} else {
+		r.old = nil
+	}
+	r.next = snapshotSignature()
+}
+
+func (r *reuse) extend(name string) {
+	t := declaredConstant{name, consts[name]}
+	k := len(r.next.extends)
+	if r.old != nil && (k >= len(r.old.extends) || t != r.old.extends[k]) {
+		r.old = nil
+	}
+	r.next.extends = append(r.next.extends, t)
+}
+
 func (r *reuse) retain(raw string, o *obligation) {
 	if r.transient || len(consts)+len(arity) > 8192 || len(o.result.ends) == 0 {
 		return
 	}
 	budget := 8 << 20
+	if r.sequence {
+		if o.steps <= 8 {
+			return
+		}
+		budget = 16 << 20
+	}
 	cost := 160 + 80*cap(o.reads)
 	if r.windowed {
 		budget = 16 << 20
@@ -1703,7 +1748,7 @@ func (r *reuse) retain(raw string, o *obligation) {
 		account(p.proof)
 	}
 	if r.next == nil {
-		r.next = &obligations{signature: maps.Clone(consts), types: maps.Clone(arity), proofs: map[string]*obligation{}, aliases: map[string]string{}}
+		r.next = snapshotSignature()
 	}
 	if len(r.next.proofs) < 4096 && cost <= budget-r.next.size {
 		if r.windowed && !r.previewing {
@@ -1743,7 +1788,7 @@ func (r *reuse) find(raw string) *obligation {
 			return nil
 		}
 	}
-	if o == nil || !o.valid() {
+	if o == nil || (r.sequence && o.epoch != len(r.next.extends)) || !o.valid() {
 		return nil
 	}
 	return o
@@ -1779,7 +1824,7 @@ func readObligations(f *os.File, st *state, size int64, before string) (int, int
 		for row := range strings.Lines(data) {
 			b = scopeLine(row, b)
 		}
-		st.reuse.windowed = size > localWindow
+		st.reuse.windowed = !st.reuse.sequence && size > localWindow
 	}
 	number, last := checkBlocks(path, st, data, 1, "")
 	if st.reuse.next != nil && !st.reuse.windowed {
@@ -1856,6 +1901,14 @@ func checkBlocks(path string, st *state, data string, number int, last string) (
 			line(path, number, last, parts[1:], st)
 			switch last {
 			case "define", "deftype":
+				if r.sequence && last == "define" && len(r.next.extends) < 1024 {
+					r.extend(parts[1])
+					candidate = false
+					break
+				}
+				if r.sequence {
+					r.stopSequence()
+				}
 				r.next, r.matching, r.charged = nil, false, nil
 				if r.previewing {
 					need(last == "define" && len(r.headers) < 16 && len(text) <= 256<<10, "unexpected preview declaration")
@@ -1882,6 +1935,9 @@ func checkBlocks(path string, st *state, data string, number int, last string) (
 				}
 			case "seal":
 				if candidate && len(body) == 0 && st.steps > steps {
+					if r.sequence {
+						o.epoch = len(r.next.extends)
+					}
 					o.id = num(parts[1])
 					o.result = sealed[o.id]
 					o.lines, o.steps = number-first, st.steps-steps
@@ -1912,9 +1968,15 @@ func read(path string, st *state) (int, int, string) {
 		need(err == nil, "cannot open "+path)
 		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() <= localSnapshot {
 			defer f.Close()
+			if st.reuse.sequence {
+				st.reuse.beginSequence()
+			}
 			return readObligations(f, st, info.Size(), st.digest)
 		}
 		f.Close()
+		if st.reuse.sequence {
+			st.reuse = nil
+		}
 	}
 	var windows []int64
 	var plan *[]int64

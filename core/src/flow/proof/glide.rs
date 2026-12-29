@@ -640,7 +640,7 @@ impl Writer<'_> {
         Ok(i + count)
     }
 
-    fn typed_vars(&self, h: usize) -> String {
+    pub(super) fn typed_vars(&self, h: usize) -> String {
         let heaps = self.heaps();
         let vars = self.scope[&h].iter().map(|&p| plain(Slot::Param(p)));
         vars.map(|v| match heaps.contains(&v) {
@@ -658,9 +658,27 @@ impl Writer<'_> {
             .collect()
     }
 
-    fn stated(&self, claims: &[Claim], names: Names) -> String {
+    pub(super) fn reach(&self, h: usize, names: Names) -> Option<String> {
+        let state = self.behavior.at.get(&h)?;
+        let replaced = self.scope[&h]
+            .iter()
+            .map(|&p| {
+                let param = Slot::Param(p);
+                (plain(param), names(param))
+            })
+            .collect::<Vec<_>>();
+        let mapping = replaced
+            .iter()
+            .map(|(x, y)| (x.as_str(), y.clone()))
+            .collect();
+        Some(crate::module::rename(&mapping, state))
+    }
+
+    fn stated(&self, h: usize, claims: &[Claim], names: Names) -> String {
         let all = claims.iter().map(|c| self.flow.announce(c, names));
-        all.collect::<Vec<_>>().join(" /\\ ")
+        all.chain(self.reach(h, names))
+            .collect::<Vec<_>>()
+            .join(" /\\ ")
     }
 
     pub(super) fn slides(&mut self) -> Result<(), String> {
@@ -711,9 +729,28 @@ impl Writer<'_> {
         let map = map.ok_or("missing scalar step")?.1;
         let next = shifted("1".into());
         let raised = self.raised(&moving, &map, &next);
-        let goal = self.stated(&moving, &next);
+        let goal = self.stated(h, &moving, &next);
         let mut premises = vec![format!("{admitted} R W r h")];
         premises.extend(texts);
+        if let Some(begin) = self.behavior.at.get(&h) {
+            premises.push(begin.clone());
+            let mut from = h;
+            for &to in route.iter().skip(1).chain(std::iter::once(&h)) {
+                let state = if to == h {
+                    self.reach(h, &next)
+                } else {
+                    self.behavior.at.get(&to).cloned()
+                };
+                let state = state.ok_or("missing source state in the scan")?;
+                let step = self
+                    .behavior
+                    .step
+                    .get(&(from, to))
+                    .ok_or("missing source step in the scan")?;
+                lines.push(format!("have visit{to} \"{state}\" {{ {step} }}"));
+                from = to;
+            }
+        }
         let mut own_premises = premises.clone();
         own_premises.push(format!("{x} < {room}"));
         own_premises.push(format!("{class} ({memory} {})", address(base, &x)));
@@ -734,7 +771,7 @@ impl Writer<'_> {
             format!(
                 "!{zone}R W{ghosts} (r:num -> num) (h:num -> num){vars}. {} ==> ({})",
                 all.join(" ==> "),
-                self.stated(&moving, names)
+                self.stated(h, &moving, names)
             )
         };
         let given = |to: Option<&str>| {
@@ -755,15 +792,15 @@ impl Writer<'_> {
             whole("n", &many),
             whole("n", &many),
             every("(SUC n)"),
-            self.stated(&moving, &many),
+            self.stated(h,&moving, &many),
             given(None),
-            if moving.len() > 1 {
+            if moving.len()+usize::from(self.behavior.at.contains_key(&h)) > 1 {
                 "\n    cases before"
             } else {
                 ""
             },
             bare(&address(base, &x)),
-            self.stated(&moving, &step),
+            self.stated(h,&moving, &step),
             given(Some(&here)),
         );
         self.out.push_str(&text);
@@ -799,8 +836,8 @@ impl Writer<'_> {
             slot => plain(slot),
         };
         let moving = self.moving(&glide);
-        let goal = self.stated(&moving, &names);
-        let parts = if moving.len() > 1 {
+        let goal = self.stated(h, &moving, &names);
+        let parts = if moving.len() + usize::from(self.behavior.at.contains_key(&h)) > 1 {
             "\n  cases climbed"
         } else {
             ""

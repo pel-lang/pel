@@ -142,11 +142,15 @@ def link(folder, output, *files):
 
 
 def output_paths(paths, originals, root, folder):
-    modules = {p.name.casefold() for p in (folder / "inputs").iterdir()}
+    protect(paths, originals, root, (folder / "inputs").iterdir())
+
+
+def protect(paths, originals, root, inputs):
+    modules = {p.name.casefold() for p in inputs}
     for name in tuple(modules):
-        if name.endswith(".pel"):
+        if name.endswith((".pel", ".peli")):
             stem = name.partition(".")[0]
-            modules.update((stem + ".pel", stem + ".macos.pel", stem + ".linux.pel"))
+            modules.update((stem + ".pel", stem + ".macos.pel", stem + ".linux.pel", stem + ".peli"))
     outputs = set()
     for path in paths:
         place = path.parent.resolve(strict=True) / path.name

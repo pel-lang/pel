@@ -7,6 +7,8 @@ use pel_core::parse::place::{excerpt, placed, Places, MARK};
 use pel_core::Goal;
 use std::{env, fs, io::Write, path::Path, process::ExitCode};
 
+mod images;
+mod launch;
 mod obligations;
 
 #[path = "../../prover/src/pool.rs"]
@@ -61,9 +63,9 @@ fn outline(unit: &Unit, out: &Path) -> Result<(), String> {
 fn contract(model: &Model, source: &str, out: &Path) -> Result<(), String> {
     let mut p = model.contract()?;
     if let Some(narrow) = Narrow::of(&pel_core::parse::parse(source)?)? {
+        p.proof = narrow.source(&p.proof, &p.reference)?;
         p.reference = narrow.reference(&p.reference);
         p.demands = narrow.demands(&p.demands);
-        p.proof = narrow.source(&p.proof)?;
     }
     let origins = Places::of(source).table(&p.origins, '\t', 1);
     let files = [
@@ -149,9 +151,44 @@ fn adopted(bytes: &[u8], source: &str, goal: Goal) -> Result<Box<Unit>, String> 
     }
 }
 
-fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
+fn stopped(unit: &Unit) -> Option<String> {
+    let pending = unit
+        .lacking
+        .iter()
+        .map(|(n, text)| (*n, text.as_str()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let origins = unit.origins.lines().filter_map(|row| {
+        let mut cells = row.split('\t');
+        let n = cells.next()?.parse::<usize>().ok()?;
+        Some((n, cells.next()?, cells.next()?, *pending.get(&n)?))
+    });
+    let (number, line, kind, text) =
+        origins.min_by_key(|(n, _, kind, text)| (*kind == "Lemma", text.is_empty(), *n))?;
+    let kind = match kind {
+        "Step" => "assertion".to_string(),
+        _ => kind.to_lowercase(),
+    };
+    let key = format!("{number}\u{1f}");
+    let goal = unit.reasons.lines().find_map(|row| row.strip_prefix(&key));
+    let goal = goal.unwrap_or(text).split('\u{1f}').next()?;
+    let condition = match goal.is_empty() {
+        true => String::new(),
+        false => format!(" ({goal})"),
+    };
+    Some(format!("line {line}: cannot prove {kind}{condition}"))
+}
+
+fn certificate(unit: &Unit, out: &Path, mapped: &mut bool) -> Result<(), String> {
     if unit.candidate.is_empty() {
-        return Err(pel_core::OPEN.into());
+        if unit.lacking.is_empty() {
+            return Err(pel_core::OPEN.into());
+        }
+        let message =
+            stopped(unit).unwrap_or_else(|| "the initial search left an open condition".into());
+        *mapped = true;
+        return Err(format!(
+            "{message}\n  Retry with --without haste for a longer proof search."
+        ));
     }
     let rows = unit.files.iter().map(|f| {
         let (proves, uses) = (f.proves.join(","), f.uses.join(","));
@@ -175,7 +212,7 @@ fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn focus(name: &str, edits: bool) -> std::io::Result<()> {
+fn focus(name: &str, action: &str) -> std::io::Result<()> {
     use pel_core::parse::module;
     use std::collections::BTreeMap;
     use std::io::{self, BufRead, Read};
@@ -195,6 +232,8 @@ fn focus(name: &str, edits: bool) -> std::io::Result<()> {
         Ok(data)
     }
 
+    let edits = action != "focus";
+    let mut feedback = (action == "goal-edits").then(pel_core::flow::Feedback::default);
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let files = (0..count(&mut input)?)
@@ -211,7 +250,16 @@ fn focus(name: &str, edits: bool) -> std::io::Result<()> {
             }
             let request = if edits { count(&mut input)? } else { 0 };
             let result = match request {
-                0 => imports.focus(&text(&mut input)?, name),
+                0 => {
+                    let chosen = imports.focus(&text(&mut input)?, name);
+                    match &mut feedback {
+                        Some(watch) => {
+                            heap::start();
+                            chosen.and_then(|src| watch.search(src))
+                        }
+                        None => chosen,
+                    }
+                }
                 1 => {
                     let source = text(&mut input)?;
                     module::names(&source).map_err(|e| {
@@ -248,11 +296,27 @@ fn focus(name: &str, edits: bool) -> std::io::Result<()> {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run(mapped: &mut bool) -> Result<(), String> {
     let mut argv = env::args().collect::<Vec<_>>();
+    if matches!(argv.as_slice(), [_, action] if action == "definitions") {
+        return images::definitions().map_err(|e| e.to_string());
+    }
     if let [_, action, name] = argv.as_slice() {
-        if matches!(action.as_str(), "focus" | "edits") {
-            return focus(name, action == "edits").map_err(|e| e.to_string());
+        if action == "launch" {
+            return launch::run(name, None).map_err(|e| e.to_string());
+        }
+        if action == "goal-edits" {
+            POOL.start(pel_core::flow::workers())?;
+            pel_core::flow::only::look(name);
+        }
+        if matches!(action.as_str(), "focus" | "edits" | "goal-edits") {
+            return focus(name, action).map_err(|e| e.to_string());
+        }
+    }
+    if let [_, action, name, system, names @ ..] = argv.as_slice() {
+        if action == "launch" {
+            let images = pel_core::flow::separate::Session::new(system, names)?;
+            return launch::run(name, Some(images)).map_err(|e| e.to_string());
         }
     }
     if argv.get(1).is_some_and(|word| word == "switches") {
@@ -262,6 +326,11 @@ fn run() -> Result<(), String> {
     if argv.get(1).is_some_and(|a| a == "--without") && argv.len() > 2 {
         pel_core::flow::facts::without(&argv[2])?;
         argv.drain(1..3);
+    }
+    if let [_, action, system, names @ ..] = argv.as_slice() {
+        if action == "images" {
+            return images::serve(system, names);
+        }
     }
     if let [_, action, level, source, out, rest @ ..] = argv.as_slice() {
         if action == "caller" {
@@ -355,7 +424,7 @@ fn run() -> Result<(), String> {
             if let Ok(pel_core::Route::Graph(unit)) = &route {
                 if unit.image == bytes {
                     outline(unit, out)?;
-                    return certificate(unit, out);
+                    return certificate(unit, out, mapped);
                 }
             }
             let strange = [
@@ -376,11 +445,26 @@ fn run() -> Result<(), String> {
             let unit = adopted(&bytes, &source, goal);
             let unit = unit.map_err(|e| first.filter(|_| tree).unwrap_or(e))?;
             outline(&unit, out)?;
-            return certificate(&unit, out);
+            return certificate(&unit, out, mapped);
         }
     }
     if let [_, action, source, out, stored @ ..] = argv.as_slice() {
+        if action == "behavior" && stored.is_empty() {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let out = Path::new(out);
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            let behavior = pel_core::behavior(&source)?;
+            return save(
+                out,
+                &[
+                    ("symbol.txt", behavior.name.as_bytes()),
+                    ("reference.thy", behavior.reference.as_bytes()),
+                    ("demands.thy", behavior.demands.as_bytes()),
+                ],
+            );
+        }
         let goal = match action.as_str() {
+            "execution" if stored.is_empty() => Some(Goal::Execution),
             "whole" => Some(Goal::Proof),
             "whole-split" => Some(Goal::Apart),
             _ => None,
@@ -396,7 +480,7 @@ fn run() -> Result<(), String> {
             return match pel_core::route(&source, goal)? {
                 pel_core::Route::Graph(unit) => {
                     outline(&unit, out)?;
-                    certificate(&unit, out)?;
+                    certificate(&unit, out, mapped)?;
                     picture(&unit, &source, out)
                 }
                 pel_core::Route::Tree(model) => {
@@ -454,17 +538,98 @@ fn run() -> Result<(), String> {
         }
     }
     if let [_, action, source, name, out, used @ ..] = argv.as_slice() {
-        if action == "select" {
+        if action == "page-body" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let model = pel_core::model::page_body(&source, name)?;
+            let claim = model.contract()?;
+            let memory = model.signature.has_writes();
+            let out = Path::new(out);
+            save(
+                out,
+                &[
+                    ("page.kind", if memory { b"memory" } else { b"scalar" }),
+                    ("reference.thy", claim.reference.as_bytes()),
+                    ("demands.thy", claim.demands.as_bytes()),
+                    ("source.thy", claim.proof.as_bytes()),
+                ],
+            )?;
+            return match used {
+                [] => Ok(()),
+                [image] if !memory => {
+                    let body = fs::read(image).map_err(|e| e.to_string())?;
+                    let code = pel_core::arm::inspect(&body)?;
+                    let proof = pel_core::evidence::evidence(&code, &model.signature)?;
+                    save(out, &[("candidate.thy", proof.as_bytes())])
+                }
+                [image] => {
+                    let body = fs::read(image).map_err(|e| e.to_string())?;
+                    if body.is_empty() || !body.len().is_multiple_of(4) || body.len() > 4096 {
+                        return Err("expected 1 to 1024 page body instructions".into());
+                    }
+                    let code = body
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|w| pel_core::arm::Insn::Plain(u32::from_le_bytes(*w)).term())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    save(out, &[("page.ops", code.as_bytes())])
+                }
+                _ => Err("expected page-body INPUT NAME OUTPUT [BODY]".into()),
+            };
+        }
+        if action == "page-plan" {
+            let [target, body] = used else {
+                return Err("expected page-plan INPUT NAME OUTPUT TARGET BODY".into());
+            };
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let body = fs::read(body).map_err(|e| e.to_string())?;
+            let plan = pel_core::flow::page_plan(&source, name, target, &body)?;
+            return save(Path::new(out), &[("pages.tsv", plan.as_bytes())]);
+        }
+        if matches!(action.as_str(), "select" | "project" | "goals") {
             let read = |path: &String| fs::read_to_string(path).map_err(|e| e.to_string());
             let source = read(source)?;
             let used = used.iter().map(read).collect::<Result<Vec<_>, _>>()?;
             let used = used.iter().map(String::as_str).collect::<Vec<_>>();
-            let chosen = pel_core::parse::module::select(&source, name, &used)?;
+            if action == "goals" {
+                POOL.start(pel_core::flow::workers())?;
+                pel_core::flow::only::look(name);
+                let imports = pel_core::parse::module::Imports::new(&used);
+                let chosen = imports.focus(&source, name)?;
+                let places = Places::of(&chosen);
+                let unit = pel_core::flow::compile(&chosen, Goal::Feedback)
+                    .map_err(|e| places.told(&e))?;
+                let left = places.table(&unit.left, '\t', 0);
+                fs::create_dir_all(out).map_err(|e| e.to_string())?;
+                return save(Path::new(out), &[("goals.tsv", left.as_bytes())]);
+            }
+            let select = if action == "project" {
+                pel_core::parse::module::project
+            } else {
+                pel_core::parse::module::select
+            };
+            let chosen = select(&source, name, &used)?;
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
             return fs::write(Path::new(out).join("chosen.pel"), chosen).map_err(|e| e.to_string());
         }
     }
     if let [_, action, source, out, used @ ..] = argv.as_slice() {
+        if action == "entries" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let entries = pel_core::parse::module::Entries::new(&source, &[])?;
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            for (i, name) in used.iter().enumerate() {
+                let (status, text) = match entries.body(name) {
+                    Ok(text) => (0, text),
+                    Err(error) => (1, error),
+                };
+                let target = Path::new(out).join(i.to_string());
+                let bytes = [&[status][..], text.as_bytes()].concat();
+                fs::write(target, bytes).map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
         if action == "lemmas" {
             let read = |path: &String| fs::read_to_string(path).map_err(|e| e.to_string());
             let source = read(source)?;
@@ -528,12 +693,127 @@ fn run() -> Result<(), String> {
         action.as_str(),
         "compile" | "compile-scalar" | "compile-checked" | "compile-needed"
     );
-    if !callers.is_empty() && !compile && action != "page" {
+    if !callers.is_empty()
+        && !compile
+        && action != "page"
+        && action != "definition-example"
+        && action != "compile-isolated"
+        && action != "whole-isolated"
+        && action != "compile-library"
+    {
         return Err("unexpected arguments".into());
     }
     let out = Path::new(out);
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let src = fs::read_to_string(input).map_err(|e| e.to_string())?;
+    if action == "definition-requires" {
+        let proposal = pel_core::parse::suggest_requires(&src)?;
+        let mut edits = String::new();
+        for add in proposal.edits {
+            edits.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                add.function, add.module, add.line, add.at, add.text
+            ));
+        }
+        return save(
+            out,
+            &[
+                ("suggestions.tsv", edits.as_bytes()),
+                ("example.txt", proposal.example.as_bytes()),
+                ("suggested.pel", proposal.source.as_bytes()),
+            ],
+        );
+    }
+    if action == "infer-stack" {
+        let plan = pel_core::stack::infer(&src)?;
+        let metadata = format!(
+            "{}\t{}\t{}\n",
+            plan.name,
+            plan.bytes,
+            u8::from(plan.inferred)
+        );
+        return save(
+            out,
+            &[
+                ("library.pel", plan.library.as_bytes()),
+                ("stack.tsv", metadata.as_bytes()),
+                ("body.bin", &plan.image),
+                ("facts.txt", plan.facts.as_bytes()),
+            ],
+        );
+    }
+    if action == "definition-example" {
+        use std::io::Read;
+        let [request] = callers else {
+            return Err("expected one definition example request".into());
+        };
+        let mut text = String::new();
+        fs::File::open(request)
+            .and_then(|file| file.take(65537).read_to_string(&mut text))
+            .map_err(|e| e.to_string())?;
+        let report = pel_core::parse::definition_example(&src, &text)?;
+        return save(out, &[("example.txt", report.as_bytes())]);
+    }
+    if action == "definition" {
+        let definition = pel_core::parse::define(&src)?;
+        return save(
+            out,
+            &[
+                ("defined.pel", definition.source.as_bytes()),
+                ("definition.peli", definition.interface.as_bytes()),
+                ("model.pel", definition.executable.as_bytes()),
+            ],
+        );
+    }
+    if matches!(
+        action.as_str(),
+        "compile-isolated" | "whole-isolated" | "compile-library"
+    ) {
+        let [target, names @ ..] = callers else {
+            return Err("choose a target and at least one function".into());
+        };
+        if names.is_empty() {
+            return Err("select one or more functions".into());
+        }
+        let definition = if action == "whole-isolated" {
+            POOL.start(pel_core::flow::workers())?;
+            Some(pel_core::parse::define(&src)?.source)
+        } else {
+            None
+        };
+        let (unit, regions) = if action == "compile-isolated" {
+            pel_core::flow::separate::program(&src, target, names)?
+        } else {
+            pel_core::flow::separate::joined(&src, target, names, definition.as_deref())?
+        };
+        if let Some(text) = &definition {
+            save(out, &[("defined.pel", text.as_bytes())])?;
+            outline(&unit, out)?;
+            certificate(&unit, out, mapped)?;
+        }
+        picture(&unit, &src, out)?;
+        let places = images::symbols(&regions);
+        let mut calls = String::new();
+        for region in regions {
+            for call in region.calls {
+                calls.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\n",
+                    region.name,
+                    call.caller,
+                    call.offset,
+                    call.stack,
+                    u8::from(call.keep)
+                ));
+            }
+        }
+        return save(
+            out,
+            &[
+                ("symbols.tsv", places.as_bytes()),
+                ("calls.tsv", calls.as_bytes()),
+            ],
+        );
+    }
     if action == "page" {
         let source = callers.first().map(fs::read_to_string).transpose();
         let source = source.map_err(|e| e.to_string())?;
@@ -625,7 +905,8 @@ fn run() -> Result<(), String> {
 }
 fn main() -> ExitCode {
     pel_digest::parent::follow();
-    match run() {
+    let mut mapped = false;
+    match run(&mut mapped) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let texts = env::args()
@@ -637,11 +918,20 @@ fn main() -> ExitCode {
             let whole = env::args().nth(1).is_some_and(|a| {
                 matches!(
                     &*a,
-                    "select" | "focus" | "edits" | "lemmas" | "names" | "told"
+                    "select"
+                        | "project"
+                        | "entries"
+                        | "goals"
+                        | "focus"
+                        | "edits"
+                        | "goal-edits"
+                        | "lemmas"
+                        | "names"
+                        | "told"
                 )
             });
             let e = if whole { e } else { placed(&texts, e) };
-            let told = places.told(&e);
+            let told = if mapped { e } else { places.told(&e) };
             eprintln!(
                 "{}",
                 if heap::gave() {

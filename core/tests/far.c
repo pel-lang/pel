@@ -5,6 +5,9 @@ uint64_t far(uint8_t *m, uint64_t n, uint8_t *x, uint64_t k, uint64_t i);
 uint64_t eight(uint8_t *a, uint64_t n, uint8_t *b, uint64_t k, uint8_t *c,
                uint64_t l, uint64_t i, uint64_t j);
 
+uint64_t arrays(uint8_t *a, uint64_t n, uint8_t *b, uint64_t k, uint8_t *c,
+                uint64_t l, uint64_t i, uint64_t j);
+
 static const uint8_t ones[] = {1, 2, 3, 4}, twos[] = {5, 6, 7, 8, 9};
 static const uint32_t fours[] = {10, 20, 30};
 
@@ -31,6 +34,8 @@ int main(void) {
       return 3;
     if (a[i] != twos[i] || b[i] != 1 || c[i] != 2)
       return 4;
+    if (arrays(a, 5, b, 4, c, 3, i, 77) != 6)
+      return 5;
   }
   return 0;
 }

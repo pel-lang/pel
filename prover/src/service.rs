@@ -54,6 +54,7 @@ type Response = (Caches, [String; 3]);
 #[derive(Default)]
 struct Caches {
     imports: library::Cache,
+    shelf: Option<pel_prover::resident::Shelf>,
     scripts: pel_prover::tactic::Scripts,
     tableaux: pel_prover::arith::Tableaux,
     choices: pel_prover::cert::Choices,
@@ -68,6 +69,10 @@ struct Job {
 
 impl Job {
     fn run(mut self, prepared: Option<super::Prepared>, retirement: &mut Option<super::Script>) -> Response {
+        let compact = self.args.iter().any(|x| x == "--compact")
+            && self.args.iter().any(|x| x == "--export")
+            && !self.args.iter().any(|x| matches!(x.as_str(), "--units" | "--again" | "-v"))
+            && self.options.is_empty();
         request::begin(self.options);
         pel_prover::stats::begin_request();
         pel_prover::tactic::clear_stats();
@@ -75,7 +80,11 @@ impl Job {
             self.cache.tableaux.scoped(|| {
                 self.cache.choices.scoped(|| {
                     self.cache.fragments.scoped(|| {
-                        super::execute(self.args, Some(&mut self.cache.imports), prepared, retirement)
+                        let execute = || super::execute(self.args, Some(&mut self.cache.imports), prepared, retirement);
+                        match &mut self.cache.shelf {
+                            Some(shelf) => shelf.scoped(compact, execute),
+                            None => execute(),
+                        }
                     })
                 })
             })
@@ -405,11 +414,15 @@ pub enum Mode {
     Standard,
     Pipeline,
     Preload(usize),
+    Resident(usize),
 }
 
 pub fn serve(stack: usize, mode: Mode) -> Result<(), String> {
     let pipeline = matches!(mode, Mode::Pipeline);
     let mut cache = Caches::default();
+    if let Mode::Resident(count) = mode {
+        cache.shelf = Some(pel_prover::resident::Shelf::new(count));
+    }
     let mut plans = Plans::default();
     plans.pipeline = pipeline;
     let mut input = io::stdin().lock();
@@ -433,7 +446,7 @@ pub fn serve(stack: usize, mode: Mode) -> Result<(), String> {
         } else {
             let job = Job { args, options, cache };
             let (next, response) = match mode {
-                Mode::Preload(count) => plans.preload(job, stack, count)?,
+                Mode::Preload(count) | Mode::Resident(count) => plans.preload(job, stack, count)?,
                 _ => plans.run(job, stack)?,
             };
             cache = next;

@@ -8,7 +8,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compute import Compute
-from compose import Namespace, image_name
+from compose import Namespace, collect, image_name
 from hol import (
     BOOL,
     BYTES,
@@ -56,27 +56,6 @@ class Branch(Namespace):
         if name not in self.symbols:
             raise ValueError("missing component predicate")
         self.predicate = const(self.symbols[name].decode(), PRED)
-
-
-def collect(*sections):
-    out = bytearray(b"pel-hol-4\n")
-    offset = 0
-    for section in sections:
-        lines = bytes(section).splitlines()
-        if lines[:2] != [b"pel-hol-4", b"begin"] or lines[-1] != b"end":
-            raise ValueError("expected a closed trace")
-        labels = {}
-        for line in lines[1:-1]:
-            if line.startswith((b"seal ", b"SEALED ")):
-                op, old, *rest = line.split()
-                if op == b"seal":
-                    if old in labels:
-                        raise ValueError("duplicate seal in trace")
-                    offset += 1
-                    labels[old] = str(offset).encode()
-                line = b" ".join([op, labels[old], *rest])
-            out.extend(line + b"\n")
-    return out + b"end\n"
 
 
 def issue(slot, branches, model, routing, out):

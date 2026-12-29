@@ -464,6 +464,19 @@ proof intro; simp [alim_def]; assumption qed
 theorem low_word: !x. x < WORD ==> x < alim 1
 proof intro; simp [alim_def]; assumption qed
 
+theorem scale_residue: !a b m. 0 < m ==> MOD (MOD a m * b) m = MOD (a * b) m
+proof
+  intro
+  have same "!x y c. x = y ==> x * c = y * c" { intro; rewrite [h2] }
+  have raw "a = m * DIV a m + MOD a m" { note one arith_div_mod "a" "m"; arith }
+  have scaled "a * b = (m * DIV a m + MOD a m) * b" { apply same; assumption }
+  have own "MOD a m * b = m * DIV (MOD a m * b) m + MOD (MOD a m * b) m" { note both arith_div_mod "MOD a m * b" "m"; arith }
+  have high "MOD (MOD a m * b) m < m" { note both arith_div_mod "MOD a m * b" "m"; arith }
+  have low "MOD (a * b) m = MOD (MOD a m * b) m"
+  { apply arith_mod "a * b" "m" "DIV a m * b + DIV (MOD a m * b) m" "MOD (MOD a m * b) m" { close } { assumption } }
+  arith
+qed
+
 theorem mod_again: !a n. 0 < n ==> MOD (MOD a n) n = MOD a n
 proof intro; have less "MOD a n < n" { have both "a = n * DIV a n + MOD a n /\ MOD a n < n" { apply div_mod; assumption }; cases both; assumption }; apply arith_mod "MOD a n" "n" "0" "MOD a n" >> arith qed
 
@@ -513,6 +526,35 @@ theorem half_minus: !a x y u v. MOD x 4294967296 = u ==> MOD y 4294967296 = v ==
 proof
   intro; have one "MOD x 4294967296 = u" { assumption }; have two "MOD y 4294967296 = v" { assumption }
   simp [adp3_def, alim_def, one, two]; apply arith_mod "a + DIFF WORD (u * v)" "WORD" "1" "DIFF a (u * v)" >> { diffs; arith }
+qed
+
+theorem quotient_scale: !x d m k e t. 0 < d ==> 0 < t ==> m * d = k + e ==> e * t < m ==> x + 1 < d * (t + 1) ==> DIV (x * m) k = DIV x d
+proof
+  intro
+  have raw "x = d * DIV x d + MOD x d" { note cuts arith_div_mod "x" "d"; arith }
+  have rem "MOD x d < d" { note cuts arith_div_mod "x" "d"; arith }
+  have prod "m * d = k + e" { assumption }
+  have expanded "DIV x d * k + (e * DIV x d + m * MOD x d) = x * m"
+  { have scaled "m * x = DIV x d * (m * d) + m * MOD x d" { apply table_parts; assumption }
+    note left arith_mult_comm "x" "m"
+    note right arith_mult_comm "e" "DIV x d"
+    unfold_at scaled [prod, arith_mult_add]; rewrite [left, right]; arith }
+  have top "DIV x d <= t"
+  { cases "DIV x d <= t" { assumption }
+    { have over "d * (t + 1) <= d * DIV x d" { apply arith_le_mul; arith }
+      arith } }
+  have less "e * DIV x d + m * MOD x d < k"
+  { cases "DIV x d < t"
+    { have one "e * (DIV x d + 1) <= e * t" { apply arith_le_mul; arith }
+      have two "m * (MOD x d + 1) <= m * d" { apply arith_le_mul; arith }
+      unfold_at one [arith_mult_add]; unfold_at two [arith_mult_add]; arith }
+    { have last "DIV x d = t" { arith }
+      have small "MOD x d + 2 <= d" { unfold_at raw [last]; unfold_at h5 [arith_mult_add]; arith }
+      have edge "e * DIV x d < m" { rewrite [last]; assumption }
+      have one "e * 1 <= e * t" { apply arith_le_mul; arith }
+      have two "m * (MOD x d + 2) <= m * d" { apply arith_le_mul; assumption }
+      unfold_at two [arith_mult_add]; arith } }
+  apply arith_div "x * m" "k" "DIV x d" "e * DIV x d + m * MOD x d" >> assumption
 qed
 
 theorem high_same: !x y. x < WORD ==> y < WORD ==> MOD (adp3 1 6 0 0 x y) (alim 1) = DIV (DIV (x * y) 4294967296) 4294967296

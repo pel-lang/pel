@@ -12,13 +12,6 @@ impl Writer<'_> {
     ) -> Result<(), String> {
         let segment = &self.code.segments[&k];
         let at = segment.offset + 4 * i;
-        let (Some(&Insn::Base(d, off)), Some(&Insn::Hop(_, _, r, shift)), Some(&Insn::Leap(_))) = (
-            segment.code.get(i + 1),
-            segment.code.get(i + 2),
-            segment.code.get(i + 3),
-        ) else {
-            return Err("missing jump to a room".into());
-        };
         let count = table.choices.len();
         let (x, _) = m.flags.clone().ok_or("missing compare")?;
         let value = self.flow.show(table.value, &plain);
@@ -37,13 +30,27 @@ impl Writer<'_> {
         self.arrive(table.other.0, m, table.other.1)?;
         self.line("}");
         self.line(enter(&format!("~({cond})"), "take_no", at + 4));
+        self.line(format!("have high{i} \"{value} < {count}\" {{ arith }}\n  have low{i} \"0 <= {value}\" {{ arith [arith_zero_le] }}"));
+        if table.packed {
+            self.packed(k, m, i + 1)?;
+            self.halve(m, (i, &value, None), table, (0, count))?;
+            self.line("}");
+            return Ok(());
+        }
+        let (Some(&Insn::Base(d, off)), Some(&Insn::Hop(_, _, r, shift)), Some(&Insn::Leap(_))) = (
+            segment.code.get(i + 1),
+            segment.code.get(i + 2),
+            segment.code.get(i + 3),
+        ) else {
+            return Err("missing jump to a room".into());
+        };
         let base = place(table.base);
         let width = 1usize << shift;
         let far = format!("({base} + {value} * {width})");
         let rules = m.rules();
         let near = "apply wadd_small >> arith";
-        self.line(format!("have high{i} \"{value} < {count}\" {{ arith }}\n  have low{i} \"0 <= {value}\" {{ arith [arith_zero_le] }}\n  have width{i} \"pow2 {shift} = {width}\" {{ simp [pow2_num] }}\n  apply choose_room \"{d}\" \"{r}\" \"{shift}\" \"{off}\" \"{base}\" \"{value}\" \"{far}\" \"{}\" \"{}\" {{ assumption }} {{ assumption }} {{ assumption }} {{ {near} }} {{ {near} }} {{ {near} }} {{ arith }} {{ arith }} {{ arith }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {TRY} {{ rewrite [width{i}] }} {{ arith }}", place(at + 8), place(at + 12)));
-        self.halve(m, (i, d, &value, &far), table, (0, count))?;
+        self.line(format!("have width{i} \"pow2 {shift} = {width}\" {{ simp [pow2_num] }}\n  apply choose_room \"{d}\" \"{r}\" \"{shift}\" \"{off}\" \"{base}\" \"{value}\" \"{far}\" \"{}\" \"{}\" {{ assumption }} {{ assumption }} {{ assumption }} {{ {near} }} {{ {near} }} {{ {near} }} {{ arith }} {{ arith }} {{ arith }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {TRY} {{ rewrite [width{i}] }} {{ arith }}", place(at + 8), place(at + 12)));
+        self.halve(m, (i, &value, Some((d, &far))), table, (0, count))?;
         self.line("}");
         Ok(())
     }
@@ -51,11 +58,11 @@ impl Writer<'_> {
     fn halve(
         &mut self,
         m: &Simulation,
-        names: (usize, crate::arm::Reg, &str, &str),
+        names: (usize, &str, Option<(crate::arm::Reg, &str)>),
         table: &Table,
         (low, high): (usize, usize),
     ) -> Result<(), String> {
-        let (i, d, value, far) = names;
+        let (i, value, room) = names;
         if high - low > 1 {
             let half = (low + high) / 2;
             self.line(format!("cases \"{value} < {half}\"\n  {{"));
@@ -68,14 +75,80 @@ impl Writer<'_> {
             return Ok(());
         }
         let (from, to) = table.choices[low];
+        self.line(format!("have side{i} \"{value} = {low}\" {{ arith }}"));
+        let Some((d, far)) = room else {
+            let block = &self.flow.blocks[to];
+            let super::End::Return(_, results) = &block.end else {
+                return Err("missing packed return".into());
+            };
+            let expected = self.flow.show(results[0], &plain);
+            let output = m.read(0);
+            if output != expected {
+                self.line(format!("have answer{i} \"{output} = {expected}\" {{ simp [side{i}, atwo_def, ashift_def, arot_def, abits_def, pow2_num, WORD_def] }}\n  rewrite [answer{i}]"));
+            }
+            return self.arrive(from, m, to);
+        };
         let at = table.base + (low << table.shift);
         let mut m = m.clone();
         m.write(d, place(at));
-        self.line(format!("have side{i} \"{value} = {low}\" {{ arith }}\n  have room{i} \"{far} = {}\" {{ rewrite [side{i}]; arith }}\n  rewrite [room{i}]", place(at)));
+        self.line(format!(
+            "have room{i} \"{far} = {}\" {{ rewrite [side{i}]; arith }}\n  rewrite [room{i}]",
+            place(at)
+        ));
         if self.code.segments[&to].offset != at {
             self.bounce(at, &m)?;
         }
         self.arrive(from, &m, to)
+    }
+
+    fn packed(&mut self, k: usize, m: &mut Simulation, start: usize) -> Result<(), String> {
+        let segment = &self.code.segments[&k];
+        for (i, &op) in segment.code.iter().enumerate().skip(start) {
+            let at = segment.offset + 4 * i;
+            let (d, value, rules) = match op {
+                Insn::Cmpi(n, c) => {
+                    self.compare_small(m, at, n, c);
+                    continue;
+                }
+                Insn::Select(d, a, b, 2, false) => {
+                    let (key, cut) = m.flags.as_ref().ok_or("missing packed comparison")?;
+                    let selected = format!(
+                        "(if {cut} <= {key} then MOD {} WORD else MOD {} WORD)",
+                        m.read(a),
+                        m.read(b)
+                    );
+                    (d, format!("(MOD {selected} WORD)"), ", aholds_def, acs_def")
+                }
+                Insn::Plain(_) => {
+                    use crate::arm::scalar::Scalar;
+                    let Some(Scalar::Two(true, 11, d, a, b)) = op.scalar() else {
+                        return Err("missing packed rotate".into());
+                    };
+                    (
+                        d,
+                        format!(
+                            "(MOD (atwo 1 11 (MOD {} WORD) (MOD {} WORD)) WORD)",
+                            m.read(a),
+                            m.read(b)
+                        ),
+                        "",
+                    )
+                }
+                _ => {
+                    self.step(m, i, at, op)?;
+                    continue;
+                }
+            };
+            self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+            self.advance(
+                at,
+                at + 4,
+                &format!(", ago_def, aput_def, aget_def, alim_def{rules}"),
+                m,
+            );
+            m.write(d, value);
+        }
+        Ok(())
     }
 
     fn bounce(&mut self, at: usize, m: &Simulation) -> Result<(), String> {

@@ -17,6 +17,7 @@ pub(super) struct Titles {
     pub fields: HashMap<Fact, String>,
     pub cells: BTreeMap<usize, Vec<(u64, String)>>,
     pub exits: Vec<(usize, usize)>,
+    pub snapshots: Vec<(Claim, Claim, String)>,
     pub steps: BTreeMap<usize, Vec<String>>,
     pub steady: BTreeSet<usize>,
     pub turn: Option<String>,
@@ -105,7 +106,8 @@ impl Flow {
         if let Some(field) = self.titles.fields.get(&goal.goal) {
             out = format!("{field} needs {out}");
         }
-        let mut terms = std::mem::take(&mut own.terms);
+        let hints = self.hints(known, &own, &voice);
+        let mut terms = own.terms;
         for (_, _, text, more) in all {
             out.push('\u{1f}');
             out.push_str(&text);
@@ -127,7 +129,7 @@ impl Flow {
         if let Some(text) = voice.twin(&terms) {
             write!(out, "\u{1f}hint: `{text}` stands for two different values above, at two moments or of two variables").unwrap();
         }
-        for hint in self.hints(known, &own, &voice) {
+        for hint in hints {
             out.push_str("\u{1f}hint: ");
             out.push_str(&hint);
         }
@@ -297,6 +299,19 @@ impl Flow {
             let Some(&(_, before)) = before.max_by_key(|r| self.age(r.1)) else {
                 continue;
             };
+            let kept = self.titles.snapshots.iter().find(|(raw, local, _)| {
+                let mut seen = Seen::default();
+                self.look_claim(local, &mut seen);
+                known.claims.contains(raw)
+                    && seen
+                        .terms
+                        .intersection(&own.terms)
+                        .any(|&x| matches!(self.node(x), Node::Spec(j, _) if j == k))
+            });
+            if let Some((_, _, why)) = kept {
+                out.push(why.clone());
+                continue;
+            }
             if others.reads.contains(&(k, memory)) {
                 continue;
             }
@@ -313,7 +328,7 @@ impl Flow {
                 continue;
             }
             if def.reach.is_none() && def.carry.near.is_none() {
-                out.push(format!("'{name}' (line {}) reads places the compiler cannot bound, so a write does not keep its value; state a lemma", def.line));
+                out.push(def.case_limit().unwrap_or_else(|| format!("'{name}' (line {}) reads places the compiler cannot bound, so a write does not keep its value; state a lemma", def.line)));
                 continue;
             }
             let inside = matches!(self.node(memory), Node::Store(..));

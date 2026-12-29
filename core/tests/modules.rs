@@ -599,3 +599,45 @@ fn linked_groups_preserve_nested_positions_and_shared_views() {
     let wrong = caller.replace("data: &[u8], index: usize", "index: usize, data: &[u8]");
     assert!(Program::parse(leaf, &[&wrong]).is_err());
 }
+
+#[test]
+fn a_private_entry_has_its_own_body_and_imports() {
+    let lib = "fn word(n: usize) -> usize { return n / 2; }\npub fn half(n: usize) -> usize { return word(n); }\n";
+    let main = "use lib;\nfn word(n: usize) -> usize { return half(n) % 2; }\nfn spare(n: usize) -> usize { return 3; }\npub fn call(n: usize) -> usize { return word(n); }\n";
+    let body = parse::module::project(main, "word", &[lib]).unwrap();
+    assert!(body.contains("fn word_in_lib("), "{body}");
+    assert!(body.contains("fn half("));
+    assert!(body.contains("fn word("));
+    assert!(!body.contains("spare") && !body.contains("fn call") && !body.contains("_alone"));
+    let exported = main.replace("fn word(", "pub fn word(");
+    let expected = parse::module::select(&exported, "word", &[lib]).unwrap();
+    assert_eq!(
+        parse::define(&expected).unwrap().interface,
+        parse::define(&body).unwrap().interface
+    );
+    assert!(parse::module::project(main, "half", &[lib]).is_err());
+    assert!(parse::module::project(main, "word", &[]).is_err());
+}
+
+#[test]
+fn only_concrete_functions_have_an_entry() {
+    for kind in ["inline", "system"] {
+        let src = format!("{kind} fn word(n: usize) -> usize {{ return n; }}\n");
+        assert!(parse::module::project(&src, "word", &[]).is_err());
+    }
+    let generic = "fn word[T](n: T) -> T { return n; }\n";
+    assert!(parse::module::project(generic, "word", &[]).is_err());
+}
+
+#[test]
+fn entry_projections_are_independent_of_order_and_failed_selections() {
+    let lib = "fn word(n: usize) -> usize { return n / 2; }\npub fn half(n: usize) -> usize { return word(n); }\n";
+    let main = "use lib;\nfn word(n: usize) -> usize { return half(n) % 2; }\nfn spare(n: usize) -> usize { return n; }\npub fn outer(n: usize) -> usize { return word(n); }\n";
+    let chosen = parse::module::select(main, "outer", &[lib]).unwrap();
+    let entries = parse::module::Entries::new(&chosen, &[]).unwrap();
+    for name in ["word", "word_in_lib", "spare", "half", "word", "outer"] {
+        let one = parse::module::project(&chosen, name, &[]);
+        assert_eq!(entries.body(name), one);
+        assert_eq!(one.is_ok(), name != "spare");
+    }
+}

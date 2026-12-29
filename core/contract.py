@@ -110,8 +110,8 @@ class Declarations(NamedTuple):
     lemmas: tuple
 
 
-def declarations(text):
-    return declaration_rows(ask("names", text))
+def declarations(text, *, reader=None):
+    return declaration_rows((reader or ask)("names", text))
 
 
 def declaration_rows(rows):
@@ -147,13 +147,16 @@ class Contract:
         self.may_alias = row.get("aliasing", True)
         self.source = text, used
 
+    def checked(self, reader):
+        row = reader("told", self.source[0], self.name, used=self.source[1])
+        if any(kind == "beside" for kind, _ in row["clauses"]):
+            raise Unsaid(f"the clause 'beside' of '{self.name}' is written by the tool from a linked file, leave it out")
+        return row
+
     @cached_property
     def answer(self):
         try:
-            row = ask("told", self.source[0], self.name, used=self.source[1])
-            if any(kind == "beside" for kind, _ in row["clauses"]):
-                raise Unsaid(f"the clause 'beside' of '{self.name}' is written by the tool from a linked file, leave it out")
-            return row, ""
+            return self.checked(ask), ""
         except Unsaid as e:
             return None, str(e)
 
@@ -196,8 +199,8 @@ class Contract:
     def enums(self):
         return {name: each["parts"] for name, each in self.known.items() if each["kind"] == "enum"}
 
-    def sure(self):
-        return self.row
+    def sure(self, *, reader=None):
+        return self.checked(reader) if reader else self.row
 
     @property
     def aside(self):
@@ -465,14 +468,32 @@ class Contract:
             parts.append(f"each element of {name}" + " that these lines do not name" * bool(spoken))
         return [f"{part} {ANYTHING}" for part in parts]
 
+    @cached_property
+    def conditions(self):
+        literal = r"""b"(?:\\.|[^"\\])*"|b'(?:\\.|[^'\\])*'"""
+        return [re.sub(r"\s*\.\s*", ".", re.sub(literal, "?", text)) for text in self.ensures]
+
+    def mentions(self, name):
+        return any(re.search(rf"(?<![\w\]]\.)(?<!::)\b{re.escape(name)}\b", text) for text in self.conditions)
+
     def unnamed(self):
-        named = not self.result or re.search(r"\bresult\b", " ".join(self.ensures))
-        return [] if named else [f"the result: {VALUE}"]
+        return [] if not self.result or self.mentions("result") else [f"the result: {VALUE}"]
+
+    def short_status(self):
+        for text in self.conditions:
+            if re.search(r"==>|\|\||!\s*\(|\b(if|forall)\b", text):
+                continue
+            for part in text.split("&&"):
+                bound = re.fullmatch(r"result\s*(<=?|==)\s*(\d\w*)", part.strip())
+                if bound:
+                    limit = int(bound[2], 16 if bound[2].startswith("0x") else 10)
+                    if limit < 256 or limit == 256 and bound[1] == "<":
+                        return True
+        return False
 
     def silent(self, shared=False, alone=False):
-        words = {name for name in self.written if any(re.search(rf"\b{re.escape(name)}\b", text) for text in self.ensures)}
         silent = self.unnamed()
-        unknown = [name for name in self.written if name not in words]
+        unknown = [name for name in self.written if not self.mentions(name)]
         if alone or self.row["spills"]:
             silent += self.loose()
         else:
@@ -481,10 +502,10 @@ class Contract:
         if self.threaded:
             silent.append("whether all threads finish or the function returns")
         elif self.acts:
-            silent += ["what it prints or writes to files"] * ("io" not in words)
+            if not self.mentions("io"):
+                silent.append("what it prints or writes to files")
             silent.append("that it ends whatever the system answers")
-            bound = [re.fullmatch(r"result (<=?|==) (\d\w*)", part) for text in self.ensures for part in text.split(" && ")]
-            if "result" in words and not any(m and int(m[2], 16 if m[2].startswith("0x") else 10) + (m[1] != "<") <= 256 for m in bound):
+            if self.result == "usize" and self.mentions("result") and not self.short_status():
                 silent.append("that only the result 0 is status 0: a command ends with the lowest 8 bits, 256 is 0 too (write 'result <= 255')")
         if self.row["history"]:
             silent.append("what the names after 'io.' stand for, see 'system io' in the files that it uses")

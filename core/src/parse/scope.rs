@@ -21,6 +21,12 @@ struct Pass<'a, 'b> {
     frames: Vec<Frame<'a>>,
     literals: Vec<bool>,
     changes: BTreeMap<usize, String>,
+    plain: bool,
+}
+
+fn plain(word: &str) -> bool {
+    word.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+        && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn name(word: &str) -> bool {
@@ -34,6 +40,7 @@ impl<'a> Pass<'a, '_> {
 
     fn bind(&mut self, at: usize) -> (&'a str, String) {
         let word = self.word(at);
+        self.plain &= plain(word);
         let known = self.frames.iter().any(|f| f.names.contains_key(word));
         if !known && !matches!(word, "old" | "result") {
             return (word, word.into());
@@ -57,6 +64,7 @@ impl<'a> Pass<'a, '_> {
     }
 
     fn open(&mut self, names: Vec<(&'a str, String)>, end: End) {
+        self.plain &= names.iter().all(|(name, _)| plain(name));
         let names = names.into_iter().collect();
         self.frames.push(Frame { names, end });
     }
@@ -189,16 +197,20 @@ impl<'a> Pass<'a, '_> {
 }
 
 pub(super) fn renamed(src: &str) -> Result<Option<String>, String> {
+    scoped(src).map(|p| p.0)
+}
+
+pub(super) fn scoped(src: &str) -> Result<(Option<String>, bool), String> {
     let tokens = scan(src)?;
     let generic = tokens.windows(3).any(|w| w[0].1 == "fn" && w[2].1 == "[");
     if generic && !tokens.iter().any(|t| matches!(t.1, "pub" | "use")) {
         let text = super::module::expand(src, tokens)?;
-        return Ok(Some(locals(&text, scan(&text)?)?.unwrap_or(text)));
+        return Ok((Some(locals(&text, scan(&text)?)?.0.unwrap_or(text)), false));
     }
     locals(src, tokens)
 }
 
-fn locals<'a>(src: &'a str, tokens: Vec<Token<'a>>) -> Result<Option<String>, String> {
+fn locals<'a>(src: &'a str, tokens: Vec<Token<'a>>) -> Result<(Option<String>, bool), String> {
     let pairs = tokens.windows(2).filter(|w| w[0].1 == "struct");
     let mut pass = Pass {
         tokens: &tokens,
@@ -208,7 +220,9 @@ fn locals<'a>(src: &'a str, tokens: Vec<Token<'a>>) -> Result<Option<String>, St
         frames: Vec::new(),
         literals: Vec::new(),
         changes: BTreeMap::new(),
+        plain: true,
     };
+    pass.plain = pass.records.iter().all(|word| plain(word));
     let mut at = 0;
     while at < tokens.len() {
         if tokens[at].1 == "fn" && (at == 0 || !matches!(tokens[at - 1].1, "spec" | "system")) {
@@ -217,7 +231,7 @@ fn locals<'a>(src: &'a str, tokens: Vec<Token<'a>>) -> Result<Option<String>, St
         at += 1;
     }
     if pass.changes.is_empty() {
-        return Ok(None);
+        return Ok((None, pass.plain));
     }
     let mut out = String::with_capacity(src.len());
     let mut from = 0;
@@ -227,5 +241,5 @@ fn locals<'a>(src: &'a str, tokens: Vec<Token<'a>>) -> Result<Option<String>, St
         out.push_str(text);
         from = place + old.len();
     }
-    Ok(Some(out + &src[from..]))
+    Ok((Some(out + &src[from..]), pass.plain))
 }
