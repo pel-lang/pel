@@ -30,7 +30,7 @@ def declared(text, *, reader=None):
 
 
 @lru_cache(maxsize=2)
-def _index(data, executable, mirrors):
+def _index(data, executable, mirrors, retained):
     if data.startswith(objects.ELF):
         kind = struct.unpack_from("<H", data, 16)[0]
         if kind not in ((2, 3) if executable else (1,)):
@@ -48,7 +48,7 @@ def _index(data, executable, mirrors):
     else:
         raise Rejected("expected a single AArch64 object or executable")
     index = {}
-    for name, start, end, marks in objects.functions(data, mirrors=mirrors):
+    for name, start, end, marks in objects.functions(data, mirrors=mirrors, retained=retained):
         index[name] = None if name in index else (start, end, tuple(marks))
     return index
 
@@ -57,10 +57,10 @@ class MissingSymbol(Rejected):
     pass
 
 
-def extract(data, name, executable=False, *, mirrors=False):
+def extract(data, name, executable=False, *, mirrors=False, retained=False):
     data = bytes(data)
     try:
-        symbols = _index(data, executable, mirrors)
+        symbols = _index(data, executable, mirrors, retained and executable)
         entry = symbols.get(name)
         if entry is None:
             error = Rejected if name in symbols else MissingSymbol
@@ -111,9 +111,9 @@ def trailing_padding(data, at, end, extra):
     return size if alignment(data, at, end, extra[-size:]) else 0
 
 
-def match(data, name, image, *, prefix=False):
+def match(data, name, image, *, prefix=False, retained=False):
     elf = prefix and data.startswith(objects.ELF)
-    at, actual = extract(data, name, True, mirrors=elf)
+    at, actual = extract(data, name, True, mirrors=elf, retained=retained)
     if prefix and len(actual) < len(image) and data.startswith(image, at):
         raise Rejected(f"the {len(image)} proved bytes extend beyond the {len(actual)} bytes of '{name}'")
     target = actual if elf else image

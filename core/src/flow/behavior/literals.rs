@@ -71,7 +71,23 @@ impl Tables {
         Ok(view)
     }
 
-    pub(super) fn project(&self, flow: &Flow, paths: &mut Execution) {
+    pub(super) fn start(&self, relation: &str) -> String {
+        if self.entry.is_empty() {
+            format!("apply {relation}_rule1")
+        } else {
+            format!("apply {relation}_rule1 >> assumption")
+        }
+    }
+
+    pub(super) fn expose(&self, tag: &str) -> String {
+        if self.args.is_empty() {
+            String::new()
+        } else {
+            format!("unfold [literal_exit{tag}_def]; {}", self.witnesses)
+        }
+    }
+
+    pub(super) fn project(&self, tag: &str, flow: &Flow, paths: &mut Execution) {
         if self.args.is_empty() {
             return;
         }
@@ -84,14 +100,15 @@ impl Tables {
         }
         writeln!(
             paths.rules,
-            "define literal_exit (r:num -> num) (h:num -> num){typed} (after:num -> num) = ?{}. {};",
+            "define literal_exit{tag} (r:num -> num) (h:num -> num){typed} (after:num -> num) = ?{}. {};",
             self.typed, paths.finish
         )
         .unwrap();
-        paths.finish = format!("literal_exit r h{args} after");
+        paths.finish = format!("literal_exit{tag} r h{args} after");
+        let expose = self.expose(tag);
         for ((_, to), step) in &mut paths.step {
             if *to == flow.blocks.len() {
-                *step = format!("unfold [literal_exit_def]; {}{step}", self.witnesses);
+                step.insert_str(0, &expose);
             }
         }
     }

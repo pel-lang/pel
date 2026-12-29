@@ -1,5 +1,8 @@
-use super::{bound, build, literals::Tables, plain, Execution, Flow, Render, Slot, Terms};
+use super::{
+    bound, build, literals::Tables, plain, Execution, Flow, Introductions, Render, Slot, Terms,
+};
 use crate::flow::Term;
+use crate::model::Signature;
 use crate::module::rename;
 use crate::parse::Function;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +13,9 @@ pub(super) use inline::expand;
 
 pub(in crate::flow) struct Source {
     names: Vec<String>,
+    retained: Vec<usize>,
     bodies: Vec<(build::Body, Tables)>,
+    frames: BTreeMap<usize, Signature>,
     rules: String,
     exits: Vec<Exit>,
     vectors: bool,
@@ -18,22 +23,85 @@ pub(in crate::flow) struct Source {
 }
 
 struct Exit {
+    events: bool,
     inputs: usize,
     results: usize,
     statement: String,
-    intro: BTreeMap<(usize, usize), usize>,
+    intro: Introductions,
 }
 
 pub(super) struct Family<'a> {
+    pub(super) events: bool,
     pub(super) tag: String,
     exits: &'a [Exit],
-    earlier: &'a [(build::Body, Tables)],
+    retained: &'a [usize],
+    pub(super) earlier: &'a [(build::Body, Tables)],
     pub(super) tables: &'a Tables,
+}
+
+#[derive(Default)]
+pub(in crate::flow) struct EventPaths {
+    exits: Vec<Exit>,
+}
+
+impl EventPaths {
+    pub(in crate::flow) fn system(&mut self, f: &Function) {
+        let tag = self.exits.len() + 1;
+        self.exits.push(Exit {
+            events: true,
+            inputs: f.signature.slots(),
+            results: f.results().len(),
+            intro: Introductions::default(),
+            statement: format!("emitted{tag} log r h answer answer1 after later"),
+        });
+    }
+
+    pub(in crate::flow) fn member(
+        &mut self,
+        f: &Function,
+        body: &build::Body,
+        private: bool,
+        code: Option<&Flow>,
+        fused: &BTreeSet<usize>,
+    ) -> Result<Execution, String> {
+        let tables = Tables::of(f, &body.graph)?;
+        let tag = if private {
+            format!("_{}", self.exits.len() + 1)
+        } else {
+            String::new()
+        };
+        let family = Family {
+            tag,
+            events: f.effects,
+            exits: &self.exits,
+            retained: &[],
+            earlier: &[],
+            tables: &tables,
+        };
+        let path = match code {
+            Some(emitted) => Execution::for_code(body, emitted, fused, &family)?,
+            None => Execution::of(body, fused, None, &family)?,
+        };
+        if private {
+            let histories = [("prior", "log".to_string()), ("log", "later".to_string())]
+                .into_iter()
+                .collect();
+            self.exits.push(Exit {
+                events: f.effects,
+                inputs: body.graph.entry_slots,
+                results: body.graph.answers,
+                statement: rename(&histories, &path.finish),
+                intro: Introductions::default(),
+            });
+        }
+        Ok(path)
+    }
 }
 
 impl Source {
     pub(in crate::flow) fn new(f: &Function) -> Result<Self, String> {
         let mut bodies = Vec::new();
+        let mut frames = BTreeMap::new();
         for (i, part) in f.helpers.iter().chain([f]).enumerate() {
             if !part.signature.beside.all.is_empty() {
                 return Err(
@@ -44,24 +112,31 @@ impl Source {
                 || part.system.is_some()
                 || part.team.is_some()
                 || !part.pages.is_empty()
-                || (!part.tables.is_empty() && i < f.helpers.len())
                 || part.effects
                 || part.signature.cleared
                 || !part.signature.returned.is_empty()
-                || part.signature.stacked() != 0
                 || part.signature.buffers.iter().any(|s| s.shade())
                 || part.signature.scalars.iter().any(|s| s.shade())
             {
                 return Err("an execution statement needs register results and no recursion, system effects, clearing or ghost parameters".into());
             }
             let private = i < f.helpers.len();
-            if private && !part.locals.is_empty() {
-                return Err(
-                    "a called execution with a private array needs a local memory projection"
-                        .into(),
-                );
+            if part.signature.stacked() > 0 {
+                if private {
+                    part.signature.validate()?;
+                } else {
+                    part.signature.called(false)?;
+                }
             }
-            let body = build::unoptimized(part, &f.helpers[..i], private)?;
+            if private && !part.locals.is_empty() {
+                let mut frame = part.signature.clone();
+                frame.stack = frame.stack.or(f.signature.stack);
+                frames.insert(i, frame);
+            }
+            let mut body = build::unoptimized(part, &f.helpers[..i], private)?;
+            if !part.locals.is_empty() && !part.signature.addressed {
+                super::stack::outputs(&mut body, &f.helpers[..i], &bodies);
+            }
             let tables = Tables::of(part, &body.graph)?;
             bodies.push((body, tables));
         }
@@ -73,6 +148,8 @@ impl Source {
                 .map(|part| part.name.clone())
                 .collect(),
             bodies,
+            frames,
+            retained: Vec::new(),
             rules: String::new(),
             exits: Vec::new(),
             vectors: false,
@@ -93,14 +170,23 @@ impl Source {
             format!("_{}", index + 1)
         };
         let family = Family {
+            events: false,
             tag,
             exits: &self.exits,
+            retained: &self.retained,
             earlier: &self.bodies[..index],
             tables,
         };
         let mut paths = match code {
             Some(flow) => Execution::for_code(body, flow, fused, &family)?,
             None => Execution::of(body, fused, None, &family)?,
+        };
+        let (inputs, statement) = match self.frames.get(&index) {
+            Some(frame) => (
+                frame.slots(),
+                paths.project_frame(frame, &body.graph, &family.tag)?,
+            ),
+            None => (body.graph.entry_slots, paths.finish.clone()),
         };
         self.vectors |= body.graph.laned();
         if index + 1 < self.bodies.len() {
@@ -120,9 +206,10 @@ impl Source {
             }
         }
         self.exits.push(Exit {
-            inputs: body.graph.entry_slots,
+            events: false,
+            inputs,
             results: body.graph.answers,
-            statement: paths.finish.clone(),
+            statement,
             intro: std::mem::take(&mut paths.intro),
         });
         Ok(paths)
@@ -133,8 +220,10 @@ impl Source {
             return Err("a tree proof needs a single function".into());
         };
         let family = Family {
+            events: false,
             tag: String::new(),
             exits: &[],
+            retained: &[],
             earlier: &[],
             tables,
         };
@@ -150,7 +239,10 @@ impl Source {
     ) -> Result<Execution, String> {
         while let Some(next) = self.names.get(self.exits.len()) {
             if next == name {
-                return self.member(Some(flow), fused);
+                let index = self.exits.len();
+                let paths = self.member(Some(flow), fused)?;
+                self.retained.push(index);
+                return Ok(paths);
             }
             self.member(None, &BTreeSet::new())?;
         }
@@ -176,7 +268,7 @@ impl Family<'_> {
         site: (usize, usize),
         scope: &[usize],
         guards: &mut Vec<String>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String, bool), String> {
         let flow = text.graph;
         let (from, next) = site;
         let block = &flow.blocks[from];
@@ -190,7 +282,8 @@ impl Family<'_> {
         bound(scope, used)?;
         let before = text.show(before, &plain);
         for (i, &arg) in args.iter().enumerate() {
-            guards.push(format!("sent {i} = {}", text.show(arg, &plain)));
+            let slot = crate::arm::cell("sent", crate::arm::input(i));
+            guards.push(format!("{slot} = {}", text.show(arg, &plain)));
         }
         let mut typed = " (sent:num -> num)".to_string();
         let mut actual = " \"q\"".to_string();
@@ -222,6 +315,13 @@ impl Family<'_> {
         if exit.inputs != args.len() || exit.results != landing.params.len() {
             return Err("call arguments and results must match the source signature".into());
         }
+        if exit.events {
+            if !self.events {
+                return Err("a pure function cannot call a function with io".into());
+            }
+            typed.push_str(" (later:journal)");
+            actual.push_str(" \"later\"");
+        }
         guards.push(rename(&names, &exit.statement));
         let mut available = scope.to_vec();
         available.extend(landing.params.iter().copied());
@@ -231,7 +331,7 @@ impl Family<'_> {
             bound(&available, flow.claim_scope(claim))?;
             guards.push(text.announce(claim, &plain));
         }
-        Ok((typed, actual))
+        Ok((typed, actual, exit.events))
     }
 }
 

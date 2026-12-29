@@ -1,0 +1,36 @@
+pub fn seek(x: usize, n: usize) -> usize {
+    let mut lo = 0;
+    let mut hi = n;
+    while lo < hi
+        invariant lo <= hi, hi <= n
+    {
+        let mid = lo + (hi - lo) / 2;
+        if mid == x { return mid; }
+        if mid < x { lo = mid + 1; } else { hi = mid; }
+    }
+    return n;
+}
+
+pub fn flip(a: &[u8]) -> (usize, usize) {
+    let mut x = 1;
+    let mut y = 0;
+    for i in 0..a.len() {
+        let c = a[i];
+        if c < 128 { x = x ^ 3; } else { y = y ^ 7; }
+    }
+    return (x, y);
+}
+
+inline fn classify_word(x: usize) -> usize {
+    if x == 17 { return 9; }
+    if x > 17 { return x - 8; }
+    return x ^ 4;
+}
+pub fn classify(v: &[u8]) -> usize {
+    let mut count = 0;
+    for i in 0..v.len() {
+        let a = classify_word(v[i]);
+        count = count ^ a;
+    }
+    return count;
+}

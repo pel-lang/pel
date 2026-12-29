@@ -11,8 +11,11 @@ import component
 import objects
 import stack_plan
 from activity import Activity
+from author.events import Events, Prefixes
+from author.execution import Execution, RetainedExecution
+from author.process import Process, ProcessPrefixes
 from author.joined import Joined
-from author.execution import Execution
+from author.watch import Dependencies
 from contract import Unsaid
 from verify import InstalledCompiler, OUTPUT, ROOT, SYSTEM, Rejected, Session, Sources, destination, digest, public, sources
 
@@ -152,9 +155,13 @@ def options(args, checking):
             or args.object and args.image
         )
     if incompatible or args.file.suffix != ".pel":
-        mode = "--execution" if args.execution else "--definition"
+        mode = f"--{args.execution or 'definition'}"
         raise Rejected(f"{mode} needs a .pel file and compatible options")
     names = args.function if checking else args.more
+    if args.execution == "process" and (
+        not args.program or len(names) != 1 or args.entry or args.object or getattr(args, "image", None)
+    ):
+        raise Rejected("--process needs one entry name and a Linux --program without other selections")
     if args.entry is not None and (not args.program or not names or not args.entry):
         raise Rejected("--entry needs --program and one or more named functions")
     if len(set(names)) != len(names) or any(not n.isascii() or not n.isidentifier() for n in names):
@@ -264,6 +271,10 @@ class Target:
     def evaluate(self, session, args, files, obj, data, program, bundle, body):
         planned = None
         if args.execution:
+            if args.execution == "process":
+                if self.name not in public(files.source):
+                    raise Rejected("select a public entry for the Linux process")
+                session.select_program(data)
             name = self.name
             if body is not None:
                 source = self.projected(body)
@@ -310,10 +321,17 @@ class Target:
                 what = "object" if obj is not None else "submitted image"
                 raise Rejected(f"the {what} differs from the ordinary compiled function")
             image = ordinary
+            if isinstance(session, RetainedExecution):
+                _, actual = component.extract(data, symbol, True, retained=True)
+                if len(actual) >= len(image) and not actual.startswith(image):
+                    image = actual
         linked = None
         if data is not None:
-            result["program"] = component.match(data, symbol, image)
+            retained = args.execution == "execution" and args.entry and obj is None and not args.infer_stack
+            result["program"] = component.match(data, symbol, image, retained=bool(retained))
             result["program_status"] = "open"
+            if args.execution == "process":
+                session.placement(result, data, image)
             linked = program, symbol
         if args.execution:
             receipt = session.verify_execution(result, source, image, linked, bundle, args.command == "check")
@@ -381,7 +399,9 @@ def group(session, args, targets, inputs, folder, save, project):
             bundle.rename(destination(output))
     if len(reports) == 1:
         return reports[0]
-    scope = "executions" if args.execution else "definitions"
+    scope = {"events": "events", "execution": "executions"}.get(args.execution, "definitions")
+    if args.prefixes:
+        scope = "event-prefixes"
     result = dict(scope=scope, accepted=accepted, definitions=reports)
     if data is not None:
         result.update(program_status="open", executable=digest(data))
@@ -398,14 +418,31 @@ def show(args, result):
             label = f"refused '{name}'" if name else "refused"
             print(f"{label}: {item['reason']}")
             continue
-        if item.get("scope") == "execution":
+        if item.get("scope") == "process-prefixes":
+            print(f"{name} matches every finite call prefix from Linux entry and any exit request")
+            print(f"  {item['entry']['size']} bytes of initial room, assuming the declared ELF layout is loaded")
+        elif item.get("scope") == "event-prefixes":
+            print(f"{name} matches every finite call prefix and any return")
+        elif item.get("scope") == "process":
+            print(f"{name} matches the source from Linux entry through the exit_group request")
+            print(f"  {item['entry']['size']} bytes of initial room, assuming the declared ELF layout is loaded")
+        elif item.get("scope") == "events":
+            print(f"{name} matches the source call order, arguments, replies and result")
+        elif item.get("scope") == "execution":
             if "stack" in item:
                 stack = item["stack"]
                 stack_plan.describe_bound(name, stack["bytes"], stack["origin"])
             print(f"{name} satisfies the execution rules and contract from your source")
         else:
             print(f"{name} satisfies the generated result and safety conditions")
-        print(f"  machine code {item['receipt']['Image']}")
+        if item.get("scope") in ("process-prefixes", "event-prefixes"):
+            print("  assumes the declared reply rules, omits private history clauses and leaves termination open")
+        elif "system" in item:
+            print("  assumes the calls return under the declared rules, with unused history fields omitted")
+        if item.get("scope") in ("process", "process-prefixes"):
+            print(f"  executable text {item['receipt']['Text']}")
+        else:
+            print(f"  machine code {item['receipt']['Image']}")
         for helper in item.get("caller", {}).get("helpers", []):
             callers = {}
             for site in helper["sites"]:
@@ -432,24 +469,30 @@ def run(binaries, args, save):
     checker = ROOT / "hol/check.py" if args.python else None
     try:
         names = options(args, checking)
-        session_type = Execution if args.execution else Joined if args.isolate else Session
+        if checking and args.execution == "execution" and args.entry and not args.object and not args.infer_stack:
+            session_type = RetainedExecution
+        elif args.execution:
+            if args.prefixes:
+                session_type = {"events": Prefixes, "process": ProcessPrefixes}[args.execution]
+            else:
+                session_type = {"execution": Execution, "events": Events, "process": Process}[args.execution]
+        else:
+            session_type = Joined if args.isolate else Session
         parent = destination(args.out).parent if checking and args.out else None
+        watched = Dependencies(binaries, checker) if args.watch and args.execution else None
+        grouped = len(names) > 1 and (args.python or (not checking and not args.execution))
         with (
             tempfile.TemporaryDirectory(dir=parent) as folder,
-            session_type(
-                binaries, ROOT / "prover/theories", checker,
-                group=len(names) > 1 and (args.python or (not checking and not args.execution)),
-                revisions=args.watch,
-            ) as session,
+            contextlib.ExitStack() as checks,
             contextlib.closing(Activity()) as changes,
         ):
             project = lru_cache(maxsize=1)(program_bodies)
             root = Path(folder)
-            targets = [Target(n, root / str(k) if args.watch else None) for k, n in enumerate(names)]
-            previous = None
+            previous = session = active = None
             while True:
                 inputs = current(args)
-                if inputs == previous:
+                revision = watched.revision() if watched else None
+                if (inputs, revision) == previous:
                     changes.pause()
                     continue
                 if args.watch:
@@ -460,16 +503,31 @@ def run(binaries, args, save):
                 try:
                     if isinstance(inputs, str):
                         raise Rejected(inputs)
+                    if session is None or revision != active:
+                        checks.close()
+                        session = None
+                        project.cache_clear()
+                        read = watched.confirm(revision) if watched else Path.read_bytes
+                        opened = checks.enter_context(session_type(
+                            binaries, ROOT / "prover/theories", checker,
+                            group=grouped or (watched is not None and args.python),
+                            revisions=args.watch, read_theory=read,
+                        ))
+                        if watched:
+                            watched.confirm_compiler(opened.compiler.binary)
+                        session = opened
+                        targets = [Target(n, root / str(k) if args.watch else None) for k, n in enumerate(names)]
+                        active = revision
                     result = group(session, args, targets, inputs, root, save, project)
                 except (Rejected, Unsaid, OSError) as error:
                     result = dict(accepted=False, reason=str(error))
-                if args.watch and inputs != current(args):
+                if args.watch and (inputs != current(args) or (watched and revision != watched.revision())):
                     previous = None
                     continue
                 show(args, result)
                 if not args.watch:
                     return 0 if result["accepted"] else 1
-                previous = inputs
+                previous = inputs, revision
     except (Rejected, Unsaid, OSError) as error:
         show(args, dict(accepted=False, reason=str(error)))
         return 1

@@ -23,6 +23,8 @@ pub(super) struct Data {
     pub blocks: Vec<Block>,
     pub entry: Vec<Insn>,
     pub code: usize,
+    pub order: Vec<usize>,
+    pub gaps: std::collections::BTreeMap<usize, Vec<u8>>,
     pub bytes: Vec<u8>,
     pub checked: bool,
 }
@@ -129,6 +131,17 @@ impl Data {
     }
 
     pub fn list(&self, parts: &[Part]) -> Vec<Insn> {
+        if !self.order.is_empty() {
+            let mut out = Vec::with_capacity(self.code / 4);
+            for &i in &self.order {
+                if let Some(bytes) = self.gaps.get(&i) {
+                    let words = bytes.as_chunks::<4>().0;
+                    out.extend(words.iter().map(|w| Insn::Word(u32::from_le_bytes(*w))));
+                }
+                out.extend(parts[i].list());
+            }
+            return out;
+        }
         let code = parts.iter().rev().flat_map(Part::list);
         self.entry.iter().copied().chain(code).collect()
     }
@@ -445,7 +458,15 @@ impl Data {
             let beside = !law.signature.beside.all.is_empty();
             let paged = law.signature.beside.page.map_or("", |_| " { assumption }");
             let met = format!("apply implements {{ apply install_image >> assumption }} {{ assumption }}{paged}\n      unfold [granted_def]; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}");
-            return super::proof::calm::exact(n, answers, bound, &steps, &met, beside);
+            return super::proof::calm::exact(
+                n,
+                answers,
+                bound,
+                &steps,
+                &met,
+                beside,
+                self.length_proof(),
+            );
         }
         format!(
             r#"

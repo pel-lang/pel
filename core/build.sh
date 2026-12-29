@@ -24,4 +24,5 @@ esac
 . ./hol/rustpaths.sh
 cargo build --release --locked --target-dir target -p pel-core -p pel-prover -p pel-compiler
 sh core/check/build.sh --tools
+python3 -IB -m compileall -q -f --invalidation-mode checked-hash core/*.py core/check/*.py
 python3 -IB core/switches.py --built

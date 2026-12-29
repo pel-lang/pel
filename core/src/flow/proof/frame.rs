@@ -512,24 +512,29 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             }
             return facts;
         }
-        if self.top {
-            let mut facts = self.outer.clauses();
-            if !self.behavior.finish.is_empty() {
-                let names = (0..self.flow.answers)
-                    .map(|k| plain(Slot::Answer(k)))
-                    .collect::<Vec<_>>();
-                facts.push(format!("local_exit r h {} after", names.join(" ")));
-            }
-            return facts;
+        let mut out = if self.top {
+            self.outer.clauses()
+        } else {
+            let claims = self.flow.ensures.iter();
+            let mut facts = claims
+                .map(|c| self.flow.announce(c, &plain))
+                .collect::<Vec<_>>();
+            facts.push(match self.outer.signature.write_set() {
+                Some(mask) => format!("live {mask} h after"),
+                None => "(after = h)".into(),
+            });
+            facts
+        };
+        if !self.behavior.finish.is_empty() {
+            let names = (0..self.flow.answers)
+                .map(|k| plain(Slot::Answer(k)))
+                .collect::<Vec<_>>();
+            out.push(format!(
+                "{} r h {} after",
+                self.behavior.local,
+                names.join(" ")
+            ));
         }
-        let claims = self.flow.ensures.iter();
-        let mut out = claims
-            .map(|c| self.flow.announce(c, &plain))
-            .collect::<Vec<_>>();
-        out.push(match self.outer.signature.write_set() {
-            Some(mask) => format!("live {mask} h after"),
-            None => "(after = h)".into(),
-        });
         out
     }
 
@@ -682,6 +687,7 @@ qed"#
     }
 
     pub(super) fn settle(&mut self, bound: u64) {
+        let installation = self.data.installation();
         let tag = self.private.expect("a stack proof has a tag");
         let (name, given) = ("implements", self.accepted());
         let (lead, tables, opened) = (self.lead(), self.addresses(), self.unlocked());
@@ -714,7 +720,7 @@ qed"#
         let text = format!(
             r#"
 theorem {name}: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> {given} R W r h ==>
+  {installation} f p ==> p + {n} < WORD ==> {given} R W r h ==>
   returns f R W (Mach r z c {base} h nf vf) (expected r h)
 proof
   intro
@@ -754,6 +760,7 @@ qed"#,
     }
 
     pub(super) fn image_holds(&mut self) {
+        let length = self.data.length_proof();
         if !self.data.blocks.is_empty() {
             return;
         }
@@ -763,7 +770,7 @@ qed"#,
             r#"
 theorem exact_image: request body
 proof
-  have len "extent body = {n}" {{ simp [body_def, extent_def] }}
+  have len "extent body = {n}" {{ {length} }}
   unfold [request_def, conforms_def]; rewrite [len]; intro
   apply from_returns
   {{ assumption }}

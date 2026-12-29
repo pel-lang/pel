@@ -190,3 +190,36 @@ def check(file, symbol, image):
         platform = "macos-arm64"
     require(file.startswith(image, location), "linked bytes differ for " + symbol)
     return platform
+
+
+BASE = 0x400000
+START = 4096
+TEXT = START + 24
+ROOM = 0x10000000
+SEGMENT = Struct("<IIQQQQQQ")
+HEADER = Struct("<16sHHIQQQIHHHHHH")
+
+
+def process_layout(data):
+    if len(data) < TEXT + 4:
+        raise ValueError("the Linux entry and body are incomplete")
+    rx, stack, rw = (SEGMENT.unpack_from(data, HEADER.size + i * SEGMENT.size) for i in range(3))
+    end = rx[5]
+    size = rw[6]
+    if end < TEXT + 4 or end % 4 or end > len(data) or BASE + end > ROOM:
+        raise ValueError("the program text must fit below the fixed room")
+    if not 0 < size < 1 << 32:
+        raise ValueError("the fixed room needs a nonzero 32-bit size")
+    if rx != (1, 5, 0, BASE, BASE, end, end, 65536):
+        raise ValueError("expected one read-only executable segment")
+    if stack != (0x6474E551, 6, 0, 0, 0, 0, 0, 16):
+        raise ValueError("expected a non-executable stack")
+    if rw != (1, 6, 0, ROOM, ROOM, 0, size, 65536):
+        raise ValueError("expected one zero-filled writable room")
+    table = (end + 7) & ~7
+    ident = b"\x7fELF\x02\x01\x01".ljust(16, b"\0")
+    expected = (ident, 2, 183, 1, BASE + START, HEADER.size, table, 0,
+                HEADER.size, SEGMENT.size, 3, 64, 5, 4)
+    if HEADER.unpack_from(data) != expected or any(data[HEADER.size + 3 * SEGMENT.size:START]):
+        raise ValueError("unexpected ELF header or entry address")
+    return size, end

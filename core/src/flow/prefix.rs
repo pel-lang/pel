@@ -1,10 +1,10 @@
 use crate::model::{Cmp, Part, Width};
-use crate::parse::{literal, Condition, Expr, Function, Guard, Line, Stmt};
+use crate::parse::{literal, Claim, Condition, Expr, Function, Guard, Line, Stmt};
 
 fn sum(at: &Expr, n: u64) -> Expr {
     match (at, n) {
         (_, 0) => at.clone(),
-        (Expr::Num(k), _) => Expr::Num(k.saturating_add(n)),
+        (Expr::Num(k), _) if *k <= u64::MAX - n => Expr::Num(*k + n),
         _ => Expr::Plus(Box::new(at.clone()), Box::new(Expr::Num(n))),
     }
 }
@@ -34,6 +34,53 @@ fn truth(e: &Expr) -> Option<bool> {
         Expr::Num(n) | Expr::Variant(Width::Bool, n) if *n < 2 => Some(*n == 1),
         _ => None,
     }
+}
+
+#[derive(Clone)]
+pub(super) struct Pattern<C> {
+    pub hit: bool,
+    pub bytes: Vec<u8>,
+    pub parts: Vec<C>,
+}
+
+pub(super) fn clauses(c: &Claim) -> Option<Pattern<Claim>> {
+    let Condition(Expr::Matches(name, at, bytes), Cmp::Eq, other) = &c.goal else {
+        return None;
+    };
+    let hit = truth(other)?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let end = sum(at, bytes.len() as u64);
+    let fit = Condition(end, Cmp::Le, Expr::Length(name.clone()));
+    let mut words = literal::words(bytes)
+        .into_iter()
+        .map(|(offset, word, size)| {
+            let read = Expr::At(name.clone(), Box::new(sum(at, offset)), Part::Wide(size));
+            Condition(read, Cmp::Eq, Expr::Num(word))
+        });
+    let mut part = c.clone();
+    let mut parts = Vec::new();
+    if hit {
+        part.goal = fit.clone();
+        parts.push(part.clone());
+        part.guards.push(fit);
+        for word in words {
+            part.goal = word;
+            parts.push(part.clone());
+        }
+    } else {
+        let Condition(read, _, value) = words.next_back()?;
+        part.guards.push(fit);
+        part.guards.extend(words);
+        part.goal = Condition(read, Cmp::Ne, value);
+        parts.push(part);
+    }
+    Some(Pattern {
+        hit,
+        bytes: bytes.clone(),
+        parts,
+    })
 }
 
 pub(crate) fn guard(g: &mut Guard) {
@@ -85,13 +132,15 @@ fn lines(all: &mut Vec<Line>) {
                 let answer = |v| vec![Line(line, Stmt::Return(Expr::Variant(Width::Bool, v)))];
                 stmt = Stmt::If(g, answer(1), answer(0));
             }
-            Stmt::Let(own, Expr::Matches(name, at, bytes), _, width) => {
+            Stmt::Let(own, Expr::Matches(name, at, bytes), mutable, width) => {
                 let g = spelled(line, name, at, bytes);
                 let answer = |v| Expr::Variant(Width::Bool, v);
-                let first = Stmt::Let(own.clone(), answer(0), true, *width);
+                let temp = format!("#matched.{own}");
+                let first = Stmt::Let(temp.clone(), answer(0), true, None);
                 all.push(Line(line, first));
-                let set = vec![Line(line, Stmt::Set(own.clone(), answer(1)))];
-                stmt = Stmt::If(g, set, Vec::new());
+                let set = vec![Line(line, Stmt::Set(temp.clone(), answer(1)))];
+                all.push(Line(line, Stmt::If(g, set, Vec::new())));
+                stmt = Stmt::Let(own.clone(), Expr::Name(temp), *mutable, *width);
             }
             Stmt::Set(own, Expr::Matches(name, at, bytes)) => {
                 let g = spelled(line, name, at, bytes);
@@ -112,4 +161,10 @@ pub(super) fn expand(function: &mut Function) {
     for helper in &mut function.helpers {
         lines(&mut helper.body);
     }
+}
+
+pub(super) fn source(src: &str) -> Result<Function, String> {
+    let mut function = crate::parse::parse(src)?;
+    expand(&mut function);
+    Ok(function)
 }

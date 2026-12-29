@@ -10,6 +10,7 @@ from errno import EBADF
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check.submission import request
+import component
 import objects
 from offer import pack
 import program
@@ -396,6 +397,55 @@ pub fn run(args: &[u8]) -> usize with io stack 512
                 with self.subTest(system=system, name=name), self.assertRaises(ValueError):
                     self.build(system, bytes(8), [(name, 0, 8)], [("crew", program.REGION, 8, True)])
         self.assertFalse((self.work / "start.s").exists())
+
+    def test_explicit_retained_extents(self):
+        body = bytes.fromhex("400580d2 c0035fd6 600580d2 c0035fd6 800580d2 c0035fd6")
+        symbols = [("outer", 0, 24), ("inner", 8, 16), ("leaf", 16, 8)]
+        for system in self.systems():
+            if system == "hosted":
+                continue
+            with self.subTest(system=system):
+                for spans in ((), ("outer",), ("inner",)):
+                    with self.assertRaises(ValueError):
+                        program.code_ranges(body, symbols, system, (), spans)
+                with self.assertRaises(ValueError):
+                    program.code_ranges(body, [("outer", 0, 24), ("alias", 0, 8)], system, (), ("outer", "alias"))
+                exe = self.work / system
+                program.link(body, [], self.work, exe, system, True, symbols, isolate=("@outer+", "@inner+", "@leaf"))
+                data = exe.read_bytes()
+                for name, start, size in symbols:
+                    at, image = component.extract(data, name, True, retained=True)
+                    self.assertEqual(image, body[start:start+size])
+                    self.assertEqual(at, component.match(data, name, image, retained=True)["at"])
+                if system == "macos":
+                    self.assertEqual(component.extract(data, "outer", True)[1], body[:8])
+                    with self.assertRaises(Rejected):
+                        component.match(data, "outer", body)
+                    for label in (b"inner", b"other"):
+                        tampered = data.replace(b"pel.span.outer", b"pel.span." + label)
+                        self.assertNotEqual(data, tampered)
+                        with self.assertRaises(Rejected):
+                            component.match(tampered, "outer", body, retained=True)
+
+    def test_crossing_retained_extents(self):
+        body = bytes.fromhex("400580d2 c0035fd6 600580d2 c0035fd6 800580d2 c0035fd6")
+        symbols = [("left", 0, 16), ("right", 8, 16)]
+        for system in self.systems():
+            if system == "hosted":
+                continue
+            with self.subTest(system=system):
+                for spans in ((), ("left",), ("right",)):
+                    with self.assertRaises(ValueError):
+                        program.code_ranges(body, symbols, system, (), spans)
+                exe = self.work / system
+                program.link(body, [], self.work, exe, system, True, symbols, isolate=("@left+", "@right+"))
+                data = exe.read_bytes()
+                for name, start, size in symbols:
+                    at, image = component.extract(data, name, True, retained=True)
+                    self.assertEqual(image, body[start:start+size])
+                    self.assertEqual(at, component.match(data, name, image, retained=True)["at"])
+                    if system == "macos":
+                        self.assertEqual(component.extract(data, name, True)[1], body[start:start+8])
 
     def test_linux_preserves_the_load(self):
         self.systems()

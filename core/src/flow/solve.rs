@@ -804,7 +804,16 @@ impl<'a> Solver<'a> {
         }
         let less = show(Fact(var, Cmp::Lt, last));
         if one.goal != goal.goal {
-            out.push_str("  rewrite [ending]\n");
+            if goal.goal.1 == Cmp::Ne {
+                let equal = show(goal.goal.invert());
+                writeln!(
+                    out,
+                    "  have concluding \"{equal}\" {{ assumption }}; unfold_at concluding [ending]"
+                )
+                .ok()?;
+            } else {
+                out.push_str("  rewrite [ending]\n");
+            }
         }
         writeln!(
             out,

@@ -30,6 +30,7 @@ impl Part {
         flow.places = BTreeMap::new();
         flow.spots = BTreeMap::new();
         flow.joints = BTreeMap::new();
+        flow.arithmetic_steps = BTreeMap::new();
         self.law.library = crate::model::Library::default();
     }
 }
@@ -43,6 +44,9 @@ pub enum Goal {
     Outline,
     Proof,
     Execution,
+    Events,
+    Process(LinuxEntry),
+    Prefixes(Option<LinuxEntry>),
     Apart,
     Feedback,
     Program(crate::parse::Kernel, RunChecks),
@@ -56,6 +60,14 @@ pub enum RunChecks {
 }
 
 impl Goal {
+    pub(crate) fn records(self) -> bool {
+        matches!(self, Self::Events | Self::Process(_) | Self::Prefixes(_))
+    }
+
+    pub(crate) fn prefixes(self) -> bool {
+        matches!(self, Self::Prefixes(_))
+    }
+
     pub fn for_system(self, system: &str) -> Result<Self, String> {
         let target = match system {
             "linux" => crate::parse::Kernel::Linux,
@@ -141,11 +153,25 @@ impl Feedback {
     }
 }
 
+pub fn placed(src: &str, actual: Vec<u8>) -> Result<Unit, String> {
+    let mut plan = separate::Plan::default();
+    plan.request = Some(Arc::new(placement::Request::new(src, actual)?));
+    prepared(src, Goal::Execution, &plan)
+}
+
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
-    let selected = (goal == Goal::Execution)
-        .then(|| super::behavior(src))
-        .transpose()?;
-    let unit = refined(|fine| compiled(src, goal, fine))?;
+    prepared(src, goal, &separate::Plan::default())
+}
+
+fn prepared(src: &str, goal: Goal, plan: &separate::Plan) -> Result<Unit, String> {
+    let selected = match goal {
+        Goal::Execution => Some(super::behavior(src)?),
+        Goal::Events => Some(super::events(src)?),
+        Goal::Process(entry) => Some(super::process(src, entry)?),
+        Goal::Prefixes(entry) => Some(super::prefixes(src, entry)?),
+        _ => None,
+    };
+    let unit = refined(|fine| compiled(src, goal, fine, plan))?;
     if let Some(selected) = selected {
         if selected.reference != unit.reference || selected.demands != unit.demands {
             return Err(
@@ -165,22 +191,30 @@ fn refined<T>(mut run: impl FnMut(bool) -> Result<T, String>) -> Result<T, Strin
     }
 }
 
-fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
+fn compiled(src: &str, goal: Goal, fine: bool, plan: &separate::Plan) -> Result<Unit, String> {
     let memo = &cache::Memo::default();
     if goal == Goal::Feedback {
-        return attempted(src, goal, (None, Some(EDIT), fine), memo);
+        return attempted(src, goal, (None, Some(EDIT), fine), memo, plan);
     }
-    if !matches!(goal, Goal::Proof | Goal::Apart | Goal::Execution) {
-        return attempted(src, goal, (None, None, fine), memo);
+    if !matches!(
+        goal,
+        Goal::Proof
+            | Goal::Apart
+            | Goal::Execution
+            | Goal::Events
+            | Goal::Process(_)
+            | Goal::Prefixes(_)
+    ) {
+        return attempted(src, goal, (None, None, fine), memo, plan);
     }
     let brief = Some(BRIEF);
-    let mut first = attempted(src, goal, (None, brief, fine), memo)?;
+    let mut first = attempted(src, goal, (None, brief, fine), memo, plan)?;
     if first.lacking.is_empty() {
         return Ok(first);
     }
     (first.candidate, first.files) = (String::new(), Vec::new());
     if !fine && first.finer {
-        let next = attempted(src, goal, (None, brief, true), memo);
+        let next = attempted(src, goal, (None, brief, true), memo, plan);
         if let Some(next) = next
             .ok()
             .filter(|next| next.lacking.is_empty() && next.image == first.image)
@@ -193,7 +227,7 @@ fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
     let mut asked = grow::Asked::new(&first, effort);
     let same = |next: &Unit| next.image == first.image;
     let closer = |next: &Unit| same(next) && next.lacking.len() < first.lacking.len();
-    let near = attempted(src, goal, (Some(&asked), brief, fine), memo);
+    let near = attempted(src, goal, (Some(&asked), brief, fine), memo, plan);
     let near = near.ok().filter(closer);
     let left = near.as_ref().map(|next| next.lacking.len());
     if let Some(next) = near.filter(|_| left == Some(0)) {
@@ -204,13 +238,13 @@ fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
     if haste && super::facts::scalar(|| fails(src, goal, &first, fine)) {
         return Ok(first);
     }
-    let long = left.map(|_| attempted(src, goal, (Some(&asked), None, fine), memo));
+    let long = left.map(|_| attempted(src, goal, (Some(&asked), None, fine), memo, plan));
     let long = long.and_then(Result::ok).filter(same);
     if let Some(mut found) = long {
         found.reasons = asked.noted(&found.reasons);
         return Ok(found);
     }
-    let mut found = attempted(src, goal, (None, None, fine), memo)?;
+    let mut found = attempted(src, goal, (None, None, fine), memo, plan)?;
     if found.lacking.is_empty() {
         return Ok(found);
     }
@@ -218,7 +252,7 @@ fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
         asked = grow::Asked::new(&found, effort);
     }
     asked.vain = true;
-    if let Ok(next) = attempted(src, goal, (Some(&asked), None, fine), memo) {
+    if let Ok(next) = attempted(src, goal, (Some(&asked), None, fine), memo, plan) {
         if next.lacking.len() < found.lacking.len() && next.image == found.image {
             found = next;
         }
@@ -228,22 +262,23 @@ fn compiled(src: &str, goal: Goal, fine: bool) -> Result<Unit, String> {
 }
 
 fn fails(src: &str, goal: Goal, first: &Unit, fine: bool) -> bool {
+    let plan = &separate::Plan::default();
     let memo = &cache::Memo::default();
-    let Ok(plain) = attempted(src, Goal::Image, (None, None, fine), memo) else {
+    let Ok(plain) = attempted(src, Goal::Image, (None, None, fine), memo, plan) else {
         return false;
     };
     if plain.image == first.image {
         return false;
     }
     let brief = Some(BRIEF);
-    let Ok(plain) = attempted(src, goal, (None, brief, fine), memo) else {
+    let Ok(plain) = attempted(src, goal, (None, brief, fine), memo, plan) else {
         return false;
     };
     if !lacks(&plain) || memo.tired() {
         return false;
     }
     let asked = grow::Asked::new(&plain, crate::switch::number("PEL_FIND"));
-    let next = attempted(src, goal, (Some(&asked), brief, fine), memo);
+    let next = attempted(src, goal, (Some(&asked), brief, fine), memo, plan);
     next.is_ok_and(|next| lacks(&next)) && !memo.tired()
 }
 
@@ -282,10 +317,15 @@ pub(super) fn announce(src: &str, origins: &str, goal: usize, text: &str) {
 
 type Asked<'a> = (Option<&'a grow::Asked>, Option<usize>, bool);
 
-fn attempted(src: &str, goal: Goal, grown: Asked, memo: &cache::Memo) -> Result<Unit, String> {
+fn attempted(
+    src: &str,
+    goal: Goal,
+    grown: Asked,
+    memo: &cache::Memo,
+    plan: &separate::Plan,
+) -> Result<Unit, String> {
     let (mut typed, mut limit) = (BTreeSet::new(), usize::MAX);
-    let empty = &separate::Plan::default();
-    let mut found = compact(src, goal, &typed, Some(limit), grown, memo, (empty, None))?;
+    let mut found = compact(src, goal, &typed, Some(limit), grown, memo, (plan, None))?;
     for _ in 0..ROUNDS {
         if !found.partial {
             return Ok(found);
@@ -293,13 +333,13 @@ fn attempted(src: &str, goal: Goal, grown: Asked, memo: &cache::Memo) -> Result<
         limit = found.unsolved;
         let mut wider = typed.clone();
         wider.extend(found.failed);
-        found = match compact(src, goal, &wider, Some(limit), grown, memo, (empty, None)) {
+        found = match compact(src, goal, &wider, Some(limit), grown, memo, (plan, None)) {
             Ok(next) if !next.partial || next.unsolved < limit => next,
             _ => break,
         };
         typed = wider;
     }
-    compact(src, goal, &typed, None, grown, memo, (empty, None))
+    compact(src, goal, &typed, None, grown, memo, (plan, None))
 }
 
 pub(super) fn separate(src: &str, goal: Goal, plan: &separate::Plan) -> Result<Unit, String> {
@@ -364,7 +404,7 @@ fn layout(goal: Goal, probe: &proof::Probe, measure: bool) -> Result<(Unit, u64)
         let plan = |tight| loop {
             let before = probe.bare.borrow().len();
             let made = allocate(
-                crate::parse::parse(src)?,
+                crate::parse::observed(src, goal.prefixes())?,
                 goal,
                 (tight, deep),
                 probe,
@@ -640,7 +680,7 @@ fn allocate(
                 inner: None,
                 code,
                 system: Some(system.clone()),
-                spent: true,
+                spent: !goal.records() || goal.prefixes(),
                 calm: false,
             });
             continue;
@@ -686,7 +726,7 @@ fn allocate(
                 false => None,
             },
         );
-        let used = flow.passes(flow.order[0], None);
+        let used = (!goal.records() || goal.prefixes()) && flow.passes(flow.order[0], None);
         flow.infer();
         if let Some(team) = &part.team {
             let depths = parts.iter().map(|p| p.code.depth).collect::<Vec<_>>();
@@ -826,6 +866,9 @@ fn allocate(
             }
         }
         let mut code = found.map_err(named)?;
+        if !flow.arithmetic_steps.is_empty() {
+            facts.extend(std::mem::take(&mut flow.licences));
+        }
         let depths = codes.iter().map(|c| c.depth).collect::<Vec<_>>();
         let above = wipe::room(&part.signature);
         let frame = u64::from(code.frame);
@@ -897,7 +940,10 @@ fn allocate(
     let mut data = data::Data::new(&function, &parts[last].flow, checked)?;
     probe.separate.retain_calls(&mut parts)?;
     data.place(&mut parts)?;
-    probe.separate.place(&parts);
+    if let Some(request) = &probe.separate.request {
+        request.arrange(&mut data, &mut parts)?;
+    }
+    probe.separate.place(&parts)?;
     if drafted {
         let mut unit = proof::unproven(&parts, &data);
         if checked {
@@ -920,7 +966,14 @@ fn allocate(
         }
     }
     let mut declarations = match goal {
-        Goal::Proof | Goal::Apart | Goal::Execution if function.system.is_none() => {
+        Goal::Proof
+        | Goal::Apart
+        | Goal::Execution
+        | Goal::Events
+        | Goal::Process(_)
+        | Goal::Prefixes(_)
+            if function.system.is_none() =>
+        {
             stage.declarations()
         }
         _ => None,
@@ -1025,24 +1078,32 @@ fn early(function: &crate::parse::Function) -> Result<Early, String> {
 }
 
 fn open(function: &crate::parse::Function) -> bool {
-    let mut ends = function.ensures.iter().map(|(_, c)| c);
-    ends.all(|c| {
-        !c.searches()
-            || c.sought()
-                .is_some_and(|parts| matches!(parts[0].goal.2, crate::parse::Expr::Length(_)))
-    })
+    function
+        .ensures
+        .iter()
+        .all(|(_, c)| !c.searches() || c.sought().is_some())
 }
 
-pub(crate) fn scans(src: &str) -> bool {
-    let Ok(function) = crate::parse::parse(src) else {
-        return false;
-    };
-    if function.signature.stack.is_some() || !open(&function) {
+pub(crate) fn iterates(function: &crate::parse::Function) -> bool {
+    fn inside(body: &[crate::parse::Line]) -> bool {
+        use crate::parse::Stmt;
+        body.iter().any(|line| match &line.1 {
+            Stmt::For(..) | Stmt::While(..) | Stmt::Loop(..) => true,
+            Stmt::If(_, yes, no) => inside(yes) || inside(no),
+            _ => false,
+        })
+    }
+
+    inside(&function.body) && open(function)
+}
+
+pub(crate) fn scans(function: &crate::parse::Function) -> bool {
+    if function.signature.stack.is_some() || !open(function) {
         return false;
     }
     let known = function.helpers.len();
     build(
-        &function,
+        function,
         &function.helpers[..known],
         false,
         &[],
@@ -1105,10 +1166,10 @@ pub fn sizes(src: &str) -> Result<Vec<Option<u64>>, String> {
     Ok(super::Entry::parse(src, None)?.sizes())
 }
 
-pub(super) fn size_hints(function: &crate::parse::Function) -> Vec<Option<u64>> {
+pub(super) fn size_hints(function: &crate::parse::Function, fixed: bool) -> Vec<Option<u64>> {
     use crate::model::Cmp;
     use crate::parse::{constant, Expr};
-    let rooms = function.signature.real().skip(1);
+    let rooms = function.signature.real().skip(usize::from(!fixed));
     let size = |name: &str| {
         function.requires.iter().find_map(|(_, claim)| {
             let whole = claim.range.is_none() && claim.guards.is_empty();
@@ -1127,8 +1188,14 @@ pub fn fits(src: &str, rooms: &[u64]) -> Result<(), String> {
     super::Entry::parse(src, None)?.fits(rooms)
 }
 
-pub(super) fn fits_contract(flow: &Flow, rooms: &[u64]) -> Result<(), String> {
+pub(super) fn fits_contract(flow: &Flow, rooms: &[u64], fixed: bool) -> Result<(), String> {
+    if fixed && !matches!(rooms, [1..=0xffff_ffff]) {
+        return Err("expected one room of 1 to 4294967295 bytes".into());
+    }
     let given = |r: usize| match r {
+        0 if fixed => Some(0x1000_0000),
+        1 if fixed => Some(rooms[0]),
+        _ if fixed && !(crate::model::WORDS..crate::model::WORDS + flow.words).contains(&r) => None,
         crate::model::WORDS.. => Some(0),
         2.. if r % 2 == 1 => rooms.get(r / 2 - 1).copied(),
         _ => None,
@@ -1139,7 +1206,7 @@ pub(super) fn fits_contract(flow: &Flow, rooms: &[u64]) -> Result<(), String> {
         _ => None,
     };
     for (line, claim) in flow.duties.clone() {
-        let blank = super::span::Span::new(flow, &given).claim(&claim);
+        let blank = super::span::Span::new(flow, &given, fixed).claim(&claim);
         let demand = sample::Demand::new(flow.clone(), vec![claim]);
         let why = match (blank, demand.holds(&look)) {
             (Some(true), _) | (_, Ok(())) => continue,
@@ -1151,6 +1218,7 @@ pub(super) fn fits_contract(flow: &Flow, rooms: &[u64]) -> Result<(), String> {
                 "is a 'forall' over {n} elements; above {} it must hold for a zero at every index",
                 sample::MOST
             ),
+            _ if fixed => "is not established by the fixed room".into(),
             _ => "depends on the arguments, which the start code does not check".into(),
         };
         return Err(format!("line {line}: the 'requires' {why}"));

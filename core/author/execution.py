@@ -7,21 +7,28 @@ STATEMENT = ("symbol.txt", "reference.thy", "demands.thy")
 
 
 class Execution(Session):
+    parameters = ()
+    statement = "behavior"
+    goal = "execution"
+    scope = "execution"
     local_statement = True
     python_mode = "--serve-execution"
 
     def behavior(self, source):
-        return self.compiler.render(STATEMENT, "behavior", source, OUTPUT)
+        return self.compiler.render(STATEMENT, self.statement, source, OUTPUT, *self.parameters)
 
     def outline(self, source, folder):
-        self.compiler.emit(folder, STATEMENT, "behavior", source, OUTPUT)
+        self.compiler.emit(folder, STATEMENT, self.statement, source, OUTPUT, *self.parameters)
+
+    def arguments(self, source, image):
+        return self.goal, source, OUTPUT, *self.parameters
 
     def generate(self, source, image, destination):
         names = (
             *CONTRACT, *SCRIPTS, "body.bin", "body.txt",
             "reasons.txt", "found.tsv", "origins.tsv", "search.txt",
         )
-        self.compiler.emit(destination, names, "execution", source, OUTPUT)
+        self.compiler.emit(destination, names, *self.arguments(source, image))
         _, reference, demands = self.behavior(source)
         if (destination / "reference.thy").read_bytes() != reference or (
             destination / "demands.thy"
@@ -39,7 +46,7 @@ class Execution(Session):
         if name and name != symbol:
             raise Rejected("the selected source names a different function")
         return dict(
-            scope="execution", symbol=symbol, selected=digest(source),
+            scope=self.scope, symbol=symbol, selected=digest(source),
             reference=digest(reference), demands=digest(demands),
         )
 
@@ -75,3 +82,11 @@ class Execution(Session):
             if checking and bundle is not None:
                 (bundle / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         return receipt
+
+
+class RetainedExecution(Execution):
+    def arguments(self, source, image):
+        ordinary, = self.compiler.render(("body.bin",), "compile", source, OUTPUT)
+        if image == ordinary:
+            return super().arguments(source, image)
+        return "placed-execution", source, OUTPUT, image

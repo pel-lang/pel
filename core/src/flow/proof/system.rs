@@ -3,13 +3,13 @@ use super::{answer, cell, place, touched, Part, Simulation, Writer, TRY};
 use crate::arm::{state_index, word, Insn, HIGH, SLOT};
 use crate::flow::data::{literal, Data};
 use crate::flow::{plain, Claim, Fact, Flow, Node, Slot, Term};
-use crate::model::{Cmp, WORDS};
+use crate::model::{Cmp, Declaration, WORDS};
 use crate::parse::{Kernel, System, Word};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
 impl Kernel {
-    fn ring(self) -> u8 {
+    pub(super) fn ring(self) -> u8 {
         match self {
             Self::Linux => 0,
             Self::Macos => 16,
@@ -52,7 +52,7 @@ fn calls(parts: &[Part]) -> impl Iterator<Item = (usize, &Part, &System)> {
     all.filter_map(|(k, p)| Some((k + 1, p, p.system.as_ref()?)))
 }
 
-fn asked(tag: usize, part: &Part, system: &System) -> String {
+fn asked(tag: usize, flow: &Flow, law: &Declaration, system: &System) -> String {
     let mut all = vec![format!("r {} = {}", system.kernel.number(), system.number)];
     for (j, word) in system.words.iter().enumerate() {
         all.push(match word {
@@ -60,7 +60,7 @@ fn asked(tag: usize, part: &Part, system: &System) -> String {
             Word::Num(n) => format!("r {j} = {n}"),
         });
     }
-    all.extend(ghosts(part).iter().map(|j| format!("r {j} = a {j}")));
+    all.extend(ghosts(flow, law).iter().map(|j| format!("r {j} = a {j}")));
     format!(
         "define asked{tag} (a:num -> num) (r:num -> num) = {};\n",
         all.join(" /\\ ")
@@ -112,22 +112,21 @@ fn also(flow: &Flow, from: &str) -> String {
         .collect()
 }
 
-fn ghosts(part: &Part) -> Vec<usize> {
-    let own = (0..part.flow.words).map(|j| WORDS + j);
-    let streams = part.law.signature.placed().filter(|b| b.stream());
+fn ghosts(flow: &Flow, law: &Declaration) -> Vec<usize> {
+    let own = (0..flow.words).map(|j| WORDS + j);
+    let streams = law.signature.placed().filter(|b| b.stream());
     own.chain(streams.flat_map(|b| [b.region.0, b.region.length()]))
         .map(state_index)
         .collect()
 }
 
-fn promised(part: &Part) -> Vec<String> {
-    let flow = &part.flow;
+fn promised(flow: &Flow, law: &Declaration) -> Vec<String> {
     let mut out = flow
         .ensures
         .iter()
         .map(|c| flow.announce(c, &plain))
         .collect::<Vec<_>>();
-    out.push(match part.law.signature.write_set() {
+    out.push(match law.signature.write_set() {
         Some(mask) => format!("live {mask} h after"),
         None => "(after = h)".into(),
     });
@@ -135,12 +134,18 @@ fn promised(part: &Part) -> Vec<String> {
 }
 
 pub(super) fn reference(parts: &[Part]) -> String {
+    protocol(calls(parts).map(|(k, part, sys)| (k, &part.flow, &part.law, sys)))
+}
+
+pub(super) fn protocol<'a>(
+    parts: impl Iterator<Item = (usize, &'a Flow, &'a Declaration, &'a System)>,
+) -> String {
     let mut out = String::new();
     let (mut legal, mut reply) = (Vec::new(), Vec::new());
-    for (tag, part, system) in calls(parts) {
-        out.push_str(&asked(tag, part, system));
-        let (needs, gives) = (part.law.entry(), promised(part).join(" /\\ "));
-        let (formals, also) = (ended(&part.flow).formals, also(&part.flow, "w"));
+    for (tag, flow, law, system) in parts {
+        out.push_str(&asked(tag, flow, law, system));
+        let (needs, gives) = (law.entry(), promised(flow, law).join(" /\\ "));
+        let (formals, also) = (ended(flow).formals, also(flow, "w"));
         writeln!(out, "define needs{tag} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {needs};").unwrap();
         writeln!(out, "define gives{tag} (r:num -> num) (h:num -> num) (answer:num) (answer1:num) {formals}(after:num -> num) = {gives};").unwrap();
         legal.push(format!("(?a. asked{tag} a r /\\ needs{tag} R W a h)"));
@@ -255,7 +260,7 @@ pub(super) fn answers(parts: &[Part], kernel: Kernel, first: usize) -> (String, 
                         write!(same, "have s{x} \"b {x} = a {y}\" {{ arith }}; ").unwrap();
                         names.push(format!("s{x}"));
                     }
-                    for j in ghosts(near) {
+                    for j in ghosts(&near.flow, &near.law) {
                         write!(same, "have s{j} \"b {j} = a {j}\" {{ arith }}; have z{j} \"r {j} = a {j}\" {{ arith }}; ").unwrap();
                         names.push(format!("s{j}"));
                     }
@@ -456,6 +461,18 @@ qed
 
 impl Writer<'_> {
     pub(super) fn stub(&mut self, tag: usize, system: &System, total: usize) -> Result<(), String> {
+        let log_type = self.journal_type();
+        let log = self.journal();
+        let recorded = self.behavior.events;
+        let acting = if recorded {
+            let pay = super::events::payment(self.behavior.prefixes);
+            format!(
+                "notes {pay} (waiting_{tag} u h log) legal reply {} Y f R W log",
+                system.kernel.answer()
+            )
+        } else {
+            "returns f R W".into()
+        };
         let segment = self.code.segments[&0].clone();
         let trap = segment
             .code
@@ -485,9 +502,9 @@ impl Writer<'_> {
         write!(
             self.out,
             "
-theorem run{tag}: !f R W{more} (u:num -> num) z c p (h:num -> num) nf vf.
+theorem run{tag}: !f R W{more} (u:num -> num) z c p (h:num -> num) nf vf{log_type}.
   ready{tag} Y f p ==> p + {n} < WORD ==> need{tag} {need} ==>
-  returns f R W (Mach u z c {} {start} nf vf) (done{tag} {done})
+  {acting} (Mach u z c {} {start} nf vf) (done{tag}{log} {done})
 proof
   intro
   have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}
@@ -519,6 +536,32 @@ proof
         let steady = match system.kernel {
             Kernel::Linux => "~(i = 0) ==> ",
             Kernel::Macos => "~(i = 0) ==> ~(i = 1) ==> ~(i = 18) ==> ",
+        };
+        let tracked = if recorded {
+            format!(
+                r#"  have recorded "emitted{tag} log u h v e m (Replied log k h v e m)"
+  {{ unfold [emitted{tag}_def]; exists "k"; conjs >> {{ assumption | simp }} }}
+"#
+            )
+        } else {
+            String::new()
+        };
+        let credited = recorded && !self.behavior.prefixes;
+        let request = if credited { "(credited k)" } else { "k" };
+        let stable = if credited {
+            format!(
+                r#"have stable "!i. {steady}~ghost i ==> w i = credited k i" {{ assumption }}; intro; have one "w i = credited k i" {{ apply stable >> assumption }}; have other "~(i = 1000)" {{ intro; have g "ghost i" {{ unfold [ghost_def]; left; assumption }}; absurd }}; rewrite [one]; simp [credited_def, UPDATE_def]"#
+            )
+        } else {
+            "assumption".into()
+        };
+        let (comparison, credit) = if credited {
+            (
+                "<=",
+                r#"have high "credited k 1000 = k 1000 + 1" { simp [credited_def, UPDATE_def] }; "#,
+            )
+        } else {
+            ("<", "")
         };
         let shifted = moves.iter().fold("u i".to_string(), |rest, (r, x)| {
             format!("(if i = {r} then {x} else {rest})")
@@ -584,24 +627,35 @@ proof
                 String::new(),
                 "",
                 format!("{gave}  unfold [done{tag}_def]; exists \"v\"; exists \"e\"; {shown}exists \"m\"; split\n"),
-                format!("{{ unfold [give{tag}_def]; conjs >> assumption }}"),
+                if recorded { format!("{{ split {{ unfold [give{tag}_def]; conjs >> assumption }} {{ assumption }} }}") }
+                else { format!("{{ unfold [give{tag}_def]; conjs >> assumption }}") },
             ),
+        };
+        let pause = if recorded {
+            format!("  {{ unfold [waiting_{tag}_def, asked{tag}_def]; conjs >> {read} }}\n")
+        } else {
+            String::new()
+        };
+        let paid = if self.behavior.prefixes {
+            "  unfold_last [monitored_def]\n"
+        } else {
+            ""
         };
         write!(self.out, "  apply leave
   apply acts_ring {{ assumption }}
   {{ unfold [legal_def]; {turn}exists \"u\"; split
     {{ unfold [asked{tag}_def]; conjs >> {read} }}
     {{ unfold [needs{tag}_def]; conjs >> assumption }} }}
-  intro
-  have asked \"asked{tag} u k\" {{ unfold [asked{tag}_def]; conjs >> {known} }}
+{pause}  intro
+{paid}  have asked \"asked{tag} u k\" {{ unfold [asked{tag}_def]; conjs >> {known} }}
   have fits \"needs{tag} R W u {view}\" {{ unfold [needs{tag}_def]; conjs >> assumption }}
   have gave \"gives{tag} u {view} v e {also}m\" {{ apply picked{tag} \"R\" \"W\" \"k\" \"w\" >> assumption }}
-  have told \"{law} k v e w d\" {{ assumption }}
+{tracked}  have told \"{law} {request} v e w d\" {{ assumption }}
   have here \"{} + 4 = {}\" {{ arith }}
 {}  rewrite [here]
   apply acts_lift
   apply follow \"\\t. settles t (handed w v e) m (w 30)\"
-  {{ apply {tail} \"f\"  \"R\" \"W\" \"w\" \"y\" \"d\" \"{}\" \"m\" \"a\" \"b\" \"k\" >> {{ assumption | {{ rewrite [{names}]; assumption }} | {{ rewrite [{names}]; arith }} | arith }} }}
+  {{ apply {tail} \"f\"  \"R\" \"W\" \"w\" \"y\" \"d\" \"{}\" \"m\" \"a\" \"b\" \"{request}\" >> {{ assumption | {{ rewrite [{names}]; assumption }} | {{ rewrite [{names}]; arith }} | arith }} }}
   intro
   have down \"?x x1 x2 x3 x4. t = Mach x x1 x2 (w 30) m x3 x4 /\\ handed w v e x\" {{ apply landed; assumption }}
   cases down
@@ -610,12 +664,12 @@ proof
   unfold_at told [{law}_def]
   have shape \"t = Mach x x1 x2 (w 30) m x3 x4\" {{ assumption }}
   have thru \"!i. ~(i = 0) ==> ~(i = 1) ==> x i = w i\" {{ assumption }}
-  have calm \"!i. {steady}~ghost i ==> w i = k i\" {{ assumption }}
+  have calm \"!i. {steady}~ghost i ==> w i = k i\" {{ {stable} }}
   have moved \"!i. k i = {shifted}\" {{ assumption }}
   have rest \"!i. {apart}~ghost i ==> x i = u i\"
   {{ intro; have one \"x i = w i\" {{ apply thru >> assumption }}; have two \"w i = k i\" {{ apply calm >> assumption }}; rewrite [one, two]; simp [moved] }}
   have link \"w 30 = u 30\" {{ have one \"x 30 = w 30\" {{ apply thru >> arith }}; have two \"x 30 = u 30\" {{ apply rest >> {{ arith | {{ simp [ghost_def] }} }} }}; arith }}
-  have spent \"x 1000 < u 1000\" {{ have one \"x 1000 = w 1000\" {{ apply thru >> arith }}; have two \"k 1000 = u 1000\" {{ simp [moved] }}; arith }}
+  have spent \"x 1000 {comparison} u 1000\" {{ {credit}have one \"x 1000 = w 1000\" {{ apply thru >> arith }}; have two \"k 1000 = u 1000\" {{ simp [moved] }}; arith }}
 {held}{seen}  rewrite [shape, link{link}]; apply leave; apply acts_leave
 {back}  {{ rewrite [settles_def]; conjs >> {{ assumption | arith | {{ intro; apply rest >> {{ arith | {{ intro; have some \"passing j\" {{ unfold [passing_def]; right; assumption }}; absurd }} }} }} | {{ rewrite [reflexive] }} | simp }} }}
   {last}
@@ -807,6 +861,25 @@ qed
     pub(super) fn receive(&mut self, tag: usize, kernel: Kernel) {
         let n = self.code.size;
         let (ring, law) = (kernel.ring(), kernel.answer());
+        let follow = if self.behavior.events {
+            format!("apply notes_follow \"done{tag} r h\" \"waiting r h\" {{ assumption }} {{ intro; assumption }}")
+        } else {
+            format!("apply acts_follow \"done{tag} r h\" {{ assumption }}")
+        };
+        let (invoke, available, action, empty, later) = if self.behavior.events {
+            (
+                "intro; apply implements_events",
+                " { assumption }",
+                format!(
+                    "notes {} (waiting r h)",
+                    super::events::payment(self.behavior.prefixes)
+                ),
+                " NoEvents",
+                " later",
+            )
+        } else {
+            ("apply implements_io", "", "acts".into(), "", "")
+        };
         let passing = |ends: Vec<String>| {
             let ends = ends.join(" /\\ ").replace("16 <= j", "19 <= j");
             ends.replace("~scratch", "~passing")
@@ -837,26 +910,31 @@ qed
 theorem exact_image: request body
 proof
   have len "extent body = {n}" {{ simp [body_def, extent_def] }}
-  unfold [request_def]; apply implements_io{kind} "{n}" {{ assumption }}
+  unfold [request_def]; {invoke}{kind} "{n}" {{ assumption }}{available}
   intro
 {views}  have there "installed code_image (within p (p + {n}) (fetch h)) p" {{ apply install_image >> assumption }}
   have ready "need{tag}{tables} R W r h" {{ {need} }}
   have bells "bells (places {ring} h p (p + {n})) p" {{ apply install_bells; assumption }}
-  have ran "acts legal reply {law} (places {ring} h p (p + {n})) (within p (p + {n}) (fetch h)) R W (Mach r z c p h nf vf) (done{tag} r h)" {{ {ran} }}
-  apply acts_follow "done{tag} r h" {{ assumption }}
+  have ran "{action} legal reply {law} (places {ring} h p (p + {n})) (within p (p + {n}) (fetch h)) R W{empty} (Mach r z c p h nf vf) (done{tag} r h)" {{ {ran} }}
+  {follow}
   intro; apply acts_leave
-  have over "done{tag} r h t" {{ assumption }}
+  have over "done{tag} r h{later} t" {{ assumption }}
   unfold_at over [done{tag}_def]
   unfold [expected_def]; exists "v"; {given_names}exists "m"; split
   {{ apply loosen "\u. {ends}" {{ assumption }} {{ intro; conjs >> {calm} }} }}
-  {{ have gave "give{tag} r h v {names} m" {{ assumption }}; {own} }}
+  {{ have gave "give{tag} r h v {names} m{later}" {{ assumption }}; {own} }}
 qed"#).unwrap();
     }
 }
 
-pub(super) fn acted(text: &str, kernel: Kernel) -> String {
-    let runs = format!("acts legal reply {} Y f R W", kernel.answer());
-    text.replace("!f R W", "!Y f R W")
+pub(super) fn acted(text: &str, kernel: Kernel, watch: Option<&str>) -> String {
+    let runs = if let Some(watch) = watch {
+        format!("notes {watch} legal reply {} Y f R W log", kernel.answer())
+    } else {
+        format!("acts legal reply {} Y f R W", kernel.answer())
+    };
+    let script = text
+        .replace("!f R W", "!Y f R W")
         .replace("\"f\" \"R\" \"W\"", "\"Y\" \"f\" \"R\" \"W\"")
         .replace("returns f R W", &runs)
         .replace("16 <= j", "19 <= j")
@@ -867,5 +945,22 @@ pub(super) fn acted(text: &str, kernel: Kernel) -> String {
         .replace("16  <=", "16 <=")
         .replace("~scratch  ", "~scratch ")
         .replace("passing  ", "scratch ")
-        .replace("scratch _def", "scratch_def")
+        .replace("scratch _def", "scratch_def");
+    if let Some(watch) = watch {
+        script
+            .replace(
+                "start_events",
+                &format!("notes {watch} legal reply {} Y f R W", kernel.answer()),
+            )
+            .replace(
+                "resume_events",
+                &format!("notes {watch} legal reply {} Y f R W", kernel.answer()),
+            )
+            .replace("acts_lift", "notes_lift")
+            .replace("acts_ring", "notes_ring")
+            .replace("acts_follow", "notes_follow")
+            .replace("acts_leave", "notes_leave")
+    } else {
+        script
+    }
 }

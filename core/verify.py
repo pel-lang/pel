@@ -19,7 +19,6 @@ import tempfile
 import time
 import threading
 from collections import OrderedDict
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -164,7 +163,7 @@ def shared_cache():
 def tool_hashes(compiler, binaries, theories=ROOT / "prover/theories"):
     tools = [compiler, *(binaries / n for n in ("pel-prover", "pel-receive"))]
     texts = [Path(__file__), *(HERE / "proof").rglob("*.thy"), *Path(theories).rglob("*.thy")]
-    return tuple(digest(p.read_bytes()) for p in (*tools, *sorted(texts)))
+    return tuple(stamp(p) for p in tools) + tuple(digest(p.read_bytes()) for p in sorted(texts))
 
 
 def settings(binaries, env):
@@ -177,8 +176,13 @@ def toolchain(hashes, binaries, env):
     return identity(chosen, *hashes)
 
 
+def image_directory(cache, source, without):
+    return cache / "images" / identity(digest(source), without)
+
+
 def decision(cache, source, tools, without=""):
-    return cache / "images" / f"{identity(digest(source), tools, without)}.json"
+    folder = image_directory(cache, source, without)
+    return folder / f"{identity(folder.name, tools)}.json"
 
 
 def decided(cache, source, tools, without=""):
@@ -211,11 +215,23 @@ def left_out(without, plain):
     return ("--without", ",".join(names)) if names else ()
 
 
-def compiled(tool, chosen, folder, without="", system=None):
+def previous_image(tool, chosen, env, without):
+    cache = shared_cache()
+    if cache is None:
+        return None
     source = Path(chosen).read_bytes()
-    env = os.environ.copy()
+    try:
+        if not image_directory(cache, source, without).is_dir():
+            return None
+    except OSError:
+        return None
     tools = toolchain(tool_hashes(tool, tool.parent), tool.parent, env)
-    found = decided(shared_cache(), source, tools, without)
+    return decided(cache, source, tools, without)
+
+
+def compiled(tool, chosen, folder, without="", system=None):
+    env = os.environ.copy()
+    found = previous_image(tool, chosen, env, without)
     first = left_out(without, found["plain"] if found else "")
     command = [tool, *first, "compile", chosen, folder]
     if system is not None:
@@ -541,8 +557,8 @@ def model_lock(shelf, mode):
         os.close(fd)
 
 
-def basis(prover, theories, model=MODEL):
-    inputs = dict(theory_files(theories, model))
+def basis(prover, theories, model=MODEL, *, read=Path.read_bytes):
+    inputs = dict(theory_files(theories, model, read=read))
     program = prover.worker.program
     names = [[name, [digest(text) for text in texts]] for name, texts in inputs.items()]
     shelf = program.parent / "model"
@@ -646,26 +662,26 @@ def keep(shelf, place, proofs, previous):
                 path.rename(staging / path.name)
 
 
-def crew_files():
+def crew_files(*, read=Path.read_bytes):
     folder = HERE / "proof/threads"
-    names = (folder / "order.txt").read_text().split()
+    names = read(folder / "order.txt").decode().split()
     names = [x for x in names[: names.index(CREW) + 1] if x != "grants"]
-    return [(folder / f"{name}.thy").read_bytes() for name in names]
+    return [read(folder / f"{name}.thy") for name in names]
 
 
-def execution_files(text):
+def execution_files(text, *, read=Path.read_bytes):
     if b" = conforms_crew " in text:
-        return crew_files()
+        return crew_files(read=read)
     if not re.search(rb" covered(_at p)? 1", text):
         return []
     folder = HERE / "proof/calm"
     paths = [folder / "runs.thy"]
     if re.search(rb"^define (lowered|ghosts_typed) ", text, re.M):
         paths.append(folder / "front.thy")
-    return [path.read_bytes() for path in paths]
+    return [read(path) for path in paths]
 
 
-def theory_files(theories, model):
+def theory_paths(theories, model):
     for name in model:
         folder = HERE / "proof" if name == "bridge" else theories
         parts = BASE if name == "base" else (name,)
@@ -694,10 +710,15 @@ def theory_files(theories, model):
                 "calm/start",
                 "calm/page",
             )
-        inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
+        inputs = [folder / (part + ".thy") for part in parts]
         if name == "machine":
-            inputs.append((HERE / "proof/target.thy").read_bytes())
+            inputs.append(HERE / "proof/target.thy")
         yield name, inputs
+
+
+def theory_files(theories, model, *, read=Path.read_bytes):
+    for name, paths in theory_paths(theories, model):
+        yield name, [read(path) for path in paths]
 
 
 DOUBTS = 4
@@ -920,17 +941,22 @@ def chain(interface, callers):
     return tuple(bytes(item) for item in callers)
 
 
-def check_again(checker, proofs, image, sha, worker=None):
+def check_again(checker, proofs, image, sha, worker=None, process=None):
     proofs = expand(proofs)
     pieces = sum(p.piece for p in proofs)
     args = [
         str(image),
         sha,
+        *(("--process", process["Path"], process["SHA256"], process["Symbol"]) if process else ()),
         *(("--pieces", str(pieces)) if pieces else ()),
         *(arg for p in proofs for arg in (str(p.path), p.sha)),
     ]
     if worker is not None:
-        reply = worker.request(args)
+        try:
+            reply = worker.request(args)
+        except KeyboardInterrupt:
+            worker.stop()
+            raise
         if "Error" in reply:
             raise Rejected(reply["Error"])
         if reply.get("Checked") != args or reply.get("ModelHits") not in (0, len(MODEL)):
@@ -1120,6 +1146,8 @@ class Replay:
         self.pending.append((prefix, self.worker.last))
 
     def follow(self, known, parts):
+        from concurrent.futures import FIRST_COMPLETED, wait
+
         length = len(expand(known))
         for jobs in iter(parts.get, None):
             self.pending = [p for p in self.pending if len(p[0]) <= length]
@@ -1186,6 +1214,7 @@ class Replay:
 
 class Session(contextlib.ExitStack):
     local_statement = False
+    process = False
     python_mode = "--serve"
 
     def __init__(
@@ -1202,7 +1231,10 @@ class Session(contextlib.ExitStack):
         frames=False,
         group=False,
         revisions=False,
+        read_theory=Path.read_bytes,
     ):
+        from concurrent.futures import ThreadPoolExecutor
+
         super().__init__()
         self.division = "split" if apart else "prove"
         self.asked = ("frames",) if frames else ()
@@ -1229,7 +1261,8 @@ class Session(contextlib.ExitStack):
             right = self.worker(*prover, *(("--resident",) if revisions else ()))
             self.receiver = self.worker("pel-receive", "--revisions" if revisions else "--serve")
             self.replay = self.enter_context(ThreadPoolExecutor(max_workers=1))
-            self.base = basis(Prover(left, self.store), theories)
+            self.read_theory = read_theory
+            self.base = basis(Prover(left, self.store), theories, read=read_theory)
             if group and checker is not None:
                 self.python = Worker(
                     sys.executable, "-IB", HERE / "check/replay.py", checker, self.python_mode,
@@ -1250,7 +1283,7 @@ class Session(contextlib.ExitStack):
             self.clients = Prover(left, self.store)
             self.transforms = Prover(left, self.store)
             self.assemblies = Prover(left, self.store)
-            self.linker = (HERE / "proof/deliver.thy").read_bytes()
+            self.linker = read_theory(HERE / "proof/deliver.thy")
             self.compiler = Compiler(self.bin / "pel-core", self.store)
             self.selector = None
             self.watching = None
@@ -1563,7 +1596,7 @@ class Session(contextlib.ExitStack):
     def refer(self, folder):
         text = (folder / "reference.thy").read_bytes()
         self.chosen = b"\ndefine ghosts_chosen " in text
-        more = execution_files(text)
+        more = execution_files(text, read=self.read_theory)
         return self.reference.build("reference", self.base, [*more, text])
 
     def accept(
@@ -1611,6 +1644,8 @@ class Session(contextlib.ExitStack):
                 "SHA256": digest(path.read_bytes()),
                 "Symbol": symbol,
             }
+            if self.process:
+                request["Linked"]["Process"] = True
         if replay is None:
             replay = Replay(self.replay, self.receiver)
         image = binary, request["Image"]["SHA256"]
@@ -1634,7 +1669,8 @@ class Session(contextlib.ExitStack):
         if self.checker is not None:
             before = time.perf_counter()
             try:
-                hits = check_again(self.checker, proofs, *image, worker=self.python)
+                process = request.get("Linked") if self.process else None
+                hits = check_again(self.checker, proofs, *image, worker=self.python, process=process)
             except Rejected as e:
                 raise Disagreement(f"Go accepts, Python refuses: {e.whole}") from e
             receipt.update(Python=True, PythonMs=measure(before))

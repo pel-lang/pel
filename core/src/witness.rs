@@ -227,6 +227,9 @@ impl Point {
         false
     }
     fn allocate<E>(&mut self, m: &Graph<E>) -> bool {
+        self.arrange(m, m.signature.stack)
+    }
+    fn arrange<E>(&mut self, m: &Graph<E>, room: Option<u64>) -> bool {
         let size = |b: &Buffer| {
             let known = b.fixed.filter(|_| b.known);
             let found = || self.0.get(&Slot::Register(b.count().slot)).copied();
@@ -262,7 +265,7 @@ impl Point {
             let own = self.0[&Slot::Register(h.0)];
             self.0.insert(Slot::Register(g.0), own);
         }
-        if let Some(n) = m.signature.stack {
+        if let Some(n) = room {
             let top = base.checked_add(n);
             let Some(top) = top.and_then(|n| n.checked_next_multiple_of(16)) else {
                 return false;
@@ -271,15 +274,21 @@ impl Point {
         }
         true
     }
-    fn seat(&mut self, words: usize) {
+    fn seat(&mut self, words: usize) -> Result<(), String> {
         let ends = self.0.keys().filter_map(|slot| match *slot {
             Slot::Memory(region, i) if !region.shade() => {
                 Some(self.0[&Slot::Register(region.0)] + i + 1)
             }
             _ => None,
         });
-        let end = ends.max().unwrap_or(0).next_multiple_of(16);
+        let fail = "not enough address space for the argument words";
+        let end = ends
+            .max()
+            .unwrap_or(0)
+            .checked_next_multiple_of(16)
+            .ok_or(fail)?;
         let top = *self.0.entry(Slot::Register(31)).or_insert(end);
+        top.checked_add(8 * words as u64).ok_or(fail)?;
         self.0.insert(Slot::Register(SEAT), top);
         for k in 0..words {
             let value = self.0.get(&Slot::Register(REGISTERS + k)).copied();
@@ -289,6 +298,7 @@ impl Point {
                 self.0.insert(slot, byte.into());
             }
         }
+        Ok(())
     }
     fn function(&self, registers: bool) -> String {
         let seated = self.0.contains_key(&Slot::Register(SEAT));
@@ -456,8 +466,23 @@ impl<E> Graph<E> {
     pub(crate) fn witness_with(
         &self,
         pair: Option<(usize, usize)>,
+        names: [&str; 3],
+        words: usize,
+    ) -> Result<String, String> {
+        self.prove_witness(pair, names, words, false)
+    }
+
+    pub(crate) fn incoming(&self, words: usize, separate: bool) -> Result<String, String> {
+        let names = ["seated", crate::stacked::POSSIBLE, crate::stacked::ADMITTED];
+        self.prove_witness(None, names, words, separate)
+    }
+
+    fn prove_witness(
+        &self,
+        pair: Option<(usize, usize)>,
         [label, premise, inputs]: [&str; 3],
         words: usize,
+        separate: bool,
     ) -> Result<String, String> {
         let pair = pair.map(|(h, g)| (Region(h), Region(g)));
         let mut choices = BTreeSet::from([0, 1, 255, u64::MAX]);
@@ -660,7 +685,10 @@ impl<E> Graph<E> {
             }
         };
         if words > 0 {
-            point.seat(words);
+            if separate && self.signature.stack.is_none() && !point.arrange(self, Some(0)) {
+                return Err("no space above the buffers for incoming arguments".into());
+            }
+            point.seat(words)?;
         }
         let (regs, memory) = (point.function(true), point.function(false));
         let (mut ghosts, mut octets, mut bytes) = (String::new(), String::new(), String::new());

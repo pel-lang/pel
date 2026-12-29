@@ -70,3 +70,93 @@ fn stage(i: usize) -> usize stack 32 requires i < 4 {
     assert!(unit.reference.contains("literal_exit q e"));
     assert!(unit.reference.contains("local_exit r h"));
 }
+
+#[test]
+fn nested_calls_bind_only_the_tables_each_body_reads() {
+    let source = r#"const NAMES: [u8; 5] = b"cells";
+const LEVELS: [u16; 5] = [for i in 0..5: i * 17 + 11];
+fn ranked(i: usize) -> usize {
+    if i < 5 { return LEVELS[i]; }
+    return 0;
+}
+fn marked(i: usize) -> usize {
+    let v = ranked(i);
+    if i < 5 { return v ^ NAMES[i]; }
+    return v;
+}
+fn route(i: usize) -> usize {
+    let low = marked(i);
+    let high = ranked(i);
+    return low | high << 16;
+}"#;
+    let unit = selected(source);
+    assert!(unit.whole());
+    assert!(unit
+        .reference
+        .contains("? (table1:num). follow_1 r h table1 "));
+    assert!(unit.reference.contains("follow_2 r h table0 table1 "));
+    assert_eq!(unit.reference.matches("literal_exit_1 sent ").count(), 2);
+    assert_eq!(unit.reference.matches("literal_exit_2 sent ").count(), 1);
+    assert!(unit.candidate.contains("meets1 table1 f"));
+    assert!(unit.candidate.contains("meets2 table0 table1 f"));
+    assert!(!unit.candidate.contains("define spec_LEVELS "));
+    let other = selected(&source.replace("i * 17 + 11", "if i < 5 { i * 17 + 11 } else { 3 }"));
+    assert_eq!(other.image, unit.image);
+    assert_ne!(other.reference, unit.reference);
+}
+
+#[test]
+fn private_writes_still_need_bounds_and_separation_from_table_data() {
+    let source = "const TILES: [u32; 3] = [343, 65542, 17001];
+fn install(out: &mut [u32], index: usize, tile: usize) -> usize
+    requires index < out.len(), tile < 3
+{
+    out[index] = TILES[tile];
+    return out[index];
+}
+fn paint(out: &mut [u32], index: usize, tile: usize) -> usize {
+    if index < out.len() && tile < 3 {
+        return install(out, index, tile);
+    }
+    return 0;
+}";
+    let unit = selected(source);
+    assert!(unit.whole());
+    assert!(unit
+        .reference
+        .contains("separate (r 0) (r 1 * 4) table0 12"));
+    assert!(unit.reference.contains("store 4 h"));
+    let unsafe_access = selected(&source.replace("tile < 3", "tile < 4"));
+    assert!(!unsafe_access.whole());
+}
+
+#[test]
+fn opening_a_call_preserves_the_hidden_table_witness() {
+    let source = r#"const LABEL: [u8; 6] = b"labels";
+inline fn indexed(i: usize) -> usize requires i < 6 { return LABEL[i]; }
+fn called(i: usize) -> usize requires i < 6 { return indexed(i); }"#;
+    let unit = selected(source);
+    assert!(unit
+        .candidate
+        .contains("unfold [literal_exit_1_def]; exists \"table0\""));
+    assert!(unit
+        .candidate
+        .contains("unfold [literal_exit_def]; exists \"table0\""));
+}
+
+#[test]
+fn a_private_literal_supplies_the_slice_of_an_earlier_call() {
+    let source = r#"fn read(s: &[u8], i: usize) -> usize {
+    if i < s.len() { return s[i]; }
+    return 0;
+}
+fn local(i: usize) -> usize { return read(b"settings", i); }
+fn constant(i: usize) -> usize { return local(i); }"#;
+    let unit = selected(source);
+    assert!(unit.whole());
+    assert!(unit.reference.contains("sent 0 = (table0)"));
+    assert!(unit.reference.contains("sent 1 = 8"));
+    assert!(unit.reference.contains("literal_exit_2 sent "));
+    assert!(!unit.reference.contains("literal_exit_1 "));
+    assert!(unit.image.windows(8).any(|bytes| bytes == b"settings"));
+}

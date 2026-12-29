@@ -455,11 +455,12 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             write!(exists, "exists \"{v}\"; ").unwrap();
         }
         if !self.behavior.finish.is_empty() {
+            let local = &self.behavior.local;
             line(format!(
-                r#"have run "local_exit r h {shown} w"
-  {{ unfold [local_exit_def]; exists "q"; exists "e"; exists "m"; exists "A"
+                r#"have run "{local} r h {shown} w"
+  {{ unfold [{local}_def]; exists "q"; exists "e"; exists "m"; exists "A"
     rewrite [{rules}]
-    conjs >> {{ assumption | arith | {{ intro; rewrite [view]; apply veil_out; assumption }} | {{ intro; rewrite [last]; apply veil_out; assumption }} }} }}"#
+    conjs >> {{ assumption | arith | {{ intro; rewrite [view]; apply veil_out; assumption }} | {{ intro; rewrite [last]; apply veil_out; assumption }} | {{ intro; rewrite [last]; apply veil_in; assumption }} }} }}"#
             ));
         }
         line(format!("unfold [done{tag}_def]; {exists}exists \"w\"; exists \"veil A m g\"; split {{ rewrite [settles_def]; conjs >> {{ assumption | arith | simp }} }}"));

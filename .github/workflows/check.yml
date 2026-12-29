@@ -35,6 +35,7 @@ jobs:
           }
           executions() {
             python3 -IB core/tests/execution_calls.py -v || return 1
+            python3 -IB core/tests/execution_process.py -v ProgramEntry.test_streaming_filter_covers_requests_without_claiming_termination || return 1
             python3 -IB core/tests/page_frames.py -v PageFrames.test_fixed_page_write_and_read
           }
           components() {

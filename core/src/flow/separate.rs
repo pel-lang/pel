@@ -12,6 +12,8 @@ pub use session::{Image, Session};
 #[derive(Clone, Default)]
 pub(super) struct Plan {
     bodies: BTreeMap<String, Body>,
+    spans: std::collections::BTreeSet<String>,
+    pub(super) request: Option<std::sync::Arc<super::placement::Request>>,
     observed: BTreeMap<String, RefCell<Option<Placement>>>,
     nested: BTreeMap<String, RefCell<Option<Placement>>>,
     calls: RefCell<BTreeMap<String, Vec<Call>>>,
@@ -237,9 +239,9 @@ impl Plan {
         Ok(())
     }
 
-    pub(super) fn place(&self, parts: &[Part]) {
+    pub(super) fn place(&self, parts: &[Part]) -> Result<(), String> {
         let mut targets = BTreeMap::new();
-        for part in parts {
+        for (index, part) in parts.iter().enumerate() {
             if let Some(body) = self.bodies.get(&part.law.name) {
                 body.at.set(Some(part.code.base + 4 * body.entry.len()));
                 let stack = part.law.signature.slots().saturating_sub(REGISTERS);
@@ -254,13 +256,17 @@ impl Plan {
                 if part.code.own > 0 {
                     place.replace(Some(Placement {
                         offset: part.code.base,
-                        bytes: arm::bytes(&part.list().collect::<Vec<_>>()),
+                        bytes: if self.spans.contains(&part.law.name) {
+                            super::placement::extent(parts, index)?
+                        } else {
+                            arm::bytes(&part.list().collect::<Vec<_>>())
+                        },
                     }));
                 }
             }
         }
         if targets.is_empty() {
-            return;
+            return Ok(());
         }
         let mut calls = self.calls.borrow_mut();
         calls.clear();
@@ -279,6 +285,7 @@ impl Plan {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -404,6 +411,13 @@ impl Plan {
         for requested in names {
             let observed = requested.strip_prefix('@');
             let name = observed.unwrap_or(requested);
+            let name = match observed.and_then(|s| s.strip_suffix('+')) {
+                Some(name) => {
+                    plan.spans.insert(name.to_owned());
+                    name
+                }
+                None => name,
+            };
             if name == main.name || !main.helpers.iter().any(|h| h.name == name) {
                 return Err(format!("'{name}' is not a callee of '{}'", main.name));
             }

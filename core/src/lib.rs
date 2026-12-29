@@ -65,7 +65,16 @@ pub const OPEN: &str = "no proof is available yet for system calls with a stack 
 
 pub fn behavior(src: &str) -> Result<flow::Behavior, String> {
     let mut selected = flow::behavior(src)?;
-    if let Some(narrow) = narrow::Narrow::of(&parse::parse(src)?)? {
+    let function = parse::parse(src)?;
+    let narrow = narrow::Narrow::of(&function)?;
+    if let Some(args) = stacked::Stacked::of(&function) {
+        if narrow.is_some() {
+            return Err(WORDS.into());
+        }
+        let args = args.protected(&function);
+        selected.reference = args.reference(&selected.reference, None);
+        selected.demands = args.demands(&selected.demands);
+    } else if let Some(narrow) = narrow {
         selected.reference = narrow.reference(&selected.reference);
         selected.demands = narrow.demands(&selected.demands);
     }
@@ -91,7 +100,7 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     let route = if mapped {
         Route::Graph(Box::new(flow::compile(src, requested)?))
     } else {
-        choose(src, goal)?
+        choose(src, &function, goal)?
     };
     let mut unit = match route {
         Route::Graph(unit) => *unit,
@@ -104,6 +113,10 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
         unit = shade.unit(unit)?;
     }
     if let Some(stacked) = stacked {
+        let stacked = match goal {
+            Goal::Execution => stacked.protected(&function),
+            _ => stacked,
+        };
         unit = stacked.unit(unit)?;
     }
     if let Some(narrow) = narrow {
@@ -117,10 +130,13 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     Ok(Route::Graph(Box::new(unit)))
 }
 
-fn choose(src: &str, goal: Goal) -> Result<Route, String> {
-    if goal == Goal::Execution {
+fn choose(src: &str, function: &parse::Function, goal: Goal) -> Result<Route, String> {
+    if goal == Goal::Execution || goal.records() {
         let mut unit = flow::compile(src, goal)?;
-        match choose(src, Goal::Image)? {
+        match choose(src, function, Goal::Image)? {
+            Route::Tree(_) if goal.records() => {
+                return Err("an event proof needs ordinary system calls".into())
+            }
             Route::Tree(model) => flow::prove_tree(src, &model, &mut unit)?,
             Route::Graph(ordinary) if unit.image != ordinary.image => {
                 return Err("the execution proof needs the ordinary compiled image".into());
@@ -129,7 +145,10 @@ fn choose(src: &str, goal: Goal) -> Result<Route, String> {
         }
         return Ok(Route::Graph(Box::new(unit)));
     }
-    if matches!(goal, Goal::Checked | Goal::Needed) || flow::adopt::given().is_some() {
+    if matches!(goal, Goal::Checked | Goal::Needed)
+        || flow::adopt::given().is_some()
+        || goal != Goal::Scalar && flow::iterates(function)
+    {
         return flow::compile(src, goal).map(|unit| Route::Graph(Box::new(unit)));
     }
     let tree = reference(src).and_then(|m| {
@@ -138,7 +157,7 @@ fn choose(src: &str, goal: Goal) -> Result<Route, String> {
         Ok(m)
     });
     let mixed = tree.as_ref().is_ok_and(|m| m.mixed());
-    if tree.is_ok() && goal != Goal::Scalar && (mixed || flow::scans(src)) {
+    if tree.is_ok() && goal != Goal::Scalar && (mixed || flow::scans(function)) {
         if let Ok(unit) = flow::compile(src, goal) {
             return Ok(Route::Graph(Box::new(unit)));
         }

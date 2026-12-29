@@ -31,7 +31,6 @@ import objects
 import obligations
 import program
 import switches
-import unneeded as needless
 from contract import CHANGES, NUMBERS, STACK, Unsaid, declaration_rows, declarations, functions
 from check import linked as locations, still
 from verify import ROOT, SYSTEM, InstalledCompiler, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
@@ -111,13 +110,16 @@ def public(path):
     return told_by(path) if "\npub fn " in "\n" + text_of(path) else {}
 
 
-def programs(path):
-    able, reason = [], None
+def programs(path, system=SYSTEM):
+    return list(program_entries(path, system))
+
+
+def program_entries(path, system):
+    able, reason = {}, None
     for name, contract in public(path).items():
         if contract.acts and contract.result == "usize":
             try:
-                program.parameters(text_of(path), name)
-                able.append(name)
+                _, able[name] = program.entry(text_of(path), name, system)
             except ValueError as e:
                 reason = f"{name}: {e}"
     if able:
@@ -165,6 +167,8 @@ def size(n):
 
 
 def unneeded(args):
+    import unneeded as needless
+
     if args.function or args.out or args.contract or args.python or args.lemmas:
         raise Told("--unneeded looks at the whole file, it goes with --seconds, --jobs and --json only")
     text = text_of(args.file)
@@ -1248,7 +1252,7 @@ def watch_program(args):
     for key, value in vars(args).items():
         if key not in allowed and value:
             raise Told(f"use --{key.replace('_', '-')} without --watch on this program")
-    name = args.function or picked(args, programs(args.file), "build")
+    name = args.function or picked(args, programs(args.file, args.system), "build")
     out = args.out or Path(args.function or args.file.stem)
     reserved = [BIN / tool for tool in TOOLS]
 
@@ -1353,8 +1357,8 @@ def build(args):
     if args.library:
         name = library(args)
     else:
-        able = programs(args.file)
-        name = picked(args, able, "build")
+        able = program_entries(args.file, args.system)
+        name = picked(args, list(able), "build")
         if name not in able:
             raise Told(f"{name} is not a program: it has no '-> usize with io'")
         out = args.out or Path(args.function or args.file.stem)
@@ -1374,6 +1378,11 @@ def build(args):
         else:
             make(args, name, out, print)
         print(f"wrote the program {out}")
+        if able[name] and not args.isolate:
+            words = ["pel", "check", str(args.file), name, "--process", "--program", str(out)]
+            print(f"check the Linux entry and exit request with {shlex.join(words)}")
+            print("for a stream, add --prefixes to check each request without requiring termination")
+            return 0
     if args.library and args.isolate:
         helpers = " ".join(f"--isolate {n}" for n in args.isolate)
         print(f"check this object with pel check {args.file} {name} --definition {helpers} --object {args.out or name + '.o'}")
@@ -1854,7 +1863,7 @@ def parser():
     p.add_argument("--watch", action="store_true", help="rebuild after each edit, keeping the last successful executable")
     p.add_argument("--prove", action="store_true", help="check definitions of --isolate functions in the background during --watch")
     p.add_argument("--json", action="store_true", help="emit build and proof events with --watch --prove")
-    p.add_argument("--locate", action="append", default=[], metavar="NAME", help="label the existing code of a retained helper with its internal calling convention")
+    p.add_argument("--locate", action="append", default=[], metavar="NAME[+]", help="label a retained helper with its internal calling convention, adding + to include its callees")
     p.add_argument("--isolate", action="append", default=[], metavar="NAME", help="keep a callee under its own name in an executable or inside a library function, repeat for each helper")
     p.add_argument("--objects", type=Path, metavar="DIR", help="save program, platform and component objects in a new directory")
     p.add_argument("--obligations", type=Path, metavar="FILE", help="write open obligations as JSON, using new paths for FILE and the executable")
@@ -1891,7 +1900,7 @@ def parser():
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="*", help="only these functions, or public functions in a program with fn main()")
     p.add_argument("--pages", metavar="HELPER", help="check allocation and release sites in a helper built with --locate")
-    p.add_argument("--program", type=Path, metavar="FILE", help="select an executable for --pages or --definition")
+    p.add_argument("--program", type=Path, metavar="FILE", help="select an executable for a linked claim or --process")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
     p.add_argument("--types", action="store_true", help="check a program with fn main() for type and ownership errors only")
     p.add_argument("--component", metavar="MODULE", help="build the program and prove just the linked function declared by MODULE.peli")
@@ -1901,7 +1910,10 @@ def parser():
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="prove this contract too, so that a recipient needs no source")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--definition", action="store_true", help="prove the ordinary machine code against the definition from the source")
-    mode.add_argument("--execution", action="store_true", help="prove the ordinary code reaches the result and memory of the local source, including loops")
+    mode.add_argument("--execution", action="store_const", const="execution", help="prove the ordinary code reaches the result and memory of the local source, including loops")
+    mode.add_argument("--process", dest="execution", action="store_const", const="process", help="check a fixed-room Linux program from entry to the exit_group request")
+    p.add_argument("--prefixes", action="store_true", help="with --events or --process, check every finite call prefix without requiring termination")
+    mode.add_argument("--events", dest="execution", action="store_const", const="events", help="prove the order, arguments and replies of system calls and the source result")
     p.add_argument("--entry", metavar="NAME", help="select isolated functions from this program entry with --definition and --program")
     p.add_argument("--calls", action="store_true", help="check the isolated scalar calls and their returns with --definition, --entry and --program")
     p.add_argument("--isolate", action="append", default=[], metavar="NAME", help="with --definition, check the caller and its call graph, repeat for each helper")
@@ -1924,7 +1936,10 @@ def parser():
     p.add_argument("file", type=Path)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--definition", action="store_true", help="derive the required result and safety conditions from your local source")
-    mode.add_argument("--execution", action="store_true", help="derive the execution rules from your own source and check the submitted proof")
+    mode.add_argument("--execution", action="store_const", const="execution", help="derive the execution rules from your own source and check the submitted proof")
+    mode.add_argument("--process", dest="execution", action="store_const", const="process", help="check a fixed-room Linux program from entry to the exit_group request")
+    p.add_argument("--prefixes", action="store_true", help="with --events or --process, check every finite call prefix without requiring termination")
+    mode.add_argument("--events", dest="execution", action="store_const", const="events", help="check ordered system calls and the result against your local source")
     p.add_argument("--entry", metavar="NAME", help="select isolated functions from this program entry with --definition and --program")
     p.add_argument("--calls", action="store_true", help="check the isolated scalar calls and their returns with --definition, --entry and --program")
     p.add_argument("--isolate", action="append", default=[], metavar="NAME", help="with --definition, check the caller and its call graph, repeat for each helper")
@@ -1966,16 +1981,18 @@ def main():
             raise Told("--calls needs --definition, --entry and --program, without --pages")
         execution = getattr(args, "execution", False)
         if args.command in ("check", "verify"):
-            if args.infer_stack and not execution:
+            if args.prefixes and execution not in ("events", "process"):
+                raise Told("--prefixes needs --events or --process")
+            if args.infer_stack and execution != "execution":
                 raise Told("--infer-stack needs --execution")
             if args.stack_bytes is not None and not args.infer_stack:
                 raise Told("--stack-bytes needs --infer-stack")
             if args.stack_bytes is not None and args.stack_bytes < 0:
                 raise Told("--stack-bytes must be nonnegative")
         if execution and (args.pages or getattr(args, "write_contract", None)):
-            raise Told("--execution cannot be used with --pages or --write-contract")
+            raise Told(f"--{execution} cannot be used with --pages or --write-contract")
         if getattr(args, "entry", None) is not None and not (getattr(args, "definition", False) or execution):
-            raise Told("--entry needs --definition or --execution with --program")
+            raise Told("--entry needs --definition, --execution or --events with --program")
         if getattr(args, "pages", None) is not None:
             import page_plan
             ready()
@@ -2036,7 +2053,7 @@ def main():
         return args.work(args)
 
 
-if __name__ == "__main__":
+def command_line():
     signal.signal(signal.SIGTERM, ended)
     if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
         signal.signal(signal.SIGHUP, ended)
@@ -2069,3 +2086,7 @@ if __name__ == "__main__":
         sys.exit(2)
     except KeyboardInterrupt:
         sys.exit(130)
+
+
+if __name__ == "__main__":
+    command_line()

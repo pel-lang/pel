@@ -274,6 +274,12 @@ by those rules on every admitted input. The written contract still applies.
 A proof can still need invariants, for example to bound an index or show
 that a loop ends.
 
+Pel can infer fixed strides and bounds that depend on a loop's state.
+In [uncrlf.pel](examples/uncrlf.pel), `out` never exceeds the read index
+`i`. When a carriage return is pending, `out < i` leaves room to emit
+an extra byte. The proof checks both facts at entry and on each path
+back to the loop header. No invariant is needed in the source.
+
 The bundle includes the selected source, the rules in `sum/reference.thy`,
 the code and the new proof steps. Verification derives the rules again
 from your source and uses the local machine model. This relies on the local
@@ -285,12 +291,61 @@ such as assertions do not execute. They can help prove a step but cannot
 remove its conditions. The rules make no claim about timing or the trace
 of intermediate memory accesses.
 
+Sparse tests such as `if x == 15 { return 2; }` followed by more
+constant comparisons can compile to a balanced tree or a chain of
+conditional selects. The proof follows the original tests in source
+order, including tests dropped because their result equals the default.
+Reordering two disjoint cases can leave the image unchanged and still
+require a new proof.
+
+For some loops that fill a run of 64-bit words, the machine stores
+pairs while a full group fits and finishes with individual stores.
+The proof checks each group against repeated steps of the written
+loop. It must establish the values across the whole interval and
+preserve the bytes before and after it.
+
 Use `--program FILE` to check the function's placement. The rest of the
-executable stays open. This mode handles scalar and slice arguments passed
-in registers and results of one to eight register words. It can also
-bind read-only tables stored in the function image. System effects,
+executable stays open. This mode handles scalar and slice arguments and
+results of one to eight register words. It can also bind read-only
+tables stored in the function image. System effects,
 recursive calls, borrowed results and some optimized control flows
 remain open. If the proof fails, you can still build and run the code.
+
+#### Passing more than eight argument words
+
+In [`put_log`](examples/rewrite.pel), a mutable slice takes two words
+and the seven fields of `Log` take seven more. The last field,
+`generation`, arrives on the stack. This check follows it through the
+store at byte offset 176.
+
+```sh
+src=core/examples/rewrite.pel
+pel build --library "$src" put_log -o log.o
+pel check "$src" put_log --execution --object log.o --out record
+pel verify record "$src" put_log --execution --object log.o --python
+```
+
+A public entry accepts up to 20 argument words. The first eight arrive in
+registers. Additional words occupy consecutive eight-byte slots starting
+at the incoming stack pointer. This path requires full-width scalar
+arguments. The local translator derives the word order from the selected
+source. The proof checks the actual instructions that load those words
+from entry memory.
+
+The external caller must supply a 16-byte-aligned stack pointer and
+readable argument bytes within the address space. The `--execution` proof
+also requires each writable slice to be separate from those bytes, even
+when calling through the generated C header. This condition
+covers exactly the incoming slots. Read-only slices can overlap those
+slots. The rules for overlap between slices stay the same. A declared
+scratch frame lies below the stack pointer.
+The proof preserves the incoming argument bytes and the stack pointer
+on return. It does not establish that an external caller meets these
+conditions.
+
+A private call uses Pel's internal register layout. The proof checks the
+argument values at each such call, including the words carried in vector
+registers. An inlined call uses the same source argument rule.
 
 #### What a call means
 
@@ -314,9 +369,11 @@ made by `packed_erase` under its own entry conditions. Other uses of
 
 These rules also apply when the compiler inlines a call. For example,
 the two inlined comparisons in [`first_window`](examples/tcp.pel) still
-have separate source rules. The compiler can prove some straight-line
-and branching expansions. More complex expansions can require a proof
-it cannot produce yet.
+have separate source rules. A loop can use the expanded body of a
+helper that the enclosing function also calls directly. Both kinds of
+call have to prove the same helper relation. The compiler can prove
+some straight-line and branching expansions. More complex expansions
+can require a proof it cannot produce yet.
 
 #### Checking several functions
 
@@ -335,6 +392,14 @@ It checks their digests on every reuse and discards the saved model if
 a replay fails. It checks each function's execution rules, proof steps
 and machine image separately. The receipt's `PythonModelHits` counts how
 many of the five model proofs the Python reader reused for that function.
+
+The same reuse applies to one function with `pel check --watch --python`
+and `--execution`, `--events` or `--process`. Each edit still checks the
+selected source, including imported functions, and the requested bytes.
+The watcher takes a snapshot of the model theories, builds the proof
+from those bytes and checks the files again before reporting success.
+A changed model starts a fresh session. If the compiler, prover or
+either reader changes, restore the original tool or restart the command.
 
 #### Checking a function with a stack frame
 
@@ -370,6 +435,101 @@ initialized prefix in bytes. Each extension needs a store without a gap.
 Reading the last word requires the full 128 bytes. Filling only 15 words
 fails the proof. Some safe patterns, including scattered writes across
 loop iterations, may also be refused.
+
+When a helper such as `dump_check` owns the array, you can use
+`--execution --infer-stack` on its caller. Each reached call must prove
+the helper's execution from the supplied arguments and memory. The
+caller's next step uses all returned words and keeps every write to a
+caller buffer, even when the caller discards the result. The source rules
+hide only the helper's private bytes. The machine may leave those bytes
+changed inside the checked stack bound.
+
+A helper can pass a whole local array to another function for output.
+This currently requires that neither function reads the array and that
+the receiving function never passes it on. The call may return early or
+write just part of the array. It gives the caller no guarantee that the
+array has been initialized.
+
+#### Checking system calls in order
+
+In [relay.pel](tests/relay.pel), `run` calls `relay` to read once. On a
+read error, `relay` skips the write. Otherwise it asks to write exactly
+the prefix the read supplied. It returns the count and error from the
+write. The caller returns 1 on either error and 0 on success, including
+a successful short write.
+
+```sh
+pel build core/tests/relay.pel run --library -o run.o
+pel check core/tests/relay.pel run --events --object run.o --out transfer
+pel verify transfer core/tests/relay.pel run --events --object run.o --python
+```
+
+`--events` checks the order of calls, their system numbers and arguments,
+each reply including memory, and the returned words and final memory.
+The proof includes the source and machine code of private helpers. Even
+when the caller discards a count or always returns zero, changing a call
+can invalidate the proof. The recipient derives the rules again from
+local source.
+
+To check just `relay` at a named location in an executable, use
+
+```sh
+pel build core/tests/relay.pel run --isolate relay -o forward
+pel check core/tests/relay.pel relay --events --entry run --program forward --out helper
+pel verify helper core/tests/relay.pel relay --events --entry run --program forward --python
+```
+
+The [event rules](author/events.md) require at least one possible reply
+and cover every reply allowed by the system declarations and target ABI.
+The operating system's behavior remains an assumption. Both examples
+leave the launcher and its use of the result open. This mode supports
+ranked loops with register arguments and retained calls, without private
+arrays, a stack frame or explicit ghost state.
+
+[head_bytes.pel](examples/head_bytes.pel) uses nested loops to handle short reads
+and writes. A loop must make progress for every permitted reply that leads
+back to its header. See [proving a loop of partial transfers](author/events.md#proving-a-loop-of-partial-transfers)
+for the commands and the zero-byte case.
+
+#### From program entry to the exit request
+
+The same example can run as a Linux ARM64 command. It copies the first
+4,096 bytes of standard input or stops at end of file, whichever comes
+first. It returns 1 on a read or write error, including a zero-length
+reply to a nonempty write.
+
+```sh
+src=core/examples/head_bytes.pel
+pel build "$src" run --system linux --room room=4096 -o head_bytes
+pel check "$src" run --process --program head_bytes --out proof
+pel verify proof "$src" run --process --program head_bytes --python
+```
+
+The executable starts with one zeroed byte slice. Both readers check
+the [loader assumptions and entry code](author/events.md#linux-program-entry)
+against the supplied file. The proof follows the calls through both
+loops to the Linux `exit_group` request with the result of `run`.
+Building and checking work on a different host. Running the file needs
+Linux ARM64.
+
+#### Checking a stream
+
+[uncrlf.pel](examples/uncrlf.pel) turns CRLF into LF, including pairs
+split across reads. It can run as long as input arrives.
+
+```sh
+src=core/examples/uncrlf.pel
+pel build "$src" uncrlf --system linux --room room=65536 -o uncrlf
+pel check "$src" uncrlf --process --prefixes --program uncrlf --out stream
+pel verify stream "$src" uncrlf --process --prefixes --program uncrlf --python
+```
+
+The [prefix proof](author/events.md#streams-with-no-fixed-end) covers the
+entry and every finite sequence of calls. After each allowed reply
+the code must reach the next source request or return. It leaves
+termination open. The proof checks the machine code against the written
+algorithm. A separate specification would be needed to establish the
+line-ending conversion itself.
 
 ### Trying the definition on an input
 
@@ -687,6 +847,41 @@ and above, including the link register and stack pointer. Any function
 may change the vector registers v0 to v7 and v16 to v31, as the platform
 calling convention allows. It must preserve v8 to v15.
 
+## Checking a retained call in the executable
+
+Use a trailing `+` on a retained function name to label the span from
+its entry to the end of the last helper reached by a direct call. This
+adds symbol information and leaves the program payload unchanged.
+For example, `scan_position` calls `clear_scan` across another function.
+
+```sh
+src=core/examples/disk_server.pel
+pel build "$src" disk_server --locate scan_position+ --locate clear_scan -o server
+pel check "$src" scan_position --execution --entry disk_server --program server --out scan
+pel verify scan "$src" scan_position --execution --entry disk_server --program server --python
+pel check "$src" clear_scan --execution --entry disk_server --program server
+```
+
+The proof starts at the selected entry with the source arguments and
+memory conditions. It uses each linked branch displacement to establish
+the call target. Helpers can appear in a different order and other code
+can lie between them. All intervening bytes belong to the image checked
+on replay. The proof covers execution from the selected entry. It gives
+no guarantee for other entry points, including a direct entry into an
+intervening function, or for the surrounding program.
+
+The second check starts at `clear_scan` in the same executable. Extended
+labels can include other labeled entries and share a helper. If two
+spans cross, use a trailing `+` on both names. The proof decodes only
+the caller and its helpers and checks the lengths and exact contents
+of intervening bytes. Changing those bytes requires a fresh proof of
+the span.
+
+This placement requires forward direct calls and the same instructions
+as the ordinary function apart from the call displacements. It does
+not handle a different calling convention, code with embedded tables
+or a separately supplied object.
+
 ## Checking a page allocation in the executable
 
 Use `--locate` to name a retained helper with its existing internal
@@ -789,6 +984,53 @@ looks for a tab before the first newline.
 [Replacing a byte](examples/replace_first.pel) uses `old(bytes.find(from))`
 to specify which position changed and a quantified clause to preserve
 every other byte.
+
+## Using bounds to select arithmetic instructions
+
+Set `PEL_SCALE=1` when building and checking a function to try an
+alternative on the AArch64 control graph. For example, save this as
+`bins.pel`.
+
+```pel
+fn bins(dst: &mut [u8], src: &[u8]) -> usize
+    requires src.len() <= dst.len()
+    ensures result == src.len(),
+        forall j in 0..result: dst[j] == src[j] % 10,
+        forall j in result..dst.len(): dst[j] == old(dst[j])
+{
+    for i in 0..src.len() {
+        dst[i] = src[i] % 10;
+    }
+    return src.len();
+}
+```
+
+```sh
+PEL_SCALE=1 pel build bins.pel bins --library -o bins.o
+PEL_SCALE=1 pel check bins.pel bins --execution --object bins.o --out proof
+pel verify proof bins.pel bins --execution --object bins.o --python
+```
+
+Here a byte fits in the range where the high half of a product gives
+the exact quotient by ten. The loop loads the multiplier once before
+its first test. Each iteration uses `UMULH` for the quotient and `MSUB`
+for the remainder. The proof still checks every read, write and original
+arithmetic operation, the returned length and the unchanged suffix.
+
+The compiler can use entry conditions, branch guards and the widths
+of reads. Every site computing a shared expression must satisfy the
+bound. A product used once can be combined with an addition or
+subtraction when the range check establishes that the result fits.
+The machine proof uses [the quotient and product rules](proof/foreign.thy)
+on the instructions in the selected image.
+
+This experiment is off by default. It also leaves the separate tree
+compiler alone. The control graph keeps the ordinary allocation if
+the alternative grows a loop block or the stack frame. The whole
+function may grow by at most one instruction per division removed.
+To compare plans with the same compiler, inspect `body.txt` and
+`facts.txt` from `pel-core compile` with and without `PEL_SCALE=1`.
+Passing `--without range` before `compile` also disables this pass.
 
 ## Reading binary data
 
@@ -971,6 +1213,11 @@ python3 -IB core/verify.py "$src" --image "$work/scalar/body.bin" --python
 
 ## Repeated checks
 
+`sh core/build.sh` prepares Python bytecode in `__pycache__` for faster
+startup. Python checks it against the source content on import. If the
+bytecode is missing or stale, Python loads the current source. Rerun the
+build script to refresh the bytecode after an edit.
+
 A Python `Session` pins its compiler, proof workers and target model.
 Each compilation step depends on its input bytes, including the imported
 declaration for a call. The session can reuse the generated artifacts.
@@ -990,6 +1237,13 @@ does not find it either, because it only knows that the proofs are valid, not
 which theory files they come from. For a run that decides a release, set
 `PEL_MODEL=0`. The model is then proved from the theory files. The store is
 only compared with the result, and any difference is an error.
+
+An ordinary build first looks for a previous choice of machine image
+by the selected source and the requested `--without` options. On a possible
+match it checks the tool and theory contents and relevant settings before
+using the choice, then compares the compiled image with the recorded digest.
+This local report gives no proof. Use `pel verify` to check the supplied code
+against your own contract.
 
 The search for a proof script is remembered on disk, goal by goal, in
 `~/.cache/pel` or in the directory named by `PEL_CACHE`. `PEL_CACHE=0` turns

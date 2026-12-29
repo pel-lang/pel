@@ -1,2 +1,10 @@
 #!/bin/sh
-exec python3 -IB "$(dirname "$(realpath "$0")")/../core/pel.py" "$@"
+exec python3 -ISB -c '
+import os
+import sys
+
+sys.argv.pop(0)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "core"))
+import pel
+pel.command_line()
+' "$0" "$@"

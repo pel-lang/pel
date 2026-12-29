@@ -22,6 +22,7 @@ const OPEN: &str = r#"  have open "readable_image R (p + n) rest"
 pub struct Stacked {
     count: usize,
     data: bool,
+    protected: String,
 }
 
 struct Load {
@@ -33,7 +34,28 @@ impl Stacked {
     pub fn of(function: &Function) -> Option<Self> {
         let count = function.bare().signature.stacked();
         let data = !function.tables.is_empty();
-        (count > 0).then_some(Self { count, data })
+        (count > 0).then_some(Self {
+            count,
+            data,
+            protected: String::new(),
+        })
+    }
+
+    pub(crate) fn protected(mut self, function: &Function) -> Self {
+        let sig = &function.signature;
+        let names = [("r", "(lowered r h)".to_string())].into_iter().collect();
+        let size = self.size();
+        for b in sig
+            .real()
+            .filter(|b| b.access == crate::model::Access::Write)
+        {
+            let at = crate::arm::word(b.region.0);
+            let bytes = sig.room(b.region);
+            let gap = format!("separate ({at}) ({bytes})");
+            let gap = crate::module::rename(&names, &gap);
+            write!(self.protected, " /\\ {gap} (r 31) {size}").unwrap();
+        }
+        self
     }
 
     fn loads(&self) -> impl Iterator<Item = Load> {
@@ -77,7 +99,7 @@ impl Stacked {
         }
     }
 
-    fn reference(&self, text: &str, kernel: Option<Kernel>) -> String {
+    pub(crate) fn reference(&self, text: &str, kernel: Option<Kernel>) -> String {
         let mut out = Narrow::inner(text);
         let asked = match (kernel, Still::of(text)) {
             (Some(kernel), _) => {
@@ -98,13 +120,13 @@ define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = 
 define expected (r:num -> num) (h:num -> num) t = expected_low (lowered r h) h t;
 {asked}",
             self.lowered(),
-            self.reads()
+            self.reads() + &self.protected
         )
         .unwrap();
         out
     }
 
-    fn demands(&self, text: &str) -> String {
+    pub(crate) fn demands(&self, text: &str) -> String {
         let given = match text.contains(ASKED) {
             true => "request image".to_string(),
             false => format!("certified{} 16 admitted expected laws image", self.kind()),

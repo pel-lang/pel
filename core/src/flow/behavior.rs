@@ -1,9 +1,10 @@
 mod calls;
+mod dispatch;
 pub(super) mod literals;
 mod stack;
-use super::{build, plain, spec::Render, BTreeMap, End, Flow, Slot};
+use super::{build, plain, spec::Render, BTreeMap, Block, End, Flow, Slot};
 use crate::model::Declaration;
-pub(super) use calls::Source;
+pub(super) use calls::{EventPaths, Source};
 use sharing::Terms;
 use std::collections::BTreeSet;
 
@@ -13,13 +14,25 @@ pub(crate) use tree::prove_tree;
 
 #[derive(Default)]
 pub(super) struct Execution {
+    pub(super) events: bool,
+    pub(super) prefixes: bool,
+    pub(super) private_history: bool,
     pub(super) entry: String,
     pub(super) rules: String,
     pub(super) finish: String,
+    pub(super) local: String,
     pub(super) at: BTreeMap<usize, String>,
+    pub(super) anchors: BTreeMap<usize, String>,
+    pub(super) pause: BTreeMap<usize, String>,
     pub(super) edges: BTreeMap<(usize, usize), String>,
     pub(super) step: BTreeMap<(usize, usize), String>,
-    intro: BTreeMap<(usize, usize), usize>,
+    intro: Introductions,
+}
+
+#[derive(Default)]
+struct Introductions {
+    ids: BTreeMap<(usize, usize), usize>,
+    definitions: String,
 }
 
 pub(super) fn bindings(flow: &Flow) -> BTreeMap<usize, Vec<usize>> {
@@ -44,6 +57,47 @@ fn bound(bindings: &[usize], used: BTreeSet<usize>) -> Result<(), String> {
     Ok(())
 }
 
+fn compatible(a: &Block, b: &Block) -> bool {
+    a.params.len() == b.params.len()
+        && a.fresh.is_some() == b.fresh.is_some()
+        && a.tanks.iter().map(|t| t.0).eq(b.tanks.iter().map(|t| t.0))
+}
+
+fn parameters(source: &Flow, emitted: &Flow) -> Option<BTreeMap<usize, usize>> {
+    let mut map = BTreeMap::new();
+    let mut targets = BTreeSet::new();
+    let (before, after) = (source.heaps(), emitted.heaps());
+    for &k in &source.order {
+        let a = &source.blocks[k];
+        let b = emitted.blocks.get(k)?;
+        if !compatible(a, b) {
+            return None;
+        }
+        for (p, q) in a.owned().zip(b.owned()) {
+            if before.contains(&p) != after.contains(&q)
+                || map.insert(p, q).is_some()
+                || !targets.insert(q)
+            {
+                return None;
+            }
+        }
+    }
+    if source.blocks.len() == emitted.blocks.len() {
+        let mut scopes = bindings(source);
+        for ids in scopes.values_mut() {
+            for p in ids.iter_mut() {
+                *p = *map.get(p)?;
+            }
+            ids.sort_unstable();
+        }
+        if scopes != bindings(emitted) {
+            return None;
+        }
+    }
+    map.retain(|p, q| *p != *q);
+    Some(map)
+}
+
 impl Execution {
     fn for_code(
         body: &build::Body,
@@ -54,28 +108,61 @@ impl Execution {
         let source = &body.graph;
         let n = source.blocks.len();
         let last = emitted.blocks.len();
-        let miss = "the optimized graph needs a separate proof against the selected execution";
-        if source
-            .order
-            .iter()
-            .any(|&k| matches!(source.blocks[k].end, End::Call(..)))
-            && !emitted
-                .order
+        let calls = |flow: &Flow| {
+            flow.order
                 .iter()
-                .any(|&k| matches!(emitted.blocks[k].end, End::Call(..)))
-        {
-            return calls::expand(body, emitted, fused, family);
+                .filter(|&&k| matches!(flow.blocks[k].end, End::Call(..)))
+                .count()
+        };
+        let retained = calls(emitted);
+        if calls(source) > retained {
+            if !family.earlier.is_empty() {
+                return calls::expand(body, emitted, fused, family);
+            }
+            if retained == 0 {
+                return Err("an event proof needs the helper calls in the ordinary code".into());
+            }
         }
+        if !emitted.dispatch_exits.is_empty() && !family.events {
+            if let Some(paths) = dispatch::align(body, emitted, fused, family)? {
+                return Ok(paths);
+            }
+        }
+        let direct = Self::direct(body, emitted, fused, family);
+        if direct.is_err()
+            && !family.events
+            && n < last
+            && emitted.glides.is_empty()
+            && emitted.vector_loops.is_empty()
+        {
+            return calls::expand(body, emitted, fused, family).or(direct);
+        }
+        direct
+    }
+
+    fn direct(
+        body: &build::Body,
+        emitted: &Flow,
+        fused: &BTreeSet<usize>,
+        family: &calls::Family<'_>,
+    ) -> Result<Self, String> {
+        let source = &body.graph;
+        let n = source.blocks.len();
+        let last = emitted.blocks.len();
+        let miss = "the optimized graph needs a separate proof against the selected execution";
         if n > last {
             return Err(miss.into());
         }
-        let mut paths = Self::of(body, fused, Some(emitted), family)?;
+        let names = parameters(source, emitted).ok_or(miss)?;
+        if family.events && !names.is_empty() {
+            return Err(miss.into());
+        }
+        let mut paths = Self::using(body, fused, Some(emitted), family, &names)?;
         if n == last {
-            if bindings(source) != bindings(emitted)
-                || source
-                    .order
-                    .iter()
-                    .any(|&k| source.blocks[k].targets() != emitted.blocks[k].targets())
+            if source
+                .order
+                .iter()
+                .any(|&k| source.blocks[k].targets() != emitted.blocks[k].targets())
             {
                 return Err(miss.into());
             }
@@ -90,6 +177,10 @@ impl Execution {
             let step = paths.step.get(&(k, h)).ok_or(miss)?.clone();
             if source.blocks[k].targets() != [h] || !gates.insert(k) {
                 return Err(miss.into());
+            }
+            if !family.events && emitted.blocks[k].targets() == [top] {
+                paths.step.insert((k, top), step);
+                continue;
             }
             for gate in emitted.blocks[k].targets() {
                 if gate < n || owners.insert(gate, top).is_some() {
@@ -111,7 +202,7 @@ impl Execution {
                 return Err(miss.into());
             }
             let mut pending = vec![top];
-            let from = &source.blocks[header].params;
+            let from = &emitted.blocks[header].params;
             let to = &emitted.blocks[top].params;
             if from.len() > to.len() {
                 return Err(miss.into());
@@ -120,7 +211,7 @@ impl Execution {
                 .iter()
                 .copied()
                 .zip(to.iter().copied())
-                .chain(source.blocks[header].fresh.zip(emitted.blocks[top].fresh))
+                .chain(emitted.blocks[header].fresh.zip(emitted.blocks[top].fresh))
                 .map(|(p, q)| (plain(Slot::Param(p)), plain(Slot::Param(q))))
                 .collect::<Vec<_>>();
             let mapping = names.iter().map(|(x, y)| (x.as_str(), y.clone())).collect();
@@ -145,9 +236,6 @@ impl Execution {
         }
         let mut joins = BTreeSet::new();
         for &k in &source.order {
-            if source.blocks[k].owned().ne(emitted.blocks[k].owned()) {
-                return Err(miss.into());
-            }
             if gates.contains(&k) {
                 continue;
             }
@@ -214,9 +302,44 @@ impl Execution {
         emitted: Option<&Flow>,
         family: &calls::Family<'_>,
     ) -> Result<Self, String> {
+        Self::using(body, fused, emitted, family, &BTreeMap::new())
+    }
+
+    fn using(
+        body: &build::Body,
+        fused: &BTreeSet<usize>,
+        emitted: Option<&Flow>,
+        family: &calls::Family<'_>,
+        parameters: &BTreeMap<usize, usize>,
+    ) -> Result<Self, String> {
+        let labels = parameters
+            .iter()
+            .map(|(&p, &q)| (plain(Slot::Param(p)), plain(Slot::Param(q))))
+            .collect::<Vec<_>>();
+        let labels = labels
+            .iter()
+            .map(|(p, q)| (p.as_str(), q.clone()))
+            .collect();
+        let mapped = |text: String| {
+            if parameters.is_empty() {
+                text
+            } else {
+                crate::module::rename(&labels, &text)
+            }
+        };
         let flow = &body.graph;
         let heap = flow.heaps();
-        let scopes = bindings(flow);
+        let mut scopes = bindings(flow);
+        if family.events {
+            let hidden = flow
+                .blocks
+                .iter()
+                .filter_map(|b| b.tank())
+                .collect::<BTreeSet<_>>();
+            for ids in scopes.values_mut() {
+                ids.retain(|p| !hidden.contains(p));
+            }
+        }
         let tables = family.tables;
         let text = Terms::new(flow, &heap, &family.tag, tables);
         let relation = format!("follow{}", family.tag);
@@ -270,12 +393,11 @@ impl Execution {
             }
             Ok::<_, String>(apply(point, words, states))
         };
+        let private = family.events && !family.tag.is_empty();
         let mut out = Execution {
-            entry: if tables.entry.is_empty() {
-                format!(" {{ apply {relation}_rule1 }}")
-            } else {
-                format!(" {{ apply {relation}_rule1 >> assumption }}")
-            },
+            events: family.events,
+            private_history: private,
+            entry: format!(" {{ {} }}", tables.start(&relation)),
             finish: apply(
                 last,
                 (0..flow.answers).map(|k| plain(Slot::Answer(k))).collect(),
@@ -283,16 +405,32 @@ impl Execution {
             ),
             ..Execution::default()
         };
+        let (prior, current, later, initial) = if private {
+            (
+                " (prior:journal)",
+                " prior log",
+                " prior later",
+                " prior prior",
+            )
+        } else if family.events {
+            ("", " log", " later", " NoEvents")
+        } else {
+            ("", "", "", "")
+        };
+        out.finish.push_str(current);
+        let waiting = format!("waiting{}", family.tag);
+        let history = if private { " prior" } else { "" };
+        let mut pauses = Vec::new();
         let mut steps = vec![format!(
-            "(!(r:num -> num) (h:num -> num){}. {}{})",
+            "(!(r:num -> num) (h:num -> num){}{prior}. {}{}{initial})",
             tables.typed,
             tables.entry,
             state(first, None)?
         )];
         for &k in &flow.order {
             let block = &flow.blocks[k];
-            let here = state(k, None)?;
-            out.at.insert(k, here.clone());
+            let here = state(k, None)? + current;
+            out.at.insert(k, mapped(here.clone()));
             let prefix = match block.entries.as_slice() {
                 [from] if fused.contains(&k) => out
                     .step
@@ -327,21 +465,64 @@ impl Execution {
                 .iter()
                 .map(|&p| plain(Slot::Param(p)))
                 .collect::<Vec<_>>();
-            let mut names = params
-                .iter()
-                .map(|n| format!(" \"{n}\""))
-                .collect::<String>();
+            let mut names = mapped(
+                params
+                    .iter()
+                    .map(|n| format!(" \"{n}\""))
+                    .collect::<String>(),
+            );
+            if private {
+                typed.push_str(prior);
+                names.push_str(" \"prior\"");
+            }
+            if family.events {
+                typed.push_str(" (log:journal)");
+                names.push_str(" \"log\"");
+            }
+            let mut advances = false;
             if let End::Call(index, args, next) = &block.end {
-                let (bound, passed) =
+                let position = guards.len() + args.len();
+                let (bound, passed, changed) =
                     family.call(&text, args, *index, (k, *next), &scopes[&k], &mut guards)?;
+                if changed {
+                    let callee = index + 1;
+                    let before = text.show(block.left.ok_or("missing memory before call")?, &plain);
+                    let conditions = guards[..position]
+                        .iter()
+                        .map(|t| format!("({t}) ==> "))
+                        .collect::<String>();
+                    let nested = format!("waiting_{callee} sent {before} log trail pending seen");
+                    pauses.push(format!("(!r h{typed} (sent:num -> num) (trail:journal) (pending:num -> num) (seen:num -> num). {conditions}{nested} ==> {waiting} r h{history} trail pending seen)"));
+                    if let Some(emitted) = emitted {
+                        let apply = format!(
+                            "apply {waiting}_rule{} \"r\" \"h\"{names} \"q\"",
+                            pauses.len()
+                        );
+                        let proof = text.justify(
+                            emitted,
+                            k,
+                            &apply,
+                            &prefix,
+                            position + 1,
+                            &format!("{waiting} r h{history} trail pending seen"),
+                        );
+                        out.pause.insert(k, proof);
+                    }
+                }
                 typed.push_str(&bound);
                 names.push_str(&passed);
+                advances = changed;
             }
-            let mut edge = |to, extra: Option<String>, result: String| {
+            let mut edge = |to, extra: Option<String>, mut result: String| {
+                if advances {
+                    result.push_str(later);
+                } else {
+                    result.push_str(current);
+                }
                 if emitted.is_some_and(|f| !f.vector_loops.is_empty())
                     && !matches!(block.end, End::Return(..))
                 {
-                    out.edges.insert((k, to), result.clone());
+                    out.edges.insert((k, to), mapped(result.clone()));
                 }
                 let mut terms = guards.clone();
                 terms.extend(extra);
@@ -354,7 +535,7 @@ impl Execution {
                     "(!r h{}{typed}. {conditions}{result})",
                     tables.typed
                 ));
-                out.intro.insert((k, to), steps.len());
+                out.intro.ids.insert((k, to), steps.len());
                 if let Some(emitted) = emitted {
                     let apply = format!(
                         "apply {relation}_rule{} \"r\" \"h\"{}{names}",
@@ -365,7 +546,8 @@ impl Execution {
                     if matches!(block.end, End::Call(..)) {
                         value = calls::received(flow, to, &value);
                     }
-                    let proof = text.justify(emitted, k, &apply, &prefix, terms.len(), &value);
+                    let proof =
+                        text.justify(emitted, k, &apply, &prefix, terms.len(), &mapped(value));
                     out.step.insert((k, to), proof);
                 }
             };
@@ -394,12 +576,23 @@ impl Execution {
                 _ => return Err("expected a control graph with matching returns".into()),
             }
         }
+        out.intro.definitions = text.names().join(", ");
         out.rules = text.definitions()
             + &format!(
                 "inductive {relation} [rules]:\n  {};\n",
                 steps.join(" /\\\n  ")
             );
-        tables.project(flow, &mut out);
+        if family.events {
+            if pauses.is_empty() {
+                out.rules.push_str(&format!("define {waiting} (r:num -> num) (h:num -> num){prior} (trail:journal) (pending:num -> num) (seen:num -> num) = F;\n"));
+            } else {
+                out.rules.push_str(&format!(
+                    "inductive {waiting} [rules]:\n  {};\n",
+                    pauses.join(" /\\\n  ")
+                ));
+            }
+        }
+        tables.project(&family.tag, flow, &mut out);
         Ok(out)
     }
 }
@@ -435,7 +628,7 @@ pub struct Behavior {
 }
 
 pub fn behavior(src: &str) -> Result<Behavior, String> {
-    let f = crate::parse::parse(src)?;
+    let f = super::prefix::source(src)?;
     let mut source = Source::new(&f)?;
     let mut law = crate::model::declare(&f)?;
     if !f.tables.is_empty() {

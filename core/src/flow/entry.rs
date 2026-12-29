@@ -27,8 +27,26 @@ impl Entry {
         }
     }
 
+    pub(crate) fn fixed_room(function: &Function) -> bool {
+        use crate::model::{Access, Unit, Width};
+        let mut rooms = function.signature.real();
+        let Some(room) = rooms.next() else {
+            return false;
+        };
+        function.effects
+            && function.result == Width::Word
+            && function.others.is_empty()
+            && function.signature.scalars.is_empty()
+            && rooms.next().is_none()
+            && room.region.0 == 0
+            && room.access == Access::Write
+            && room.unit == Unit::BYTE
+            && !room.known
+            && !room.crew
+    }
+
     pub fn sizes(&self) -> Vec<Option<u64>> {
-        drive::size_hints(&self.function)
+        drive::size_hints(&self.function, Self::fixed_room(&self.function))
     }
 
     pub fn fits(&self, rooms: &[u64]) -> Result<(), String> {
@@ -39,7 +57,11 @@ impl Entry {
             self.stage.set(Some(stage));
             Ok(flow)
         });
-        drive::fits_contract(result.as_ref().map_err(Clone::clone)?, rooms)
+        drive::fits_contract(
+            result.as_ref().map_err(Clone::clone)?,
+            rooms,
+            Self::fixed_room(&self.function),
+        )
     }
 }
 

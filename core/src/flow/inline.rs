@@ -1,6 +1,6 @@
 use super::even;
 use crate::model::{Buffer, Signature, Width};
-use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
+use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Pace, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,7 +200,13 @@ impl Scope {
                 Stmt::For(n, a, b, body) => {
                     Stmt::For(self.own(n), self.expr(a)?, self.expr(b)?, self.lines(body)?)
                 }
-                Stmt::While(c, body) => Stmt::While(self.condition(c)?, self.lines(body)?),
+                Stmt::While(test, body) => {
+                    let test = match test {
+                        Pace::Test(c) => Pace::Test(self.condition(c)?),
+                        Pace::Rank(c) => Pace::Rank(self.condition(c)?),
+                    };
+                    Stmt::While(test, self.lines(body)?)
+                }
                 Stmt::Loop(body) => Stmt::Loop(self.lines(body)?),
                 Stmt::Continue => Stmt::Continue,
                 Stmt::Break => Stmt::Break,

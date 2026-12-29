@@ -34,6 +34,7 @@ mod order;
 mod pages;
 pub use pages::page_plan;
 mod parts;
+mod placement;
 mod prefix;
 pub(crate) use prefix::guard as expand_patterns;
 mod proof;
@@ -42,6 +43,7 @@ mod reuse;
 mod ring;
 mod rounds;
 pub(crate) mod sample;
+mod scale;
 mod scan;
 pub mod separate;
 mod sieve;
@@ -66,10 +68,12 @@ use std::sync::Arc;
 
 use build::build;
 use drive::Part;
-pub use drive::{compile, constants, fits, sizes, Feedback, Goal, RunChecks};
-pub(crate) use drive::{library, measured, scans};
+pub use drive::{compile, constants, fits, placed, sizes, Feedback, Goal, RunChecks};
+pub(crate) use drive::{iterates, library, measured, scans};
 pub use entry::{Entry, Prepared};
 pub use frame::{proof_frames, FrameWords};
+pub use proof::events::{events, prefixes, process};
+pub use proof::process::LinuxEntry;
 pub use proof::workers;
 pub(crate) use proof::{File, SPILL};
 pub use reuse::Helpers;
@@ -374,6 +378,7 @@ pub struct Flow {
     asked: Vec<Claim>,
     freed: Vec<(usize, Claim)>,
     found: BTreeMap<usize, Vec<Claim>>,
+    patterns: BTreeMap<usize, prefix::Pattern<Claim>>,
     answers: usize,
     words: usize,
     rich: bool,
@@ -394,6 +399,7 @@ pub struct Flow {
     seats: BTreeMap<Term, u16>,
     spots: BTreeMap<Term, (Term, Term, u8)>,
     joints: BTreeMap<Term, merge::Joint>,
+    arithmetic_steps: BTreeMap<Term, scale::Step>,
     shaded: bool,
     lanes: bool,
     turning: bool,

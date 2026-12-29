@@ -186,7 +186,7 @@ impl<'a> Builder<'a> {
                 }
                 (n.as_str(), Some(start), length, body)
             }
-            Stmt::While(c, body) => {
+            Stmt::While(crate::parse::Pace::Test(c), body) => {
                 let (Expr::Name(n), Cmp::Lt, Expr::Length(region)) = (&c.0, c.1, &c.2) else {
                     return Err(
                         "a loop condition needs a part such as 'i < n' that shows its progress"

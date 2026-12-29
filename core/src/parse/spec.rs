@@ -858,24 +858,36 @@ impl Expr {
 
 impl super::Condition {
     pub(crate) fn sought(&self) -> Option<[Claim; 3]> {
+        self.search_parts(false)
+    }
+
+    fn search_parts(&self, postcondition: bool) -> Option<[Claim; 3]> {
         let Self(a, op, b) = self;
-        let (answer, found) = match b {
-            Expr::Find(..) => (a, b),
-            _ => (b, a),
+        let (answer, found) = match (a, b) {
+            (Expr::Name(_), _) => (a, b),
+            (_, Expr::Name(_)) => (b, a),
+            _ => return None,
         };
+        let (found, old) = match found {
+            Expr::Old(inner) if postcondition => (inner.as_ref(), true),
+            other => (other, false),
+        };
+        let snapshot = |x: Expr| if old { Expr::Old(Box::new(x)) } else { x };
         let Expr::Find(source, needle) = found else {
             return None;
         };
-        if *op != Cmp::Eq || !matches!(answer, Expr::Name(_)) || needle.searches() {
+        if *op != Cmp::Eq || needle.searches() {
             return None;
         }
         let index = "$index".to_string();
         let at = Box::new(Expr::Name(index.clone()));
         let (source, base, end) = match source.as_ref() {
             Expr::Name(name) => (name, None, Expr::Length(name.clone())),
-            Expr::Slice(name, lo, hi) if !lo.searches() && !hi.searches() => {
-                (name, Some(lo), Expr::Minus(hi.clone(), lo.clone()))
-            }
+            Expr::Slice(name, lo, hi) if !lo.searches() && !hi.searches() => (
+                name,
+                Some(lo),
+                snapshot(Expr::Minus(hi.clone(), lo.clone())),
+            ),
             _ => return None,
         };
         let read = |at| {
@@ -883,8 +895,9 @@ impl super::Condition {
                 None => at,
                 Some(start) => Box::new(Expr::Plus(start.clone(), at)),
             };
-            Expr::At(source.clone(), at, crate::model::Part::Element)
+            snapshot(Expr::At(source.clone(), at, crate::model::Part::Element))
         };
+        let needle = snapshot(needle.as_ref().clone());
         let claim = |range, guards, goal| Claim {
             range,
             guards,
@@ -892,8 +905,8 @@ impl super::Condition {
         };
         let test = |op| Self(answer.clone(), op, end.clone());
         let hit = read(Box::new(answer.clone()));
-        let hit = Self(hit, Cmp::Eq, needle.as_ref().clone());
-        let miss = Self(read(at), Cmp::Ne, needle.as_ref().clone());
+        let hit = Self(hit, Cmp::Eq, needle.clone());
+        let miss = Self(read(at), Cmp::Ne, needle);
         let range = Some((index, Expr::Num(0), answer.clone()));
         Some([
             claim(None, Vec::new(), test(Cmp::Le)),
@@ -916,7 +929,7 @@ impl super::Claim {
     }
 
     pub(crate) fn sought(&self) -> Option<[Self; 3]> {
-        let parts = self.plain()?.sought()?;
+        let parts = self.plain()?.search_parts(true)?;
         matches!(&parts[0].goal.0, Expr::Name(name) if name == "result").then_some(parts)
     }
 

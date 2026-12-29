@@ -84,7 +84,7 @@ impl Searches {
                 out.extend([
                     Line(line, Stmt::Let(target, input, false, None)),
                     Line(line, Stmt::Let(cursor, origin, true, None)),
-                    Line(line, Stmt::While(test, body)),
+                    Line(line, Stmt::While(Pace::Test(test), body)),
                     Line(line, Stmt::Assert(search)),
                 ]);
                 *expr = found;

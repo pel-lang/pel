@@ -1,0 +1,14 @@
+use system;
+
+fn relay(room: &mut [u8]) -> (usize, error) with io {
+    let (n, error) = read(INPUT, room);
+    if error != 0 { return (0, error); }
+    let (m, sent) = write(OUTPUT, room[0..n]);
+    return (m, sent);
+}
+
+pub fn run(args: &[u8], room: &mut [u8]) -> usize with io {
+    let (_, error) = relay(room);
+    if error != 0 { return 1; }
+    return 0;
+}

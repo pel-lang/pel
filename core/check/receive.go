@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -21,9 +22,10 @@ type object struct {
 }
 
 type linked struct {
-	Path   string
-	SHA256 string
-	Symbol string
+	Path    string
+	SHA256  string
+	Symbol  string
+	Process bool `json:",omitempty"`
 }
 
 type layer struct {
@@ -71,6 +73,8 @@ type receipt struct {
 	Client            string        `json:",omitempty"`
 	Layers            []composition `json:",omitempty"`
 	Image             string
+	Text              string `json:",omitempty"`
+	Room              uint64 `json:",omitempty"`
 	Linked            string `json:",omitempty"`
 	Symbol            string `json:",omitempty"`
 	Platform          string `json:",omitempty"`
@@ -262,6 +266,15 @@ func approved(d *delta, st *state, role int) []byte {
 		for _, name := range []string{"possible", "definition_ok", "safe_steps", "laws", "guaranteed", "offered"} {
 			_, defined := d.defs[name]
 			need(defined, "missing obligation definition "+name)
+		}
+		if room, ok := d.defs["linux_room"]; ok {
+			_, present := d.defs["prologue"]
+			need(present, "missing Linux entry")
+			size, ok := cnum(thaw(room)[0])
+			need(ok && size.Sign() > 0 && size.BitLen() <= 32, "invalid Linux room")
+			start := byteList("prologue")
+			need(len(start) == 20, "unexpected Linux prologue")
+			return binary.LittleEndian.AppendUint32(start, uint32(size.Uint64()))
 		}
 	case 7:
 		need(len(st.proved) == 1 && st.proved[0].label == "source_valid", "expected the source theorem")
@@ -480,6 +493,9 @@ func (s *session) verify(line []byte) (r receipt) {
 		r.Layers = append(r.Layers, composition{x.Policy.SHA256, x.Caller.SHA256, x.Assembly.SHA256, 0})
 	}
 	need(marked(files) == len(q.Pieces), "misplaced proof piece")
+	if q.Linked != nil && q.Linked.Process {
+		need(q.Policy == nil && len(q.Layers) == 0, "a process needs a direct execution proof")
+	}
 	eligible := q.Linked != nil && q.Policy != nil && len(q.Layers) == 0
 	var key [32]byte
 	if eligible {
@@ -493,8 +509,9 @@ func (s *session) verify(line []byte) (r receipt) {
 			}
 		}
 	}
+	var declaration []byte
 	if !r.Retained {
-		s.checkImage(q, files, data, &r)
+		declaration = s.checkImage(q, files, data, &r)
 	}
 	if q.Linked != nil {
 		l := q.Linked
@@ -505,6 +522,9 @@ func (s *session) verify(line []byte) (r receipt) {
 		need(r.Linked == l.SHA256, "wrong executable digest")
 		r.Symbol = l.Symbol
 		r.Platform = checkLinkedImage(executable, []exportCode{{name: l.Symbol, body: data}}, nil)
+		if l.Process {
+			r.Text, r.Room = checkProcess(executable, data, declaration, l.Symbol)
+		}
 	}
 	if eligible && !r.Retained {
 		s.linked.add(key, r)
@@ -514,13 +534,18 @@ func (s *session) verify(line []byte) (r receipt) {
 	return
 }
 
-func (s *session) checkImage(q request, files []object, data []byte, r *receipt) {
-	var image []byte
+func (s *session) checkImage(q request, files []object, data []byte, r *receipt) []byte {
+	var image, declaration []byte
 	for i, n := range s.replay(files, r) {
+		if files[i].Piece {
+			continue
+		}
 		if i >= pieceRole {
 			i -= len(q.Pieces)
 		}
-		if i == 8 {
+		if i == 6 {
+			declaration = n.image
+		} else if i == 8 {
 			image = n.image
 		} else if i >= 12 && i%3 == 1 {
 			need(len(n.image) > 0 && len(n.image)%4 == 0 && len(n.image)+len(image) <= len(data), "invalid caller size")
@@ -531,4 +556,43 @@ func (s *session) checkImage(q request, files []object, data []byte, r *receipt)
 		}
 	}
 	need(bytes.Equal(image, data), "the submitted bytes differ from the proved image")
+	return declaration
+}
+
+func checkProcess(file, body, declaration []byte, name string) (string, uint64) {
+	const base, start, text, room = 0x400000, 4096, 4120, 0x10000000
+	need(len(declaration) == 24, "expected the Linux process premises")
+	size := uint64(binary.LittleEndian.Uint32(declaration[20:]))
+	end := uint64(text + len(body))
+	need(size != 0 && base+end <= room && end <= uint64(len(file)), "invalid process extent")
+	var header bytes.Buffer
+	order := binary.LittleEndian
+	head := elf.Header64{
+		Type: uint16(elf.ET_EXEC), Machine: uint16(elf.EM_AARCH64), Version: 1,
+		Entry: base + start, Phoff: 64, Shoff: (end + 7) &^ 7, Ehsize: 64,
+		Phentsize: 56, Phnum: 3, Shentsize: 64, Shnum: 5, Shstrndx: 4,
+	}
+	copy(head.Ident[:], "\x7fELF\x02\x01\x01")
+	must(binary.Write(&header, order, head))
+	for _, p := range []elf.Prog64{
+		{Type: uint32(elf.PT_LOAD), Flags: 5, Vaddr: base, Paddr: base, Filesz: end, Memsz: end, Align: 65536},
+		{Type: uint32(elf.PT_GNU_STACK), Flags: 6, Align: 16},
+		{Type: uint32(elf.PT_LOAD), Flags: 6, Vaddr: room, Paddr: room, Memsz: size, Align: 65536},
+	} {
+		must(binary.Write(&header, order, p))
+	}
+	header.Write(make([]byte, start-header.Len()))
+	need(bytes.Equal(file[:start], header.Bytes()), "unexpected Linux entry or loading instructions")
+	need(bytes.Equal(file[start:start+20], declaration[:20]) && order.Uint32(file[start+20:text]) == 0xd4000001, "unproved Linux entry")
+	need(bytes.Equal(file[text:end], body), "unproved Linux body")
+	f, err := elf.NewFile(bytes.NewReader(file))
+	must(err)
+	symbols, err := f.Symbols()
+	must(err)
+	for _, s := range symbols {
+		if s.Name == name {
+			need(s.Value == base+text && s.Size == uint64(len(body)), "wrong placement after Linux entry")
+		}
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(file[start:end])), size
 }

@@ -187,3 +187,56 @@ fn scaled(n: usize) -> usize
         behavior(&src.replace("x + x", "x + 1")).unwrap().reference
     );
 }
+
+#[test]
+fn the_same_helper_can_be_expanded_inside_a_loop_and_called_at_both_ends() {
+    let src = r"fn half(x: usize) -> usize { return x / 2; }
+fn outer(src: &[u8], dst: &mut [u8], seed: usize) -> usize stack 128
+    requires dst.len() >= src.len()
+{
+    let mut total = half(seed);
+    for i in 0..src.len() {
+        let byte = half(src[i]);
+        dst[i] = byte;
+        total = total.wrapping_add(byte);
+    }
+    return half(total);
+}";
+    let selected = check(src);
+    let unit = compile(src, Goal::Execution).unwrap();
+    assert_eq!(selected.matches("follow_1 sent").count(), 3);
+    assert_eq!(unit.listing.matches("Ext (Bl ").count(), 2);
+    assert!(unit.candidate.contains("have child"));
+    assert!(selected.contains("(put "));
+    for (a, b) in [
+        ("half(seed)", "half(0)"),
+        ("half(src[i])", "half(0)"),
+        ("dst[i] = byte", "dst[i] = 0"),
+        ("half(total)", "half(seed)"),
+    ] {
+        assert_ne!(selected, behavior(&src.replace(a, b)).unwrap().reference);
+    }
+}
+
+#[test]
+fn an_expanded_argument_keeps_the_next_callees_declaration_number() {
+    let src = r"inline fn low(v: usize) -> usize { return v & 255; }
+fn save(room: &mut [u8], x: usize) -> usize
+    requires room.len() >= 1, x < 256
+{
+    let prior = room[0];
+    room[0] = x;
+    return prior;
+}
+fn rounded(room: &mut [u8], v: usize) -> usize stack 128
+    requires room.len() >= 1
+{
+    let byte = low(v);
+    return save(room, byte);
+}";
+    let selected = check(src);
+    assert!(selected.contains("follow_1 sent h 1 v0 returned"));
+    assert!(selected.contains("follow_2 sent h 1 v1 v2"));
+    let altered = src.replace("save(room, byte)", "save(room, 0)");
+    assert_ne!(selected, behavior(&altered).unwrap().reference);
+}

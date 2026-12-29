@@ -29,6 +29,14 @@ pub(super) struct VectorLoop {
     pub index: usize,
 }
 
+#[derive(Clone, Copy)]
+enum Remainder {
+    Records,
+    Partial,
+    Stores,
+    Overlap,
+}
+
 struct Search {
     climbs: bool,
     turned: bool,
@@ -167,6 +175,18 @@ impl Test {
 }
 
 impl Search {
+    fn remainder(&self) -> Remainder {
+        if self.records() {
+            Remainder::Records
+        } else if self.single || !self.sums.is_empty() {
+            Remainder::Partial
+        } else if self.writes.is_empty() {
+            Remainder::Overlap
+        } else {
+            Remainder::Stores
+        }
+    }
+
     fn wraps(&self) -> bool {
         !self.turned && !self.rounded.is_empty()
     }
@@ -1178,10 +1198,11 @@ impl Flow {
         placed: &mut Vec<usize>,
     ) -> usize {
         let h = search.header;
-        let least = match search.records() {
-            true if search.halves() => search.turns() / 2,
-            true => search.turns(),
-            false => 2.max(4 / search.size.bytes()),
+        let least = match search.remainder() {
+            Remainder::Records if search.halves() => search.turns() / 2,
+            Remainder::Records => search.turns(),
+            Remainder::Overlap => search.lanes(),
+            Remainder::Partial | Remainder::Stores => 2.max(4 / search.size.bytes()),
         };
         let least = self.constant(least);
         let rest = self.term(Node::Sub(search.high, first[search.index]));
@@ -1316,10 +1337,13 @@ impl Flow {
         self.settle(clean, top, args);
         self.clean.insert(clean);
         let turn = turn.inside(tail);
-        match search.sums.is_empty() && !search.single {
-            _ if search.records() => self.last_records(&turn, (at, rest), &enter, &mut placed),
-            true => self.last_step(&turn, (at, rest), &enter, &mut placed),
-            false => self.parts_down(&turn, (held.clone(), rest), search.lanes() / 2, &mut placed),
+        match search.remainder() {
+            Remainder::Records => self.last_records(&turn, (at, rest), &enter, &mut placed),
+            Remainder::Overlap => self.last_window(&turn, at, &enter, &mut placed),
+            Remainder::Stores => self.last_step(&turn, (at, rest), &enter, &mut placed),
+            Remainder::Partial => {
+                self.parts_down(&turn, (held.clone(), rest), search.lanes() / 2, &mut placed)
+            }
         }
         let spot = self.order.iter().position(|&k| k == h).expect("placed");
         self.vector_loops.insert(
@@ -1626,6 +1650,33 @@ impl Flow {
         self.settle(from, h, enter(at));
     }
 
+    fn last_window(
+        &mut self,
+        turn: &Turn,
+        at: Term,
+        enter: &dyn Fn(Term) -> Vec<Term>,
+        placed: &mut Vec<usize>,
+    ) {
+        let search = turn.search;
+        let (h, high, size) = (search.header, search.high, search.size);
+        let lanes = self.constant(search.lanes());
+        let zero = self.constant(0);
+        let back = self.term(Node::Sub(high, lanes));
+        let window = Turn {
+            place: Place::Whole(back),
+            ..*turn
+        };
+        let mask = self.stop_mask(&window);
+        let bits = self.bits_of(turn.block, size, mask);
+        let (none, some) = self.halved(turn.block, Fact(bits, Cmp::Eq, zero), placed);
+        self.settle(none, h, enter(high));
+        let found = self.first_of(some, size, mask);
+        let spot = self.term(Node::Add(back, found));
+        let (after, before) = self.halved(some, Fact(spot, Cmp::Ge, at), placed);
+        self.settle(after, h, enter(spot));
+        self.settle(before, h, enter(at));
+    }
+
     fn last_step(
         &mut self,
         turn: &Turn,
@@ -1635,28 +1686,12 @@ impl Flow {
     ) {
         let search = turn.search;
         let (h, high, size) = (search.header, search.high, search.size);
-        let lanes = self.constant(search.lanes());
-        let zero = self.constant(0);
         let mut from = turn.block;
         let turn = |block: usize, place: Place| Turn {
             place,
             block,
             ..*turn
         };
-        if search.writes.is_empty() {
-            let (long, short) = self.halved(from, Fact(high, Cmp::Ge, lanes), placed);
-            let back = self.term(Node::Sub(high, lanes));
-            let mask = self.stop_mask(&turn(long, Place::Whole(back)));
-            let bits = self.bits_of(long, size, mask);
-            let (none, some) = self.halved(long, Fact(bits, Cmp::Eq, zero), placed);
-            self.settle(none, h, enter(high));
-            let found = self.first_of(some, size, mask);
-            let spot = self.term(Node::Add(back, found));
-            let (after, before) = self.halved(some, Fact(spot, Cmp::Ge, at), placed);
-            self.settle(after, h, enter(spot));
-            self.settle(before, h, enter(at));
-            from = short;
-        }
         let mut step = search.lanes() / 2;
         let mut place: fn(Term, Term) -> Place = Place::Halves;
         while step * size.bytes() >= 4 && step > 1 {
