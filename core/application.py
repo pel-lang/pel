@@ -1,13 +1,18 @@
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
+import functools
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 import component
+from activity import Activity
 from obligations import destination, identity, publish
 from verify import ROOT, SYSTEM, Rejected, digest
 
@@ -21,12 +26,27 @@ def main_source(text):
     return re.search(rb"\bfn\s+main\s*\(\s*\)", cleaned) is not None
 
 
+def checked_symbol(args):
+    if args.command != "check" or not args.function or args.function == ["main"]:
+        return None
+    if len(args.function) != 1:
+        raise Usage("choose one public function of the program")
+    return args.function[0]
+
+
 def validate_options(args):
-    if args.function and args.function not in ("main", ["main"]):
+    symbol = checked_symbol(args)
+    if args.function and args.function not in ("main", ["main"]) and symbol is None:
         raise Usage("a program with fn main() starts at main")
     common = {"work", "command", "file", "function", "link"}
-    allowed = {"build": {"system", "out", "obligations", "host", "objects"}, "run": {"args", "host"}, "check": {"types", "json"}}
-    if args.command == "check" and args.types:
+    allowed = {"build": {"system", "out", "obligations", "host", "objects", "watch"}, "run": {"args", "host"}, "check": {"types", "json"}}
+    if args.command == "check" and (args.component is not None or symbol is not None):
+        allowed["check"] = {"component", "json", "python", "watch", "host", "out", "seconds"}
+        if args.component is not None and args.function:
+            raise Usage("--component takes its function name from the declaration")
+        if args.watch and (args.out or args.seconds is not None):
+            raise Usage("use --out and --seconds without --watch")
+    elif args.command == "check" and args.types:
         allowed["check"].add("watch")
         if args.watch and args.json:
             raise Usage("--watch goes on until Ctrl-C, use --json without it")
@@ -69,11 +89,38 @@ def inventory(listing):
     return units
 
 
-def link(folder, output, *files):
+@functools.cache
+def linker():
+    plan = subprocess.check_output([compiler(), "linker"])
+    head, _, tail = plan.partition(b"\0\0")
+    before = os.fsdecode(head).split("\0")
+    after = os.fsdecode(tail).split("\0")
+    if not all(before) or not all(after):
+        raise Usage("invalid link command from the compiler")
+    return before, after
+
+
+def start_link(folder, output, *files):
     try:
-        subprocess.run(["cc", "-O3", folder / "unit.o", *files, "-o", output], check=True)
-    except FileNotFoundError:
-        raise Usage("install the system C toolchain to link an executable") from None
+        objects = [folder / "unit.o"]
+        for path in files:
+            if path.suffix == ".c":
+                obj = path.with_suffix(".o")
+                subprocess.run(["cc", "-O3", "-include", folder / "pel_host.h", "-c", path, "-o", obj], check=True)
+                path = obj
+            objects.append(path)
+        if any(path.suffix == ".c" for path in files):
+            return subprocess.Popen(["cc", *objects, "-o", output])
+        before, after = linker()
+        return subprocess.Popen([*before, *objects, *after, "-o", output])
+    except FileNotFoundError as error:
+        raise Usage(f"install the system build tools to run {error.filename}") from None
+
+
+def link(folder, output, *files):
+    with start_link(folder, output, *files) as job:
+        if job.wait():
+            raise subprocess.CalledProcessError(job.returncode, job.args)
 
 
 def output_paths(paths, originals, root, folder):
@@ -172,38 +219,47 @@ def links(folder, pairs):
     return options, external, objects
 
 
-def poll(process):
-    process.stdin.write(b"?")
+def request(process, op):
+    process.stdin.write(op)
     process.stdin.flush()
     header = process.stdout.readline().split()
-    if len(header) != 2 or header[0] not in (b"units", b"error", b"same") or not header[1].isdigit():
+    allowed = {b"!": (b"same", b"dirty"), b"@": (b"paths",),
+               b"?": (b"units", b"built", b"error", b"same")}[op]
+    if len(header) != 2 or header[0] not in allowed or not header[1].isdigit():
         raise Usage("the compiler stopped watching the program")
     kind, size = header[0], int(header[1])
     data = process.stdout.read(size)
     if len(data) != size:
         raise Usage("incomplete reply from the compiler")
+    return kind, data if op == b"@" else data.decode()
+
+
+def poll(process):
+    kind, data = request(process, b"?")
     if kind == b"same":
         return None
     if kind == b"error":
-        return data.decode()
+        return data
     try:
-        return inventory(data.decode())
+        return inventory(data)
     except Usage as error:
         return str(error)
 
 
 def updates(process):
-    pending = None
-    while True:
-        latest = poll(process)
-        if latest is not None:
-            pending = latest
-            time.sleep(0.008)
-            continue
-        if pending is not None:
-            yield pending
-            pending = None
-        time.sleep(0.04)
+    with closing(Activity()) as changes:
+        pending = None
+        while True:
+            latest = poll(process)
+            if latest is not None:
+                changes.follow(request(process, b"@")[1])
+                pending = latest
+                time.sleep(0.008)
+                continue
+            if pending is not None:
+                yield pending
+                pending = None
+            changes.pause()
 
 
 def watch(args):
@@ -226,6 +282,131 @@ def watch(args):
         return 0
 
 
+class LastLink:
+    def __init__(self, reuse):
+        self.reuse = reuse
+        self.previous = None
+
+    @contextmanager
+    def launch(self, folder, files):
+        path = folder / "program"
+        if self.reuse:
+            objects = [folder / "unit.o", *files]
+            inputs = tuple((obj.relative_to(folder), obj.read_bytes()) for obj in objects)
+            if self.previous and self.previous[0] == inputs:
+                path.write_bytes(self.previous[1])
+                yield None
+                return
+        with start_link(folder, path, *files) as job:
+            yield job
+        if self.reuse and not job.returncode:
+            self.previous = inputs, path.read_bytes()
+
+
+@dataclass(frozen=True)
+class Generation:
+    process: subprocess.Popen
+    folder: Path
+    components: dict
+    reused: int
+    total: int
+    job: subprocess.Popen | None
+
+    def program(self):
+        if self.job and self.job.wait():
+            raise Rejected("link failed")
+        return self.folder / "program"
+
+    def current(self):
+        if self.job:
+            self.job.wait()
+        return request(self.process, b"!")[0] == b"same"
+
+
+def generations(args, out=None):
+    if any(p.suffix != ".c" for p in args.host):
+        raise Usage("--host expects a C source file")
+    links = list(link_files(args.link))
+    linker = LastLink(args.watch and out is None and not args.host and not links)
+    originals = [args.file, *args.host, *(p for pair in args.link for p in pair)]
+    with tempfile.TemporaryDirectory() as temp:
+        frame = Path(temp) / "frame"
+        command = [compiler(), "watch-build", args.file, ROOT / "lib", SYSTEM, frame]
+        symbol = checked_symbol(args)
+        if symbol is not None:
+            command.extend(["--claim", symbol])
+        for files in links:
+            command.extend(files)
+        for path in args.host:
+            command.extend(["--host", path])
+        with (subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process,
+              closing(Activity()) as changes):
+            imports = {name: frame / f"import{i}.o" for i, (name, _, _) in enumerate(links)}
+            while True:
+                kind, data = request(process, b"?")
+                if kind == b"same":
+                    changes.pause()
+                    continue
+                try:
+                    if args.watch:
+                        changes.follow(request(process, b"@")[1])
+                    if kind == b"built":
+                        counts, listing = data.split("\n", 1)
+                        reused, total = map(int, counts.split())
+                        units = inventory(listing)
+                        if out is not None:
+                            output_paths([out], originals, args.file, frame)
+                        objects = imports.copy()
+                        collect_components(frame, units, {}, objects)
+                        parts = {name: (path.with_suffix(".peli") if name in imports
+                                        else frame / "inputs" / f"{name}.peli", path)
+                                 for name, path in objects.items()}
+                        files = [*objects.values(), *adapter_files(frame, args.host)]
+                        try:
+                            with linker.launch(frame, files) as job:
+                                state = Generation(process, frame, parts, reused, total, job)
+                                if request(process, b"!")[0] == b"same":
+                                    yield state
+                            continue
+                        except subprocess.CalledProcessError:
+                            result = "link failed"
+                    elif kind == b"error":
+                        result = data
+                    else:
+                        raise Usage("unexpected build reply from the compiler")
+                    if request(process, b"!")[0] == b"same":
+                        yield result
+                finally:
+                    if frame.exists():
+                        shutil.rmtree(frame)
+
+
+def watch_build(args):
+    validate_options(args)
+    if args.system != SYSTEM:
+        raise Usage("build an executable on its target system")
+    if args.objects or args.obligations:
+        raise Usage("save --objects or --obligations in a single build without --watch")
+    out = args.out or Path(args.file.stem)
+    try:
+        with closing(generations(args, out)) as builds:
+            for state in builds:
+                if isinstance(state, str):
+                    print(state, flush=True)
+                else:
+                    if not state.current():
+                        continue
+                    try:
+                        install(state.program(), out)
+                    except Rejected as error:
+                        print(error, flush=True)
+                    else:
+                        print(f"wrote {out}, reused {state.reused} of {state.total} functions, machine obligations open", flush=True)
+                print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
+    except KeyboardInterrupt:
+        return 0
+
+
 def collect_components(folder, units, external, objects):
     for unit in units.values():
         if unit["kind"] != "component":
@@ -243,8 +424,6 @@ def keep_objects(path, objects):
     if path is None:
         yield
         return
-    if not objects:
-        raise Usage("--objects needs a component or --link")
     with ExitStack() as undo:
         path.mkdir(mode=0o700)
         undo.callback(path.rmdir)
@@ -257,23 +436,27 @@ def keep_objects(path, objects):
         undo.pop_all()
 
 
-def hosts(folder, sources):
+def adapter_files(folder, sources):
     header = folder / "pel_host.h"
     if not header.exists():
         if sources:
             raise Usage("--host requires at least one extern fn")
-        return {}, []
+        return []
     if any(p.suffix != ".c" for p in sources):
         raise Usage("--host expects a C source file")
-    records = {"pel_host.h": identity(header.read_bytes())}
-    objects = ["-include", header]
-    for i, src in enumerate([ROOT / "lib/platform.c", *sources]):
-        path = folder / ("platform.c" if not i else f"host{i}.c")
+    return [folder / "pel.platform.o", *(folder / f"host{i+1}.c" for i in range(len(sources)))]
+
+
+def hosts(folder, sources):
+    files = adapter_files(folder, sources)
+    if not files:
+        return {}, []
+    records = {p.name: identity(p.read_bytes()) for p in [folder / "pel_host.h", files[0]]}
+    for path, src in zip(files[1:], sources):
         data = src.read_bytes()
         path.write_bytes(data)
         records[path.name] = identity(data)
-        objects.append(path)
-    return records, objects
+    return records, files
 
 
 def application(args, source):
@@ -300,8 +483,10 @@ def application(args, source):
         paths = [p for p in (out, args.obligations, args.objects) if p is not None]
         originals = [args.file, *args.host, *(p for pair in args.link for p in pair)]
         if native:
-            originals.append(ROOT / "lib/platform.c")
+            objects["pel.platform"] = folder / "pel.platform.o"
         output_paths(paths, originals, args.file, folder)
+        program = folder / "unit.o"
+        objects["pel.program"] = program
         if args.obligations is None:
             link(folder, binary, *files)
             with keep_objects(args.objects, objects):
@@ -324,6 +509,7 @@ def application(args, source):
                     "components": external,
                     "host": native,
                     "functions": units,
+                    "object": identity(program.read_bytes()),
                     "executable": identity(binary.read_bytes()),
                     "open": ["function_behavior", "memory_and_effects", "calls", "runtime", "linkage", "program_behavior"],
                 }

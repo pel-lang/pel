@@ -58,12 +58,20 @@ impl Object {
         self.encode_group(linux, 0)
     }
 
+    pub fn encode_writable(&self, linux: bool) -> Result<Vec<u8>> {
+        self.write(linux, 0, true)
+    }
+
     pub(crate) fn encode_group(&self, linux: bool, shared: usize) -> Result<Vec<u8>> {
+        self.write(linux, shared, false)
+    }
+
+    fn write(&self, linux: bool, shared: usize, writable: bool) -> Result<Vec<u8>> {
         let table = self.table(shared)?;
         if linux {
-            elf::encode(self, &table)
+            elf::encode(self, &table, writable)
         } else {
-            macho::encode(self, &table)
+            macho::encode(self, &table, writable)
         }
     }
 

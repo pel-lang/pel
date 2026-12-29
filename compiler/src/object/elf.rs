@@ -16,7 +16,7 @@ struct Section {
     stride: usize,
 }
 
-pub(super) fn encode(object: &Object, table: &Table<'_>) -> Result<Vec<u8>> {
+pub(super) fn encode(object: &Object, table: &Table<'_>, writable: bool) -> Result<Vec<u8>> {
     let mut names = Bytes(vec![0]);
     let mut symbols = Bytes(vec![0; 24]);
     for (section, name, bytes) in [(TEXT, "$x", &object.text), (DATA, "$d", &object.data)] {
@@ -71,9 +71,9 @@ pub(super) fn encode(object: &Object, table: &Table<'_>) -> Result<Vec<u8>> {
             ..Section::default()
         },
         Section {
-            name: names.string(".rodata")?,
+            name: names.string(if writable { ".data" } else { ".rodata" })?,
             kind: 1,
-            flags: 2,
+            flags: if writable { 3 } else { 2 },
             offset: data,
             size: object.data.len(),
             align: 8,

@@ -1,3 +1,5 @@
+pub mod support;
+
 use pel_compiler::{arm64, build, range};
 
 fn allocations(obj: &pel_compiler::object::Object, name: &str) -> usize {
@@ -253,6 +255,20 @@ fn fresh_representations_need_support_from_every_call_path() {
     );
 }
 
+fn retained_accesses(text: &str, name: &str) -> usize {
+    let m = build(text).unwrap();
+    let g = &m.graphs[m.find(name).unwrap()];
+    let plan = range::plan(g);
+    let removed = plan.removable();
+    g.blocks
+        .iter()
+        .flat_map(|b| &b.steps)
+        .filter(|s| {
+            matches!(s.op, pel_compiler::ir::Op::Locate(..)) && !removed.contains(&s.error.unwrap())
+        })
+        .count()
+}
+
 #[test]
 fn joins_keep_bounds_valid_on_every_path() {
     let source = r#"
@@ -268,20 +284,7 @@ fn joins_keep_bounds_valid_on_every_path() {
             return (count,0);
         }
     "#;
-    let remaining = |text: &str| {
-        let m = build(text).unwrap();
-        let g = &m.graphs[m.find("prefix").unwrap()];
-        let plan = range::plan(g);
-        let removed = plan.removable();
-        g.blocks
-            .iter()
-            .flat_map(|b| &b.steps)
-            .filter(|s| {
-                matches!(s.op, pel_compiler::ir::Op::Locate(..))
-                    && !removed.contains(&s.error.unwrap())
-            })
-            .count()
-    };
+    let remaining = |text: &str| retained_accesses(text, "prefix");
     assert_eq!(remaining(source), 0);
     assert_eq!(
         remaining(&source.replace("b.len()<limit", "b.len()>limit")),
@@ -293,4 +296,226 @@ fn joins_keep_bounds_valid_on_every_path() {
     );
     let unsafe_change = source.replace("if a[i]", "limit=b.len(); if a[i]");
     assert_eq!(remaining(&unsafe_change), 1);
+}
+
+const WINDOWS: &str = r#"
+    fn trim_to(data:&mut Buffer[u8], n:usize) -> error with alloc {
+        resize(data,n)?;
+        return 0;
+    }
+    pub fn reduce_prefix(data:&[u8], count:usize) -> (usize,error) {
+        let prefix=data[..count];
+        let mut bits=0;
+        for i in 0..count { bits=bits | data[i]; }
+        return (bits,0);
+    }
+    pub fn owned_bytes(n:usize) -> (usize,error) with alloc {
+        let mut data=allocate[u8](n)?;
+        let mut bits=0;
+        for i in 0..n { bits=bits | data[i]; }
+        return (bits,0);
+    }
+    pub fn edit_bytes(n:usize, at:usize, size:usize, helper:bool) -> error with alloc {
+        let mut data=allocate[u8](n)?;
+        for i in 0..data.len() {
+            if i==at {
+                if helper {
+                    trim_to(data,size)?;
+                } else {
+                    resize(data,size)?;
+                }
+            }
+            data[i]=1;
+        }
+        return 0;
+    }
+    pub fn changed_limit(data:&[u8], start:usize, second:usize) -> (usize,error) {
+        let mut count=start;
+        let mut bits=0;
+        for i in 0..count {
+            if i==0 {count=second;}
+            if count<=data.len() {bits=bits | data[i];}
+        }
+        return (bits,0);
+    }
+"#;
+
+#[test]
+fn successful_views_and_allocations_cover_their_original_ranges() {
+    assert_eq!(retained_accesses(WINDOWS, "reduce_prefix"), 0);
+    assert_eq!(retained_accesses(WINDOWS, "owned_bytes"), 0);
+    assert_eq!(retained_accesses(WINDOWS, "edit_bytes"), 1);
+    assert_eq!(retained_accesses(WINDOWS, "changed_limit"), 1);
+    let later = WINDOWS.replace("0..count { bits", "0..count+1 { bits");
+    assert_eq!(retained_accesses(&later, "reduce_prefix"), 1);
+    let missing = WINDOWS.replace(
+        "let prefix=data[..count];",
+        "if count==0 {let prefix=data[..count];}",
+    );
+    assert_eq!(retained_accesses(&missing, "reduce_prefix"), 1);
+}
+
+#[test]
+fn edited_lengths_preserve_the_first_error_and_release_each_owner_once() {
+    let module = build(WINDOWS).unwrap();
+    for ranges in [false, true] {
+        let image = arm64::compile(
+            &module,
+            &arm64::Options {
+                linux: cfg!(target_os = "linux"),
+                hooks: true,
+                ranges,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        support::run(
+            &image,
+            r#"
+#include <assert.h>
+typedef struct { W value, error; } Result;
+Result reduce_prefix(const uint8_t *, W, W);
+Result changed_limit(const uint8_t *, W, W, W);
+Result owned_bytes(W);
+W edit_bytes(W, W, W, W);
+
+static void *live;
+static W fail, attempts;
+void *pel_realloc(void *p, size_t n) {
+    assert(p==live);
+    if (++attempts==fail) return NULL;
+    void *next=realloc(p,n);
+    assert(next);
+    live=next;
+    return live;
+}
+void pel_free(void *p) {
+    assert(!p || p==live);
+    if (p) live=NULL;
+    free(p);
+}
+int main(void) {
+    uint8_t bytes[]={1,2,4,8,16,32};
+    for (W n=0;n<=6;n++) {
+        for (W limit=0;limit<=7;limit++) {
+            Result r=reduce_prefix(bytes,n,limit);
+            assert(r.error==(limit>n ? 34 : 0));
+            if (!r.error) assert(r.value==((W)1<<limit)-1);
+            Result s=changed_limit(bytes,n,limit,0);
+            assert(s.error==(limit>n ? 34 : 0));
+            if (!s.error) assert(s.value==((W)1<<limit)-1);
+        }
+        Result b=owned_bytes(n);
+        assert(!b.value && !b.error && !live);
+        for (W at=0;at<=n;at++) for (W size=0;size<=7;size++) for (W helper=0;helper<2;helper++) {
+            attempts=0;
+            W code=edit_bytes(n,at,size,helper);
+            assert(code==(at<n && size<n ? 34 : 0));
+            assert(!live);
+            W calls=attempts;
+            for (fail=1;fail<=calls;fail++) {
+                attempts=0;
+                assert(edit_bytes(n,at,size,helper)==12);
+                assert(!live && attempts==fail);
+            }
+            fail=0;
+        }
+    }
+    assert(reduce_prefix(bytes,6,UINT64_MAX).error==34);
+    return 0;
+}
+"#,
+        );
+    }
+}
+
+const PICK: &str = r#"
+    pub fn pick(data:&[u8], i:usize, j:usize, side:usize) -> usize
+        requires i < data.len(), j < data.len()
+        ensures side == 0 ==> result == data[i], side != 0 ==> result == data[j]
+    {
+        let mut index=i;
+        if side!=0 {index=j;}
+        return data[index];
+    }
+"#;
+
+#[test]
+fn both_contract_bounds_must_hold_for_the_selected_index() {
+    let checks = |pre: &str| {
+        retained_accesses(
+            &PICK.replace("requires i < data.len(), j < data.len()", pre),
+            "pick",
+        )
+    };
+    for pre in [
+        "requires i < data.len(), j < data.len()",
+        "requires j < data.len() && i < data.len()",
+        "requires i <= j, j < data.len()",
+        "requires i + 1 <= data.len(), data.len() > j",
+        "requires data.len() - i >= 1, j < data.len()",
+    ] {
+        assert_eq!(checks(pre), 0, "{pre}");
+    }
+    for pre in [
+        "",
+        "requires i < data.len()",
+        "requires i < data.len() || j < data.len()",
+        "requires i < data.len(), j <= data.len()",
+        "requires i < data.len(), j < data.len() + 1",
+        "requires i < data.len(), j > data.len()",
+        "requires i < data.len(), j < i + data.len()",
+    ] {
+        assert_eq!(checks(pre), 1, "{pre}");
+    }
+    let replaced = PICK.replace("index=j;", "index=side;");
+    assert_eq!(retained_accesses(&replaced, "pick"), 1);
+}
+
+#[test]
+fn selecting_an_authorized_index_keeps_the_entry_checks() {
+    let open = PICK
+        .replace("j < data.len()", "j <= data.len()")
+        .replace("fn pick(", "fn weaker(")
+        .replace("-> usize", "-> (usize,error)")
+        .replace("return data[index];", "return (data[index],0);")
+        .replace(
+            "ensures side == 0 ==> result == data[i], side != 0 ==> result == data[j]",
+            "",
+        );
+    let m = build(&format!("{PICK}\n{open}")).unwrap();
+    for ranges in [false, true] {
+        let image = arm64::compile(
+            &m,
+            &arm64::Options {
+                ranges,
+                linux: cfg!(target_os = "linux"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        support::function(&image, "pick", true, &[]);
+        support::run(
+            &image,
+            r#"
+#include <assert.h>
+typedef struct { W value, error; } Result;
+W pick(const uint8_t *, W, W, W, W);
+Result weaker(const uint8_t *, W, W, W, W);
+int main(void) {
+    uint8_t bytes[]={91,2,45,88};
+    W choices[]={0,1,UINT64_MAX};
+    for(W i=0;i<4;i++) for(W j=0;j<4;j++) for(W k=0;k<3;k++) {
+        W n=choices[k];
+        assert(pick(bytes,4,i,j,n)==bytes[n?j:i]);
+    }
+    assert(weaker(bytes,4,2,4,0).value==45);
+    assert(weaker(bytes,4,2,4,1).error==34);
+    signal(SIGTRAP,trapped);
+    pick(bytes,4,1,4,0);
+    return 1;
+}
+"#,
+        );
+    }
 }

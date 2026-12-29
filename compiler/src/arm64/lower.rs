@@ -4,7 +4,7 @@ use super::Support;
 use crate::calling::{Abi, Argument, Cleanup, Moves, Parameters, Pass, Plan};
 use crate::ir::{Actual, End, Graph, Lane, Module, Op, Payload, Slot, Step, Value};
 use crate::range::{Choices, SliceCheck};
-use crate::tree::{Binary, Endian, ResultType, Type, Unit};
+use crate::tree::{Binary, Endian, ResultType, Type, Unit, WordOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Words = [Arg; 2];
@@ -19,11 +19,7 @@ fn pair(ty: Type) -> bool {
 }
 
 fn width(ty: Type) -> usize {
-    if let Type::Number(u) = ty {
-        u.width()
-    } else {
-        8
-    }
+    ty.scalar_unit().map_or(8, Unit::width)
 }
 
 fn words(b: &mut Body, ty: Type) -> Words {
@@ -205,6 +201,14 @@ impl Writer<'_, '_> {
         }
     }
 
+    fn scalar_read(&mut self, x: Arg, ty: Type) -> Arg {
+        if ty == Type::Bool {
+            self.b.value(Expr::Flag(Test(Cc::Ne, x, Num(0)), 1))
+        } else {
+            x
+        }
+    }
+
     fn read(&mut self, p: Slot) -> Words {
         match self.locations[p] {
             Location::Unused => unreachable!(),
@@ -215,7 +219,7 @@ impl Writer<'_, '_> {
                 if pair(ty) {
                     [x, self.b.load(base, 8, 8)]
                 } else {
-                    single(x)
+                    single(self.scalar_read(x, ty))
                 }
             }
         }
@@ -320,9 +324,11 @@ impl Writer<'_, '_> {
                 self.b.set(d, Expr::Flag(Test(cond, a, b), 1));
                 return;
             }
-            Add => Alu::Add,
-            Sub => Alu::Sub,
-            Mul => Alu::Mul,
+            Add | Word(WordOp::WrapAdd) => Alu::Add,
+            Sub | Word(WordOp::WrapSub) => Alu::Sub,
+            Mul | Word(WordOp::WrapMul) => Alu::Mul,
+            Word(WordOp::High) => Alu::High,
+            Word(WordOp::Carry) => Alu::Carry,
             Div | Mod => Alu::Div,
             Shl => Alu::Lsl,
             Shr => Alu::Lsr,
@@ -488,6 +494,7 @@ impl Writer<'_, '_> {
             }
             Op::Read(cell, lane) => {
                 let x = self.b.load(self.v(cell), lane.offset, lane.unit.width());
+                let x = self.scalar_read(x, lane.unit.value_type());
                 let y = self.ordered(x, lane);
                 self.b.set(d(), Expr::Copy(y));
             }

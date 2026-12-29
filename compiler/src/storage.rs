@@ -58,7 +58,7 @@ impl Storage {
         let (stride, align) = match ty {
             Type::Number(u) => (u.width(), u.width()),
             Type::Buffer(_) | Type::View(..) => (16, 8),
-            Type::Bool => (8, 8),
+            Type::Bool => (1, 1),
             Type::Record(id, Mode::Owned) => {
                 let mut len = 0;
                 let mut alignment = 1;
@@ -72,7 +72,7 @@ impl Storage {
                 }
                 (aligned(len, alignment), alignment)
             }
-            _ => return Err("stored records require unsigned fields or owning buffers".into()),
+            _ => return Err("stored records require scalar fields or owning buffers".into()),
         };
         Ok(Self {
             ty,
@@ -115,9 +115,7 @@ impl Memory {
             sealed.push(!row.permits(records, false));
             let mut leaves = Vec::new();
             row.visit(0, "", &mut leaves);
-            let invalid = leaves
-                .iter()
-                .any(|(_, ty, _)| !matches!(ty, Type::Number(_) | Type::Buffer(_)));
+            let invalid = leaves.iter().any(|(_, ty, _)| !ty.scalar() && !ty.owned());
             frames.push(Frame {
                 bytes: row.stride,
                 fields: leaves,
@@ -135,7 +133,7 @@ impl Memory {
                 continue;
             }
             if invalid {
-                *result = Err("stored records require unsigned fields or owning buffers".into());
+                *result = Err("stored records require scalar fields or owning buffers".into());
                 continue;
             }
             let fields: Vec<_> = frames[id]
@@ -239,6 +237,8 @@ impl Memory {
         if unit.inner().is_some() {
             let tail = if let Some(row) = unit.base_record() {
                 format!("r{row}")
+            } else if Unit::leaf(unit.atom) == Unit::BOOL {
+                "bool".into()
             } else {
                 Unit::leaf(unit.atom).width().to_string()
             };

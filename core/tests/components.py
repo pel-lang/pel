@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import component
-from verify import Rejected, digest
+from verify import Rejected, Session, digest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "examples/packet"
@@ -96,6 +96,79 @@ int main(void) {
         finally:
             (self.proof / "bridge.holproof").unlink()
 
+    def check_retained_proof(self, saved, program):
+        data = saved.read_bytes()
+        declared = self.page.read_bytes()
+        executable = program.read_bytes()
+
+        def copy(page, image, dest):
+            page.name = "substitute"
+            shutil.copytree(self.proof, dest)
+
+        with Session(ROOT / "target/release", ROOT / "prover/theories", cache=None) as session:
+            cache = component.LinkedProof(self.root / "retained")
+
+            def verify(current=executable):
+                answer, program = cache.check(session, declared, data, lambda: current, copy)
+                self.assertEqual(program, current)
+                return answer
+
+            first = verify()
+            self.assertFalse(first["proof_reused"])
+            self.assertTrue(verify()["proof_reused"])
+            with self.assertRaisesRegex(Rejected, "expected a contract"):
+                cache.check(session, declared, data, lambda: executable, copy, symbol="different")
+            for name in ("client.holproof", "candidate.holproof", "body.bin", "program"):
+                with self.subTest(changed=name):
+                    path = cache.bundle / name
+                    raw = bytearray(path.read_bytes())
+                    offset = first["program"]["at"] if name == "program" else len(raw) // 2
+                    raw[offset] ^= 1
+                    with self.assertRaises(Rejected):
+                        if name == "program":
+                            verify(bytes(raw))
+                        else:
+                            path.write_bytes(raw)
+                            verify()
+                    self.assertFalse(verify()["proof_reused"])
+
+    def test_component_export(self):
+        self.build("--assume-inputs")
+        shutil.copyfile(SOURCE / "main.pel", self.root / "main.pel")
+        self.source.write_text("impl load16 { return 0; }")
+        run = ["check", self.root, "--component", "load16", "--link", self.page, self.obj,
+               "--out", self.proof, "--json"]
+        report = json.loads(self.pel(*run))
+        self.assertEqual(report["program_status"], "open")
+        checked = report["component"]
+        self.assertTrue(checked["accepted"])
+        self.assertFalse(checked["proof_reused"])
+        saved = self.proof / "component.o"
+        program = self.proof / "program"
+        self.assertEqual(saved.read_bytes(), self.obj.read_bytes())
+        self.assertEqual(checked["receipt"]["Linked"], digest(program.read_bytes()))
+        replay = ["verify", self.proof, self.page, "--object", saved, "--program", program, "--json"]
+        reply = json.loads(self.pel(*replay))
+        self.assertTrue(reply["accepted"])
+        self.assertEqual(reply["receipt"]["Image"], checked["receipt"]["Image"])
+        self.assertEqual(reply["receipt"]["Linked"], checked["receipt"]["Linked"])
+        self.pel(*run, status=2)
+        self.check_retained_proof(saved, program)
+        main = self.root / "main.pel"
+        main.write_text(main.read_text().replace("fn main()", """seal {
+    private extern fn unknown() -> error with io;
+    fn call() -> error with io { unknown()?; return 0; }
+}
+fn main()""").replace("let packet =", "call()?; let packet ="))
+        missing = self.root / "failed"
+        rejected = json.loads(self.pel(*run[:-2], missing, "--json", status=1))
+        self.assertFalse(missing.exists())
+        self.assertEqual(rejected["component"], {"accepted": False, "reason": "link failed"})
+        changed = bytearray(program.read_bytes())
+        changed[checked["program"]["at"]] ^= 1
+        program.write_bytes(changed)
+        self.assertNotIn("receipt", json.loads(self.pel(*replay, status=1)))
+
     def test_complete_named_machine_image(self):
         self.build("--assume-inputs")
         self.linked(self.obj)
@@ -167,6 +240,130 @@ int main(void) {
         self.assertNotEqual(image, changed)
         self.replay(status=1)
         self.source.write_bytes((SOURCE / self.source.name).read_bytes())
+
+    def test_condition_in_a_program(self):
+        target = self.root / "sizes"
+        shutil.copytree(ROOT / "examples/size_diff", target)
+        entry = target / "main.pel"
+        source = entry.read_text()
+        post = source.split("    ensures ", 1)[1].split("\n{", 1)[0]
+        entry.write_text(source.replace(post, "a > b && result == a - b || a <= b && result == b - a"))
+        self.page.write_text("""fn difference(a: usize, b: usize) -> usize
+    stack 0
+    ensures a > b ==> result == a - b, a <= b ==> result == b - a;
+""")
+        report = json.loads(self.pel("check", target, "difference", "--out", self.proof, "--json"))
+        self.assertEqual(report["declaration"], self.page.read_text())
+        self.assertEqual(report["program_status"], "open")
+        obj = self.proof / "component.o"
+        program = self.proof / "program"
+        offset, code = component.extract(obj.read_bytes(), "difference")
+        self.assertEqual(code, (self.proof / "body.bin").read_bytes())
+        self.assertEqual(len(code), 12)
+        receipt = report["component"]["receipt"]
+        self.assertEqual(receipt["Image"], digest(code))
+        self.assertEqual(receipt["Linked"], digest(program.read_bytes()))
+        self.assertEqual(receipt["Interface"], digest(self.page.read_bytes()))
+        word = int.from_bytes(code[4:8], "little")
+        self.assertEqual(word & 0xffe00c00, 0xda800400)
+        altered = bytearray(obj.read_bytes())
+        altered[offset + 4:offset + 8] = (word ^ 0x1000).to_bytes(4, "little")
+        self.obj.write_bytes(altered)
+        rejected = json.loads(self.pel("check", self.page, "--object", self.obj, "--json", status=1))
+        self.assertIn("postcondition", rejected[0]["reason"])
+        self.assertNotIn("receipt", rejected[0])
+
+    def test_program_symbol(self):
+        entry = self.root / "main.pel"
+        entry.write_text("""pub fn at(table: &[u8], i: usize) -> usize
+    requires i < table.len()
+    ensures result == table[i]
+{
+    return table[i];
+}
+
+fn main() -> error {
+    if at("abcd", 2) == 99 { return 0; }
+    return 1;
+}
+""")
+        self.page.write_text("""fn at(table: &[u8], i: usize) -> usize
+    stack 0
+    requires i < table.len()
+    ensures result == table[i];
+""")
+        obj = self.proof / "component.o"
+        exe = self.proof / "program"
+        report = json.loads(self.pel("check", entry, "at", "--out", self.proof, "--json"))
+        self.assertEqual(report["program_status"], "open")
+        self.assertEqual(report["declaration"], self.page.read_text())
+        self.assertEqual((self.proof / "contract.peli").read_bytes(), self.page.read_bytes())
+        program = exe.read_bytes()
+        checked = report["component"]["receipt"]
+        self.assertEqual(checked["Interface"], digest(self.page.read_bytes()))
+        self.assertEqual(checked["Linked"], digest(program))
+        original = obj.read_bytes()
+        offset, image = component.extract(original, "at")
+        self.assertEqual(image, (self.proof / "body.bin").read_bytes())
+        self.assertIn((0xd4200000).to_bytes(4, "little"), image)
+        self.assertEqual(checked["Image"], digest(image))
+        self.page.write_text(report["declaration"].replace("    requires", "  requires"))
+        replay = ["verify", self.proof, self.page, "--object", obj, "--program", exe, "--json"]
+        receipt = json.loads(self.pel(*replay))["receipt"]
+        self.assertEqual(receipt["Policy"], checked["Policy"])
+        self.assertNotEqual(receipt["Interface"], checked["Interface"])
+        self.assertEqual(receipt["Interface"], digest(self.page.read_bytes()))
+        self.assertEqual(receipt["Replayed"], receipt["Steps"])
+        self.assertEqual(receipt["Hits"], 0)
+        self.assertEqual(receipt["Symbol"], "at")
+        self.assertEqual(receipt["Linked"], digest(program))
+        self.assertEqual(receipt["Image"], digest(image))
+        self.page.write_text(self.page.read_text().replace("== table[i]", "== 0"))
+        self.assertNotIn("receipt", json.loads(self.pel(*replay, status=1)))
+        self.page.write_text(report["declaration"])
+        damaged = original[:offset] + (0xd4200020).to_bytes(4, "little") + original[offset+4:]
+        obj.write_bytes(damaged)
+        self.assertNotIn("receipt", json.loads(self.pel(*replay, status=1)))
+        rejected = json.loads(self.pel("check", self.page, "--object", obj, "--json", status=1))
+        self.assertIn("trap at byte 0", rejected[0]["reason"])
+
+    def test_scaled_index(self):
+        header = "fn sample(table: &[u8], x: usize) -> usize stack 0 "
+        post = "ensures result == table[x.mul_high(table.len())];"
+        self.page.write_text(header + "requires table.len() > 0 " + post)
+        self.source.write_text("impl sample { return table[x.mul_high(table.len())]; }")
+        self.build("--assume-inputs")
+        self.pel("check", self.page, "--object", self.obj, "--out", self.proof)
+        reply = self.replay()
+        self.assertEqual(reply["receipt"]["Image"], digest((self.proof / "body.bin").read_bytes()))
+        self.assertEqual(reply["receipt"]["Replayed"], reply["receipt"]["Steps"])
+        self.page.write_text(header + post)
+        self.replay(status=1)
+        other = self.root / "empty"
+        self.pel("check", self.page, "--object", self.obj, "--out", other, status=1)
+        self.assertFalse(other.exists())
+
+    def test_carry_flag(self):
+        self.page.write_text("fn carry(x:usize,y:usize)->usize stack 0 ensures result == x.add_high(y);")
+        self.source.write_text("impl carry { return x.add_high(y); }")
+        self.build()
+        self.pel("check", self.page, "--object", self.obj, "--out", self.proof)
+        reply = self.replay()
+        self.assertEqual(reply["receipt"]["Replayed"], reply["receipt"]["Steps"])
+        self.assertEqual(reply["receipt"]["Hits"], 0)
+        self.assertEqual(reply["object"]["name"], "carry")
+        original = self.obj.read_bytes()
+        code = (self.proof / "body.bin").read_bytes()
+        offset = reply["object"]["at"]
+        self.assertEqual(original[offset:offset + len(code)], code)
+        select = int.from_bytes(code[4:8], "little")
+        self.assertEqual(select & ~31, 0x9A9F37E0)
+        wrong = (select ^ 0x1000).to_bytes(4, "little")
+        self.obj.write_bytes(original[:offset + 4] + wrong + original[offset + 8:])
+        self.replay(status=1)
+        other = self.root / "inverted"
+        self.pel("check", self.page, "--object", self.obj, "--out", other, status=1)
+        self.assertFalse(other.exists())
 
     def test_implicit_loop_relation(self):
         self.source.write_text("""impl relay {

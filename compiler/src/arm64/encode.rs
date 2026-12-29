@@ -290,6 +290,11 @@ impl Emit<'_> {
                     Alu::Sub => 0xcb000000,
                     Alu::Mul => 0x9b007c00,
                     Alu::High => 0x9bc07c00,
+                    Alu::Carry => {
+                        self.put(0xab00001f | y << 16 | x << 5);
+                        self.put(0x9a9f37e0 | d);
+                        return;
+                    }
                     Alu::Div => 0x9ac00800,
                     Alu::Lsl => 0x9ac02000,
                     Alu::Lsr => 0x9ac02400,
@@ -302,15 +307,38 @@ impl Emit<'_> {
         }
     }
 
-    fn compare(&mut self, a: Arg, b: Arg) {
+    fn subtract_flags(&mut self, d: u32, a: Arg, b: Arg) {
         let x = self.read(a, 12);
         match b {
-            Num(i) if i < 4096 => self.put(0xf100001f | (i as u32) << 10 | x << 5),
+            Num(i) if i < 4096 => self.put(0xf1000000 | (i as u32) << 10 | x << 5 | d),
             _ => {
                 let y = self.read(b, 13);
-                self.put(0xeb00001f | y << 16 | x << 5);
+                self.put(0xeb000000 | y << 16 | x << 5 | d);
             }
         }
+    }
+
+    fn compare(&mut self, a: Arg, b: Arg) {
+        self.subtract_flags(ZERO, a, b);
+    }
+
+    fn select(&mut self, d: u32, cc: Cc, left: Arg, right: Arg, op: Alternative) {
+        let x = if left == Num(0) {
+            ZERO
+        } else {
+            self.read(left, 12)
+        };
+        let y = if right == Num(0) {
+            ZERO
+        } else {
+            self.read(right, 13)
+        };
+        let word = match op {
+            Alternative::Same => 0x9a800000,
+            Alternative::Increment => 0x9a800400,
+            Alternative::Negate => 0xda800400,
+        };
+        self.put(word | y << 16 | bits(cc) << 12 | x << 5 | d);
     }
 
     fn expr(&mut self, d: u32, op: Expr) {
@@ -327,6 +355,10 @@ impl Emit<'_> {
                 let y = self.read(b, 13);
                 let z = self.read(c, 14);
                 self.put(0x9b008000 | y << 16 | z << 10 | x << 5 | d);
+            }
+            Expr::Select(Test(cc, a, b), left, right, alternate) => {
+                self.compare(a, b);
+                self.select(d, cc, left, right, alternate);
             }
             Expr::Flag(Test(cc, a, b), n) => {
                 self.compare(a, b);
@@ -356,6 +388,85 @@ impl Emit<'_> {
                     _ => unreachable!(),
                 };
                 self.put(word | r << 5 | d);
+            }
+        }
+    }
+
+    fn adjacent(&self, first: &Inst, second: &Inst) -> Option<u32> {
+        let transfer = |op: &Inst| match *op {
+            Inst::Set(r, Expr::Load(Offset(base, offset), width)) => {
+                Some((true, base, offset, width, Var(r)))
+            }
+            Inst::Store(Offset(base, offset), width, value) => {
+                Some((false, base, offset, width, value))
+            }
+            _ => None,
+        };
+        let (load, ptr, off, width, a) = transfer(first)?;
+        let (read, base, next, w, b) = transfer(second)?;
+        if (read, base, w) != (load, ptr, width) || next != off.checked_add(width)? {
+            return None;
+        }
+        let word = match width {
+            4 => 0x29000000,
+            8 => 0xa9000000,
+            _ => return None,
+        };
+        let data = |v| match self.source(v) {
+            Source::Literal(0) if !load => Some(ZERO),
+            Source::Cpu(r) => Some(r),
+            _ => None,
+        };
+        let (x, y) = (data(a)?, data(b)?);
+        let (n, offset) = match self.source(ptr) {
+            Source::Cpu(r) => (r, off),
+            Source::Address(k) => (SP, k.checked_add(off)?),
+            _ => return None,
+        };
+        if load && (x == y || x == n) || offset % width != 0 || offset / width > 63 {
+            return None;
+        }
+        Some(word | u32::from(load) << 22 | ((offset / width) as u32) << 15 | y << 10 | n << 5 | x)
+    }
+
+    fn reuse_flags(&mut self, first: &Inst, second: &Inst) -> bool {
+        let Inst::Set(r, Expr::Math(Alu::Sub, a, b)) = *first else {
+            return false;
+        };
+        let Inst::Set(s, Expr::Select(Test(cc, l, h), left, right, op)) = *second else {
+            return false;
+        };
+        if Var(r) == l || Var(r) == h {
+            return false;
+        }
+        let cond = if (a, b) == (l, h) {
+            cc
+        } else if (a, b) == (h, l) {
+            cc.swap()
+        } else {
+            return false;
+        };
+        let (Home::Cpu(x), Home::Cpu(d)) = (self.home(r), self.home(s)) else {
+            return false;
+        };
+        self.subtract_flags(x, a, b);
+        self.select(d, cond, left, right, op);
+        true
+    }
+
+    fn sequence(&mut self, mut ops: &[Inst]) {
+        while let Some((first, tail)) = ops.split_first() {
+            if let Some(word) = tail.first().and_then(|next| self.adjacent(first, next)) {
+                self.put(word);
+                ops = &tail[1..];
+            } else if tail
+                .first()
+                .is_some_and(|next| self.reuse_flags(first, next))
+            {
+                ops = &tail[1..];
+            } else {
+                self.step(first);
+                ops = tail;
             }
         }
     }
@@ -390,42 +501,63 @@ impl Emit<'_> {
         self.put(word);
     }
 
-    fn conditional(&mut self, test: Test, to: Label) {
+    fn conditional(
+        &mut self,
+        test: Test,
+        to: Label,
+        flags: Option<(Arg, Arg)>,
+    ) -> Option<(Arg, Arg)> {
         let Test(cc, a, b) = test;
+        if let Some((x, y)) = flags {
+            if (a, b) == (x, y) || (a, b) == (y, x) {
+                let cond = if a == x { cc } else { cc.swap() };
+                self.jump(to, 0x54000000 | bits(cond), true);
+                return flags;
+            }
+        }
         if b == Num(0) && matches!(cc, Cc::Eq | Cc::Ne) {
             let r = self.read(a, 12);
             self.jump(to, 0xb4000000 | u32::from(cc == Cc::Ne) << 24 | r, true);
+            None
         } else {
             self.compare(a, b);
             self.jump(to, 0x54000000 | bits(cc), true);
+            Some((a, b))
         }
     }
 
-    fn exit(&mut self, term: &Exit, next: Option<Label>) {
+    fn exit(
+        &mut self,
+        term: &Exit,
+        next: Option<Label>,
+        flags: Option<(Arg, Arg)>,
+    ) -> Option<(Arg, Arg)> {
         let to = match *term {
+            Exit::Jump(to) if Some(to) == next => return flags,
             Exit::Jump(to) => to,
             Exit::If(Test(cc, a, b), yes, no) => {
                 if Some(yes) == next {
-                    self.conditional(Test(cc.invert(), a, b), no);
-                    return;
+                    return self.conditional(Test(cc.invert(), a, b), no, flags);
                 }
-                self.conditional(Test(cc, a, b), yes);
+                let compared = self.conditional(Test(cc, a, b), yes, flags);
+                if Some(no) == next {
+                    return compared;
+                }
                 no
             }
             Exit::Trap => {
                 self.put(0xd4200000);
-                return;
+                return None;
             }
             Exit::Return(ref args) => {
                 self.outputs(args);
                 self.saves(true);
                 self.put(0xd65f03c0);
-                return;
+                return None;
             }
         };
-        if Some(to) != next {
-            self.jump(to, 0x14000000, false);
-        }
+        self.jump(to, 0x14000000, false);
+        None
     }
 
     fn resolve(&mut self, labels: &[usize]) -> Result<(), String> {
@@ -447,6 +579,8 @@ impl Emit<'_> {
 
 pub fn function(image: &mut Object, mut body: Body) -> Result<(), String> {
     super::simplify::run(&mut body);
+    super::thread::run(&mut body);
+    super::choose::run(&mut body);
     let order = body.order();
     let frame = Frame::allocate(&mut body, &order);
     let offset = image.text.len();
@@ -458,13 +592,21 @@ pub fn function(image: &mut Object, mut body: Body) -> Result<(), String> {
     output.saves(false);
     output.inputs(&body.params);
     let mut labels = vec![0; body.blocks.len()];
+    let mut incoming = vec![0; body.blocks.len()];
+    for &i in &order {
+        for j in body.blocks[i].end.targets() {
+            incoming[j] += 1;
+        }
+    }
+    let mut flags = None;
     for (i, &id) in order.iter().enumerate() {
         labels[id] = output.image.text.len();
         let b = &body.blocks[id];
-        for step in &b.ops {
-            output.step(step);
+        if incoming[id] != 1 || !b.ops.is_empty() {
+            flags = None;
         }
-        output.exit(&b.end, order.get(i + 1).copied());
+        output.sequence(&b.ops);
+        flags = output.exit(&b.end, order.get(i + 1).copied(), flags);
     }
     output.resolve(&labels)?;
     image.functions.push(Symbol {

@@ -34,6 +34,16 @@ seal {
         return 0;
     }
 
+    fn extend[T](v: &mut Vector[T], source: &[T]) -> error with alloc {
+        let next = v.length + source.len();
+        reserve(v, next)?;
+        for i in 0..source.len() {
+            v.storage[v.length + i] = source[i];
+        }
+        v.length = next;
+        return 0;
+    }
+
     fn pop[T](v: &mut Vector[T]) -> (T, error) with alloc {
         if v.length == 0 { fail 34; }
         v.length = v.length - 1;

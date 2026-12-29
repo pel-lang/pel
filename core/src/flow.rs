@@ -1127,6 +1127,11 @@ impl Flow {
             );
             for (a, rule) in [(a, "high_left"), (b, "high_right")] {
                 add(None, Fact(x, Cmp::Le, a), format!("apply {rule}; {SMALL}"));
+                add(
+                    Some(Fact(zero, Cmp::Lt, a)),
+                    Fact(x, Cmp::Lt, a),
+                    format!("apply {rule}_strict {POSITIVE} {SMALL}"),
+                );
             }
             return out;
         }
@@ -1278,6 +1283,19 @@ impl Flow {
                     Fact(whole, Cmp::Eq, next),
                     proof("minus_round", &format!("{left} < {right}"), &right),
                 );
+                if a == zero {
+                    if let Node::Bits(Logic::Minus, l, r) = self.node(b) {
+                        let flipped = Node::Bits(Logic::Minus, r, l);
+                        let other = self.term(flipped);
+                        if self.node(other) == flipped {
+                            out.push(Axiom {
+                                guards: vec![Fact(l, Cmp::Le, max), Fact(r, Cmp::Le, max)],
+                                fact: Fact(x, Cmp::Eq, other),
+                                proof: format!("apply minus_reverse >> {{ {CLOSE} }}"),
+                            });
+                        }
+                    }
+                }
             }
             Node::Bits(Logic::Swap, a, _) => {
                 if let Some((inner, _, rule)) = self.home(x) {

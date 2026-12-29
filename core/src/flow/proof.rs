@@ -8,6 +8,7 @@ mod fields;
 mod foreign;
 mod frame;
 mod glide;
+mod library;
 mod local;
 mod manner;
 mod rooms;
@@ -46,6 +47,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const FOREIGN: &str = include_str!("../../proof/foreign.thy");
+const BATCHES: &str = concat!(include_str!("../../proof/batches.thy"), "\n");
 const NUMBERS: usize = 1_000_000;
 
 const CROWD: usize = 32;
@@ -343,6 +345,28 @@ proof
   { apply arith_mod "a + DIFF 18446744073709551616 b" "18446744073709551616" "0" "a + DIFF 18446744073709551616 b" >> { arith | { diffs; arith } } }
   rewrite [whole]; diffs; arith
 qed
+theorem minus_reverse: !a b. a <= 18446744073709551615 ==> b <= 18446744073709551615 ==>
+  WSUB 0 (WSUB a b) = WSUB b a
+proof
+  intro
+  by_cases "a = b"
+  { have ab "WSUB a b = DIFF a b" { apply minus_plain >> arith }
+    have ba "WSUB b a = DIFF b a" { apply minus_plain >> arith }
+    have zero "WSUB 0 (WSUB a b) = DIFF 0 (WSUB a b)" { apply minus_plain >> { diffs; arith } }
+    diffs; arith }
+  { have sum "WSUB a b + WSUB b a = 18446744073709551616"
+    { by_cases "a < b"
+      { have first "WSUB a b + b = a + 18446744073709551615 + 1" { apply minus_round >> arith }
+        have second "WSUB b a = DIFF b a" { apply minus_plain >> arith }
+        diffs; arith }
+      { have first "WSUB b a + a = b + 18446744073709551615 + 1" { apply minus_round >> arith }
+        have second "WSUB a b = DIFF a b" { apply minus_plain >> arith }
+        diffs; arith } }
+    note left minus_bounds "a" "b"
+    note right minus_bounds "b" "a"
+    have back "WSUB 0 (WSUB a b) + WSUB a b = 0 + 18446744073709551615 + 1" { apply minus_round >> arith }
+    arith }
+qed
 theorem minus_short: !m a b. m = 256 \/ m = 65536 \/ m = 4294967296 ==> a < b ==> b < m ==> MOD (WSUB a b) m + b = a + m
 proof
   intro; unfold [WSUB_def, WORD_def]
@@ -390,6 +414,34 @@ proof
     have none "DIV (a + b) 18446744073709551616 = 0" { arith }
     have next "x = v" { arith }
     simp [go_def, ago_def, acs_def, aget_def, aput_def, alim_def, aholds_def, WORD_def, dn, base, far, start, under, next, done]; assumption }
+qed
+"#;
+
+const PRODUCTS: &str = r#"
+theorem scaled_product_below: !x y d. 0 < x ==> y < d ==> DIV (x * y) d < x
+proof
+  intro
+  have one "x * 1 = x" { arith }
+  have step "x * (y + 1) <= x * d" { apply arith_le_mul; arith }
+  have expanded "x * (y + 1) = x * y + x" { rewrite [arith_mult_add, one] }
+  have positive "0 < d" { arith }
+  have parts "x * y = d * DIV (x * y) d + MOD (x * y) d /\ MOD (x * y) d < d" { apply div_mod; assumption }
+  have turn "x * d = d * x" { apply arith_mult_comm }
+  cases "DIV (x * y) d < x"
+  { assumption }
+  { have more "d * x <= d * DIV (x * y) d" { apply arith_le_mul; arith }; arith }
+qed
+
+theorem high_left_strict: !x y. 0 < x ==> y < WORD ==> DIV (DIV (x * y) 4294967296) 4294967296 < x
+proof
+  intro; rewrite [high_halves]; apply scaled_product_below >> assumption
+qed
+
+theorem high_right_strict: !x y. 0 < y ==> x < WORD ==> DIV (DIV (x * y) 4294967296) 4294967296 < y
+proof
+  intro
+  have turn "x * y = y * x" { apply arith_mult_comm }
+  rewrite [turn]; apply high_left_strict >> assumption
 qed
 "#;
 
@@ -722,6 +774,12 @@ pub(super) fn unit(
     if parts.iter().any(|p| p.flow.worded()) {
         out.push_str(WORDS);
     }
+    if parts
+        .iter()
+        .any(|p| p.flow.ids.values().any(|&x| p.flow.upper(x).is_some()))
+    {
+        out.push_str(PRODUCTS);
+    }
     if parts.iter().any(|p| p.flow.turned_twice()) {
         out.push_str(turn::TURNS);
     }
@@ -1043,14 +1101,12 @@ pub(super) fn unit(
             (still && stack.is_some()).then_some(parts[last].flow.answers),
         ));
     }
-    let (mut files, mut out) = split::split(out, parts.len(), apart);
     if parts.iter().any(|p| !p.code.flat.is_empty()) {
-        let all = files.first_mut().map_or(&mut out, |f| &mut f.text);
-        if super::adopt::batched() {
-            all.insert_str(0, concat!(include_str!("../../proof/batches.thy"), "\n"));
-        }
-        all.insert_str(0, FOREIGN);
+        let batches = if super::adopt::batched() { BATCHES } else { "" };
+        let imports = library::imports(&[FOREIGN, batches], [out.as_str()]);
+        out.insert_str(0, &imports);
     }
+    let (files, out) = split::split(out, parts.len(), apart);
     let pair = parts[last].flow.answers > 1;
     let (mut before, mut extra) = (law.library.definitions.clone(), "");
     let mut expected = "promises 16 agreed r h t";

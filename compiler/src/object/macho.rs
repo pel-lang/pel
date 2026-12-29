@@ -5,18 +5,18 @@ const SEGMENT: usize = 72 + 2 * 80;
 const COMMANDS: usize = SEGMENT + 24 + 24 + 80;
 const TEXT_OFFSET: usize = HEADER + COMMANDS;
 
-fn section(out: &mut Bytes, name: &str, address: usize, size: usize) -> Result<()> {
+fn section(out: &mut Bytes, segment: &str, name: &str, address: usize, size: usize) -> Result<()> {
     let start = out.0.len();
     out.0.extend(name.as_bytes());
     out.0.resize(start + 16, 0);
-    out.0.extend(b"__TEXT");
+    out.0.extend(segment.as_bytes());
     out.0.resize(start + 32, 0);
     out.wide(&[address, size]);
     out.words(&[narrow(TEXT_OFFSET + address)?]);
     Ok(())
 }
 
-pub(super) fn encode(object: &Object, table: &Table<'_>) -> Result<Vec<u8>> {
+pub(super) fn encode(object: &Object, table: &Table<'_>, writable: bool) -> Result<Vec<u8>> {
     let data = object.text.len().next_multiple_of(8);
     let size = data + object.data.len();
     let relocations = narrow(TEXT_OFFSET + size.next_multiple_of(8))?;
@@ -47,7 +47,7 @@ pub(super) fn encode(object: &Object, table: &Table<'_>) -> Result<Vec<u8>> {
     out.words(&[0x19, SEGMENT as u32, 0, 0, 0, 0]);
     out.wide(&[0, size, TEXT_OFFSET, size]);
     out.words(&[7, 7, 2, 0]);
-    section(&mut out, "__text", 0, object.text.len())?;
+    section(&mut out, "__TEXT", "__text", 0, object.text.len())?;
     out.words(&[
         2,
         if nreloc == 0 { 0 } else { relocations },
@@ -57,7 +57,12 @@ pub(super) fn encode(object: &Object, table: &Table<'_>) -> Result<Vec<u8>> {
         0,
         0,
     ]);
-    section(&mut out, "__const", data, object.data.len())?;
+    let (segment, name) = if writable {
+        ("__DATA", "__data")
+    } else {
+        ("__TEXT", "__const")
+    };
+    section(&mut out, segment, name, data, object.data.len())?;
     out.words(&[3, 0, 0, 0, 0, 0, 0]);
     out.words(&[0x32, 24, 1, 11 << 16, 0, 0]);
     out.words(&[2, 24, symbols, nsyms, strings, narrow(names.0.len())?]);

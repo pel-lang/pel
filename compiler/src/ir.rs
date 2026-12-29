@@ -12,7 +12,7 @@ impl Unit {
             Self::WORD => 8,
             Self::INT => 4,
             Self::HALF => 2,
-            Self::BYTE => 1,
+            Self::BOOL | Self::BYTE => 1,
             _ => unreachable!(),
         }
     }
@@ -20,6 +20,8 @@ impl Unit {
     pub fn value_type(self) -> Type {
         if let Some(child) = self.inner() {
             Type::Buffer(child)
+        } else if self == Unit::BOOL {
+            Type::Bool
         } else if let Some(id) = self.base_record() {
             Type::Record(id, crate::tree::Mode::Owned)
         } else {
@@ -37,7 +39,7 @@ impl Type {
     }
 
     pub fn scalar(self) -> bool {
-        matches!(self, Self::Number(_) | Self::Bool)
+        self.scalar_unit().is_some()
     }
     pub fn number(self) -> bool {
         matches!(self, Self::Number(_))

@@ -1,0 +1,29 @@
+# Compare function sizes
+
+Build two versions of a Pel program with `--objects`, then compare the
+`pel.program.o` files. The two programs may target different operating systems.
+
+```sh
+work=$(mktemp -d)
+pel build examples/cat --objects "$work/cat" -o "$work/copy"
+pel build examples/reverse_lines --objects "$work/reverse" -o "$work/lines"
+pel run examples/size_diff -- "$work/cat/pel.program.o" "$work/reverse/pel.program.o"
+```
+
+Each row gives the old size, new size and symbol name. The largest absolute
+changes come first. A missing symbol contributes zero bytes. Repeated names
+are summed. Inlined functions count toward their callers.
+
+The readers handle the thin AArch64 Mach-O and little-endian ELF64 relocatable
+objects Pel emits. ELF supplies function sizes. For Mach-O, the next higher
+symbol address in the same code section, or the end of that section, determines
+the size. Aliases can therefore cover the same bytes. Names must be printable
+ASCII. Mach-O names lose one leading underscore.
+
+Run `pel check examples/size_diff difference` to check the absolute difference
+of two sizes in the linked code. See [the declaration and independent replay](../../docs/programming.md#checking-a-linked-function).
+This checks the arithmetic used for ordering. The parsers, sorting and I/O remain open.
+
+The tool reads both files before writing to standard output. Its size report
+describes the objects before linking. It makes no claim about execution time
+or the correctness of a function.

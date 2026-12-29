@@ -1,5 +1,6 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Atom {
+    Bool,
     Byte,
     Half,
     Int,
@@ -15,6 +16,7 @@ pub struct Unit {
 }
 
 impl Unit {
+    pub const BOOL: Self = Self::leaf(Atom::Bool);
     pub const BYTE: Self = Self::leaf(Atom::Byte);
     pub const HALF: Self = Self::leaf(Atom::Half);
     pub const INT: Self = Self::leaf(Atom::Int);
@@ -91,8 +93,17 @@ pub enum Type {
 }
 
 impl Type {
+    pub(crate) fn scalar_unit(self) -> Option<Unit> {
+        match self {
+            Self::Bool => Some(Unit::BOOL),
+            Self::Number(unit) => Some(unit),
+            _ => None,
+        }
+    }
+
     pub(crate) fn element(self) -> Result<Unit, String> {
         match self {
+            Self::Bool => Ok(Unit::BOOL),
             Self::Number(u) => Ok(u),
             Self::Record(id, Mode::Owned) => Ok(Unit::row(id)),
             Self::Buffer(inner) => inner.buffer(),
@@ -110,6 +121,7 @@ pub enum ResultType {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Binary {
+    Word(WordOp),
     Add,
     Sub,
     Mul,
@@ -128,6 +140,49 @@ pub enum Binary {
     Ge,
     And,
     Or,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordOp {
+    WrapAdd,
+    WrapSub,
+    WrapMul,
+    Carry,
+    High,
+}
+
+impl WordOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WrapAdd => "wrapping_add",
+            Self::WrapSub => "wrapping_sub",
+            Self::WrapMul => "wrapping_mul",
+            Self::Carry => "add_high",
+            Self::High => "mul_high",
+        }
+    }
+
+    pub(crate) fn named(text: &str) -> Option<Self> {
+        [
+            Self::WrapAdd,
+            Self::WrapSub,
+            Self::WrapMul,
+            Self::Carry,
+            Self::High,
+        ]
+        .into_iter()
+        .find(|op| op.name() == text)
+    }
+
+    pub(crate) fn evaluate(self, x: u64, y: u64) -> u64 {
+        match self {
+            Self::WrapAdd => x.wrapping_add(y),
+            Self::WrapSub => x.wrapping_sub(y),
+            Self::WrapMul => x.wrapping_mul(y),
+            Self::Carry => u64::from(x.overflowing_add(y).1),
+            Self::High => ((u128::from(x) * u128::from(y)) >> 64) as u64,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

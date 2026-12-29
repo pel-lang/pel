@@ -85,6 +85,7 @@ pub(crate) enum Scalar {
     Two(bool, u8, Reg, Reg, Reg),
     Product(bool, u8, bool, Reg, Reg, Reg, Reg),
     Choice(bool, bool, bool, Reg, [Reg; 2], u8),
+    Carry(Reg, Reg, Reg),
     Also(bool, Reg, Second, u8, u8),
     Memory(u8, u8, Reg, Reg, At),
     Pair(u8, bool, [Reg; 2], Reg, At),
@@ -99,6 +100,7 @@ pub(crate) enum Scalar {
     Test(u8, i64),
     Sure(i64),
     Jump(i64),
+    Break,
     Ret,
 }
 
@@ -340,7 +342,7 @@ impl Scalar {
             | Sum(_, _, _, d, ..)
             | Logic(_, _, _, d, ..) => vec![d],
             Field(_, _, d, ..) | One(_, _, d, _) | Two(_, _, d, ..) => vec![d],
-            Product(_, _, _, d, ..) | Choice(_, _, _, d, ..) => vec![d],
+            Product(_, _, _, d, ..) | Choice(_, _, _, d, ..) | Carry(d, ..) => vec![d],
             Quads(_, load, regs, n, at) => {
                 let moved = !matches!(at, At::Near(0, _) | At::Far(..));
                 let own = regs.into_iter().flatten().filter(|_| load);
@@ -380,7 +382,7 @@ impl Scalar {
             Also(_, n, s, ..) => [n].into_iter().chain(second(s)).collect(),
             Field(_, 1, d, n, ..) => vec![d, n],
             Field(_, _, _, n, ..) | One(.., n) => vec![n],
-            Two(.., n, m) => vec![n, m],
+            Two(.., n, m) | Carry(_, n, m) => vec![n, m],
             Product(.., n, m, a) => vec![n, m, a],
             Choice(.., pair, _) => pair.to_vec(),
             Memory(_, kind, t, n, at) => {

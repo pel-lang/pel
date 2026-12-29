@@ -705,7 +705,9 @@ impl<'a> Parser<'a> {
     }
 
     fn unit(&mut self) -> Checked<Unit> {
-        if self.eat("usize") || self.eat("u64") {
+        if self.eat("bool") {
+            Ok(Unit::BOOL)
+        } else if self.eat("usize") || self.eat("u64") {
             Ok(Unit::WORD)
         } else if self.eat("u16") {
             Ok(Unit::HALF)
@@ -1316,6 +1318,11 @@ impl<'a> Parser<'a> {
                 if field == "len" && self.eat("(") {
                     self.expect(")")?;
                     Kind::Length(Box::new(left))
+                } else if let Some(op) = WordOp::named(&field).filter(|_| self.at("(")) {
+                    self.expect("(")?;
+                    let arg = self.expr(0)?;
+                    self.expect(")")?;
+                    Kind::Binary(Binary::Word(op), Box::new(left), Box::new(arg))
                 } else {
                     Kind::Field(Box::new(left), field)
                 }

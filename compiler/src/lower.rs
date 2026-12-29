@@ -529,7 +529,7 @@ impl Build<'_, '_> {
                 let node = Op::Binary(*op, a, b);
                 match op {
                     Eq | Ne | Lt | Gt | Le | Ge => Ok(self.raw(node, Type::Bool, None)),
-                    Xor | Band | Bor => Ok(self.raw(node, WORD, None)),
+                    Word(_) | Xor | Band | Bor => Ok(self.raw(node, WORD, None)),
                     _ => self.checked(node, WORD, None),
                 }
             }

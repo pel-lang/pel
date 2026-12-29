@@ -1,4 +1,4 @@
-use crate::contracts::{page_type, Contract, Frame, Node, Term};
+use crate::contracts::{page_type, same, Contract, Frame, Node, Term};
 use crate::ir::{Graph, WORD};
 use crate::tree::{Binary, Effects, ResultType, Type};
 
@@ -35,22 +35,6 @@ fn stable(t: &Term, allow_bound: bool) -> bool {
                 && stable(i, allow_bound)
         }
         Node::Binary(_, a, b) => stable(a, allow_bound) && stable(b, allow_bound),
-        _ => false,
-    }
-}
-
-fn same(a: &Term, b: &Term) -> bool {
-    if a.ty != b.ty {
-        return false;
-    }
-    match (&a.node, &b.node) {
-        (Node::Literal(i), Node::Literal(j)) => i == j,
-        (Node::Input(i), Node::Input(j)) => i == j,
-        (Node::Length(a), Node::Length(b)) => same(a, b),
-        (Node::Index(v, i), Node::Index(w, j)) => same(v, w) && same(i, j),
-        (Node::Binary(op, x, y), Node::Binary(other, u, v)) => {
-            op == other && same(x, u) && same(y, v)
-        }
         _ => false,
     }
 }

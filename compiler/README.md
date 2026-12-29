@@ -5,7 +5,12 @@ and components with a separate contract. Start with [Writing a program](../docs/
 The compiler resolves the entry and its dependencies, specializes generic
 functions and builds a control flow graph with explicit loans and cleanup.
 It selects AArch64 instructions, assigns registers and writes Mach-O or ELF
-objects. The system C driver links executables and builds any C adapters.
+objects. Pel also emits the standard startup and file operations. The
+`pel build` command and the development `exe` command use the same
+linker arguments. Both invoke `ld` directly. macOS links against the
+system SDK. Linux uses the startup objects and libc from the system
+development package. Only explicit `--host` sources use the C driver
+to compile and link.
 The [independent verifier](../core/check/README.md)
 checks machine-code claims against the recipient's declaration.
 
@@ -41,6 +46,8 @@ Declare a value at module scope with `const MASK: u32 = (1 << 31) | 0x400;`. Use
 
 Scalar constants need no storage. They retain their declared type in a function, including inferred local types. A local binding hides a same-named constant for the binding's scope, starting after initialization. Contracts resolve names in the same way. The exported page prints literal values in decimal or as truth values. A standalone receiver declaration has no ambient constant scope and still uses decimal numbers. See `tests/values.pel` for an example.
 
+The five word methods accept two unsigned integers and return a 64-bit word. The wrapping methods keep the low 64 bits of a sum, difference or product. `add_high` and `mul_high` divide the full sum or product by 2⁶⁴ and round down. This lets `x.mul_high(n)` select an index below any positive `n`. The optimizer uses this bound only when the positivity condition holds. The producer can prove the bound for the receiver from natural-number arithmetic.
+
 ## Static byte views
 
 Double quotes create a shared `&[u8]` with program lifetime. Write printable ASCII directly, except for the quote and backslash. The escapes are `\"`, `\\`, `\n`, `\r`, `\t`, `\0` and `\xHH` with exactly two hexadecimal digits. Every decoded byte contributes one to the length. No terminator is added. The empty literal `""` has length zero.
@@ -66,6 +73,8 @@ Views enter as a pointer and a count of naturally aligned elements in valid stor
 
 Preconditions are checked on entry by default. `--assume-inputs` permits the backend to rely on declared preconditions at external boundaries with no internal callers. It is unsuitable for an unchecked call. Internal guards remain. Typed postconditions store intended obligations, including entry snapshots and bounded quantifiers. None is fed to the optimizer as an assumption. The `page` command projects a small pure fragment with an explicit stack claim. A receiver must choose and understand the resulting proposition. An accepted proof speaks about the supplied machine bytes under that proposition. It does not certify the compiler, the source translation, library calls, the linker, unproved callers or the rest of an executable.
 
+For a public function in a program, [check the linked symbol](../docs/programming.md#checking-a-linked-function) by name. The compiler proposes a declaration from the same typed terms it used to build the program. It writes a pair of cases with complementary tests as two implications. Each condition stays with the expression whose arithmetic or memory accesses depend on it. A selected external declaration keeps its original bytes.
+
 ## One declaration and a separate implementation
 
 Use `--contract` with one or more ordered source files. In a named project use `--bind MODULE FUNCTION FILE` with `--select`. Each declaration supplies the name, parameters, return type and contract of one public function. Its body has the form `impl load16 { return data[i: le u16]; }`. Every supplied declaration must have exactly one implementation. Use `--import` for declarations implemented elsewhere. The current machine interface for this form takes word or slice arguments and returns one word.
@@ -88,7 +97,7 @@ Multiple possible argument sources and ownership or allocation facts in public m
 
 ## Arithmetic facts
 
-Use `ranges` to inspect proposed eliminations and `--ranges` on a build to enable them. The graph stores the first point after all precondition checks. The analysis starts there. It uses immutable argument sizes, affine comparisons, branch outcomes and facts established along successful checked edges. At a join it keeps comparisons between unaliased scalars and slice lengths only when they hold on every incoming edge. Assignments replace old bounds. Passing a place by address excludes it from this analysis. For a slice the compiler can check the endpoint and the order of the bounds separately. It cannot use a postcondition as an assumption. Each elimination has a nonnegative linear combination of the available inequalities followed by an interval check on the residual expression. Unsupported arithmetic or an exhausted search keeps the check.
+Use `ranges` to inspect proposed eliminations and `--ranges` on a build to enable them. The graph stores the first point after all precondition checks. The analysis starts there. It uses immutable argument sizes, affine comparisons, branch outcomes and facts established along successful checked edges. After the entry checks, it carries order relations between immutable arguments through branches. For example, when a contract bounds both possible indices, a read at the selected index needs no further check. A `for` loop saves its upper bound on entry. At a join, comparisons between that snapshot, scalars, slice lengths and local buffer lengths must hold on every incoming edge. A successful slice constrains the endpoint. A successful resize establishes the new length. Assignment, movement and calls that can replace an owner discard any stale bounds on its storage. Indirect fields remain outside this analysis. For a slice the compiler can check the endpoint and the order of the bounds separately. It cannot use a postcondition as an assumption. Each elimination has a nonnegative linear combination of the available inequalities followed by an interval check on the residual expression. Unsupported arithmetic or an exhausted search keeps the check.
 
 The analysis tracks empty buffer descriptors. A private function can use this fact when all possible call sites supply an empty owner or a loan of one. A change of a caller can invalidate an assumption in a callee even when its source is unchanged. The resident generator includes those assumptions in code identity.
 
@@ -118,13 +127,17 @@ The candidate writer generates the iteration order and invariant from typed term
 
 The compiler keeps the typed graph available for range analysis and ownership checks. It then lowers functions to a machine graph with explicit branches for failures. It promotes private storage to registers when no address escapes, inlines small private callees within an object, and uses static single assignment to track values at joins. A value live across a call needs a preserved register or a stack slot. The encoder resolves local branches and emits relocations for calls and static data.
 
+The backend can replace short branches that yield one value with a conditional select. It follows copies to a shared destination or a return. It can calculate both alternatives using register arithmetic when neither path needs a load, store, call or trap. A subtraction can set the flags for the following select. Reversing the operands of a word subtraction negates the difference modulo 2⁶⁴, so one subtraction can supply both alternatives. Signed negation here is a machine operation on bit patterns. Checked source expressions retain their overflow and bounds checks.
+
 With `--ranges`, a counted loop that copies or fills consecutive integers can process 32 bytes per iteration. Before the first wide access, the generated code checks that the full span fits and that no write can change an upcoming read in the same group. Otherwise it enters the original loop, preserving the order of writes and failures. The original loop also handles the tail.
 
 These choices do not discharge a machine-code obligation. A proof for one object applies to its exact instructions. Recheck the selected function after changing optimization or linking.
 
 ## Record elements
 
-An element type can name a concrete record containing unsigned fields and nested plain records. Field order is declaration order. The offset of each field is aligned to its own alignment. The alignment of a record is the maximum of these alignments. The stride includes tail padding, including that of each nested record. A public slice uses aligned storage with a count in whole elements. The caller supplies valid memory of that size, disjoint from any other argument if writable. Integer widths are 1, 2, 4 and 8 bytes. Newly allocated and grown storage is zeroed. A typed read or update observes only the declared fields. Padding remains outside the value and writes preserve its original bytes.
+Boolean fields and slice elements use one byte with alignment one. A memory read interprets zero as false and any nonzero byte as true. A write stores zero or one. This applies to typed field updates, whole-record copies and mutable loans. A boolean has its own type in generic instances. A byte field with an explicit byte order must use an unsigned integer. The component interface currently excludes boolean slices.
+
+An element type can name a concrete record containing unsigned integers, booleans and nested plain records. Field order is declaration order. The offset of each field is aligned to its own alignment. The alignment of a record is the maximum of these alignments. The stride includes tail padding, including that of each nested record. A public slice uses aligned storage with a count in whole elements. The caller supplies valid memory of that size, disjoint from any other argument if writable. Integer widths are 1, 2, 4 and 8 bytes. Newly allocated and grown storage is zeroed. A typed read or update observes only the declared fields. Padding remains outside the value and writes preserve its original bytes.
 
 An indexed assignment captures the destination view and index exactly once in that order. Evaluate and convert the right side before the bounds check on the destination. Materialize all source fields before the first store. A mutation that would relocate an active view is rejected. For a fallible operation, earlier successful statements are still visible on later failure. The compiler emits a single checked address per accessed element, with field operations using displacements from that address. An invalid index reaches the error exit without dereferencing a pointer. Plain elements can be passed by value or through shared arguments. A mutable record parameter currently needs a named editable place.
 

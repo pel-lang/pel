@@ -1,0 +1,52 @@
+use table: Table, record;
+
+fn section_data(file: &[u8], header: &[u8]) -> (&[u8], error) {
+    let start = header[24: le u64];
+    let size = header[32: le u64];
+    return (file[start..start + size], 0);
+}
+
+fn symbols(file: &[u8], headers: &[u8], h: &[u8], t: &mut Table, second: bool) -> error with alloc {
+    let entries = section_data(file, h)?;
+    if h[56: le u64] != 24 || entries.len() % 24 != 0 { return 22; }
+    let link = h[40: le u32] * 64;
+    let strings = headers[link..link + 64];
+    if strings[4: le u32] != 3 { return 22; }
+    let names = strings[24: le u64];
+    let limit = names + strings[32: le u64];
+    if limit > file.len() { return 22; }
+
+    for i in 0..entries.len() / 24 {
+        let at = i * 24;
+        if (entries[at + 4] & 15) != 2 { continue; }
+        let index = entries[at + 6: le u16];
+        if index == 0 || index >= 0xff00 { continue; }
+        let section = headers[index * 64..index * 64 + 64];
+        if (section[8: le u64] & 4) == 0 { continue; }
+        if section[4: le u32] != 1 { return 22; }
+        let code = section_data(file, section)?;
+        let offset = entries[at + 8: le u64];
+        let size = entries[at + 16: le u64];
+        if offset + size > code.len() { return 22; }
+        let start = names + entries[at: le u32];
+        record(t, file, start, limit, size, second)?;
+    }
+    return 0;
+}
+
+fn read_elf(file: &[u8], t: &mut Table, second: bool) -> error with alloc {
+    if file[0: le u32] != 0x464c457f || file[4: le u16] != 0x0102 || file[6] != 1 { return 22; }
+    if file[16: le u16] != 1 || file[18: le u16] != 183 || file[20: le u32] != 1 { return 22; }
+    if file[52: le u16] != 64 || file[58: le u16] != 64 { return 22; }
+    let start = file[40: le u64];
+    let count = file[60: le u16];
+    if count == 0 || start < 64 { return 22; }
+    let headers = file[start..start + count * 64];
+    for i in 0..count {
+        let section = headers[i * 64..i * 64 + 64];
+        if section[4: le u32] == 2 {
+            symbols(file, headers, section, t, second)?;
+        }
+    }
+    return 0;
+}

@@ -1,51 +1,144 @@
-use super::{argument, inventory, Unit};
-use pel_compiler::workspace::{ProjectLoader, SnapshotSession};
+use super::{argument, inventory, save_inputs, target, write, Unit};
+use pel_compiler::{
+    arm64::{Cache, Emitted},
+    contracts,
+    workspace::{ProjectLoader, Snapshot, SnapshotSession},
+};
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+
+#[derive(Default)]
+struct State {
+    session: SnapshotSession,
+    code: Cache,
+    emitted: Option<(Snapshot, Emitted)>,
+}
+
+struct Build {
+    linux: bool,
+    folder: PathBuf,
+    imports: Vec<String>,
+    claim: Option<String>,
+    hosts: Vec<PathBuf>,
+}
 
 struct Program {
     entry: PathBuf,
     library: PathBuf,
     links: BTreeMap<String, (PathBuf, PathBuf)>,
-    checks: BTreeMap<String, SnapshotSession>,
+    checks: BTreeMap<String, State>,
+    build: Option<Build>,
 }
 
 impl Program {
-    fn check(&mut self, inputs: &mut ProjectLoader) -> Result<String, String> {
+    fn check(&mut self, inputs: &mut ProjectLoader) -> Result<(&'static str, String), String> {
         let project = inputs.program(&self.entry, &self.library, &self.links)?;
         let root = &project.request.entry().module;
         self.checks
             .retain(|name, _| name == root || project.components.contains_key(name));
-        inventory(&project, Unit::Program, |request, unit, listing| {
-            let graph = self
+        let mut total = 0;
+        let mut reused = 0;
+        if let Some(build) = &self.build {
+            fs::create_dir(&build.folder).map_err(|e| e.to_string())?;
+            save_inputs(&project, &build.folder)?;
+            for (i, name) in build.imports.iter().enumerate() {
+                let (declaration, object) = &self.links[name];
+                write(
+                    &build.folder.join(format!("import{i}.peli")),
+                    inputs.bytes(declaration)?,
+                )?;
+                write(
+                    &build.folder.join(format!("import{i}.o")),
+                    inputs.bytes(object)?,
+                )?;
+            }
+        }
+        let listing = inventory(&project, Unit::Program, |request, unit, listing| {
+            let state = self
                 .checks
                 .entry(request.entry().module.clone())
-                .or_default()
+                .or_default();
+            let graph = state
+                .session
                 .check(request)
                 .map_err(|error| project.diagnostic(request, error))?;
-            unit.inspect(graph, listing)?;
+            let host = unit.inspect(graph, listing)?;
+            if let Some(build) = &self.build {
+                let part = unit.folder(&build.folder, request)?;
+                if let (Unit::Program, Some(name)) = (unit, &build.claim) {
+                    let id = graph
+                        .find(name)
+                        .filter(|&id| graph.graphs[id].interface.is_none())
+                        .ok_or_else(|| {
+                            format!("no public function '{name}' in the program object")
+                        })?;
+                    let text = contracts::page(&graph.graphs[id], 0)?;
+                    write(&part.join("contract.peli"), text)?;
+                }
+                if let Some(host) = host {
+                    host.save(&project, graph, &part, build.linux)?;
+                    for (i, path) in build.hosts.iter().enumerate() {
+                        write(&part.join(format!("host{}.c", i + 1)), inputs.bytes(path)?)?;
+                    }
+                } else if matches!(unit, Unit::Program) && !build.hosts.is_empty() {
+                    return Err("--host requires at least one extern fn".into());
+                }
+                let output = match &state.emitted {
+                    Some((old, output)) if old.same_inputs(request) => {
+                        reused += output.total;
+                        output
+                    }
+                    _ => {
+                        let output = state.code.emit(graph, &unit.options(build.linux))?;
+                        reused += output.reused;
+                        &state.emitted.insert((request.clone(), output)).1
+                    }
+                };
+                total += output.total;
+                write(&part.join("unit.o"), &output.object)?;
+            }
             Ok(())
-        })
+        })?;
+        if self.build.is_some() {
+            Ok(("built", format!("{reused} {total}\n{listing}")))
+        } else {
+            Ok(("units", listing))
+        }
     }
 
     fn serve(&mut self) -> io::Result<()> {
         let mut out = io::stdout().lock();
         let mut inputs = ProjectLoader::default();
+        let mut pending = true;
         for byte in io::stdin().lock().bytes() {
-            if byte? != b'?' {
+            let request = byte?;
+            if request == b'@' {
+                let mut paths = Vec::new();
+                for path in inputs.paths() {
+                    paths.extend_from_slice(path.as_os_str().as_encoded_bytes());
+                    paths.push(0);
+                }
+                writeln!(out, "paths {}", paths.len())?;
+                out.write_all(&paths)?;
+                out.flush()?;
+                continue;
+            }
+            if !matches!(request, b'?' | b'!') {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "expected a watch request",
                 ));
             }
-            if inputs.current() {
+            if !pending && inputs.current() {
                 writeln!(out, "same 0")?;
+            } else if request == b'!' {
+                pending = true;
+                writeln!(out, "dirty 0")?;
             } else {
-                let (status, text) = match self.check(&mut inputs) {
-                    Ok(listing) => ("units", listing),
-                    Err(reason) => ("error", reason),
-                };
+                pending = false;
+                let (status, text) = self.check(&mut inputs).unwrap_or_else(|e| ("error", e));
                 writeln!(out, "{status} {}", text.len())?;
                 out.write_all(text.as_bytes())?;
             }
@@ -55,13 +148,40 @@ impl Program {
     }
 }
 
-pub(crate) fn watch(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+pub(crate) fn watch(
+    mut args: impl Iterator<Item = String>,
+    executable: bool,
+) -> Result<(), String> {
     let entry = PathBuf::from(argument(&mut args)?);
     let library = PathBuf::from(argument(&mut args)?);
+    let mut build = if executable {
+        Some(Build {
+            linux: target(&argument(&mut args)?)?,
+            folder: PathBuf::from(argument(&mut args)?),
+            hosts: Vec::new(),
+            imports: Vec::new(),
+            claim: None,
+        })
+    } else {
+        None
+    };
     let mut links = BTreeMap::new();
     while let Some(name) = args.next() {
+        if let Some(job) = &mut build {
+            if name == "--claim" && job.claim.is_none() {
+                job.claim = Some(argument(&mut args)?);
+                continue;
+            }
+            if name == "--host" {
+                job.hosts.push(PathBuf::from(argument(&mut args)?));
+                continue;
+            }
+        }
         let page = PathBuf::from(argument(&mut args)?);
         let object = PathBuf::from(argument(&mut args)?);
+        if let Some(job) = &mut build {
+            job.imports.push(name.clone());
+        }
         if links.insert(name.clone(), (page, object)).is_some() {
             return Err(format!("repeated import '{name}'"));
         }
@@ -71,6 +191,7 @@ pub(crate) fn watch(mut args: impl Iterator<Item = String>) -> Result<(), String
         library,
         links,
         checks: BTreeMap::new(),
+        build,
     }
     .serve()
     .map_err(|e| e.to_string())

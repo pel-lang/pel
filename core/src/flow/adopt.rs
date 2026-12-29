@@ -338,6 +338,31 @@ struct Flags {
     wide: bool,
 }
 
+fn carries(code: &mut [Insn], steps: &mut [Scalar]) {
+    let targets: BTreeSet<_> = steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| step.lands(i).map(|(j, _)| j))
+        .collect();
+    for i in 1..steps.len() {
+        let Scalar::Choice(true, false, true, d, [31, 31], 3) = steps[i] else {
+            continue;
+        };
+        let Scalar::Sum(true, false, true, 31, n, Second::Reg(r, 0, 0)) = steps[i - 1] else {
+            continue;
+        };
+        let (sum, carry) = (Insn::Cmn(n, r), Insn::Carry(d, 31));
+        if !targets.contains(&i)
+            && code[i - 1].encode() == sum.encode()
+            && code[i].encode() == carry.encode()
+        {
+            code[i - 1] = sum;
+            code[i] = carry;
+            steps[i] = Scalar::Carry(d, n, r);
+        }
+    }
+}
+
 pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), String> {
     let words = bytes
         .chunks(4)
@@ -346,13 +371,20 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), Str
         .enumerate()
         .map(|(i, word)| {
             let word = word.map_err(|_| "the code does not end with a whole word".to_string())?;
+            if word & 0xffe0_001f == 0xd420_0000 {
+                return Ok(Insn::Word(word));
+            }
             let op = Insn::read(word).filter(|op| op.scalar().is_some());
             op.ok_or_else(|| format!("the word {word:08x} at byte {} {}", 4 * i, kind(word)))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let steps = code.iter().map(|op| op.scalar());
+    let steps = code.iter().map(|op| match op {
+        Insn::Word(_) => Some(Scalar::Break),
+        _ => op.scalar(),
+    });
     let steps = steps.collect::<Option<Vec<_>>>();
     let mut steps = steps.ok_or("a word has no reading here".to_string())?;
+    carries(&mut code, &mut steps);
     let far = |s: &Scalar| matches!(s, Scalar::Place(..));
     if let Some(i) = steps.iter().position(far) {
         if part.law.signature.beside.all.is_empty() {
@@ -641,7 +673,7 @@ fn nexts(steps: &[Scalar], i: usize) -> impl Iterator<Item = usize> {
     };
     let (far, near) = match lands(steps, i).or(sure.map(|to| (to, true))) {
         Some((to, always)) => (Some(to), !always),
-        None => (None, step != Scalar::Ret),
+        None => (None, !matches!(step, Scalar::Ret | Scalar::Break)),
     };
     let size = steps.len();
     let all = far.into_iter().chain(near.then_some(i + 1));
@@ -1350,7 +1382,12 @@ impl Walk<'_> {
                 let most = self.flow.constant(if wide { u64::MAX } else { HALF - 1 });
                 self.flow.term(Node::Sub(most, y))
             }
-            _ => return Err("a choice that changes the sign has no reading here".into()),
+            (true, true) if wide => self.flow.term(Node::Bits(Logic::Minus, zero, y)),
+            (true, true) => {
+                let limit = self.flow.constant(HALF);
+                let value = self.flow.term(Node::Sub(limit, y));
+                self.low(false, value)
+            }
         };
         Ok([x, y, other])
     }
@@ -1948,6 +1985,12 @@ impl Walk<'_> {
             let Some(&step) = self.steps.get(at) else {
                 return Err(Wrong::Not("the code runs over its end".into()));
             };
+            if step == Scalar::Break {
+                return Err(Wrong::Not(format!(
+                    "cannot exclude a trap at byte {}",
+                    4 * at
+                )));
+            }
             if done(at, step) || step == Scalar::Ret {
                 return Ok(Stop {
                     at,
@@ -2483,6 +2526,10 @@ impl Walk<'_> {
                 }
                 (t, value)
             }
+            Scalar::Carry(d, n, r) => {
+                let (x, y) = (get(self, n)?, get(self, r)?);
+                (d, self.flow.term(Node::Bits(Logic::Carry, x, y)))
+            }
             Scalar::Choice(.., d, _, cond) => {
                 let stop = Stop {
                     at,
@@ -2742,5 +2789,41 @@ impl Walk<'_> {
         }
         let by = i64::try_from(more).map_err(|_| "an address far from its slice".to_string())?;
         Ok((region, self.shifted(index, by)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn last(input: &[Insn]) -> Scalar {
+        let mut code: Vec<_> = input
+            .iter()
+            .map(|op| Insn::read(op.encode()).unwrap())
+            .collect();
+        let mut steps: Vec<_> = code.iter().map(|op| op.scalar().unwrap()).collect();
+        carries(&mut code, &mut steps);
+        assert!(code
+            .iter()
+            .zip(input)
+            .all(|(a, b)| a.encode() == b.encode()));
+        *steps.last().unwrap()
+    }
+
+    #[test]
+    fn carry_uses_the_full_add_and_has_one_entry() {
+        let sum = Insn::Cmn(8, 3);
+        let set = Insn::Carry(5, 31);
+        assert_eq!(last(&[sum, set]), Scalar::Carry(5, 8, 3));
+        for program in [
+            vec![Insn::Beq(8), sum, set],
+            vec![Insn::Plain(sum.encode() ^ (1 << 31)), set],
+            vec![Insn::Plain(sum.encode() | (1 << 10)), set],
+            vec![sum, Insn::Cmp(8, 3), set],
+            vec![sum, Insn::Select(5, 31, 31, 2, true)],
+            vec![sum, Insn::Carry(5, 3)],
+        ] {
+            assert!(matches!(last(&program), Scalar::Choice(..)));
+        }
     }
 }
