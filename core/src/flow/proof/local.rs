@@ -286,7 +286,10 @@ pub(super) fn code(
     .unwrap();
     let defs = every.iter().map(|(k, _)| format!("part{k}_def"));
     let defs = defs.chain((0..batches.len()).map(|b| format!("batch{tag}_{b}_def")));
-    let defs = defs.chain(positions.unfold()).collect::<Vec<_>>().join(", ");
+    let defs = defs
+        .chain(positions.unfold())
+        .collect::<Vec<_>>()
+        .join(", ");
     writeln!(
         out,
         r#"define list{tag}{} rest = {term};
@@ -377,9 +380,24 @@ fn order(sites: &[Site], aims: &[Aim]) -> Vec<(usize, String, usize)> {
     all
 }
 
-fn distances(sites: &[Site], aims: &[Aim]) -> String {
+pub(super) fn distances(sites: &[Site], aims: &[Aim]) -> String {
     let all = order(sites, aims);
     all.iter().map(|x| format!(" {}", x.2)).collect()
+}
+
+fn physical(data: &Data, count: usize) -> Vec<usize> {
+    if data.order.is_empty() {
+        return (0..count).rev().collect();
+    }
+    data.order.clone()
+}
+
+pub(super) fn decoding(wide: bool) -> String {
+    let wide = match wide {
+        true => " | simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, wdecode_def, reg_def, sext_def, word_def]",
+        false => "",
+    };
+    format!("repeat {{ apply load_word {{ compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def]{wide} }} }}")
 }
 
 pub(super) fn image(
@@ -389,15 +407,19 @@ pub(super) fn image(
     tags: &[usize],
     kernel: Option<Kernel>,
 ) {
+    if !data.gaps.is_empty() {
+        return super::sparse::image(out, parts, data, tags);
+    }
     let size = parts[0].code.size;
     let body = data.name();
     let count = parts.len();
     let mut defs = Vec::new();
-    for (at, index) in (0..parts.len()).rev().enumerate().rev() {
+    let order = physical(data, count);
+    for (at, &index) in order.iter().enumerate().rev() {
         let tag = tags[index];
-        let rest = match at + 1 == count {
-            true => "Nil".into(),
-            false => tail(at + 1, data),
+        let rest = match order.get(at + 1) {
+            None => "Nil".into(),
+            Some(_) => tail(at + 1, data),
         };
         let given = distances(&sites(parts, index), &aims(&parts[index].code));
         writeln!(out, "define {} = list{tag}{given} {rest};", tail(at, data)).unwrap();
@@ -414,10 +436,7 @@ pub(super) fn image(
     let defs = defs.join(", ");
     let ops = parts.iter().flat_map(|p| p.code.segments.values());
     let mut ops = ops.flat_map(|s| &s.code);
-    let wide = match front.is_some() || ops.any(|op| op.term().starts_with("Wide")) {
-        true => " | simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, wdecode_def, reg_def, sext_def, word_def]",
-        false => "",
-    };
+    let read = decoding(front.is_some() || ops.any(|op| op.term().starts_with("Wide")));
     writeln!(
         out,
         r#"{}
@@ -425,7 +444,7 @@ theorem decode_image: !mem p.
   aligned p /\ loaded {body} mem p ==> installed code_image (fetch mem) p
 proof
   unfold [{body}_def, {defs}]
-  repeat {{ apply load_word {{ compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def]{wide} }} }}
+  {read}
   intro; apply load_nil >> assumption
 qed
 
@@ -457,15 +476,15 @@ qed
     }
 }
 
-pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize]) -> String {
-    let last = parts.len() - 1;
-    let size = parts[last].code.size;
-    let mut out = String::new();
+fn contiguous(out: &mut String, parts: &[Part], data: &Data, tags: &[usize]) -> Vec<usize> {
+    let mut locations = vec![0; parts.len()];
     match data.front() {
         Some(front) => out.push_str(&front.theorem()),
         None => writeln!(out, "\ntheorem located0: !f p. installed code_image f p ==> installed code_image f p\nproof intro; assumption qed").unwrap(),
     }
-    for (at, index) in (0..=last).rev().enumerate() {
+    let layout = physical(data, parts.len());
+    for (at, &index) in layout.iter().enumerate() {
+        locations[index] = at;
         let (tag, code) = (tags[index], &parts[index].code);
         let (base, given) = (
             place(code.base),
@@ -475,10 +494,10 @@ pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize]) -> String {
         let words = words.map(|d| format!(" \"{d}\"")).collect::<String>();
         let split = if at == 0 { "" } else { "; cases before" };
         let after = moved(code.base, code.own);
-        let next = place(code.base + code.own);
-        let (rest, goal, shown) = match index {
-            0 => ("Nil".to_string(), String::new(), String::new()),
-            _ => {
+        let (rest, goal, shown) = match layout.get(at + 1) {
+            None => ("Nil".to_string(), String::new(), String::new()),
+            Some(&index) => {
+                let next = place(parts[index].code.base);
                 let rest = tail(at + 1, data);
                 let goal = format!(" /\\ installed {rest} f {next}");
                 let shown = format!("\n  have same \"{after} = {next}\" {{ arith }}\n  have moved \"installed {rest} f {after}\" {{ assumption }}\n  unfold_at moved [same]");
@@ -503,6 +522,18 @@ qed"#,
         )
         .unwrap();
     }
+    locations
+}
+
+pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize]) -> String {
+    let last = parts.len() - 1;
+    let size = parts[last].code.size;
+    let mut out = String::new();
+    let installation = data.installation();
+    let locations = data
+        .gaps
+        .is_empty()
+        .then(|| contiguous(&mut out, parts, data, tags));
     for (index, part) in parts.iter().enumerate() {
         let (tag, base) = (tags[index], part.code.base);
         let (sites, aims) = (sites(parts, index), aims(&part.code));
@@ -563,11 +594,16 @@ qed"#,
             "apply unit{tag} {first}\"f\" \"{}\"{given} >> {{ assumption | arith }}",
             place(base)
         );
+        let own_code = if let Some(positions) = &locations {
+            let pos = positions[index];
+            let more = if pos == last { "" } else { "  cases own\n" };
+            format!("  note own located{} \"f\" \"p\"\n{more}", pos + 1)
+        } else {
+            "  have own \"installed_parts f p\" { assumption }\n  unfold_at own [installed_parts_def]\n".to_string()
+        };
         writeln!(
             out,
-            "\ntheorem placed{tag}: !{own}f p. installed code_image f p ==> p + {size} < WORD{bells}{paged} ==> {goal}\nproof\n  intro\n  note own located{} \"f\" \"p\"\n{}{steps}  {close}\nqed",
-            last - index + 1,
-            if index == 0 { "" } else { "  cases own\n" }
+            "\ntheorem placed{tag}: !{own}f p. {installation} f p ==> p + {size} < WORD{bells}{paged} ==> {goal}\nproof\n  intro\n{own_code}{steps}  {close}\nqed"
         )
         .unwrap();
     }
@@ -671,7 +707,15 @@ impl Writer<'_> {
             writeln!(self.out, "define meets{tag} (f:num -> instr) e = !R W (r:num -> num) (s:num -> num) z c (h:num -> num) nf vf. {admitted} R W r h ==> seated s r ==> returns f R W (Mach s z c e h nf vf) {goal};").unwrap();
             return;
         }
-        writeln!(self.out, "define meets{tag}{} (f:num -> instr) e = !R W{ghosts} (r:num -> num) z c (h:num -> num) nf vf. {admitted} R W r h ==>{} returns f R W (Mach r z c e {memory} nf vf) {goal};", typed(&self.leading()), self.manned("r").map_or(String::new(), |m| format!(" {m} ==>"))).unwrap();
+        let start = self.opening_run();
+        let log = if self.top {
+            ""
+        } else if self.behavior.private_history {
+            self.prior_type()
+        } else {
+            self.journal_type()
+        };
+        writeln!(self.out, "define meets{tag}{} (f:num -> instr) e = !R W{ghosts} (r:num -> num) z c (h:num -> num) nf vf{log}. {admitted} R W r h ==>{} {start} (Mach r z c e {memory} nf vf) {goal};", typed(&self.leading()), self.manned("r").map_or(String::new(), |m| format!(" {m} ==>"))).unwrap();
     }
 
     pub(super) fn unit(&mut self, sites: &[Site], tags: &[usize]) {

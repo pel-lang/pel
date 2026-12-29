@@ -2,7 +2,7 @@ use super::{bindings, build, plain, End, Execution, Source};
 use crate::contract::Abi;
 use crate::flow::Unit;
 use crate::model::{Id, Model, Outcome, Version};
-use crate::{arm, evidence, module, parse};
+use crate::{arm, evidence, module};
 use std::fmt::Write;
 
 const GAP: &str = "the ordinary image needs a separate proof against the selected execution";
@@ -116,7 +116,7 @@ pub(crate) fn prove_tree(src: &str, model: &Model, unit: &mut Unit) -> Result<()
         unit.candidate.clear();
         return Ok(());
     }
-    let source = Source::new(&parse::parse(src)?)?;
+    let source = Source::new(&crate::flow::prefix::source(src)?)?;
     let (body, rules) = source.single()?;
     let flow = &body.graph;
     if model.signature.stack.is_some()

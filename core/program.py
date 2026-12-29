@@ -17,6 +17,7 @@ from verify import shared_cache, tool_hashes, toolchain, used_files
 TOOL = ROOT / "target/release/pel-core"
 CODE = 0x400000
 HEAD = 0x1000
+FIXED_ADDRESS = 0x10000000
 ROOMS = {"&mut [u8]": 1, "&mut [u16]": 2, "&mut [u32]": 4, "&mut [u64]": 8}
 THREADS = "&mut Threads"
 REGION = 131072
@@ -197,7 +198,7 @@ def guards(system, k, size):
     ]
 
 
-def parameters(text, function):
+def entry(text, function, system):
     found = re.search(rf"^[ \t]*pub fn {re.escape(function)}\(([^)]*)\) -> usize with io\b", text, re.MULTILINE)
     if not found:
         raise ValueError(f"expected 'pub fn {function}(...) -> usize with io'")
@@ -206,6 +207,10 @@ def parameters(text, function):
         raise ValueError(f"expected named parameters for '{function}'")
     kinds = [re.sub(r"\s+", " ", p.split(":", 1)[1].strip()) for p in parts]
     names = [p.split(":", 1)[0].strip() for p in parts]
+    if kinds == ["&mut [u8]"]:
+        if system != "linux":
+            raise ValueError("a program with a single mutable byte room and no command line needs --system linux")
+        return [(names[0], 1, False)], True
     if kinds[:1] != ["&[u8]"]:
         raise ValueError("the first parameter of a program is its command line, '&[u8]'")
     for name, kind in zip(names[1:], kinds[1:]):
@@ -214,7 +219,11 @@ def parameters(text, function):
     return [
         (name, ROOMS.get(kind, 8), kind == THREADS)
         for name, kind in zip(names[1:], kinds[1:])
-    ]
+    ], False
+
+
+def parameters(text, function, system=SYSTEM):
+    return entry(text, function, system)[0]
 
 
 def number(register, value):
@@ -298,7 +307,13 @@ def start(system, rooms):
     return text.replace("    .p2align 4\n8:\n", "    .p2align 2\n" + STUBS[system] + ENTRY) if crew else text
 
 
-def code_ranges(body, symbols, system, rooms):
+def split_ranges(ranges):
+    points = sorted({point for start, size, _ in ranges for point in (start, start + size)})
+    following = dict(zip(points, points[1:]))
+    return {name for start, size, name in ranges if following[start] < start + size}
+
+
+def code_ranges(body, symbols, system, rooms, spans=()):
     symbols = tuple(symbols)
     if not symbols:
         return []
@@ -325,8 +340,12 @@ def code_ranges(body, symbols, system, rooms):
         ranges.append((offset, size, name))
     ranges.sort()
     for (offset, size, name), (next_offset, _, other) in zip(ranges, ranges[1:]):
-        if next_offset < offset + size:
+        if next_offset == offset or (next_offset < offset + size and name not in spans):
             raise ValueError(f"'{name}' overlaps '{other}'")
+    if spans:
+        crossed = split_ranges(ranges).difference(spans)
+        if crossed:
+            raise ValueError(f"'{min(crossed)}' overlaps a retained endpoint")
     return ranges
 
 
@@ -352,19 +371,44 @@ def prefix(text, folder):
     return section(assemble(text, folder, "linux").read_bytes(), b".text")
 
 
-def linux(body, rooms, folder, *, symbols=(), startup=prefix):
-    ranges = code_ranges(body, symbols, "linux", rooms)
-    text = start("linux", rooms)
-    code = startup(text, folder) + body
+def fixed_size(n):
+    if type(n) is not int or not 1 <= n <= 0xFFFFFFFF:
+        raise ValueError("a fixed room has 1 to 4294967295 bytes")
+    return n
+
+
+def linux(body, rooms, folder, *, symbols=(), startup=prefix, fixed_entry=None, spans=()):
+    fixed = fixed_entry is not None
+    if fixed:
+        symbols = tuple(symbols) or [(fixed_entry, 0, len(body))]
+    ranges = code_ranges(body, symbols, "linux", rooms, spans)
+    if fixed:
+        if len(rooms) != 1 or rooms[0][2:] != (1, False):
+            raise ValueError("expected a single mutable byte room")
+        n = fixed_size(rooms[0][1])
+        boot = struct.pack(
+            "<6I",
+            0xD2A00000 | (FIXED_ADDRESS >> 16) << 5,
+            0xD2800001 | (n & 65535) << 5,
+            0xF2A00001 | (n >> 16) << 5,
+            0x94000003, 0xD2800BC8, 0xD4000001,
+        )
+        if len(body) < 4 or CODE + HEAD + len(boot) + len(body) > FIXED_ADDRESS:
+            raise ValueError("the executable needs code that fits below the fixed room")
+    else:
+        boot = startup(start("linux", rooms), folder)
+    code = boot + body
     ident = b"\x7fELF\x02\x01\x01"
     entry, size = CODE + HEAD, HEAD + len(code)
     table = (size + 7) & ~7 if ranges else 0
     sections = (64, 5, 4) if ranges else (0, 0, 0)
     head = struct.pack(
-        "<16sHHIQQQIHHHHHH", ident, 2, 183, 1, entry, 64, table, 0, 64, 56, 2, *sections
+        "<16sHHIQQQIHHHHHH", ident, 2, 183, 1, entry, 64, table, 0, 64, 56, 3 if fixed else 2, *sections
     )
     head += struct.pack("<IIQQQQQQ", 1, 5, 0, CODE, CODE, size, size, 0x10000)
     head += struct.pack("<IIQQQQQQ", 0x6474E551, 6, 0, 0, 0, 0, 0, 16)
+    if fixed:
+        head += struct.pack("<IIQQQQQQ", 1, 6, 0, FIXED_ADDRESS, FIXED_ADDRESS, 0, n, 0x10000)
     image = head.ljust(HEAD, b"\0") + code
     if not ranges:
         return image
@@ -378,16 +422,26 @@ def instructions(data):
     return text + "".join(f".byte {b:#x}\n" for b in data[end:])
 
 
-def hosted(body, rooms, folder, out, system, *more, local_name=False, symbols=()):
-    ranges = code_ranges(body, symbols, system, rooms)
+def hosted(body, rooms, folder, out, system, *more, local_name=False, symbols=(), spans=()):
+    ranges = code_ranges(body, symbols, system, rooms, spans)
     parts = [start(system, rooms)]
-    at = 0
+    labels = {}
+    shared = split_ranges(ranges) if spans and system == "macos" else ()
     for offset, size, name in ranges:
-        parts.append(instructions(body[at:offset]))
-        parts.append(f"_{name}:\n" if system == "macos" else f".type {name}, %function\n{name}:\n")
-        at = offset + size
-        parts.append(instructions(body[offset:at]))
-        parts.append(f"pel.end.{at}:\n" if system == "macos" else f".size {name}, {size}\n")
+        end = offset + size
+        if system == "macos":
+            start_label = f"_{name}:\n"
+            end_label = f"pel.span.{name}:\n" if name in shared else f"pel.end.{end}:\n"
+        else:
+            start_label = f".type {name}, %function\n{name}:\n"
+            end_label = f".size {name}, {size}\n"
+        labels.setdefault(offset, []).append(start_label)
+        labels.setdefault(end, []).append(end_label)
+    at = 0
+    for pos, lines in sorted(labels.items()):
+        parts.append(instructions(body[at:pos]))
+        parts.extend(lines)
+        at = pos
     parts.append(instructions(body[at:]))
     text = "".join(parts)
     made = assemble(text, folder, system)
@@ -500,14 +554,19 @@ def place_rooms(names, given, rooms, grow, check):
     raise Unfit(refused)
 
 
-def room_parameters(text, function, rooms):
-    names = parameters(text, function)
+def room_parameters(text, function, rooms, system):
+    names, fixed = entry(text, function, system)
     unknown = set(rooms) - {name for name, *_ in names}
     if unknown:
         raise ValueError(f"unknown room '{min(unknown)}'")
     if len(names) > 5:
         raise ValueError("a program has up to five rooms")
-    return names
+    if fixed:
+        name = names[0][0]
+        if name not in rooms:
+            raise ValueError(f"give the fixed room size with --room {name}=BYTES")
+        fixed_size(rooms[name])
+    return names, fixed
 
 
 def room_lengths(texts, function, names, given):
@@ -525,7 +584,8 @@ def regions(text, isolate):
     for line in text.splitlines():
         name, offset, length = line.split("\t")
         symbols.append((name, int(offset), int(length)))
-    if sorted(s[0] for s in symbols) != sorted(name.removeprefix("@") for name in isolate):
+    names = (name[1:].removesuffix("+") if name.startswith("@") else name for name in isolate)
+    if sorted(s[0] for s in symbols) != sorted(names):
         raise ValueError("the selected functions are missing from the executable")
     return symbols
 
@@ -590,7 +650,7 @@ class Builder:
 
     def prepare(self, inputs, offer=None):
         text = inputs.source.decode()
-        names = room_parameters(text, self.function, self.rooms)
+        names, fixed = room_parameters(text, self.function, self.rooms, self.system)
         used = inputs.imports()
         action = b"+" if offer is not None else b"?"
         query = action + word(len(used)) + counted(inputs.source) + b"".join(map(counted, used))
@@ -599,10 +659,10 @@ class Builder:
             raise ValueError(error)
         chosen = self.entry.read(self.entry.count())
         given = self.entry.read(self.entry.count()).decode().split()
-        if "-" in given:
+        if not fixed and "-" in given:
             given = room_lengths([data.decode() for data in used] + [text], self.function, names, given)
-        sizes = place_rooms(names, given, self.rooms, True, self.check)
-        return chosen, [(name, *size) for (name, *_), size in zip(names, sizes, strict=True)]
+        sizes = place_rooms(names, given, self.rooms, not fixed, self.check)
+        return chosen, [(name, *size) for (name, *_), size in zip(names, sizes, strict=True)], fixed
 
     def compile(self, chosen):
         found = None if self.isolate else decided(shared_cache(), chosen, self.tools, self.without)
@@ -638,18 +698,23 @@ class Builder:
 
     def build(self, inputs, folder, out, local_name, offer=None):
         self.observe()
-        chosen, sizes = self.prepare(inputs, offer)
+        chosen, sizes, fixed = self.prepare(inputs, offer)
         body, facts, symbols, reused, total = self.compile(chosen)
-        link(body, sizes, folder, out, self.system, local_name, symbols, self.startup)
+        link(
+            body, sizes, folder, out, self.system, local_name, symbols, self.startup,
+            fixed_entry=self.function if fixed else None, isolate=self.isolate,
+        )
         self.observe()
         return facts, reused, total
 
 
-def link(body, sizes, folder, out, system, local_name, symbols, startup=prefix):
+def link(body, sizes, folder, out, system, local_name, symbols, startup=prefix, *, fixed_entry=None, isolate=()):
+    spans = {n[1:-1] for n in isolate if n.startswith("@") and n.endswith("+")}
     if system == "macos":
-        hosted(body, sizes, folder, out, "macos", local_name=local_name, symbols=symbols)
+        hosted(body, sizes, folder, out, "macos", local_name=local_name, symbols=symbols, spans=spans)
     else:
-        Path(out).write_bytes(linux(body, sizes, folder, symbols=symbols, startup=startup))
+        image = linux(body, sizes, folder, symbols=symbols, startup=startup, fixed_entry=fixed_entry, spans=spans)
+        Path(out).write_bytes(image)
         Path(out).chmod(0o755)
 
 
@@ -676,7 +741,9 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
     if report is not None:
         source = report.paths[0]
     text = Path(source).read_text()
-    names = room_parameters(text, function, rooms)
+    names, fixed = room_parameters(text, function, rooms, system)
+    if fixed and checks:
+        raise ValueError("runtime checks need a program with a command line")
     used = used_files(Path(source), system) if report is None else report.paths[1:]
     found = None
     with tempfile.TemporaryDirectory() as folder:
@@ -685,7 +752,8 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
         given = [TOOL, "sizes", folder / "chosen.pel"]
         given = subprocess.run(given, check=True, stdout=subprocess.PIPE, text=True)
         given = given.stdout.split()
-        if grow:
+        open_rooms = []
+        if grow and not fixed:
             texts = [p.read_text() for p in used] + [text]
             given = room_lengths(texts, function, names, given)
             open_rooms = [
@@ -694,7 +762,7 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
                 if n == "-" and name not in rooms
             ]
         try:
-            sizes = fitting(folder, names, given, rooms, grow)
+            sizes = fitting(folder, names, given, rooms, grow and not fixed)
         except Unfit as e:
             if grow:
                 raise Unfit(str(e), open_rooms) from None
@@ -730,7 +798,7 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
             own = "macos" if system == "macos" else "hosted"
             hosted(body, sizes, folder, out, own, ROOT / "core/checks.c", local_name=local_name)
         else:
-            link(body, sizes, folder, out, system, local_name, symbols)
+            link(body, sizes, folder, out, system, local_name, symbols, fixed_entry=function if fixed else None, isolate=isolate)
     return found
 
 

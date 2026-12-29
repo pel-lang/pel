@@ -1,0 +1,35 @@
+use numbers;
+use system;
+
+fn print_count(room: &mut [u8], bytes: usize) -> usize with io
+    requires room.len() >= 21
+{
+    let end = put_number(room, 0, bytes);
+    room[end] = b'\n';
+    let mut sent = 0;
+    while sent < end + 1 {
+        let (n, error) = write(OUTPUT, room[sent..end + 1]);
+        if error != 0 || n == 0 { return 2; }
+        sent += n;
+    }
+    return 0;
+}
+
+pub fn wc(room: &mut [u8]) -> usize with io
+    requires room.len() >= 21
+{
+    let mut bytes = 0;
+    while bytes < MOST {
+        let (n, error) = read(INPUT, room);
+        if error != 0 { return 1; }
+        if n == 0 { break; }
+        if n > MOST - bytes { return 3; }
+        bytes += n;
+    }
+    if bytes == MOST {
+        let (n, error) = read(INPUT, room[..1]);
+        if error != 0 { return 1; }
+        if n != 0 { return 3; }
+    }
+    return print_count(room, bytes);
+}

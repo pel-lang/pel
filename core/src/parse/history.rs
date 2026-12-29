@@ -1,4 +1,4 @@
-use super::{Claim, Condition, Expr, Function, Parser};
+use super::{Claim, Condition, Expr, Function, Line, Parser, Stmt};
 use crate::model::{Cmp, GHOSTS, STREAMS, WORDS};
 use std::collections::BTreeSet;
 
@@ -181,4 +181,72 @@ fn attach(f: &mut Function, history: &History, kept: bool) {
             },
         ));
     }
+}
+
+pub(crate) fn observed(src: &str, prefixes: bool) -> Result<Function, String> {
+    let mut root = super::parse(src)?;
+    if !prefixes || !root.effects || !tracked(&root) {
+        return Ok(root);
+    }
+    for f in root.helpers.iter().chain([&root]) {
+        if f.requires
+            .iter()
+            .chain(&f.example)
+            .chain(&f.releases)
+            .any(|c| recalls(&c.1))
+        {
+            return Err("a request prefix cannot depend on a history precondition".into());
+        }
+    }
+    if root.ensures.iter().any(|c| recalls(&c.1)) {
+        return Err("a request prefix cannot establish a public history postcondition".into());
+    }
+    for f in root.helpers.iter_mut().filter(|f| f.effects) {
+        f.ensures.retain(|c| !recalls(&c.1));
+        project(&mut f.body, true)?;
+        remove_model(f);
+    }
+    project(&mut root.body, false)?;
+    remove_model(&mut root);
+    Ok(root)
+}
+
+fn tracked(f: &Function) -> bool {
+    !f.signature.words.is_empty() || f.signature.buffers.iter().any(|b| b.stream())
+}
+
+fn remove_model(f: &mut Function) {
+    f.signature.words.clear();
+    f.signature.buffers.retain(|b| !b.stream());
+}
+
+fn project(lines: &mut Vec<Line>, helper: bool) -> Result<(), String> {
+    let unsupported = "request prefixes do not check explicit history assertions";
+    for Line(_, stmt) in lines.iter_mut() {
+        match stmt {
+            Stmt::If(_, yes, no) => {
+                project(yes, helper)?;
+                project(no, helper)?;
+            }
+            Stmt::Loop(body) | Stmt::While(_, body) | Stmt::For(_, _, _, body) => {
+                project(body, helper)?
+            }
+            Stmt::Invariant(all) if helper => all.retain(|c| !recalls(&c.1)),
+            Stmt::Invariant(all) if all.iter().any(|c| recalls(&c.1)) => {
+                return Err(unsupported.into())
+            }
+            Stmt::State(all) if all.iter().any(recalls) => return Err(unsupported.into()),
+            Stmt::Assert(Condition(x, _, y)) => {
+                let mut names = BTreeSet::new();
+                found(x, &mut names);
+                found(y, &mut names);
+                if names.iter().any(|n| past(n)) {
+                    return Err(unsupported.into());
+                }
+            }
+            _ => {}
+        }
+    }
+    lines.retain(|Line(_, stmt)| !matches!(stmt, Stmt::Invariant(all) if all.is_empty()));
+    Ok(())
 }

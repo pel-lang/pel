@@ -391,10 +391,11 @@ qed"#,
             ),
         };
         let paged = super::local::paged(self.outer);
+        let installation = self.data.installation();
         let text = format!(
             r#"
 theorem implements: !f R  W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD{paged} ==> {given} R W r h ==>
+  {installation} f p ==> p + {n} < WORD{paged} ==> {given} R W r h ==>
   calms {area} f {r} {w} (Mach r z c {base} h nf vf) (expected r h)
 proof
   intro
@@ -440,7 +441,15 @@ qed"#,
             return;
         }
         let met = "apply implements >> { assumption | { apply install_image >> assumption } }";
-        let text = exact(self.code.size, self.flow.answers, bound, "", met, false);
+        let text = exact(
+            self.code.size,
+            self.flow.answers,
+            bound,
+            "",
+            met,
+            false,
+            self.data.length_proof(),
+        );
         self.out.push_str(&text);
     }
 }
@@ -452,6 +461,7 @@ pub(in crate::flow) fn exact(
     steps: &str,
     met: &str,
     beside: bool,
+    length: &str,
 ) -> String {
     let (asked, at, whole) = match beside {
         true => (
@@ -473,7 +483,7 @@ pub(in crate::flow) fn exact(
         r#"
 theorem exact_image: request body
 proof
-  have len "extent body = {n}" {{ simp [body_def, extent_def] }}
+  have len "extent body = {n}" {{ {length} }}
   {opened}have wanted "{asked} expected {law} {bound} body"
   {{ apply calm_covered{at}
   {{ unfold [calm_image{at}_def]; rewrite [len]; intro

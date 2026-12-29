@@ -8,7 +8,7 @@ use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
 use crate::model::{
     Access, Buffer, Cmp, Part, Reason, Region, Signature, Size, Unit, Width, GHOST, WORDS,
 };
-use crate::parse::{Condition, Expr, Function, Guard, Lemma, Line, Op, Spec, Stmt};
+use crate::parse::{Condition, Expr, Function, Guard, Lemma, Line, Op, Pace, Spec, Stmt};
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -38,7 +38,7 @@ pub(super) struct Cursor {
 
 struct Plan<'a> {
     name: &'a str,
-    test: &'a Condition,
+    test: &'a Pace,
     body: &'a [Line],
     copies: std::cell::Cell<usize>,
 }
@@ -299,6 +299,7 @@ pub(super) struct Body {
     pub graph: Flow,
     pub evaluation: BTreeMap<usize, Vec<Claim>>,
     pub local_reads: BTreeMap<usize, Vec<Term>>,
+    pub local_outputs: BTreeSet<usize>,
 }
 
 pub(super) fn unoptimized(
@@ -306,7 +307,17 @@ pub(super) fn unoptimized(
     helpers: &[Function],
     private: bool,
 ) -> Result<Body, String> {
+    unoptimized_calls(function, helpers, private, &[])
+}
+
+pub(super) fn unoptimized_calls(
+    function: &Function,
+    helpers: &[Function],
+    private: bool,
+    spent: &[bool],
+) -> Result<Body, String> {
     let mut b = builder(function, helpers, private)?;
+    b.spent = spent.to_vec();
     b.evaluation = Some(BTreeMap::new());
     b.run(&mut Stage::default())
         .map_err(|e| format!("line {}: {e}", b.line))?;
@@ -314,6 +325,7 @@ pub(super) fn unoptimized(
         graph: b.flow,
         evaluation: b.evaluation.unwrap(),
         local_reads: b.local_reads,
+        local_outputs: BTreeSet::new(),
     })
 }
 
@@ -359,10 +371,44 @@ pub(super) fn prepared(
 
 impl<'a> Builder<'a> {
     fn run(&mut self, stage: &mut Stage) -> Result<(), String> {
-        let cursor = self.prepare(stage)?;
+        let (cursor, post) = self.prepare(stage)?;
         self.start(cursor.block);
         if !self.lines(cursor, &self.function.body)?.is_empty() {
             return Err("missing return on this path".into());
+        }
+        if !self.private {
+            self.search_goals(&post)?;
+        }
+        Ok(())
+    }
+
+    fn search_goals(&mut self, env: &Env) -> Result<(), String> {
+        let plain = self.function.ensures.iter().filter(|(_, c)| !c.specified());
+        for (i, (line, c)) in plain.enumerate() {
+            self.line = *line;
+            if let Some(pattern) = super::prefix::clauses(c) {
+                let checked = pattern.parts.iter().map(|p| self.flow.claim(env, p));
+                if let Ok(parts) = checked.collect::<Result<Vec<_>, _>>() {
+                    self.flow.patterns.insert(
+                        i,
+                        super::prefix::Pattern {
+                            hit: pattern.hit,
+                            bytes: pattern.bytes,
+                            parts,
+                        },
+                    );
+                    self.flow.rich = true;
+                }
+                continue;
+            }
+            let Some(parts) = c.sought() else {
+                continue;
+            };
+            let claims = parts.iter().map(|c| self.flow.claim(env, c));
+            let claims = claims.collect::<Result<Vec<_>, _>>()?;
+            self.flow.asked.extend(claims.last().cloned());
+            self.flow.found.insert(i, claims);
+            self.flow.rich = true;
         }
         Ok(())
     }
@@ -424,7 +470,7 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn prepare(&mut self, stage: &mut Stage) -> Result<Cursor, String> {
+    fn prepare(&mut self, stage: &mut Stage) -> Result<(Cursor, Env), String> {
         let f = self.function;
         self.stand(stage)?;
         let max = self.flow.constant(u64::MAX);
@@ -557,7 +603,6 @@ impl<'a> Builder<'a> {
         self.flow.rich |= answers.len() > own;
         let typed = self.answered(f, &answers).into_iter().skip(own);
         self.flow.ensures.extend(typed);
-        let mut plain = 0;
         for (line, c) in &f.ensures {
             self.line = *line;
             if self.private || c.specified() {
@@ -565,17 +610,11 @@ impl<'a> Builder<'a> {
                 self.flow.ensures.push(claim);
             } else {
                 self.flow.rich |= c.range.is_some() || !c.guards.is_empty();
-                if let (true, Ok(claim)) = (c.range.is_some(), self.flow.claim(&env, c)) {
-                    self.flow.asked.push(claim);
+                if c.range.is_some() && super::prefix::clauses(c).is_none() {
+                    if let Ok(claim) = self.flow.claim(&env, c) {
+                        self.flow.asked.push(claim);
+                    }
                 }
-                if let Some(parts) = c.sought() {
-                    let parts = parts.iter().map(|c| self.flow.claim(&env, c));
-                    let parts = parts.collect::<Result<Vec<_>, _>>()?;
-                    self.flow.asked.extend(parts.last().cloned());
-                    self.flow.found.insert(plain, parts);
-                    self.flow.rich = true;
-                }
-                plain += 1;
             }
         }
         if !f.releases.is_empty() {
@@ -595,7 +634,7 @@ impl<'a> Builder<'a> {
         }
         self.flow.rich |=
             !f.specs.is_empty() || !f.lemmas.is_empty() || self.signature.has_writes();
-        Ok(cursor)
+        Ok((cursor, env))
     }
 
     fn titled(&mut self, x: Term, name: &str) {
@@ -2513,7 +2552,7 @@ impl<'a> Builder<'a> {
                     self.flow.blocks[header].rank = Some((hi, counter));
                     let fact = Fact(counter, Cmp::Lt, hi);
                     let scope = (carried, Some(counter), (None, None));
-                    let ends = self.traverse(&s, header, scope, inside, fact, body)?;
+                    let ends = self.traverse(&s, header, scope, inside, Some(fact), body)?;
                     if rest.is_empty() {
                         return Ok(ends.1);
                     }
@@ -2722,7 +2761,7 @@ impl<'a> Builder<'a> {
     fn plan(
         &self,
         s: &Cursor,
-        test: &'a Condition,
+        test: &'a Pace,
         body: &'a [Line],
     ) -> Result<Option<Plan<'a>>, String> {
         let name = body.iter().take(2).find_map(|line| match &line.1 {
@@ -2749,7 +2788,7 @@ impl<'a> Builder<'a> {
     fn round(
         &mut self,
         s: &Cursor,
-        test: &'a Condition,
+        test: &'a Pace,
         body: &'a [Line],
         plan: Option<Rc<Plan<'a>>>,
         state: Option<u64>,
@@ -2767,7 +2806,8 @@ impl<'a> Builder<'a> {
             exits: Vec::new(),
             breaks: Vec::new(),
         });
-        let fact = self.condition(&inside, test);
+        let (Pace::Test(c) | Pace::Rank(c)) = test;
+        let fact = self.condition(&inside, c);
         self.loops.pop();
         let fact = fact?;
         let one = self.flow.constant(1);
@@ -2784,7 +2824,8 @@ impl<'a> Builder<'a> {
         };
         self.flow.blocks[header].rank = Some(rank);
         let scope = (carried, None, (plan, state));
-        let ends = self.traverse(s, header, scope, inside, fact, body)?;
+        let gate = matches!(test, Pace::Test(_)).then_some(fact);
+        let ends = self.traverse(s, header, scope, inside, gate, body)?;
         Ok((header, ends))
     }
 
@@ -2845,10 +2886,10 @@ impl<'a> Builder<'a> {
         header: usize,
         (carried, counter, (plan, state)): Scope<'a>,
         inside: Cursor,
-        fact: Fact,
+        gate: Option<Fact>,
         body: &'a [Line],
     ) -> Result<(BTreeMap<String, Slot>, Vec<Cursor>), String> {
-        let after = self.block(None, None);
+        let after = gate.map(|_| self.block(None, None));
         self.loops.push(Loop {
             header,
             plan,
@@ -2860,11 +2901,14 @@ impl<'a> Builder<'a> {
             exits: Vec::new(),
             breaks: Vec::new(),
         });
-        let block = self.block(None, None);
-        self.finish(header, End::Branch(fact, block, after))?;
-        self.settle(block, header);
-        self.settle(after, header);
-        self.start(block);
+        let mut block = header;
+        if let Some((fact, after)) = gate.zip(after) {
+            block = self.block(None, None);
+            self.finish(header, End::Branch(fact, block, after))?;
+            self.settle(block, header);
+            self.settle(after, header);
+            self.start(block);
+        }
         let mut outside = s.names.clone();
         for name in &carried {
             outside.insert(name.clone(), inside.names[name].clone());
@@ -2883,11 +2927,14 @@ impl<'a> Builder<'a> {
         let own = scope.breaks.iter().filter(|&&b| b > first);
         let own = own.map(|&b| (b, self.line)).collect::<Vec<_>>();
         self.flow.titles.exits.extend(own);
-        self.start(after);
-        let mut ends = vec![Cursor {
-            block: after,
-            names: outside.clone(),
-        }];
+        let mut ends = Vec::new();
+        if let Some(after) = after {
+            self.start(after);
+            ends.push(Cursor {
+                block: after,
+                names: outside.clone(),
+            });
+        }
         ends.extend(scope.exits);
         for end in &mut ends {
             end.names.retain(|name, _| outside.contains_key(name));

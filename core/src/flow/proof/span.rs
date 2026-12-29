@@ -1,5 +1,5 @@
 use super::{Writer, TRY};
-use crate::flow::{plain, Claim, End, Fact, Item, Node, Slot, Term};
+use crate::flow::{blocks::VectorLoop, plain, Claim, End, Fact, Item, Node, Slot, Term};
 use crate::model::{Cmp, Reason, Region, Size};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -65,7 +65,7 @@ impl Writer<'_> {
             } else {
                 None
             };
-            self.span(top, h, group.index, route.at, guards, change)?;
+            self.span(top, &group, route.at, guards, change)?;
         }
         Ok(())
     }
@@ -73,12 +73,12 @@ impl Writer<'_> {
     fn span(
         &mut self,
         top: usize,
-        h: usize,
-        index: usize,
+        group: &VectorLoop,
         last: usize,
         guards: &[Fact],
         change: Option<Change>,
     ) -> Result<(), String> {
+        let (h, index) = (group.header, group.index);
         let (zone, zoned) = self.zone();
         let vars = self.typed_vars(h);
         let params = self.flow.blocks[h].params.clone();
@@ -111,6 +111,12 @@ impl Writer<'_> {
         let (admitted, opened) = (self.admitted(), self.opened());
         let (ghosts, frame) = (self.ghosts(), self.given());
         let mut facts = self.known(h);
+        if self.flow.blocks[group.outer].targets() == [top] {
+            facts.claims.retain(|claim| {
+                let used = self.flow.claim_scope(claim);
+                !self.flow.blocks[top].owned().any(|p| used.contains(&p))
+            });
+        }
         let initial = facts.texts(self.flow, &plain);
         let after = facts.texts(self.flow, &other);
         let result = self.reach(h, &other).ok_or("missing scalar destination")?;
@@ -285,7 +291,7 @@ impl Writer<'_> {
         let passed = format!("{zoned} \"R\" \"W\"{frame} \"r\" \"h\"");
         let steps = lines.join("\n    ");
         self.out.push_str(&std::mem::take(&mut self.lemmas));
-        writeln!(self.out, "\ntheorem span{h}: !n. {}\nproof\n  apply num_induct\n  {{ intro\n{same}    rewrite [{}]; assumption }}\n  {{ intro\n    have past \"{}\" {{ assumption }}\n    have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n    have allowed \"{admitted} R W r h\" {{ assumption }}\n    unfold_at allowed [{opened}]\n{permission}{extra}    {steps}\n    apply past{passed}{actual}{final_args} >> {retry} }}\nqed",statement("n"),names.join(", "),statement("n")).unwrap();
+        writeln!(self.out, "\ntheorem span_path{h}: !n. {}\nproof\n  apply num_induct\n  {{ intro\n{same}    rewrite [{}]; assumption }}\n  {{ intro\n    have past \"{}\" {{ assumption }}\n    have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n    have allowed \"{admitted} R W r h\" {{ assumption }}\n    unfold_at allowed [{opened}]\n{permission}{extra}    {steps}\n    apply past{passed}{actual}{final_args} >> {retry} }}\nqed",statement("n"),names.join(", "),statement("n")).unwrap();
         let live = &self.flow.blocks[top].params;
         let changed = self.flow.blocks[h].fresh.zip(self.flow.blocks[top].fresh);
         let now = self.scope[&h]
@@ -364,8 +370,9 @@ impl Writer<'_> {
                 }
                 prove=format!("{{ assumption | arith | {{ diffs; arith }} | {{ intro; {out}rewrite [{}] }} | {TRY} }}",labels.join(", "));
             }
-            let action =
-                format!("apply span{h} \"DIFF {stop} {start}\"{passed}{now}{values} >> {prove}");
+            let action = format!(
+                "apply span_path{h} \"DIFF {stop} {start}\"{passed}{now}{values} >> {prove}"
+            );
             self.behavior.step.insert((b, target), action);
             for &guard in guards {
                 let p = self.flow.params;

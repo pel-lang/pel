@@ -35,6 +35,12 @@ impl<'a> Terms<'a> {
         }
     }
 
+    pub(super) fn names(&self) -> Vec<String> {
+        (0..self.definitions.borrow().len())
+            .map(|i| format!("source_term{}{i}_def", self.tag))
+            .collect()
+    }
+
     pub(super) fn definitions(self) -> String {
         self.definitions.into_inner().concat()
     }
@@ -75,9 +81,7 @@ impl<'a> Terms<'a> {
         result: &str,
     ) -> String {
         let mut facts = String::new();
-        let mut rules = (0..self.definitions.borrow().len())
-            .map(|i| format!("source_term{}{i}_def", self.tag))
-            .collect::<Vec<_>>();
+        let mut rules = self.names();
         let mut at = Some(block);
         while let Some(k) = at {
             for (i, item) in emitted.blocks[k].items.iter().enumerate() {

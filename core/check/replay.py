@@ -89,7 +89,28 @@ def context(prior, pieces):
     return prior
 
 
+def check_process(k, request, image):
+    path, identity, name = request
+    spec = importlib.util.spec_from_file_location("linked", Path(__file__).with_name("linked.py"))
+    linked = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(linked)
+    data = Path(path).read_bytes()
+    k.need(hashlib.sha256(data).hexdigest() == identity, "wrong executable digest")
+    size, end = linked.process_layout(data)
+    at = linked.elf(data, name.encode("ascii"), len(image))
+    k.need(at == linked.TEXT and data[at:end] == image, "unproved Linux body")
+    k.need("linux_room" in k.Stream.cur.defs and "prologue" in k.Stream.cur.defs, "missing Linux entry")
+    room = k.cnum(k.thaw(k.Stream.cur.defs["linux_room"])[0])
+    k.need(room == size, "unproved Linux room")
+    k.need(data[linked.START:at] == k.byte_list("prologue") + b"\x01\0\0\xd4", "unproved Linux entry")
+
+
 def replay(k, binary, sha, *arguments, model=None):
+    process = None
+    if arguments and arguments[0] == "--process":
+        k.need(len(arguments) >= 5, "incomplete process request")
+        process = arguments[1:4]
+        arguments = arguments[4:]
     pieces = 0
     if arguments[0] == "--pieces":
         pieces = int(arguments[1])
@@ -102,6 +123,8 @@ def replay(k, binary, sha, *arguments, model=None):
         and (count == 10 or 12 <= count <= 36 and count % 3 == 0),
         "invalid proof count",
     )
+    if process:
+        k.need(count == 10, "a process needs a direct execution proof")
     expected = Path(binary).read_bytes()
     k.need(
         0 < len(expected) < 1 << 20
@@ -139,6 +162,8 @@ def replay(k, binary, sha, *arguments, model=None):
             data = inspect(k, i - pieces, theorems, data)
         elif i < 8:
             data = inspect(k, i, theorems, data)
+        if i == 6 and process:
+            check_process(k, process, expected)
         parts.append(k.Stream.cur)
         k.Stream.cur = None
     k.need(data == expected, "the proof establishes a different image")
@@ -182,7 +207,7 @@ def main():
                 serve(kernel, tuple(sys.argv[3:]), required)
             else:
                 replay(kernel, *sys.argv[2:])
-        except kernel.Bad as e:
+        except (kernel.Bad, ValueError, OSError) as e:
             print(f"rejected: {e}", file=sys.stderr)
         else:
             succeeded.append(True)

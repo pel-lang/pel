@@ -20,8 +20,14 @@ import command
 import component_guards
 import components
 import contract_disclosure
+import execution_alignment
+import execution_arguments
 import execution_budget
 import execution_calls
+import execution_event_calls
+import execution_events
+import execution_local
+import execution_process
 import execution_replay
 import execution_sharing
 import execution_stack
@@ -36,6 +42,7 @@ import shared
 import stack_planning
 import submission
 import verification
+import wc_bytes
 import switches
 import verify
 
@@ -44,8 +51,14 @@ SUITES = {
     "component_guards": (component_guards, component_guards.ComponentGuards),
     "components": (components, components.Components),
     "contract_disclosure": (contract_disclosure, contract_disclosure.ContractDisclosure),
+    "execution_alignment": (execution_alignment, execution_alignment.ExecutionAlignment),
+    "execution_arguments": (execution_arguments, execution_arguments.ExecutionArguments),
     "execution_budget": (execution_budget, execution_budget.ExecutionBudget),
     "execution_calls": (execution_calls, execution_calls.ExecutionCalls),
+    "execution_event_calls": (execution_event_calls, execution_event_calls.EventCalls),
+    "execution_events": (execution_events, execution_events.ExecutionEvents),
+    "execution_local": (execution_local, execution_local.LocalCalls),
+    "execution_process": (execution_process, execution_process.ProgramEntry),
     "execution_replay": (execution_replay, execution_replay.ExecutionReplay),
     "execution_sharing": (execution_sharing, execution_sharing.ExecutionSharing),
     "execution_stack": (execution_stack, execution_stack.ExecutionStack),
@@ -56,6 +69,8 @@ SUITES = {
     "header_names": (header_names, header_names.HeaderNames),
     "host_calls": (host_calls, host_calls.HostCalls),
     "verification": (verification, verification.Verification),
+    "wc_bytes": (wc_bytes, wc_bytes.ByteCount),
+    "wc_bytes_process": (wc_bytes, wc_bytes.ByteCountProcess),
     "stack_planning": (stack_planning, stack_planning.StackPlanning),
     "submission": (submission, submission.Submission),
     "command": (command, command.Command),

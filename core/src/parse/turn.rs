@@ -168,7 +168,7 @@ impl Copied {
                     self.expr(high);
                     self.lines(body);
                 }
-                Stmt::While(c, body) => {
+                Stmt::While(super::Pace::Test(c) | super::Pace::Rank(c), body) => {
                     self.condition(c);
                     self.lines(body);
                 }

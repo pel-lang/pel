@@ -1,7 +1,10 @@
-use super::{build, plain, rename, Execution, Family, Flow, Slot};
+use super::{build, plain, rename, Execution, Family, Flow, Introductions, Slot};
+use crate::arm::{cell, input as location, SLOT};
 use crate::flow::{behavior::bindings, End, Term};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+
+mod choice;
 
 const GAP: &str = "the expanded calls need a separate proof against the source execution";
 const CHECK: &str = "{ assumption | simp | arith | { diffs; arith } }";
@@ -20,21 +23,33 @@ fn mapped(env: &Env, text: &str) -> String {
     replace(&names, text)
 }
 
+impl Introductions {
+    fn apply(&self, relation: &str, from: usize, to: usize) -> Result<String, String> {
+        let id = self.ids.get(&(from, to)).ok_or(GAP)?;
+        let rule = format!("{relation}_rule{id}");
+        if self.definitions.is_empty() {
+            return Ok(format!("apply {rule}"));
+        }
+        Ok(format!(
+            "note bound_{rule} {rule}; unfold_last [{}]; apply bound_{rule}",
+            self.definitions
+        ))
+    }
+}
+
 struct Link<'a> {
     source: &'a Flow,
     scopes: BTreeMap<usize, Vec<usize>>,
     family: &'a Family<'a>,
     at: BTreeMap<usize, String>,
-    intro: &'a BTreeMap<(usize, usize), usize>,
+    intro: &'a Introductions,
 }
 
 impl Link<'_> {
     fn apply(&self, env: &Env, k: usize, next: usize) -> Result<String, String> {
-        let id = self.intro.get(&(k, next)).ok_or(GAP)?;
-        let mut step = format!(
-            "apply follow{}_rule{id} \"r\" \"h\"{}",
-            self.family.tag, self.family.tables.names
-        );
+        let relation = format!("follow{}", self.family.tag);
+        let rule = self.intro.apply(&relation, k, next)?;
+        let mut step = format!("{rule} \"r\" \"h\"{}", self.family.tables.names);
         for p in &self.scopes[&k] {
             write!(step, " \"{}\"", env.get(p).ok_or(GAP)?).unwrap();
         }
@@ -53,7 +68,7 @@ impl Link<'_> {
             return Err(GAP.into());
         };
         let next = *next;
-        let (body, _) = &self.family.earlier[*index];
+        let (body, tables) = self.family.earlier.get(*index).ok_or(GAP)?;
         let target = &body.graph;
         let start = *target.order.first().ok_or(GAP)?;
         let last = &target.blocks[leaf];
@@ -74,16 +89,30 @@ impl Link<'_> {
         }
         let mut sent = "r".to_string();
         for (i, x) in args.iter().enumerate() {
-            sent = format!("(UPDATE {sent} {i} {x})");
+            let reg = location(i);
+            sent = if reg < SLOT {
+                format!("(UPDATE {sent} {reg} {x})")
+            } else {
+                format!("(setv {sent} {} (dput {x}))", reg - SLOT)
+            };
         }
         let mut rules = Vec::new();
         for (i, x) in args.iter().enumerate() {
             let name = format!("input{k}_{i}");
-            write!(
-                facts,
-                "have {name} \"{sent} {i} = {x}\" {{ simp [UPDATE_def] }}; "
-            )
-            .unwrap();
+            let reg = location(i);
+            let slot = cell(&sent, reg);
+            let proof = if reg >= SLOT {
+                if i + 1 == args.len() {
+                    "apply dget_dput >> { assumption | arith }"
+                } else {
+                    "simp [dget_below]; apply dget_dput >> { assumption | arith }"
+                }
+            } else if args.len() > crate::model::DIRECT {
+                "simp [setv_low, UPDATE_def]"
+            } else {
+                "simp [UPDATE_def]"
+            };
+            write!(facts, "have {name} \"{slot} = {x}\" {{ {proof} }}; ").unwrap();
             rules.push(name);
         }
         let result = &self.family.exits[*index].statement;
@@ -93,7 +122,7 @@ impl Link<'_> {
             target.show(word, &|slot| match slot {
                 Slot::Arg(i) if i < args.len() => {
                     if raw {
-                        format!("({sent} {i})")
+                        format!("({})", cell(&sent, location(i)))
                     } else {
                         args[i].clone()
                     }
@@ -117,13 +146,11 @@ impl Link<'_> {
         if let Some(p) = landing.fresh {
             assigned.push((p, after));
         }
-        let relation = format!("follow_{}", index + 1);
+        let tag = format!("_{}", index + 1);
+        let relation = format!("follow{tag}");
         let inv = |from, to| -> Result<String, String> {
-            let id = self.family.exits[*index]
-                .intro
-                .get(&(from, to))
-                .ok_or(GAP)?;
-            Ok(format!("apply {relation}_rule{id} \"{sent}\" \"{before}\""))
+            let rule = self.family.exits[*index].intro.apply(&relation, from, to)?;
+            Ok(format!("{rule} \"{sent}\" \"{before}\"{}", tables.names))
         };
         let rewrite = if rules.is_empty() {
             String::new()
@@ -138,14 +165,30 @@ impl Link<'_> {
                 rules.join(", ")
             )
         };
-        let mut reach = format!("apply {relation}_rule1");
-        if start != leaf {
-            reach = format!("{} >> {{ {reach} | {solve} }}", inv(start, leaf)?);
+        let mut trail = Vec::new();
+        let mut point = leaf;
+        while point != start {
+            let [before] = target.blocks[point].entries.as_slice() else {
+                return Err(GAP.into());
+            };
+            trail.push((*before, point));
+            if trail.len() >= target.order.len() {
+                return Err(GAP.into());
+            }
+            point = *before;
+        }
+        let mut reach = tables.start(&relation);
+        for (from, to) in trail.into_iter().rev() {
+            reach = format!("{} >> {{ {{ {reach} }} | {solve} }}", inv(from, to)?);
+            if reach.len() > 1 << 20 {
+                return Err(GAP.into());
+            }
         }
         write!(
             facts,
-            "have child{k} \"{}\" {{ {} >> {{ {{ {reach} }} | {solve} }} }}; {rewrite}",
+            "have child{k} \"{}\" {{ {}{} >> {{ {{ {reach} }} | {solve} }} }}; {rewrite}",
             replace(&terms, result),
+            tables.expose(&tag),
             inv(leaf, target.blocks.len())?
         )
         .unwrap();
@@ -161,16 +204,19 @@ pub(in crate::flow::behavior) fn expand(
     family: &Family<'_>,
 ) -> Result<Execution, String> {
     let source = &body.graph;
-    let mut paths = Execution::of(body, &BTreeSet::new(), None, family)?;
+    let mut paths = Execution::of(body, &BTreeSet::new(), Some(source), family)?;
+    let original_steps = std::mem::take(&mut paths.step);
+    let intro = std::mem::take(&mut paths.intro);
     let link = Link {
         source,
         scopes: bindings(source),
         family,
         at: std::mem::take(&mut paths.at),
-        intro: &paths.intro,
+        intro: &intro,
     };
     let mut pending = vec![(source.order[0], emitted.order[0], Env::new())];
     let mut owners = BTreeMap::new();
+    let mut expanded = false;
     'trace: while let Some((mut k, j, mut env)) = pending.pop() {
         let block = &emitted.blocks[j];
         let original = &source.blocks[k];
@@ -196,30 +242,53 @@ pub(in crate::flow::behavior) fn expand(
             }
         }
         let mut left = source.blocks.len();
-        while let End::Call(index, _, _) = source.blocks[k].end {
-            left = left.checked_sub(1).ok_or(GAP)?;
-            let target = &family.earlier[index].0.graph;
-            let start = *target.order.first().ok_or(GAP)?;
-            if let End::Branch(_, pos, neg) = target.blocks[start].end {
-                let End::Branch(_, yes, no) = block.end else {
-                    return Err(GAP.into());
-                };
-                if target.order.len() != 3 || yes == no || pos == neg {
-                    return Err(GAP.into());
+        while let End::Call(index, _, next) = source.blocks[k].end {
+            if let End::Call(actual, _, dest) = block.end {
+                if family.retained.get(actual) == Some(&index) {
+                    let proof = mapped(&env, original_steps.get(&(k, next)).ok_or(GAP)?);
+                    paths.step.insert((j, dest), format!("{facts}{proof}"));
+                    pending.push((next, dest, env));
+                    continue 'trace;
                 }
-                for (leaf, arm) in [(pos, yes), (neg, no)] {
-                    let End::Jump(join, _) = emitted.blocks[arm].end else {
-                        return Err(GAP.into());
-                    };
-                    if paths.at.insert(arm, here.clone()).is_some() {
+            }
+            expanded = true;
+            left = left.checked_sub(1).ok_or(GAP)?;
+            let target = &family.earlier.get(index).ok_or(GAP)?.0.graph;
+            let start = *target.order.first().ok_or(GAP)?;
+            if matches!(target.blocks[start].end, End::Branch(..)) {
+                let mut work = vec![(start, j)];
+                let mut visited = BTreeSet::new();
+                let mut room = 1usize << 20;
+                while let Some((leaf, arm)) = work.pop() {
+                    let node = &target.blocks[leaf];
+                    if !visited.insert(leaf) || node.owned().next().is_some() {
                         return Err(GAP.into());
                     }
-                    paths.step.insert((j, arm), "assumption".into());
-                    let mut branch = facts.clone();
-                    let mut args = env.clone();
-                    let (to, applied) = link.child(&mut args, k, leaf, &mut branch)?;
-                    paths.step.insert((arm, join), format!("{branch}{applied}"));
-                    pending.push((to, join, env.clone()));
+                    match (&node.end, &emitted.blocks[arm].end) {
+                        (End::Branch(_, pos, neg), End::Branch(_, yes, no)) => {
+                            for (child, site) in [(*pos, *yes), (*neg, *no)] {
+                                if paths.at.insert(site, here.clone()).is_some() {
+                                    return Err(GAP.into());
+                                }
+                                paths.step.insert((arm, site), "assumption".into());
+                                work.push((child, site));
+                            }
+                        }
+                        (End::Return(..), End::Jump(join, _)) => {
+                            let mut branch = facts.clone();
+                            let mut args = env.clone();
+                            let (to, applied) = link.child(&mut args, k, leaf, &mut branch)?;
+                            room = room.checked_sub(branch.len() + applied.len()).ok_or(GAP)?;
+                            paths
+                                .step
+                                .insert((arm, *join), format!("{branch}{applied}"));
+                            pending.push((to, *join, env.clone()));
+                        }
+                        _ => return Err(GAP.into()),
+                    }
+                }
+                if visited.len() != target.order.len() {
+                    return Err(GAP.into());
                 }
                 continue 'trace;
             }
@@ -234,6 +303,17 @@ pub(in crate::flow::behavior) fn expand(
             }
             k = to;
         }
+        if facts.is_empty() {
+            if let Some(choice) = choice::Split::recognize(source, k, emitted, j) {
+                expanded = true;
+                if let Some((next, dest)) =
+                    choice.bridge(&mut paths, emitted, &link, &original_steps, &env)?
+                {
+                    pending.push((next, dest, env));
+                }
+                continue;
+            }
+        }
         let edges = match (&source.blocks[k].end, &block.end) {
             (End::Return(..), End::Return(..)) => vec![(source.blocks.len(), emitted.blocks.len())],
             (End::Jump(a, _), End::Jump(b, _)) => vec![(*a, *b)],
@@ -242,16 +322,18 @@ pub(in crate::flow::behavior) fn expand(
         };
         for (next, dest) in edges {
             let applied = link.apply(&env, k, next)?;
-            paths
-                .step
-                .insert((j, dest), format!("{facts}{applied} >> {CHECK}"));
+            let mut step = format!("{facts}{applied} >> {CHECK}");
             if next < source.blocks.len() {
                 pending.push((next, dest, env.clone()));
+            } else {
+                step.insert_str(0, &family.tables.expose(&family.tag));
             }
+            paths.step.insert((j, dest), step);
         }
     }
-    if paths.at.len() != emitted.order.len() {
+    if !expanded || paths.at.len() != emitted.order.len() {
         return Err(GAP.into());
     }
+    paths.intro = intro;
     Ok(paths)
 }

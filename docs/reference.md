@@ -569,6 +569,11 @@ multiplication followed by an addition becomes one instruction.
 
 ## Loops
 
+A loop tests its guard from left to right. In `while i < s.len() && s[i] != 0`,
+the read happens only when the index is in range. Putting the read first
+requires a separate guarantee that it is safe on every test, including the
+last one. The compiler may use a later bound to prove progress.
+
 ```pel
 let mut i = 0;
 let mut n = 0;
@@ -986,6 +991,12 @@ fn copy(to: &mut [u8], from: &[u8]) -> usize
 | `same or apart h, g` | only for [code of other compilers](#slices-that-may-be-the-same-memory): the caller may pass one memory for both |
 | `address(s)` | only for [code of other compilers](#a-place-as-a-number), in `ensures`: the address of `s`, a number |
 | `decreases E` | a number that gets smaller in each call of a recursive private function |
+
+When a function changes a slice, `old(bytes.find(from))` describes the first
+match at entry. The search uses both the original bytes and the original key.
+In [replace_first](../core/examples/replace_first.pel), overwriting the match
+can change the value of `bytes.find(from)` at return. A vectorized scan must
+still select the first match and stay in the slice.
 
 The numbers in a contract have no upper limit, so `a + b <= 100` says what it seems to say.
 `a - b` counts as 0 if `b` is larger. Test `b <= a` first.
@@ -2157,6 +2168,43 @@ the lowest 8 bits of the result: 256 ends with status 0. The builder refuses
 a program if its rooms do not meet the `requires` of the function, or if the
 `requires` depends on the arguments.
 
+Linux also accepts a command with just one `&mut [u8]` parameter. Give its
+name and byte count explicitly with `--room NAME=BYTES`, from 1 through
+4294967295. The loader supplies a separate zero-filled writable segment.
+The function gets the slice and no command line. The builder checks the
+entry requirements against that length and initial contents. This form
+does not support runtime checks.
+
+Save this one-read command as `relay.pel`. It returns 1 for a read error,
+2 for a write error and 3 for a short write.
+
+```pel
+use system;
+
+pub fn relay(packet: &mut [u8]) -> usize with io
+    requires packet.len() > 0
+{
+    let (n, error) = read(INPUT, packet);
+    if error != 0 { return 1; }
+    let (m, failed) = write(OUTPUT, packet[0..n]);
+    if failed != 0 { return 2; }
+    if m != n { return 3; }
+    return 0;
+}
+```
+
+```sh
+pel build relay.pel relay --system linux --room packet=4096 -o relay
+pel check relay.pel relay --process --program relay --out proof
+pel verify proof relay.pel relay --process --program relay --python
+```
+
+On Linux ARM64, `printf hello | ./relay` writes `hello` if both calls
+complete the requested transfers. [The process proof](../core/author/events.md#linux-program-entry)
+covers the executable from its entry to the request to exit. It assumes
+the specified ELF loading and returning calls under the selected
+system rules. It includes error and short-transfer paths.
+
 A program that handles its input piece by piece says in the invariant of its `loop` how far it is. This
 one writes what it reads, and its contract says so:
 
@@ -2539,6 +2587,18 @@ recursive functions, system calls and functions taking `&mut Threads` cannot
 be selected. Ordinary `pel check --out` requires `pub fn`. To check a
 private function against the result and memory changes derived from its
 body, use [`--definition`](../core/README.md#checking-the-result-of-a-written-function).
+For a function that makes system calls, [`--events`](../core/author/events.md)
+checks the order, arguments, allowed replies, memory changes and result.
+`--program` binds the named function to its position in an executable.
+To include the Linux launcher, use [`--process`](../core/author/events.md#linux-program-entry)
+on an entry with one fixed byte room. Both modes require a return for
+every allowed sequence of replies. For a stream of unbounded length,
+add [`--prefixes`](../core/author/events.md#streams-with-no-fixed-end)
+to both commands. This checks progress to the next request or return
+after every finite prefix, with no guarantee of eventual termination.
+It omits private model history clauses and rejects public claims
+about those fields.
+
 To check the steps of the written body, select [`--execution`](../core/README.md#checking-loops-against-the-source).
 The returned words and final memory must be reachable under the local
 execution rules. These include evaluated operations even when their

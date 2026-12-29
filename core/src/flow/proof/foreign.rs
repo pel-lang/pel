@@ -462,7 +462,15 @@ impl Writer<'_> {
         let segment = &self.code.segments[&k];
         let op = segment.code[i];
         let step = op.scalar().ok_or(OPEN)?;
-        let plan = segment.plan.get(&i).cloned().unwrap_or_default();
+        let plan = segment
+            .plan
+            .get(&i)
+            .cloned()
+            .or_else(|| {
+                let &x = m.made.get(&i)?;
+                self.flow.arithmetic_steps.get(&x)?.product(x)
+            })
+            .unwrap_or_default();
         let text = plan.iter().map(|&x| self.flow.show(x, &plain));
         let text = text.collect::<Vec<_>>();
         let (form, next) = (Form::new(op), place(at + 4));
@@ -476,7 +484,16 @@ impl Writer<'_> {
                 self.advance(at, at + 4, "", m);
                 return Ok(());
             }
-            Scalar::Const(d, _) => {
+            Scalar::Const(d, literal) => {
+                let own_factor = m
+                    .made
+                    .get(&i)
+                    .is_some_and(|x| self.flow.arithmetic_steps.contains_key(x));
+                let value = if own_factor {
+                    literal.to_string()
+                } else {
+                    value
+                };
                 let given = form.pick(&[0, 1, 3, 4]) + &quoted(&[&own(d), &value]);
                 let made = "{ simp [anot_def, alim_def, WORD_def, pow2_num] }".to_string();
                 self.apply("step_const", &given, &next, &[far, made]);
@@ -865,6 +882,9 @@ impl Writer<'_> {
                 m.write(d, value);
             }
             Scalar::Product(wide, kind, minus, d, n, r, a) => {
+                if text.len() < 3 {
+                    return Err(OPEN.into());
+                }
                 let half = kind == 5;
                 let raw = |r: Reg| if r == 31 { "0".into() } else { m.read(r) };
                 let (x, y) = match half {

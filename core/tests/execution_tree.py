@@ -48,6 +48,31 @@ class OrdinaryTree(unittest.TestCase):
             other = json.loads(self.command("verify", proof, *claim, status=1))
             self.assertIn("submitted bytes differ", other["reason"])
 
+    def test_in_place_search_observes_the_original_bytes(self):
+        original = Path(__file__).resolve().parents[1] / "examples/replace_first.pel"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, obj, proof = root / "update.pel", root / "update.o", root / "proof"
+            text = original.read_text()
+            src.write_text(text)
+            build = ("build", src, "replace_first", "--library", "-o", obj)
+            claim = (src, "replace_first", "--execution", "--object", obj, "--json")
+            self.command(*build)
+            made = json.loads(self.command("check", *claim, "--out", proof))
+            got = json.loads(self.command("verify", proof, *claim, "--python"))
+            self.assertTrue(got["receipt"]["Python"])
+            self.assertEqual(made["receipt"]["Image"], got["receipt"]["Image"])
+            for other in (
+                text.replace("old(bytes.find(from))", "bytes.find(from)"),
+                text.replace("bytes[pos] = to", "bytes[0] = to"),
+            ):
+                src.write_text(other)
+                self.command(*build)
+                stale = json.loads(self.command("verify", proof, *claim, status=1))
+                self.assertFalse(stale["accepted"])
+                refused = json.loads(self.command("check", *claim, status=1))
+                self.assertIn("postcondition", refused["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

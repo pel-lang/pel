@@ -448,12 +448,51 @@ fn run(mapped: &mut bool) -> Result<(), String> {
             return certificate(&unit, out, mapped);
         }
     }
+    if let [_, action, source, out, image] = argv.as_slice() {
+        if action == "placed-execution" {
+            POOL.start(pel_core::flow::workers())?;
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let image = fs::read(image).map_err(|e| e.to_string())?;
+            let unit = pel_core::flow::placed(&source, image)?;
+            let out = Path::new(out);
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            outline(&unit, out)?;
+            certificate(&unit, out, mapped)?;
+            return picture(&unit, &source, out);
+        }
+    }
     if let [_, action, source, out, stored @ ..] = argv.as_slice() {
-        if action == "behavior" && stored.is_empty() {
+        let (launch, stored) = match (action.as_str(), stored) {
+            (
+                "process" | "process-rules" | "prefix-process" | "prefix-process-rules",
+                [size, start],
+            ) => {
+                let size = size.parse::<u32>().map_err(|_| "invalid fixed room size")?;
+                let bytes = fs::read(start).map_err(|e| e.to_string())?;
+                let entry = pel_core::flow::LinuxEntry::new(size, &bytes)?;
+                (Some(entry), &stored[2..])
+            }
+            _ => (None, stored),
+        };
+        if matches!(
+            action.as_str(),
+            "behavior" | "event-rules" | "process-rules" | "prefix-rules" | "prefix-process-rules"
+        ) && stored.is_empty()
+        {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
             let out = Path::new(out);
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
-            let behavior = pel_core::behavior(&source)?;
+            let behavior = match action.as_str() {
+                "event-rules" => pel_core::flow::events(&source)?,
+                "prefix-rules" => pel_core::flow::prefixes(&source, None)?,
+                "prefix-process-rules" => {
+                    pel_core::flow::prefixes(&source, Some(launch.ok_or("missing process entry")?))?
+                }
+                "process-rules" => {
+                    pel_core::flow::process(&source, launch.ok_or("missing process entry")?)?
+                }
+                _ => pel_core::behavior(&source)?,
+            };
             return save(
                 out,
                 &[
@@ -465,6 +504,10 @@ fn run(mapped: &mut bool) -> Result<(), String> {
         }
         let goal = match action.as_str() {
             "execution" if stored.is_empty() => Some(Goal::Execution),
+            "events" if stored.is_empty() => Some(Goal::Events),
+            "process" => launch.map(Goal::Process),
+            "prefix-events" if stored.is_empty() => Some(Goal::Prefixes(None)),
+            "prefix-process" => launch.map(|entry| Goal::Prefixes(Some(entry))),
             "whole" => Some(Goal::Proof),
             "whole-split" => Some(Goal::Apart),
             _ => None,

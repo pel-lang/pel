@@ -141,7 +141,7 @@ fn references(lines: &[Line], forms: &super::Definitions<Form>, out: &mut Use<'_
                 references(body, forms, out);
             }
             Stmt::Loop(body) => references(body, forms, out),
-            Stmt::While(c, body) => {
+            Stmt::While(super::Pace::Test(c) | super::Pace::Rank(c), body) => {
                 visit(&c.0, out);
                 visit(&c.2, out);
                 references(body, forms, out);

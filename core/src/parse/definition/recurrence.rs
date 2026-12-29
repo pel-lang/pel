@@ -56,7 +56,10 @@ pub(super) fn counted<'a>(function: &'a Function, header: &head::Head) -> Option
     }
     let (index, high, body) = match loop_body {
         [Line(_, Stmt::For(index, Expr::Num(0), high, turn))] => (index, high, turn.as_slice()),
-        [Line(_, start), Line(_, Stmt::While(Condition(Expr::Name(test), Cmp::Lt, high), turn))] => {
+        [Line(_, start), Line(_, Stmt::While(crate::parse::Pace::Test(c), turn))] => {
+            let Condition(Expr::Name(test), Cmp::Lt, high) = c else {
+                return None;
+            };
             let Stmt::Let(index, Expr::Num(0), true, None | Some(Width::Word)) = start else {
                 return None;
             };

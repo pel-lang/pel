@@ -69,17 +69,78 @@ fn a_store_and_the_old_read_are_part_of_one_observation() {
 }
 
 #[test]
-fn an_unmatched_loop_cannot_substitute_another_body() {
+fn an_explicit_loop_uses_the_same_graph_for_building_and_checking() {
     let src = include_str!("../examples/decimal.pel");
-    let ordinary = body(src);
     let selected = behavior(src).unwrap();
-    match route(src, Goal::Execution) {
-        Ok(Route::Graph(unit)) => {
-            assert_eq!(unit.image, ordinary);
-            assert_eq!(unit.reference, selected.reference);
-            assert_eq!(unit.demands, selected.demands);
-        }
-        Err(gap) => assert!(gap.contains("a separate proof")),
-        _ => panic!("missing execution statement"),
+    let Route::Graph(ordinary) = route(src, Goal::Image).unwrap() else {
+        panic!("missing loop graph");
+    };
+    let Route::Graph(unit) = route(src, Goal::Execution).unwrap() else {
+        panic!("missing execution statement");
+    };
+    assert!(matches!(route(src, Goal::Scalar).unwrap(), Route::Tree(_)));
+    assert!(unit.whole(), "{:?}", unit.lacking);
+    assert_eq!(unit.image, ordinary.image);
+    assert_eq!(unit.reference, selected.reference);
+    assert_eq!(unit.demands, selected.demands);
+}
+
+#[test]
+fn search_uses_the_original_bytes_and_returned_position() {
+    let src = include_str!("../examples/replace_first.pel");
+    let reversed = src.replace(
+        "result == old(bytes.find(from))",
+        "old(bytes.find(from)) == result",
+    );
+    let target = src
+        .replace("ensures", "requires bytes.len() != 0\n    ensures")
+        .replace("bytes.find(from)", "bytes.find(bytes[0])");
+    let body = src.replace("result == old(bytes.find(from)), ", "");
+    let rules = |text| {
+        behavior(text)
+            .unwrap()
+            .reference
+            .split("define admitted")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(rules(src), rules(&body));
+    assert_ne!(
+        behavior(src).unwrap().reference,
+        behavior(&body).unwrap().reference
+    );
+    for example in [src, &reversed, &target] {
+        let selected = behavior(example).unwrap();
+        let Route::Graph(ordinary) = route(example, Goal::Image).unwrap() else {
+            panic!("missing loop graph");
+        };
+        let Route::Graph(unit) = route(example, Goal::Execution).unwrap() else {
+            panic!("missing proof");
+        };
+        assert!(unit.whole(), "{:?}", unit.lacking);
+        assert_eq!(unit.reference, selected.reference);
+        assert_eq!(unit.demands, selected.demands);
+        assert_eq!(unit.image, ordinary.image);
+        assert!(unit.listing.contains("Vldr 16"));
     }
+}
+
+#[test]
+fn a_snapshot_search_can_begin_in_the_middle_of_the_buffer() {
+    let src = "fn update(b: &mut [u8], from: u8, to: u8, at: usize) -> usize
+        requires at <= b.len()
+        ensures result == old(b[at..].find(from)),
+            result < b.len() - at ==> b[at + result] == to
+    {
+        let i = b[at..].find(from);
+        if i < b.len() - at { b[at + i] = to; }
+        return i;
+    }";
+    let Route::Graph(unit) = route(src, Goal::Execution).unwrap() else {
+        panic!("missing proof");
+    };
+    assert!(unit.whole(), "{:?}", unit.lacking);
+    assert_eq!(unit.reference, behavior(src).unwrap().reference);
+    assert!(unit.listing.contains("Vldr 16"));
 }

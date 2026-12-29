@@ -1682,6 +1682,13 @@ pub fn caller(x: usize) -> usize
             file.write(b"x")
         self.assertEqual(switches.commit(tools), "not built with core/build.sh")
 
+    def test_scripts_alone_need_no_tool_settings(self):
+        self.assertFalse((switches.SETTINGS - switches.PASSED) & switches.names(BIN))
+        given = {"PEL_CACHE": "0", "PEL_MODEL": "1", "PEL_WORKERS": "2", "PATH": "/bin"}
+        with mock.patch.dict(os.environ, given, clear=True), mock.patch.object(switches, "names") as names:
+            self.assertEqual(switches.environment(BIN), {"PEL_WORKERS": "2", "PATH": "/bin"})
+            names.assert_not_called()
+
     def test_tools_tell_the_switches_they_saw(self):
         for name, value in (("PEL_JUMP", "0"), ("PEL_JUMP", "1"), ("PEL_TRACE", "2")):
             with mock.patch.dict(os.environ, {name: value}):
@@ -2079,6 +2086,23 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
         self.pel("build", source, "echo", "--checks", "--out", "echo")
         text = self.pel("verify", "bundle", source, "echo", "--program", "echo", status=1)
         self.assertIn("does not contain the proved code", text)
+
+    def test_build_consults_the_tools_only_for_matching_sources(self):
+        chosen = self.work / "chosen.pel"
+        chosen.write_bytes(b"fn f(n: usize) -> usize { return n; }")
+        cache = self.work / "cache"
+        tool = BIN / "pel-core"
+        verify.decide(cache, chosen.read_bytes(), "other tools", "0" * 64, "")
+        with mock.patch.dict(os.environ, PEL_CACHE=str(cache)), mock.patch.object(verify, "tool_hashes", return_value=()) as hashes:
+            self.assertIn("no check of it", verify.compiled(tool, chosen, self.work, "vectors"))
+            with mock.patch.dict(os.environ, PEL_CACHE="0"):
+                self.assertIn("no check of it", verify.compiled(tool, chosen, self.work))
+            hashes.assert_not_called()
+            self.assertIn("no check of it", verify.compiled(tool, chosen, self.work))
+            hashes.assert_called_once_with(tool, BIN)
+            chosen.write_bytes(chosen.read_bytes().replace(b"return n", b"return 0"))
+            self.assertIn("no check of it", verify.compiled(tool, chosen, self.work))
+            self.assertEqual(hashes.call_count, 1)
 
     def test_a_build_knows_a_check_with_another_search(self):
         """How long a check looked for invariants does not matter for what it accepted."""

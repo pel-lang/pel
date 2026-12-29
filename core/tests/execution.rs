@@ -229,3 +229,52 @@ fn vector_writes_cover_the_interval_and_preserve_the_frame() {
         assert_ne!(chosen.reference, other.reference);
     }
 }
+
+#[test]
+fn sparse_dispatch_keeps_ordered_tests_and_each_return() {
+    let source = r"fn decode(x: usize, other: usize) -> usize {
+    if x == 15 { return other; }
+    if x == 29 { return 5; }
+    if x == 92 || x == 67 { return 3; }
+    if x == 27 { return 11; }
+    if x == 13 { return x; }
+    return 100;
+}";
+    let rules = check(source);
+    let first = rules.find("(r 0) = 15").unwrap();
+    let last = rules.find("(r 0) = 13").unwrap();
+    assert!(first < last);
+    for (from, to) in [("== 92", "== 90"), ("return other", "return x")] {
+        assert_ne!(rules, check(&source.replace(from, to)));
+    }
+    let defaults = source
+        .replace("return other;", "return 100;")
+        .replace("return x;", "return 100;")
+        .replace("return 5;", "return 100;")
+        .replace("return 3;", "return 100;")
+        .replace("return 11;", "return 100;");
+    let rules = check(&defaults);
+    assert_eq!(rules.matches(" 100 h)").count(), 6);
+}
+
+#[test]
+fn paired_word_writes_use_the_scalar_loop_for_full_groups_and_the_tail() {
+    let source = r"fn window(dst: &mut [u64], start: usize, stop: usize, value: usize) -> usize
+    requires start <= stop, stop <= dst.len()
+{
+    for i in start..stop {
+        dst[i] = value;
+    }
+    return stop - start;
+}";
+    let selected = check(source);
+    let unit = compile(source, Goal::Execution).unwrap();
+    assert_eq!(selected.matches("(store 8 ").count(), 1);
+    assert!(unit.listing.contains("Ext (Ldp 2 0 "));
+    assert!(unit.listing.contains("Strq "));
+    assert!(unit.candidate.contains("theorem span_path"));
+    assert!(!selected.contains("span_path"));
+    for (a, b) in [("start..stop", "0..stop"), ("= value;", "= 0;")] {
+        assert_ne!(selected, behavior(&source.replace(a, b)).unwrap().reference);
+    }
+}

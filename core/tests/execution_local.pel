@@ -1,0 +1,22 @@
+fn make(s: &mut [u8], out: &mut [u32], x: usize) -> usize
+    requires s.len() >= 1, out.len() == 4
+{
+    if x > 99 { return 3; }
+    out[2] = x;
+    s[0] = x;
+    return x;
+}
+
+fn middle(s: &mut [u8], x: usize) -> usize
+    requires s.len() >= 1
+{
+    let mut w: [u32; 4];
+    return make(s, w, x);
+}
+
+fn writing(s: &mut [u8], x: usize) -> usize
+    stack 128
+    requires s.len() > 0
+{
+    return middle(s, x);
+}

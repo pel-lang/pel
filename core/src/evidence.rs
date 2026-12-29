@@ -1,6 +1,6 @@
 mod interval;
 mod memory;
-mod pattern;
+pub(crate) mod pattern;
 mod traverse;
 use crate::arm::{Insn, Reg};
 use crate::contract::{address, call_law, Abi};

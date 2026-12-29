@@ -533,6 +533,9 @@ impl Flow {
         if let Some(check) = self.checks.get(&x) {
             return self.compares(check);
         }
+        if let Some(step) = self.arithmetic_steps.get(&x) {
+            return step.operands();
+        }
         if let Some((a, b)) = self.upper(x) {
             return vec![a, b];
         }
@@ -1031,6 +1034,13 @@ impl Flow {
     }
 
     fn ready(&self, x: Term, formed: &(BTreeSet<Term>, HashSet<Fact>)) -> bool {
+        if self
+            .arithmetic_steps
+            .get(&x)
+            .is_some_and(|step| step.guarded())
+        {
+            return false;
+        }
         let top = self.ids.get(&Node::Num(u64::MAX)).copied();
         let sound = match self.node(x) {
             Node::Num(_) | Node::Arg(_) => return true,
@@ -1053,7 +1063,11 @@ impl Flow {
         match self.node(x) {
             Node::Num(n) => {
                 let mut code = Vec::new();
-                load_constant(&mut code, 0, n);
+                if let Some(step) = self.arithmetic_steps.get(&x) {
+                    step.emit(&mut code, 0, &[]);
+                } else {
+                    load_constant(&mut code, 0, n);
+                }
                 code.len() as f64
             }
             Node::Arg(slot) if slot >= TABLES => 1.0,
@@ -1548,6 +1562,29 @@ impl Flow {
         if mode.private && linked && !mode.recursive {
             self.carry = self.carried(callees);
         }
+        if super::scale::wanted() && self.nodes.iter().any(|&n| self.can_scale(n)) {
+            let mut trial = self.clone();
+            trial.settle_joints();
+            let plans = trial.plans(&Early::new());
+            let sites = plans
+                .into_iter()
+                .flat_map(|(k, plan)| plan.computed.into_iter().map(move |x| (k, x)));
+            trial.settle_scales(sites);
+            if !trial.arithmetic_steps.is_empty() {
+                let base = self.place_calls(callees, mode)?;
+                if let Ok(candidate) = trial.place_calls(callees, mode) {
+                    if self.prefer_scales(&base, &candidate) {
+                        *self = trial;
+                        return Ok(candidate);
+                    }
+                }
+                return Ok(base);
+            }
+        }
+        self.place_calls(callees, mode)
+    }
+
+    fn place_calls(&mut self, callees: &[&Code], mode: Mode) -> Result<Code, String> {
         match self.allocate(callees, mode) {
             Err(_) if !self.carry.is_empty() => {
                 self.carry.clear();
@@ -2630,6 +2667,10 @@ impl Flow {
             return Ok(());
         }
         match self.node(x) {
+            _ if self.arithmetic_steps.contains_key(&x) => {
+                m.made.insert(m.code.len(), x);
+                self.arithmetic_steps[&x].emit(&mut m.code, d, &regs);
+            }
             _ if self.upper(x).is_some() => m.code.push(Insn::High(d, regs[0], regs[1])),
             _ if self.spun(x).is_some() => {
                 let (_, by) = self.spun(x).expect("a rotation");

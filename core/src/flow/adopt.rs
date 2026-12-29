@@ -4,7 +4,7 @@ use crate::arm::scalar::{At, Scalar, Second};
 use crate::arm::{Insn, Reg, FRAME, HALVES, SLOT};
 use crate::model::Width;
 
-use crate::parse::{Condition, Expr, Function, Guard, Line, Stmt};
+use crate::parse::{Condition, Expr, Function, Guard, Line, Pace, Stmt};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -193,7 +193,7 @@ fn turn_all(lines: &mut [Line], shape: &Shape) {
                 turn_all(yes, shape);
                 turn_all(no, shape);
             }
-            Stmt::While(test, body) => {
+            Stmt::While(Pace::Test(test), body) => {
                 turn_all(body, shape);
                 if !leaves(body) {
                     let (test, body) = (test.clone(), std::mem::take(body));
@@ -239,7 +239,7 @@ fn ahead(
     }
     let start = start.into_iter().map(|s| Line(line, s));
     let inner = start.chain(turn);
-    let inner = inner.chain([Line(line, Stmt::While(test, body))]);
+    let inner = inner.chain([Line(line, Stmt::While(Pace::Test(test), body))]);
     Stmt::If(Guard::Test(line, first), inner.collect(), Vec::new())
 }
 
@@ -270,7 +270,7 @@ fn bottom(line: usize, test: Condition, mut body: Vec<Line>) -> Stmt {
     let stop = vec![Line(line, Stmt::Break)];
     let again = Guard::Test(line, test.clone());
     body.push(Line(line, Stmt::If(again, Vec::new(), stop)));
-    Stmt::While(test, body)
+    Stmt::While(Pace::Test(test), body)
 }
 
 fn plainly(test: &crate::parse::Condition) -> crate::parse::Claim {

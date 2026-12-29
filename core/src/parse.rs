@@ -15,6 +15,7 @@ mod ghost;
 mod group;
 pub(crate) mod head;
 mod history;
+pub(crate) use history::observed;
 mod layout;
 pub(crate) mod literal;
 pub mod module;
@@ -126,6 +127,12 @@ pub enum Guard {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Test(Condition),
+    Rank(Condition),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
     Let(String, Expr, bool, Option<Width>),
     Set(String, Expr),
@@ -138,7 +145,7 @@ pub enum Stmt {
     Level(bool),
     Apply(usize, Vec<Expr>, Option<(String, Expr, Expr)>),
     For(String, Expr, Expr, Vec<Line>),
-    While(Condition, Vec<Line>),
+    While(Pace, Vec<Line>),
     Loop(Vec<Line>),
     Continue,
     Break,
@@ -576,10 +583,27 @@ fn conjuncts(guard: Guard, out: &mut Vec<Guard>) {
     }
 }
 
-fn bounds(guard: &Guard) -> bool {
-    let plain = |e: &Expr| matches!(e, Expr::Num(_) | Expr::Name(_) | Expr::Length(_));
-    matches!(guard, Guard::Test(_, Condition(a, op, b))
-        if !matches!(op, Cmp::Eq | Cmp::Ne) && plain(a) && plain(b))
+fn plain_operand(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Num(_) | Expr::Variant(..) | Expr::Name(_) | Expr::Length(_)
+    )
+}
+
+fn bound(guard: &Guard) -> Option<&Condition> {
+    let Guard::Test(_, c) = guard else {
+        return None;
+    };
+    (!matches!(c.1, Cmp::Eq | Cmp::Ne) && plain_operand(&c.0) && plain_operand(&c.2)).then_some(c)
+}
+
+fn total(guard: &Guard) -> bool {
+    match guard {
+        Guard::Test(_, Condition(a, _, b)) => plain_operand(a) && plain_operand(b),
+        Guard::Not(a) => total(a),
+        Guard::And(a, b) | Guard::Or(a, b) => total(a) && total(b),
+        Guard::Do(..) => false,
+    }
 }
 
 fn first(guard: &Guard) -> &Guard {
@@ -589,18 +613,26 @@ fn first(guard: &Guard) -> &Guard {
     }
 }
 
-fn paced(guard: Guard) -> Guard {
+fn paced(guard: Guard) -> Result<(Pace, Option<Guard>), String> {
+    let tested = |guard| leading(guard).map(|(c, rest)| (Pace::Test(c), rest));
     if matches!(first(&guard), Guard::Test(_, Condition(_, op, _)) if *op != Cmp::Eq) {
-        return guard;
+        return tested(guard);
     }
     let mut all = Vec::new();
     conjuncts(guard.clone(), &mut all);
-    let Some(at) = all.iter().position(bounds) else {
-        return guard;
+    let pace = all
+        .iter()
+        .enumerate()
+        .find_map(|(i, g)| Some((i, bound(g)?)));
+    let Some((at, c)) = pace else {
+        return tested(guard);
     };
+    if !all[..at].iter().all(total) {
+        return Ok((Pace::Rank(c.clone()), Some(guard)));
+    }
     let first = all.remove(at);
     let join = |a, b| Guard::And(Box::new(a), Box::new(b));
-    all.into_iter().fold(first, join)
+    tested(all.into_iter().fold(first, join))
 }
 
 fn leading(guard: Guard) -> Result<(Condition, Option<Guard>), String> {
@@ -1528,7 +1560,7 @@ impl<'a> Parser<'a> {
                 self.together(line, &mut out)?;
                 continue;
             } else if self.eat("while") {
-                let (cond, rest) = leading(paced(self.guard(0, 0)?))?;
+                let (cond, rest) = paced(self.guard(0, 0)?)?;
                 if !self.pending.is_empty() {
                     return Err("a loop condition starts with a comparison without a call, and its calls cannot write".into());
                 }

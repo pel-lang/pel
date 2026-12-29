@@ -682,6 +682,16 @@ impl Flow {
             let h = &mut self.blocks[header];
             h.entries.retain(|&k| k != outer);
             h.above = Some(tail);
+            if fill.spans.len() == 1 {
+                self.vector_loops.insert(
+                    top,
+                    super::VectorLoop {
+                        outer,
+                        header,
+                        index: 0,
+                    },
+                );
+            }
         } else {
             let own = self.blocks[header].rank.expect("an induction variable").1;
             let h = &mut self.blocks[header];

@@ -1,0 +1,32 @@
+use files;
+use system;
+
+pub fn uncrlf(room: &mut [u8]) -> usize with io
+    requires room.len() >= 2
+{
+    let mut pending = false;
+    loop {
+        let (n, error) = read_some(INPUT, room[1..]);
+        if error != 0 { return error; }
+        if n == 0 {
+            if !pending { return 0; }
+            room[0] = b'\r';
+            return write_all(OUTPUT, room[..1]);
+        }
+        let mut out = 0;
+        for i in 1..n + 1 {
+            let c = room[i];
+            if pending && c != b'\n' {
+                room[out] = b'\r';
+                out += 1;
+            }
+            pending = c == b'\r';
+            if !pending {
+                room[out] = c;
+                out += 1;
+            }
+        }
+        let failed = write_all(OUTPUT, room[..out]);
+        if failed != 0 { return failed; }
+    }
+}

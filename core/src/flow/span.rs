@@ -23,12 +23,19 @@ pub(super) struct Span<'a> {
     flow: &'a Flow,
     size: &'a dyn Fn(usize) -> Option<u64>,
     fuel: Cell<usize>,
+    first_room: usize,
 }
 
 impl<'a> Span<'a> {
-    pub fn new(flow: &'a Flow, size: &'a dyn Fn(usize) -> Option<u64>) -> Self {
+    pub fn new(flow: &'a Flow, size: &'a dyn Fn(usize) -> Option<u64>, fixed: bool) -> Self {
         let fuel = Cell::new(1 << 16);
-        Self { flow, size, fuel }
+        let first_room = if fixed { 0 } else { 2 };
+        Self {
+            flow,
+            size,
+            fuel,
+            first_room,
+        }
     }
 
     pub fn claim(&self, claim: &Claim) -> Option<bool> {
@@ -141,7 +148,7 @@ impl<'a> Span<'a> {
             Node::Load(_, region, index, size) => {
                 let index = self.value(index, frame)?;
                 let (region, at) = self.place(region, index, frame)?;
-                let room = region.0 >= 2 && region.0 < WORDS;
+                let room = (self.first_room..WORDS).contains(&region.0);
                 let known = self.flow.fixed.get(&region.0).copied();
                 let count = known.or_else(|| {
                     let count = self.flow.size(region);

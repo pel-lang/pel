@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -47,6 +48,44 @@ pub fn app(args: &[u8]) -> usize with io stack 1024 {
 """
 
 
+ORDER = """fn first(s: &mut [u8]) -> usize
+    requires s.len() >= 2
+{
+    let prior = s[0];
+    s[0] = 3;
+    return prior;
+}
+fn other(s: &mut [u8]) -> usize
+    requires s.len() >= 2
+{
+    let prior = s[1];
+    s[1] = 5;
+    return prior;
+}
+fn extra(s: &mut [u8]) -> usize
+    requires s.len() >= 2
+{
+    let prior = s[0];
+    s[0] = 7;
+    return prior;
+}
+fn update(s: &mut [u8], which: usize) -> usize
+    requires s.len() >= 2
+{
+    if which == 0 { return first(s); }
+    return other(s);
+}
+pub fn run(args: &[u8]) -> usize with io stack 1024 {
+    let mut local: [u8; 2];
+    local[0] = 12;
+    local[1] = 13;
+    let a = update(local, args.len());
+    let b = extra(local);
+    return a ^ b;
+}
+"""
+
+
 class ExecutionCalls(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -58,6 +97,86 @@ class ExecutionCalls(unittest.TestCase):
         result = subprocess.run([PEL, *args], cwd=self.root, capture_output=True, timeout=180)
         self.assertEqual(result.returncode, status, (result.stdout, result.stderr))
         return result.stdout
+
+    def test_overlapping_retained_spans(self):
+        src = PEL.parents[1] / "core/examples/disk_server.pel"
+        program = self.root / "server"
+        self.pel("build", src, "disk_server", "--system", "linux", "--locate", "scan_position+",
+                 "--locate", "copy_scan+", "--locate", "clear_scan", "-o", program)
+        claim = (src, "scan_position", "copy_scan", "clear_scan", "--execution", "--entry",
+                 "disk_server", "--program", program, "--json")
+        checked = json.loads(self.pel("check", *claim, "--out", "proofs"))
+        first, second, helper = checked["definitions"]
+        data = bytearray(program.read_bytes())
+        for report in (first, second, helper):
+            self.assertEqual(report["receipt"]["Linked"], hashlib.sha256(data).hexdigest())
+        start = first["program"]["at"]
+        gap = second["program"]["at"]
+        common = helper["program"]["at"]
+        self.assertLess(start, gap)
+        self.assertLess(gap, common)
+        self.assertEqual(common + helper["receipt"]["Bytes"], start + first["receipt"]["Bytes"])
+        self.assertLess(start + first["receipt"]["Bytes"], gap + second["receipt"]["Bytes"])
+        data[gap] ^= 1
+        program.write_bytes(data)
+        replay = json.loads(self.pel("verify", "proofs", *claim, status=1))
+        first, second, helper = replay["definitions"]
+        for report in (first, second):
+            self.assertIn("linked bytes differ", report["reason"])
+        self.assertTrue(helper["accepted"])
+
+    def test_located_calls_follow_the_executable(self):
+        self.src.write_text(ORDER)
+        program = self.root / "app"
+        build = ("build", self.src, "run", "--system", "linux")
+        claim = (self.src, "update", "--execution", "--entry", "run", "--program", program, "--json")
+
+        def make(name, *flags):
+            path = self.root / name
+            self.pel(*build, *flags, "--obligations", name + ".json", "-o", path)
+            site = json.loads((self.root / (name + ".json")).read_text())["payload"]
+            at = site["offset"]
+            return path.read_bytes()[at:at + site["bytes"]]
+
+        def calls(data):
+            words = struct.iter_unpack("<I", data)
+            return [(4 * i, 4 * (i + (w & 0x3ffffff))) for i, (w,) in enumerate(words) if w >> 26 == 37]
+
+        plain = make("plain")
+        self.assertEqual(plain, make("app", "--locate", "update+"))
+        self.pel(*build, "--locate", "update+", "--locate", "update", "-o", "twice", status=2)
+        first = json.loads(self.pel("check", *claim, "--out", "original"))
+        self.assertEqual(first["program_status"], "open")
+        before = (self.root / "original/body.bin").read_bytes()
+        at, end = ORDER.index("fn other"), ORDER.index("fn extra")
+        self.src.write_text(ORDER[at:end] + ORDER[:at] + ORDER[end:])
+        make("changed", "--locate", "update+")
+        (self.root / "changed").replace(program)
+        self.src.write_text(ORDER)
+        moved = json.loads(self.pel("check", *claim, "--out", "moved"))
+        reply = json.loads(self.pel("verify", "moved", *claim, "--python"))
+        self.assertTrue(reply["receipt"]["Python"])
+        self.assertEqual(first["reference"], moved["reference"])
+        self.assertEqual(first["demands"], moved["demands"])
+        self.assertNotEqual(first["receipt"]["Image"], moved["receipt"]["Image"])
+        at = moved["program"]["at"]
+        raw = program.read_bytes()
+        image = (self.root / "moved/body.bin").read_bytes()
+        self.assertEqual(raw[at:at + len(image)], image)
+        [(call, dest), (_, other)] = calls(image)
+        self.assertEqual([other, dest], [to for _, to in calls(before)])
+        self.assertIn("linked bytes differ", json.loads(self.pel("verify", "original", *claim, status=1))["reason"])
+        for index in (call, dest, other, 0):
+            with self.subTest(index=index):
+                changed = bytearray(raw)
+                changed[at + index] ^= 1
+                program.write_bytes(changed)
+                self.assertIn("linked bytes differ", json.loads(self.pel("verify", "moved", *claim, status=1))["reason"])
+                self.assertFalse(json.loads(self.pel("check", *claim, status=1))["accepted"])
+        program.write_bytes(raw)
+        self.src.write_text(ORDER.replace("s[0] = 3;", "s[0] = 4;"))
+        stale = json.loads(self.pel("verify", "moved", *claim, status=1))
+        self.assertIn("does not prove this contract", stale["reason"])
 
     def test_reached_postcondition_changes_without_changing_the_object(self):
         obj = self.root / "wrap.o"

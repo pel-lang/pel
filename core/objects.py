@@ -78,10 +78,19 @@ def apple_symbols(data):
     return sections, names, rows
 
 
-def apple(data):
+def apple(data, *, retained=False):
     sections, names, rows = apple_symbols(data)
     starts = sorted({(r[2], r[4]) for r in rows})
     ends = {left: right[1] for left, right in zip(starts, starts[1:]) if left[0] == right[0]}
+    limits = {}
+    if retained:
+        for label, _, section, _, value in rows:
+            text = word(data[names + label:])
+            if text.startswith("pel.span."):
+                key = text.removeprefix("pel.span.")
+                if key in limits:
+                    raise Unread("ambiguous retained span")
+                limits[key] = section, value
     relocations = {}
     found = []
     for name, _, section, _, value in rows:
@@ -89,11 +98,17 @@ def apple(data):
         if not own[8] & 0x80000400:
             continue
         end = ends.get((section, value), own[2] + own[3])
+        label = word(data[names + name:])
+        if label.startswith("_") and label[1:] in limits:
+            index, limit = limits[label[1:]]
+            if index != section or not end < limit <= own[2] + own[3]:
+                raise Unread("invalid retained span")
+            end = limit
         if section not in relocations:
             relocations[section] = sorted(own[2] + r[0] for r in table(data, own[6], "<iI", own[7]))
         begin = own[4] + value - own[2]
         spots = relative(relocations[section], value, end)
-        found.append((word(data[names + name :]).removeprefix("_"), begin, begin + end - value, spots))
+        found.append((label.removeprefix("_"), begin, begin + end - value, spots))
     return found
 
 
@@ -328,14 +343,14 @@ def fitting(data):
     raise Unread("the file is not for ARM64")
 
 
-def functions(data, *, mirrors=False):
+def functions(data, *, mirrors=False, retained=False):
     object = data[16:18] == b"\1\0" if data.startswith(ELF) else data[12:16] == b"\1\0\0\0"
     if data.startswith(BITCODE) or object and any(mark in data for mark in (b".gnu.lto_", b".llvm.lto", b"__GNU_LTO")):
         raise Unread(LATER)
     if data.startswith(ELF):
         return linux(data, mirrors)
     if data.startswith(MACHO):
-        return apple(data)
+        return apple(data, retained=retained)
     if data.startswith(MACHO[:4]):
         raise Unread("the file is not for ARM64")
     raise Unread("the file is no object file, archive or program for 64-bit ARM (ELF or Mach-O)")

@@ -1,5 +1,5 @@
 use super::record::Shape;
-use super::{exits, Cmp, Condition, Expr, Guard, Line, Parser, Stmt, Width};
+use super::{exits, Cmp, Condition, Expr, Guard, Line, Pace, Parser, Stmt, Width};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -651,7 +651,11 @@ impl<'a> Walk<'a> {
                     self.branch(state, yes, no, turn)
                 }
                 Stmt::Loop(body) => self.repeat(state, body),
-                Stmt::For(_, a, b, body) | Stmt::While(Condition(a, _, b), body) => {
+                Stmt::For(_, a, b, body)
+                | Stmt::While(
+                    Pace::Test(Condition(a, _, b)) | Pace::Rank(Condition(a, _, b)),
+                    body,
+                ) => {
                     state.plain(std::slice::from_ref(a))?;
                     state.plain(std::slice::from_ref(b))?;
                     self.repeat(state, body)

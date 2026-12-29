@@ -97,6 +97,39 @@ impl Flow {
     }
 }
 
+pub(super) fn live_across_calls(parts: &mut [Part]) {
+    if parts.len() < 2
+        || parts.iter().any(|p| {
+            p.manner() != Manner::Plain
+                || p.system.is_some()
+                || p.inner.is_some()
+                || p.law.signature.has_writes()
+        })
+    {
+        return;
+    }
+    let mut needed = vec![BTreeSet::<Reg>::new(); parts.len()];
+    for (caller, part) in parts.iter().enumerate().rev() {
+        let (earlier, own) = needed.split_at_mut(caller);
+        for &k in &part.flow.order {
+            let End::Call(index, _, next) = part.flow.blocks[k].end else {
+                continue;
+            };
+            let (Some(live), Some(after)) = (earlier.get_mut(index), part.code.segments.get(&next))
+            else {
+                return;
+            };
+            live.extend(after.entry.values().copied());
+            let through = part.code.kept.iter().filter(|r| own[0].contains(r));
+            live.extend(through.copied());
+        }
+    }
+    needed.pop();
+    for (part, live) in parts.iter_mut().zip(needed) {
+        part.code.kept.retain(|&r| r >= 16 || live.contains(&r));
+    }
+}
+
 pub(super) fn supply_bounds(parts: &mut [Part]) {
     let mut sites = vec![Vec::new(); parts.len()];
     for (caller, part) in parts.iter().enumerate() {
@@ -782,8 +815,15 @@ impl Writer<'_> {
         let (ghosts, more, opened) = (self.ghosts(), self.more(), self.opened());
         let physical = self.veiled("deep", &before);
         let distance = far.map_or("", |_| " (dist:num)");
+        let log = self.journal_type();
+        let prior = self.prior_type();
+        let later = if self.behavior.events && !near_pure {
+            " later"
+        } else {
+            ""
+        };
         let mut text = format!(
-            "\ntheorem cross{k}: !f R W{ghosts} (r:num -> num) (h:num -> num) p{typed}{distance} (q:num -> num) z c nf vf{more}. {} ==> returns f R W (Mach q z c {} {physical} nf vf) {goal}\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{opened}]\n",
+            "\ntheorem cross{k}: !f R W{ghosts} (r:num -> num) (h:num -> num) p{typed}{distance} (q:num -> num) z c nf vf{more}{prior}{log}. {} ==> returns f R W (Mach q z c {} {physical} nf vf) {goal}\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{opened}]\n",
             premises.join(" ==> "),
             to,
         );
@@ -1017,7 +1057,10 @@ impl Writer<'_> {
                 format!("need{tag} H deep{tables} R W"),
                 format!("done{tag} H deep"),
             ),
-            false => (format!("need{tag}{tables} R W"), format!("done{tag}")),
+            false => (
+                format!("need{tag}{tables} R W"),
+                format!("done{tag}{}", if near_pure { "" } else { self.journal() }),
+            ),
         };
         let mut start = "apply meets >> assumption".to_string();
         if far.is_some() {
@@ -1069,17 +1112,39 @@ impl Writer<'_> {
             let known = crew::manned(own.0, "q");
             line(format!("have manned \"{known}\" {{ apply manned_same \"f\" \"act\" \"J\" \"Q\" \"{}\" \"{}\" \"r\" {{ assumption }} {{ assumption }} {{ arith }} {{ arith }} }}", word(room), word(room + 1)));
         }
-        line(format!("have ran \"returns f R W {state}\" {{ {start} }}"));
-        let follow = self.manner.follow();
-        line(format!(
-            "apply {follow} \"{done} q {before}\" {{ assumption }}"
-        ));
+        if near_pure && self.behavior.events {
+            line(format!(
+                "apply notes_lift; apply follow \"{done} q {before}\" {{ assumption }}"
+            ));
+        } else if self.behavior.events {
+            let pause = self
+                .behavior
+                .pause
+                .get(&k)
+                .ok_or("a call needs a source request rule")?;
+            let watch = format!("waiting_{tag} q {before} log");
+            let pay = super::events::payment(self.behavior.prefixes);
+            let law = super::system::kernel(self.callees)?
+                .ok_or("a call needs a system")?
+                .answer();
+            line(format!("have ran \"notes {pay} ({watch}) legal reply {law} Y f R W log {state}\" {{ {start} }}"));
+            line(format!("apply notes_follow \"{done} q {before}\" \"{watch}\" {{ assumption }} {{ intro; {pause} }}"));
+        } else {
+            line(format!("have ran \"returns f R W {state}\" {{ {start} }}"));
+            let follow = self.manner.follow();
+            line(format!(
+                "apply {follow} \"{done} q {before}\" {{ assumption }}"
+            ));
+        }
         if self.quiet() {
             line(format!("{{ intro; have top \"stack_top t = q 31\" {{ apply level{tag} \"H\" \"deep\" \"q\" \"{before}\"; assumption }}; rewrite [top, stack_top_def]; arith }}"));
         }
         line("intro".into());
+        if near_pure && self.behavior.events {
+            line("apply leave".into());
+        }
         line(format!(
-            "have over \"{done} q {before} t\" {{ assumption }}"
+            "have over \"{done} q {before}{later} t\" {{ assumption }}"
         ));
         line(format!("unfold_at over [done{tag}_def]"));
         let replies = callee.flow.replies();
@@ -1122,8 +1187,13 @@ impl Writer<'_> {
         } else {
             format!(", {rules}")
         };
+        let history = if self.behavior.events && !near_pure && callee.system.is_none() {
+            " log later"
+        } else {
+            ""
+        };
         line(format!(
-            "have gave \"give{tag} q {before} {names} m\" {{ assumption }}"
+            "have gave \"give{tag} q {before} {names} m{history}\" {{ assumption }}"
         ));
         line(format!("unfold_at gave [give{tag}_def{rules}]"));
         let writes = callee.law.signature.has_writes();

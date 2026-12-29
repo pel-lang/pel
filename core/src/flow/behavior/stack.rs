@@ -1,8 +1,9 @@
-use super::{bound, build::Body, plain, Execution, Flow, Slot};
+use super::{bound, build::Body, literals::Tables, plain, End, Execution, Flow, Slot};
 use crate::arm::word;
-use crate::flow::{Node, Term};
-use crate::model::{Declaration, Region, Size, DIRECT};
+use crate::flow::{spec::Actual, Node, Term};
+use crate::model::{Access, Declaration, Region, Signature, Size, DIRECT};
 use crate::module::rename;
+use crate::parse::Function;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
@@ -10,6 +11,91 @@ use std::fmt::Write;
 pub(super) struct Checks {
     pub reads: BTreeMap<usize, Vec<String>>,
     pub edges: BTreeMap<(usize, usize), Vec<String>>,
+}
+
+fn unread(flow: &Flow, slot: usize) -> bool {
+    !flow.nodes.iter().any(|node| match node {
+        Node::Load(_, region, ..) | Node::Scan(_, region, ..) => region.0 == slot,
+        Node::Spec(_, list) => flow.lists[*list]
+            .iter()
+            .any(|item| matches!(item, Actual::Slice(_, region, ..) if region.0 == slot)),
+        _ => false,
+    })
+}
+
+fn output_only(
+    body: &mut Body,
+    slot: usize,
+    count: u64,
+    helpers: &[Function],
+    earlier: &[(Body, Tables)],
+) -> bool {
+    let flow = &mut body.graph;
+    let Some(&base) = flow.ids.get(&Node::Arg(slot)) else {
+        return false;
+    };
+    if !unread(flow, slot) {
+        return false;
+    }
+    for i in 0..flow.nodes.len() {
+        let mut used = false;
+        let rebuilt = flow.children(Term(i), &mut |_, child| {
+            used |= child == base;
+            child
+        });
+        if used || rebuilt != Term(i) {
+            return false;
+        }
+    }
+    let mut lent = false;
+    let mentions = |f: crate::flow::Fact| f.0 == base || f.2 == base;
+    for &k in &flow.order {
+        let block = &flow.blocks[k];
+        let guards = body.evaluation.get(&k).into_iter().flatten();
+        let needs = block.needs.iter().map(|(given, _)| given);
+        let claims = guards.chain(needs).chain(&block.raised);
+        if block.left == Some(base) || claims.flat_map(|c| c.parts()).any(mentions) {
+            return false;
+        }
+        let (index, args) = match &block.end {
+            End::Call(index, args, _) => (*index, args),
+            End::Branch(test, ..) if mentions(*test) => return false,
+            End::Return(_, words) | End::Jump(_, words) if words.contains(&base) => return false,
+            _ => continue,
+        };
+        let Some(i) = args.iter().position(|&x| x == base) else {
+            continue;
+        };
+        let Some((child, _)) = earlier.get(index) else {
+            return false;
+        };
+        let signature = &helpers[index].signature;
+        let Some(arg) = signature.real().find(|b| b.region.0 == i) else {
+            return false;
+        };
+        if signature.addressed
+            || arg.access != Access::Write
+            || arg.unit != flow.unit(Region(slot))
+            || arg.known
+            || args[i + 1..].contains(&base)
+            || args.get(i + 1).and_then(|&x| flow.number(x)) != Some(count)
+            || child.graph.ids.contains_key(&Node::Arg(i))
+            || !unread(&child.graph, i)
+        {
+            return false;
+        }
+        lent = true;
+    }
+    lent
+}
+
+pub(super) fn outputs(body: &mut Body, helpers: &[Function], earlier: &[(Body, Tables)]) {
+    let locals = body.graph.arrays().collect::<Vec<_>>();
+    for (slot, count) in locals {
+        if output_only(body, slot, count, helpers, earlier) {
+            body.local_outputs.insert(slot);
+        }
+    }
 }
 
 fn prior(flow: &Flow, mut memory: Term, slot: usize) -> (Option<usize>, Option<(Term, Size)>) {
@@ -85,8 +171,8 @@ pub(super) fn checks(body: &Body, scopes: &BTreeMap<usize, Vec<usize>>) -> Resul
     }
     for &node in &flow.nodes {
         match node {
-            Node::Arg(slot) if locals.contains(&slot) => {
-                return Err("an execution rule cannot expose a local address".into())
+            Node::Arg(slot) if locals.contains(&slot) && !body.local_outputs.contains(&slot) => {
+                return Err("an execution rule cannot expose a local address. A helper can take a whole array for output if neither function reads it and the helper never passes it on".into())
             }
             Node::Scan(_, region, ..) if locals.contains(&region.0) => {
                 return Err("an execution rule cannot scan a local array".into())
@@ -178,6 +264,15 @@ impl Execution {
         outer: &Declaration,
         flow: &Flow,
     ) -> Result<String, String> {
+        self.project_frame(&outer.signature, flow, "")
+    }
+
+    pub(super) fn project_frame(
+        &mut self,
+        signature: &Signature,
+        flow: &Flow,
+        tag: &str,
+    ) -> Result<String, String> {
         let arrays = flow
             .arrays()
             .map(|(slot, count)| (slot, count * flow.unit(Region(slot)).stride))
@@ -185,8 +280,7 @@ impl Execution {
         if arrays.is_empty() {
             return Ok(self.finish.clone());
         }
-        let room = outer
-            .signature
+        let room = signature
             .stack
             .ok_or("an execution with a local array needs a stack bound")?;
         let mut conditions = Vec::new();
@@ -199,9 +293,9 @@ impl Execution {
             conditions.push(format!("r 31 <= {at} + {room}"));
             conditions.push(format!("{at} + {n} <= r 31"));
             conditions.push(format!("ordinary {at} {n} e"));
-            for b in outer.signature.placed() {
+            for b in signature.placed() {
                 let base = word(b.region.0);
-                let bytes = outer.signature.room(b.region);
+                let bytes = signature.room(b.region);
                 conditions.push(format!("separate ({base}) ({bytes}) {at} {n}"));
             }
             for &(earlier, bytes) in &arrays[..i] {
@@ -212,6 +306,9 @@ impl Execution {
         conditions.push(format!("(!x. A x <=> ({}))", ranges.join(" \\/ ")));
         conditions.push("(!x. ~A x ==> e x = h x)".into());
         conditions.push("(!x. ~A x ==> after x = m x)".into());
+        if !tag.is_empty() {
+            conditions.push("(!x. A x ==> after x = h x)".into());
+        }
         let inner = HashMap::from([
             ("r", "q".to_string()),
             ("h", "e".to_string()),
@@ -226,13 +323,15 @@ impl Execution {
             .iter()
             .map(|name| format!("({name}:num) "))
             .collect::<String>();
+        let name = format!("local_exit{tag}");
         writeln!(
             self.rules,
-            r#"define local_exit (r:num -> num) (h:num -> num) {formals}(after:num -> num) =
+            r#"define {name} (r:num -> num) (h:num -> num) {formals}(after:num -> num) =
   ?(q:num -> num) (e:num -> num) (m:num -> num) (A:num -> bool).
     {terms};"#
         )
         .unwrap();
-        Ok(format!("local_exit r h {} after", answers.join(" ")))
+        self.local = name;
+        Ok(format!("{} r h {} after", self.local, answers.join(" ")))
     }
 }

@@ -57,18 +57,21 @@ def check(folder):
     memory = os.environ.get("PEL_MEMORY_GB", "4")
     if not re.fullmatch(r"\d*\.?\d+", memory) or not 0 < float(memory) < 1e6:
         raise Unknown(f"PEL_MEMORY_GB must be a number of gigabytes above 0, not '{memory}'")
-    known = names(folder) | SETTINGS
-    strange = [key for key in sorted(os.environ) if key.startswith("PEL_") and key not in known]
+    extra = {key for key in os.environ if key.startswith("PEL_")} - SETTINGS
+    if not extra:
+        return PASSED
+    known = names(folder)
+    strange = sorted(extra - known)
     if strange:
         raise Unknown(
             f"unknown setting {', '.join(strange)}: neither the tools in {folder} nor their scripts read it. "
             "If a switch is new, build again with core/build.sh"
         )
+    return known | PASSED
 
 
 def environment(folder):
-    check(folder)
-    kept = names(folder) | PASSED
+    kept = check(folder)
     return {k: v for k, v in os.environ.items() if not k.startswith("PEL_") or k in kept}
 
 
