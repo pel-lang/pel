@@ -1284,6 +1284,10 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
             "fn half(a: usize) -> usize\n    ensures result == a / 2\n{\n    return a / 2;\n}\n\n"
             "pub fn twice(a: usize) -> usize\n    ensures result <= a\n{\n    return half(a) * 2;\n}\n"
         )
+        changed = text.replace("result == a / 2", "result > a")
+        claim = contract.functions(text)["twice"].told()
+        self.assertEqual(claim, contract.functions(changed)["twice"].told())
+        self.assertIn("the contracts of helpers (half), which are outside the claim for twice", claim)
         (self.work / "f.pel").write_text(text)
         told = self.pel("check", "f.pel", "half")
         self.assertIn("half: proved", told)
