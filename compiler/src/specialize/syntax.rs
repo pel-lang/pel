@@ -195,7 +195,7 @@ pub(super) trait Visit {
                     self.block(loop_body)?;
                     self.truncate(base);
                 }
-                Action::Break | Action::Continue => {}
+                Action::Break | Action::Continue | Action::Choose => {}
             }
         }
         self.truncate(depth);

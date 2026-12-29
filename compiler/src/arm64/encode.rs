@@ -495,7 +495,7 @@ impl Emit<'_> {
                 };
                 self.access(*addr, *width, r, false);
             }
-            Inst::Call(name, args, results, registers) => {
+            Inst::Call(name, args, results, registers, _) => {
                 self.outputs(args, *registers);
                 self.relocated(0x94000000, name, Kind::Branch26);
                 self.inputs(results);

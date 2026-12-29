@@ -116,6 +116,26 @@ Facts from the success path of an operation do not license changing
 the outcome of its own check. The [arithmetic benchmark](../core/benchmarks/arithmetic/)
 compares checked and caller-guaranteed entry conditions.
 
+When the compiler inlines a private helper, it can specialize that copy
+to facts known at the call. Other copies and the shared entry keep their
+own checks. In the opposite direction, a private helper can describe a
+returned word or the length of a returned slice. A proposed bound must
+follow from the code at every normal return before the caller uses it.
+The compiler drops recursive dependencies and revisits affected callers
+after an edit. See [slice views](../lib/slice.pel) and their use in the
+[frame decoder](../examples/deframe/main.pel).
+
+A [choice body](../docs/programming.md#choosing-an-implementation) gives
+the compiler freedom to pick a result satisfying a relation. The search
+collects possible values at the boundaries of affine comparisons. It
+substitutes each value into the original conditions, optionally splitting
+the input domain on a comparison. It also checks bounds on intermediate
+word operations along each path. The search has fixed limits on terms,
+splits and proposals. Each proposed body goes through the same typed
+lowering and native code generator as a handwritten body. The compiler
+ranks distinct instruction sequences by the size of the standalone
+checked function, keeping the first proposal on a tie.
+
 The analysis tracks empty buffer descriptors. A private function can use this fact when all possible call sites supply an empty owner or a loan of one. A change of a caller can invalidate an assumption in a callee even when its source is unchanged. The resident generator includes those assumptions in code identity.
 
 This optimization pass is an untrusted producer. Its local derivation only justifies a choice of code generation within the compiler. It confers no authority to execute an image as verified code. The machine verifier does not consume these derivations. The original preconditions and the exact final machine bytes remain the two inputs to independent reception.

@@ -5,14 +5,11 @@ fn cell(addr: Address, width: usize, size: usize) -> Option<usize> {
         return None;
     };
     let at = base.checked_add(delta)?;
-    (width == 8 && at.is_multiple_of(8) && at < size).then_some(at / 8)
+    (width == 8 && at.is_multiple_of(8) && at.checked_add(width)? <= size).then_some(at / 8)
 }
 
-pub fn run(body: &mut Body) {
+fn private(body: &mut Body) -> bool {
     let size = body.frame;
-    if size == 0 {
-        return;
-    }
     let mut escapes = false;
     let mut check = |a: &mut Arg| escapes |= matches!(a, Stack(_));
     for block in &mut body.blocks {
@@ -25,9 +22,31 @@ pub fn run(body: &mut Body) {
         }
         block.end.visit(&mut check);
     }
-    if escapes {
+    !escapes
+}
+
+pub fn after_expansion(body: &mut Body) {
+    if body.frame != 0 {
+        super::simplify::run(body);
+        super::allocate::discard_unused(body);
+        run(body);
+    }
+}
+
+pub fn run(body: &mut Body) {
+    if body.frame == 0 || !private(body) {
         return;
     }
+    let mut candidate = body.clone();
+    replace(&mut candidate);
+    let live = super::allocate::discard_unused(&mut candidate);
+    if live[0].range(body.registers..).next().is_none() {
+        *body = candidate;
+    }
+}
+
+fn replace(body: &mut Body) {
+    let size = body.frame;
     let first = body.registers;
     body.registers += size / 8;
     body.frame = 0;
@@ -51,6 +70,24 @@ pub fn run(body: &mut Body) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promotion_needs_a_definition_on_every_incoming_path() {
+        let mut b = Body::new("partial", false);
+        let addr = b.space(8);
+        let write = b.block();
+        let read = b.block();
+        b.end(Exit::If(Test(Cc::Ne, Num(0), Num(1)), write, read));
+        b.at = write;
+        b.store(addr, 0, 8, Num(1));
+        b.end(Exit::Jump(read));
+        b.at = read;
+        let r = b.load(addr, 0, 8);
+        b.end(Exit::Return(vec![r]));
+        let saved = b.clone();
+        run(&mut b);
+        assert_eq!(b, saved);
+    }
 
     #[test]
     fn only_disjoint_private_words_become_registers() {

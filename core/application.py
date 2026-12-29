@@ -77,6 +77,10 @@ def inventory(listing):
         kind, name, *extra = row.split("\t")
         if kind == "call":
             calls.append((name, extra[0]))
+        elif kind == "choice" and name in units:
+            if len(extra) != 2 or not extra[0].isdecimal() or not extra[1]:
+                raise Usage("invalid implementation choice")
+            units[name].setdefault("choices", []).append({"standalone_bytes": int(extra[0]), "body": extra[1]})
         elif kind in ("body", "import", "host", "component") and name not in units:
             units[name] = {"kind": kind, "status": "open", "calls": []}
             if kind == "component":

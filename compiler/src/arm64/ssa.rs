@@ -111,7 +111,7 @@ pub fn run(body: &mut Body) {
             };
             match op {
                 Inst::Set(r, _) => define(r),
-                Inst::Call(_, _, out, _) => out.iter_mut().flatten().for_each(define),
+                Inst::Call(_, _, out, ..) => out.iter_mut().flatten().for_each(define),
                 Inst::Store(..) => {}
             }
             true

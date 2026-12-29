@@ -287,6 +287,9 @@ impl Unit<'_> {
                 }
                 _ => writeln!(listing, "body\t{name}").unwrap(),
             }
+            for (bytes, body) in &g.alternatives {
+                writeln!(listing, "choice\t{name}\t{bytes}\t{body}").unwrap();
+            }
             for step in g.blocks.iter().flat_map(|b| &b.steps) {
                 if let Op::Call(to, _) = step.op {
                     let target = self.symbol(&graph.graphs[to]);

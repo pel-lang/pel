@@ -163,7 +163,7 @@ impl Frame {
                             nodes[r].copies.push(*d);
                         }
                     }
-                    Inst::Call(_, args, out, regs) => {
+                    Inst::Call(_, args, out, regs, _) => {
                         calls = true;
                         outgoing = outgoing.max((args.len() - *regs) * 8);
                         results(&mut nodes, out, &mut live);

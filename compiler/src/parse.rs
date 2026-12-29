@@ -1223,7 +1223,10 @@ impl<'a> Parser<'a> {
             self.locals.truncate(mark);
             Action::For(id, lo, hi, body)
         } else {
-            let action = if self.eat("return") {
+            let action = if self.at("choose") && self.ts[self.i + 1].text == ";" {
+                self.i += 1;
+                Action::Choose
+            } else if self.eat("return") {
                 let result = if self.eat("(") {
                     let first = self.expr(0)?;
                     if self.eat(",") {

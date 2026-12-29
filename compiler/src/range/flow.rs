@@ -1,4 +1,5 @@
-use super::{plan, Form, State};
+use super::context::Context;
+use super::{under, Form, Obligations, Plan, Results, State};
 use crate::ir::*;
 use crate::tree::Type;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +17,7 @@ enum Origin {
 pub(super) struct Flow {
     calls: Vec<(Input, Origin)>,
     requests: Vec<(Value, Slot)>,
+    sites: BTreeMap<(Label, usize), Context>,
 }
 
 impl State {
@@ -41,7 +43,7 @@ impl State {
 }
 
 impl super::Plan {
-    pub(super) fn observe(&mut self, g: &Graph, s: &Step, state: &State) {
+    pub(super) fn observe(&mut self, g: &Graph, at: (Label, usize), s: &Step, state: &State) {
         match &s.op {
             Op::Resize(p, _) => {
                 let status = s.error.unwrap();
@@ -54,6 +56,9 @@ impl super::Plan {
                 }
             }
             Op::Call(to, args) => {
+                if let Some(context) = Context::capture(g, state, *to, args) {
+                    self.flow.sites.insert(at, context);
+                }
                 for (i, arg) in args.iter().enumerate() {
                     if let Actual::Edit(p) | Actual::Transfer(p) = arg {
                         if matches!(g.places[*p].ty, Type::Buffer(_) | Type::Edit(_)) {
@@ -81,12 +86,28 @@ pub(crate) struct Choices {
     pub local: BTreeSet<Value>,
     pub inferred: BTreeSet<Value>,
     flow: Flow,
+    refinable: bool,
 }
 
 impl Choices {
-    fn compile(g: &Graph) -> Self {
-        let p = plan(g);
+    fn compile(g: &Graph, known: &Results) -> Self {
+        Self::from_plan(g, under(g, Vec::new(), known, Obligations::default()))
+    }
+
+    fn from_plan(g: &Graph, p: Plan) -> Self {
+        let refinable = p.decisions.iter().any(|d| {
+            !d.justified()
+                || d.quotient.is_none()
+                    && g.blocks[d.block].steps.iter().any(|s| {
+                        s.error == Some(d.status)
+                            && matches!(
+                                s.op,
+                                Op::Binary(crate::tree::Binary::Div | crate::tree::Binary::Mod, ..)
+                            )
+                    })
+        });
         Self {
+            refinable,
             removed: p.removable(),
             quotients: p
                 .decisions
@@ -115,6 +136,32 @@ impl Choices {
         }
     }
 
+    fn specialized(
+        &self,
+        at: (Label, usize),
+        id: usize,
+        g: &Graph,
+        base: &Self,
+        known: &Results,
+    ) -> Option<Self> {
+        if !base.refinable || g.sig.public || g.interface.is_some() {
+            return None;
+        }
+        let facts = self.flow.sites.get(&at)?.project(id, g);
+        if facts.is_empty() {
+            return None;
+        }
+        let mut result = Self::from_plan(g, under(g, facts, known, Obligations::default()));
+        if result.removed.len() <= base.removed.len()
+            && result.quotients.len() <= base.quotients.len()
+            && result.slices.len() <= base.slices.len()
+        {
+            return None;
+        }
+        result.inferred.clone_from(&base.inferred);
+        Some(result)
+    }
+
     pub fn fresh(&self, status: Value) -> bool {
         self.local.contains(&status) || self.inferred.contains(&status)
     }
@@ -123,17 +170,23 @@ impl Choices {
 pub(crate) struct Selection {
     pub bodies: Vec<Choices>,
     inputs: BTreeSet<Input>,
+    known: Results,
     enabled: bool,
 }
 
 impl Selection {
     pub fn new(module: &Module, enabled: bool) -> Self {
+        let known = if enabled {
+            Results::collect(module)
+        } else {
+            Results::default()
+        };
         let bodies = module
             .graphs
             .iter()
             .map(|g| {
                 if enabled {
-                    Choices::compile(g)
+                    Choices::compile(g, &known)
                 } else {
                     Choices::default()
                 }
@@ -141,6 +194,7 @@ impl Selection {
             .collect();
         let mut result = Self {
             bodies,
+            known,
             inputs: BTreeSet::new(),
             enabled,
         };
@@ -151,6 +205,16 @@ impl Selection {
             }
         }
         result
+    }
+
+    pub fn specialized(
+        &self,
+        module: &Module,
+        caller: usize,
+        at: (Label, usize),
+        id: usize,
+    ) -> Option<Choices> {
+        self.bodies[caller].specialized(at, id, &module.graphs[id], &self.bodies[id], &self.known)
     }
 
     fn propagate(&self, module: &Module) -> BTreeSet<Input> {
@@ -208,9 +272,10 @@ impl Selection {
         if !self.enabled || dirty.is_empty() {
             return dirty;
         }
+        self.known.update(module, &mut dirty);
         let mut modified = false;
-        for &id in changed {
-            let body = Choices::compile(&module.graphs[id]);
+        for &id in &dirty {
+            let body = Choices::compile(&module.graphs[id], &self.known);
             modified |= body.flow.calls != self.bodies[id].flow.calls;
             self.bodies[id] = body;
         }
@@ -228,7 +293,7 @@ impl Selection {
                 }
             }
         }
-        for &id in changed {
+        for &id in &dirty {
             self.refresh(id);
         }
         dirty

@@ -301,6 +301,46 @@ I/O to stream a single value from a larger file.
 An OS error can occur after a partial read or write. Propagating the error
 does not undo earlier effects.
 
+## Choosing an implementation
+
+Sometimes a caller only needs a result within a range. To place a block
+of `count` bytes in a gap, any offset that leaves the block inside the
+gap will do.
+
+```pel
+pub fn place(start: usize, count: usize, end: usize) -> usize
+    requires start <= end, count <= end - start
+    ensures start <= result, result + count <= end
+{
+    choose;
+}
+```
+
+The compiler can return `start` or compute `end - count`. It picks a
+body at compile time. The choice can change on a rebuild. If callers
+depend on a particular offset, specify it or write the body explicitly.
+An ordinary `return` still determines the value even when the contract
+permits other answers.
+
+A relation can also have just one answer. With `requires used <= size`
+and `ensures used + result == size`, the compiler can derive
+`return size - used;`.
+
+`choose;` must be the entire body of a pure function returning `usize`.
+Inputs can be words or read-only slices of primitive elements. Use
+comparisons of words, lengths and constants with addition, subtraction
+and multiplication by constants. As in other postconditions, `a - b`
+means zero when `a < b`. Arithmetic in the generated body still has to
+fit in a word. Conditions can use `&&`, `||` and
+`==>`. The search is bounded. If it fails, you can supply an ordinary
+body under the same contract.
+
+For a program, `pel check --types --json` lists distinct candidates in
+`functions.place.choices`, with the selected body first. The size in
+`standalone_bytes` includes the function's entry checks. Inlining can
+change the cost. To check the result on the actual machine code, use
+`pel check DIR place` as described below.
+
 ## Checking a linked function
 
 A program can carry a contract on a public function. The

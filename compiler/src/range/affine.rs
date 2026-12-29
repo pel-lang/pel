@@ -7,8 +7,11 @@ const BUDGET: usize = 192;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum Atom {
     Input(usize),
+    Result,
     Place(usize),
     Value(usize),
+    Captured(usize),
+    Returned(usize),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -18,6 +21,23 @@ pub(super) struct Form {
 }
 
 impl Form {
+    pub(super) fn instantiate(
+        &self,
+        result: &Self,
+        input: impl Fn(usize) -> Option<Self>,
+    ) -> Option<Self> {
+        let mut out = Self::lit(self.constant);
+        for (&atom, &k) in &self.factors {
+            let term = match atom {
+                Atom::Result => result.clone(),
+                Atom::Input(i) => input(i)?,
+                _ => return None,
+            };
+            out = out.plus(&term.scale(k)?)?;
+        }
+        Some(out)
+    }
+
     pub fn lit(n: i128) -> Self {
         Self {
             constant: n,

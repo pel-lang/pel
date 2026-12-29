@@ -12149,6 +12149,17 @@ pub fn count_chars(s: &[u8]) -> usize
         wrong = ((1, 0xAA0203E0), (4, 0xD2800021), (5, 0x14000004), (6, 0xEB01003F), (10, 0x91000821), (12, 0x54FFFF61), (13, 0xAA0303E0))
         self.foreign(source, "copy_until", other, wrong, ((1, 0xAA0103E0),))
 
+    def test_unsigned_division_and_multiply_subtract(self):
+        source = b"pub fn residue(a: usize, b: usize) -> usize requires b > 0 ensures result == a % b { return a % b; }"
+        wrong = ((0, 0x9AC10828), (1, 0x9B008100), (1, 0x9B018500), (1, 0x9B010100))
+        wrong += ((0, 0x9AC10C08), (0, 0x1AC10808), (1, 0x1B018100), (1, 0xD4200000))
+        self.foreign(source, "residue", "9ac10808 9b088020 d65f03c0", wrong, ((1, 0x9B018100),))
+        self.foreign(source, "residue", "9ac10808 aa0803e2 9b018040 d65f03c0", ((1, 0xAA0103E2),), ())
+        narrow = source.replace(b"usize", b"u32")
+        self.foreign(narrow, "residue", "1ac10808 1b018100 d65f03c0", (), ((1, 0x1B088020),))
+        bounded = source.replace(b"b > 0", b"b > 0, a <= 4294967295, b <= 4294967295")
+        self.foreign(bounded, "residue", "1ac10808 9ba18100 d65f03c0", (), ((1, 0x9BA88020),))
+
     def test_scalar_forms_of_another_compiler(self):
         for name, source, right in (
             ("sub1", "pub fn sub1(a: usize, b: usize) -> usize requires b <= a ensures result == a - b { return a - b; }", "cb010000 d65f03c0"),

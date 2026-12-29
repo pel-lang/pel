@@ -323,6 +323,7 @@ pub enum Action {
     Put(Expr, Expr),
     Do(Expr),
     Return(Vec<Expr>),
+    Choose,
     Fail(Expr),
     Block(Vec<Stmt>),
     Branch(Expr, Vec<Stmt>, Vec<Stmt>),

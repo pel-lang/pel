@@ -136,7 +136,20 @@ fn emit(
         obligations: Default::default(),
         captures: Default::default(),
         contract: crate::contracts::validate(f, &decl, records)?,
+        alternatives: Vec::new(),
     };
+    if let [Stmt {
+        kind: Action::Choose,
+        line,
+    }] = f.body.as_slice()
+    {
+        let candidates = crate::range::choices(&graph, *line)?;
+        return crate::arm64::pick(candidates, |body| {
+            let mut candidate = f.clone();
+            candidate.body = vec![body];
+            emit(records, memory, instances, id, &candidate)
+        });
+    }
     let mut build = Build {
         graph,
         seal: f.seal,
@@ -750,6 +763,7 @@ impl Build<'_, '_> {
 
     fn stmt(&mut self, action: &Action) -> Result<()> {
         match action {
+            Action::Choose => return Err(self.error("choose must be the entire function body")),
             Action::Match(kind, subject, arms) => self.matching(*kind, subject, arms)?,
             Action::Using(name, acquisition) => self.acquire(name, acquisition)?,
             Action::Let {

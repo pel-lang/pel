@@ -1,8 +1,14 @@
 mod affine;
+mod choice;
+mod context;
+pub(crate) use choice::choices;
 mod division;
 pub(crate) use division::{Origin, Quotient, Residue};
 mod flow;
 mod order;
+mod relation;
+mod results;
+use results::{Obligations, Results};
 pub(crate) mod transfer;
 use self::affine::{derive, Atom, Form, Witness};
 use crate::contracts::{Node, Term};
@@ -48,6 +54,7 @@ pub struct Plan {
     pub fresh: BTreeSet<Value>,
     transfers: BTreeMap<Label, transfer::Transfer>,
     flow: flow::Flow,
+    results: Obligations,
 }
 
 impl Plan {
@@ -68,6 +75,10 @@ impl Plan {
             self.decisions.len()
         )
         .unwrap();
+        for (i, (bytes, body)) in g.alternatives.iter().enumerate() {
+            let label = if i == 0 { "selected" } else { "alternative" };
+            writeln!(&mut out, "  {label} ({bytes} bytes): {body}").unwrap();
+        }
         for (k, t) in &self.transfers {
             let action = match t.source {
                 transfer::Source::Copy(_) => "copy",
@@ -148,23 +159,6 @@ fn operation(op: Binary, a: &Form, b: &Form) -> Option<Form> {
     }
 }
 
-fn expression(g: &Graph, t: &Term) -> Option<Form> {
-    match &t.node {
-        Node::Input(i) if !g.sig.by_address[*i] && g.sig.inputs[*i].number() => {
-            Some(Form::argument(Atom::Input(*i)))
-        }
-        Node::Length(v) => match v.node {
-            Node::Input(i) if matches!(g.sig.inputs[i], Type::View(..)) => {
-                Some(Form::argument(Atom::Input(i)))
-            }
-            _ => None,
-        },
-        Node::Literal(n) => Some(Form::lit(*n as i128)),
-        Node::Binary(op, l, r) => operation(*op, &expression(g, l)?, &expression(g, r)?),
-        _ => None,
-    }
-}
-
 fn premise(g: &Graph, t: &Term, positive: bool, out: &mut Vec<Form>) {
     match &t.node {
         Node::Binary(Binary::And, a, b) if positive => {
@@ -176,12 +170,7 @@ fn premise(g: &Graph, t: &Term, positive: bool, out: &mut Vec<Form>) {
             premise(g, b, false, out);
         }
         Node::Not(v) => premise(g, v, !positive, out),
-        Node::Binary(op, l, r) => {
-            if let (Some(a), Some(b)) = (expression(g, l), expression(g, r)) {
-                out.extend(Condition(*op, a, b).facts(positive));
-            }
-        }
-        _ => {}
+        _ => relation::assume(g, t, positive, out),
     }
 }
 
@@ -468,7 +457,12 @@ enum Phase {
 }
 
 pub fn plan(g: &Graph) -> Plan {
+    under(g, Vec::new(), &Results::default(), Obligations::default())
+}
+
+fn under(g: &Graph, facts: Vec<Form>, known: &Results, results: Obligations) -> Plan {
     let mut plan = Plan {
+        results,
         transfers: g
             .iterations
             .iter()
@@ -482,7 +476,10 @@ pub fn plan(g: &Graph) -> Plan {
             predecessors[k] += 1;
         }
     }
-    let body = State::entry(g, Phase::Body);
+    let mut body = State::entry(g, Phase::Body);
+    for fact in facts {
+        body.bound(fact);
+    }
     let incoming = order::incoming(g, &body);
     if !g.contract.pre.is_empty() {
         visit(
@@ -491,10 +488,19 @@ pub fn plan(g: &Graph) -> Plan {
             &incoming,
             Phase::Preconditions,
             State::entry(g, Phase::Preconditions),
+            known,
             &mut plan,
         );
     }
-    visit(g, &predecessors, &incoming, Phase::Body, body, &mut plan);
+    visit(
+        g,
+        &predecessors,
+        &incoming,
+        Phase::Body,
+        body,
+        known,
+        &mut plan,
+    );
     plan
 }
 
@@ -504,6 +510,7 @@ fn visit(
     incoming: &[Option<order::Bounds>],
     phase: Phase,
     seed: State,
+    known: &Results,
     plan: &mut Plan,
 ) {
     let start = match phase {
@@ -529,8 +536,8 @@ fn visit(
         let from = if k == start.0 { start.1 } else { 0 };
         let last = phase == Phase::Preconditions && k == g.body.0;
         let through = if last { g.body.1 } else { block.steps.len() };
-        for s in &block.steps[from..through] {
-            plan.observe(g, s, &state);
+        for (n, s) in block.steps[from..through].iter().enumerate() {
+            plan.observe(g, (k, from + n), s, &state);
             if let Some(status) = s.error {
                 if matches!(
                     s.op,
@@ -560,11 +567,13 @@ fn visit(
                 }
             }
             state.simple(s);
+            known.apply(s, &mut state);
         }
         if last {
             continue;
         }
         match block.end {
+            End::Return(..) if phase == Phase::Body => plan.results.observe(&state, block),
             End::Branch(test, a, b) => {
                 if !(g.blocks[b].steps.is_empty() && matches!(g.blocks[b].end, End::Fail(_))) {
                     let mut no = state.clone();

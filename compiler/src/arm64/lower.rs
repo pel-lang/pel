@@ -578,7 +578,8 @@ impl Writer<'_, '_> {
                     .into_iter()
                     .chain(err)
                     .collect::<Vec<_>>();
-                self.b.call(callee, inputs, &outputs);
+                let site = matches!(s.op, Op::Call(..)).then_some(at);
+                self.b.call_at(callee, inputs, &outputs, 8, site);
             }
         }
     }

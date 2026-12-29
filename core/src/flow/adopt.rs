@@ -2364,7 +2364,11 @@ impl Walk<'_> {
                         if !self.flow.entails(&self.known, Fact(y, Cmp::Ne, zero)) {
                             return Err("a quotient whose divisor may be 0".into());
                         }
-                        self.flow.term(Node::Div(x, y))
+                        let quotient = self.flow.term(Node::Div(x, y));
+                        if !wide {
+                            self.known.push(Fact(quotient, Cmp::Le, x));
+                        }
+                        quotient
                     }
                     8 => {
                         let by = power(self);
@@ -2399,8 +2403,22 @@ impl Walk<'_> {
                         let sum = self.paired(Node::Add, z, product);
                         self.cut(wide, sum)
                     }
-                    (0 | 5, true) if self.flow.entails(&self.known, Fact(product, Cmp::Le, z)) => {
-                        self.flow.term(Node::Sub(z, product))
+                    (0 | 5, true) => {
+                        let divisor = [(x, y), (y, x)]
+                            .into_iter()
+                            .find_map(|(q, d)| (self.flow.node(q) == Node::Div(z, d)).then_some(d));
+                        if let Some(d) = divisor
+                            .filter(|&d| self.flow.entails(&self.known, Fact(d, Cmp::Ne, zero)))
+                        {
+                            plan.push(d);
+                            self.flow.term(Node::Mod(z, d))
+                        } else if self.flow.entails(&self.known, Fact(product, Cmp::Le, z)) {
+                            self.flow.term(Node::Sub(z, product))
+                        } else {
+                            return Err(
+                                "a product may exceed the value it is subtracted from".into()
+                            );
+                        }
                     }
                     _ => return Err("a signed product has no reading here".into()),
                 };
