@@ -216,6 +216,30 @@ fn refuses_terms_it_cannot_compute() {
     no(&Term::eq(&rx, &rx).unwrap(), "only on numbers");
 }
 
+fn some_of(ty: Type) -> Term {
+    let x = Term::var("x", ty.clone()).unwrap();
+    let same = Thm::refl(&x).unwrap().concl().clone();
+    let pick = Term::constant("@", Type::fun(Type::fun(ty.clone(), bool()), ty)).unwrap();
+    Term::app(&pick, &Term::abs(&x, &same).unwrap()).unwrap()
+}
+
+#[test]
+fn refuses_builtin_constants_of_another_type() {
+    let names = ["0", "SUC", "BIT0", "BIT1", "+", "*", "DIFF", "DIV", "MOD", "<", "<=", "T", "F", "/\\", "\\/", "~", "COND"];
+    for name in names {
+        std::thread::spawn(move || {
+            define("lf", &some_of(ind())).unwrap();
+            let code = Rc::new(Code::new(&[], &[], &[c("lf")]).unwrap());
+            Thm::compute(&code, &c("lf")).unwrap();
+            define(name, &some_of(Type::Var("'a".into()))).unwrap();
+            let e = Thm::compute(&code, &c("lf")).unwrap_err();
+            assert!(e.contains(&format!("{name} has another type than its laws")), "{name}: {e}");
+        })
+        .join()
+        .unwrap();
+    }
+}
+
 #[test]
 fn a_loop_runs_out_of_its_budget() {
     let w = world(40);

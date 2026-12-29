@@ -1077,11 +1077,18 @@ def picked(args, names, command):
         raise Told(str(e).replace("{command}", command)) from None
 
 
+def library_entry(args):
+    contracts = told_by(args.file)
+    name = picked(args, list(contracts), "build --library")
+    if contracts[name].threaded:
+        raise Told("a function taking '&mut Threads' needs the thread launcher, build a program without --library")
+    return contracts, name
+
+
 def library(args):
     if args.room:
         raise Told("--room is for programs, a library gets its buffers from the caller")
-    contracts = told_by(args.file)
-    name = picked(args, list(contracts), "build --library")
+    contracts, name = library_entry(args)
     out = args.out or Path(name + ".o")
     head = out.with_suffix(".h")
     if head == out:
@@ -1112,8 +1119,7 @@ def body(source, how, folder):
 def quickest(args):
     if args.checks or args.room or args.system != SYSTEM:
         raise Told("--fastest measures the code on this machine, without --checks, --room and --system")
-    contracts = told_by(args.file)
-    name = picked(args, list(contracts), "build --library")
+    contracts, name = library_entry(args)
     out = args.out or Path(name + ".o")
     if out.suffix != ".o":
         raise Told("with --fastest the name of the object file ends in .o")

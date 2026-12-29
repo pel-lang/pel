@@ -69,7 +69,7 @@ START = """.text
 2:
 {given}
     bl 8f
-7:  {leave}
+{restore}7:  {leave}
 {refused}
 6:  adr x1, 5f
     mov x2, #{much}
@@ -273,7 +273,13 @@ def start(system, rooms):
     crew = [k for k, room in enumerate(rooms) if room[3]]
     for k in crew:
         lines += guards(system, k, rooms[k][1])
+    stacked = 0 if crew else 16 * max(0, len(rooms) - 3)
+    if stacked:
+        given.append(f"    sub sp, sp, #{stacked}")
+        for k in range(3, len(rooms)):
+            given.append(f"    stp x{2 * k + 2}, x{2 * k + 3}, [sp, #{16 * (k - 3)}]")
     text = START.format(
+        restore=f"    add sp, sp, #{stacked}\n" if stacked else "",
         name=own["name"],
         entry=own["entry"],
         leave=own["leave"],

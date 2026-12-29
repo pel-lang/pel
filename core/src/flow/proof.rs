@@ -676,6 +676,7 @@ impl Flow {
 pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
     let list = data.list(parts);
     Unit {
+        kernel: None,
         image: data.image(parts),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
         reference: String::new(),
@@ -1176,7 +1177,7 @@ pub(super) fn unit(
         if !extra.is_empty() {
             laws = format!("?{}. {laws}", ended.formals.trim_end());
         }
-        asked = system::request(kernel, kind);
+        asked = kernel.request(kind);
         given = "request image".into();
         valid = "assumption".into();
         let rows;
@@ -1200,6 +1201,7 @@ pub(super) fn unit(
     };
     let finer = parts[last].flow.finely(&lacking);
     let mut unit = Unit {
+        kernel,
         image: data.image(parts),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
         reference: format!(
