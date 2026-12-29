@@ -3328,6 +3328,47 @@ var ruleTokens = func() [][]string {
 	return tokens
 }()
 
+func builtinType(name string, number int) (int, bool) {
+	switch name {
+	case "0":
+		return number, true
+	case "SUC", "BIT0", "BIT1":
+		return fun(number, number), true
+	case "+", "*", "DIFF", "DIV", "MOD":
+		return fun(number, number, number), true
+	case "<", "<=":
+		return fun(number, number, BOOL), true
+	case "T", "F":
+		return BOOL, false
+	case "/\\", "\\/":
+		return fun(BOOL, BOOL, BOOL), false
+	case "~":
+		return fun(BOOL, BOOL), false
+	case "COND":
+		return fun(BOOL, A, A, A), false
+	}
+	panic(Bad{"COMPUTE: " + name + " is not built in"})
+}
+
+var builtinNames = []string{"0", "SUC", "BIT0", "BIT1", "+", "*", "DIFF", "DIV", "MOD", "<", "<=", "T", "F", "/\\", "\\/", "~", "COND"}
+
+func checkBuiltinTypes() {
+	_, known := arity["num"]
+	number := IND
+	if known {
+		number = ta("num")
+	}
+	for _, name := range builtinNames {
+		general, has := consts[name]
+		if !has {
+			continue
+		}
+		ty, numeric := builtinType(name, number)
+		same := typeMatch(general, ty, map[string]int{}) && typeMatch(ty, general, map[string]int{})
+		need(same && (known || !numeric), "COMPUTE: "+name+" has another type than its laws")
+	}
+}
+
 func ruleTerm(toks []string) (int, bool) {
 	at := 0
 	ok := true
@@ -3341,25 +3382,15 @@ func ruleTerm(toks []string) (int, bool) {
 	atom = func(tok string, first int) int {
 		var ty int
 		switch tok {
-		case "0":
-			ty = NUM
-		case "T", "F":
-			ty = BOOL
-		case "SUC", "BIT0", "BIT1":
-			ty = fun(NUM, NUM)
-		case "+", "*", "DIFF", "DIV", "MOD":
-			ty = fun(NUM, NUM, NUM)
-		case "<", "<=":
-			ty = fun(NUM, NUM, BOOL)
 		case "=":
 			ty = fun(first, first, BOOL)
-		case "<=>", "/\\", "\\/", "==>":
+		case "<=>", "==>":
 			ty = fun(BOOL, BOOL, BOOL)
-		case "~":
-			ty = fun(BOOL, BOOL)
-		case "COND":
-			ty = fun(BOOL, A, A, A)
 		default:
+			if slices.Contains(builtinNames, tok) {
+				ty, _ = builtinType(tok, NUM)
+				break
+			}
 			name, kind, _ := strings.Cut(tok, ":")
 			switch kind {
 			case "b":
@@ -3659,6 +3690,7 @@ func (code *computeCode) term(v cval) int {
 }
 
 func (st *state) compute(args []string) thm {
+	checkBuiltinTypes()
 	t := closed(st.termIds[num(args[0])])
 	key := args[1:]
 	code := st.program

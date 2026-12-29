@@ -911,6 +911,34 @@ func TestSharedPremisesHaveOneStorageCharge(t *testing.T) {
 	}
 }
 
+func TestBuiltinTypesAreThoseOfTheirLaws(t *testing.T) {
+	enter(nil)
+	defer enter(nil)
+	arity["num"] = 0
+	number := ta("num")
+	use := func() {
+		st := &state{}
+		st.termIds = []int{mkConst("T", BOOL)}
+		st.compute([]string{"0", "0", "0", "0"})
+	}
+	for _, name := range builtinNames {
+		consts[name], _ = builtinType(name, number)
+	}
+	consts["COND"] = fun(BOOL, B, B, B)
+	use()
+	for _, name := range builtinNames {
+		right := consts[name]
+		for _, wrong := range []int{A, fun(A, number), fun(BOOL, A, B, A), fun(number, BOOL)} {
+			consts[name] = wrong
+			rejectTerm(t, checkBuiltinTypes)
+		}
+		consts[name] = right
+	}
+	use()
+	delete(arity, "num")
+	rejectTerm(t, checkBuiltinTypes)
+}
+
 func TestComputeProgramIsBoundToOneTable(t *testing.T) {
 	enter(nil)
 	defer enter(nil)
