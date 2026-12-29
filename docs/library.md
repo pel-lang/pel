@@ -138,7 +138,7 @@ finished program: `pel verify BUNDLE FILE --program PROGRAM`.
 ## The calling convention
 
 The first result is in `x0`, the second in `x1`. A slice is two arguments, address and length, never one
-struct. A function takes up to twenty words. The names of an `enum` count from 0 in their order, and
+struct. A function takes up to twenty words, or twelve with `io`. The names of an `enum` count from 0 in their order, and
 `false` and `true` are 0 and 1. A function keeps the registers that the platform protects.
 
 Use the generated header. For signed numbers passed by value it declares `int64_t`,
@@ -154,7 +154,10 @@ Code of other compilers may: see [`macos`](reference.md#narrow-arguments-on-maco
 `io` take their numbers as `usize`.
 
 C passes the first eight words in registers and the others on its stack. The entry
-code loads them from there, one or two instructions for each word.
+code loads them from there, one or two instructions for each word. This includes
+functions with `io`. For example, after eight numbers a slice occupies the first
+two words on the stack. The proof covers the loads and uses those words as the
+address and length.
 
 - From the ninth word on a number must be `usize` or `u64`. macOS and Linux place
   narrow numbers differently.
@@ -165,3 +168,7 @@ code loads them from there, one or two instructions for each word.
   `8 * (words - 8)` bytes. The values are those in memory at the call.
 - No proof yet if one of the first eight words is a narrow number. A separately proved
   caller cannot call such a function.
+
+Functions taking `&mut Threads` use the [thread launcher](threads.md). The launcher
+passes up to twelve words in registers and supplies the thread entry points.
+Build a program for these functions. The library command declines them.

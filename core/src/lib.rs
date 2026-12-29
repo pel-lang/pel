@@ -146,7 +146,7 @@ pub fn reference(src: &str) -> Result<model::Model, String> {
         return Err("a slice with its length in the type needs a control graph".into());
     }
     signature.called(function.effects)?;
-    if !function.effects && signature.stacked() > 0 {
+    if signature.stacked() > 0 {
         return Err("more than eight argument words need a control graph".into());
     }
     model::elaborate(&function)

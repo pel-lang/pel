@@ -371,10 +371,7 @@ pub(super) fn arranged(
     if !function.effects && function.helpers.iter().any(|f| f.team.is_some()) {
         return Err("together needs a selected function 'with io'".into());
     }
-    let words = match function.effects {
-        true => 0,
-        false => bare.stacked(),
-    };
+    let words = bare.stacked();
     let mut facts = inline::expand(&mut function)?;
     prefix::expand(&mut function);
     if kernel.is_none()

@@ -324,8 +324,14 @@ class Contract:
         return [(p["name"], p["passed"]) for p in self.row["parameters"] if not p["ghost"]]
 
     @cached_property
+    def threaded(self):
+        return any(kind == "threads" for _, rows in self.passed for _, kind in rows)
+
+    @cached_property
     def stacked(self):
-        return 0 if self.acts else max(0, sum(argument_words(rows) for _, rows in self.passed) - 8)
+        if self.threaded:
+            return 0
+        return max(0, sum(argument_words(rows) for _, rows in self.passed) - 8)
 
     @property
     def given(self):
@@ -352,7 +358,7 @@ class Contract:
         own, moved, at = [], [], 0
         for name, rows in self.passed:
             size = argument_words(rows)
-            where = names([f"x{k}" if k < 8 else f"place {k - 8} on the stack" for k in range(at, at + size)])
+            where = names([f"x{k}" if k < 8 or self.threaded else f"place {k - 8} on the stack" for k in range(at, at + size)])
             vector = any(kind == "vector" for _, kind in rows)
             own.append(f"nothing for {name}, which takes the place of {where}" if vector else f"{name} in {where}")
             if name in foreign or at == 7 and len(rows) == 2:
@@ -364,6 +370,8 @@ class Contract:
             yield f"this code gives the result back in {names([f'x{k}' for k in range(len(self.given))])}, one number each. C returns a struct with such numbers in another way"
 
     def duties(self):
+        if self.threaded:
+            yield "the thread launcher supplies the worker entry points and the thread room"
         if self.stacked:
             yield f"the stack pointer is a multiple of 16 and the {8 * self.stacked} bytes starting there are readable"
         for name in self.filled:
@@ -389,23 +397,25 @@ class Contract:
         if self.requires or duties:
             lines.append("this holds:")
         stack, cleared = self.stack, self.cleared
-        covered = (stack or room) and not cleared and not self.acts and not any(kind == "&mut Threads" for _, kind in self.parameters)
+        covered = (stack or room) and not cleared and not self.acts and not self.threaded
         reads = list(slices)
         if self.stacked:
             reads.append("the last argument word on the stack" if self.stacked == 1 else f"the last {self.stacked} argument words on the stack")
-        if covered:
-            own = ["its own code with its tables", *["the constants named below"] * bool(beside)]
-            access = f"it reads only {names([*reads, *own])}"
-        else:
-            access = f"it reads only {names(reads)}" if reads else "it reads no memory" if not self.tables else "it reads nothing"
-            access += " and its own constant tables" * self.tables
+        if covered or self.tables:
+            reads.append("its own code with its tables")
+        if covered and beside:
+            reads.append("the constants named below")
+        access = f"it reads only {names(reads)}" if reads else "it reads no memory"
         access += f" and writes only {names(self.written)}" if self.written else " and writes nothing"
         if stack == "0":
             access += ", with no stack frame" if self.stacked else ", also nothing on the stack"
         elif stack or room:
             access += f", with up to {stack or room} bytes " + ("below the stack pointer" if self.stacked else "of stack")
         lines.append(f"  - {access}")
-        if self.acts:
+        if self.threaded:
+            if self.ensures:
+                lines.append("  - if the function returns:")
+        elif self.acts:
             lines.append("  - it makes only the system calls that its files declare, each with allowed arguments")
             lines.append("  - it never hangs between two calls" + (", and if it returns:" if self.ensures else ""))
         else:
@@ -468,7 +478,9 @@ class Contract:
         else:
             silent += [f"what {part} holds afterwards (if it may hold anything: 'releases {part}')" for part in self.unspoken()]
             silent += [f"what {names(unknown)} {'holds' if len(unknown) == 1 else 'hold'} afterwards"] * bool(unknown)
-        if self.acts:
+        if self.threaded:
+            silent.append("whether all threads finish or the function returns")
+        elif self.acts:
             silent += ["what it prints or writes to files"] * ("io" not in words)
             silent.append("that it ends whatever the system answers")
             bound = [re.fullmatch(r"result (<=?|==) (\d\w*)", part) for text in self.ensures for part in text.split(" && ")]
@@ -479,7 +491,7 @@ class Contract:
         helpers = self.row["helpers"]
         if helpers:
             few = ", ".join(helpers[:3]) + (" and others" if len(helpers) > 3 else "")
-            silent.append(f"the contracts of helpers ({few}), which are proved but not visible to a recipient")
+            silent.append(f"the contracts of helpers ({few}), which are outside the claim for {self.name}")
         if silent and not self.ensures:
             silent[0] += f" (write 'ensures' to say {'which' if self.unnamed() else 'it'})"
         if shared:
