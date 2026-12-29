@@ -83,6 +83,10 @@ int main(void) {
         self.assertEqual(reply["Linked"], digest(self.exe.read_bytes()))
         self.assertEqual(reply["Symbol"], "load16")
         self.assertGreater(reply["Steps"], approved["Steps"])
+        verified = json.loads(self.pel("verify", package, expanded, "--program", self.exe, "--json"))
+        self.assertEqual(verified["receipt"]["Linked"], reply["Linked"])
+        self.assertEqual(verified["program"]["bytes"], len(image))
+        self.assertEqual(verified["program"], dict(component.match(self.exe.read_bytes(), "load16", image), path=str(self.exe)))
         changed = self.root / "other"
         expanded.write_text(self.page.read_text().replace(": le u16]", ": be u16]"))
         run(sys.executable, "-IB", submit, "claim", expanded, changed)
@@ -224,6 +228,107 @@ fn main()""").replace("let packet =", "call()?; let packet ="))
         changed[checked["program"]["at"]] ^= 1
         program.write_bytes(changed)
         self.assertNotIn("receipt", json.loads(self.pel(*replay, status=1)))
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires a macOS linker")
+    def test_zero_alignment(self):
+        code = ".text\n.globl _main\n_main:\nmov w0,#0\nret\n"
+        for n in (4, 8, 16, 24, 56, 120):
+            code += f""".p2align 6
+.globl _aligned{n}
+_aligned{n}:
+mov w0,#0
+ret
+.space {n},0
+.globl _next{n}
+_next{n}:
+ret
+"""
+        subprocess.run(["cc", "-arch", "arm64", "-x", "assembler", "-", "-o", self.exe], input=code, text=True, check=True)
+        data = self.exe.read_bytes()
+        at, extent = component.extract(data, "aligned8", True)
+        image = extent[:8]
+        for n in (8, 24, 56):
+            placed = component.match(data, f"aligned{n}", image)
+            self.assertEqual(placed["bytes"], len(image))
+            self.assertEqual(placed["padding"], n)
+        for n in (4, 16, 120):
+            with self.assertRaises(Rejected):
+                component.match(data, f"aligned{n}", image)
+        for pos in (at, at + 8, at + 15):
+            changed = bytearray(data)
+            changed[pos] ^= 1
+            with self.assertRaises(Rejected):
+                component.match(bytes(changed), "aligned8", image)
+        with self.assertRaises(Rejected):
+            component.match(data, "aligned8", data[at : at + len(extent) + 4])
+        with self.assertRaises(Rejected):
+            component.match(data, "aligned8", image + bytes(2))
+
+    def test_program_extent(self):
+        self.build("--assume-inputs")
+        self.pel("check", self.page, "--object", self.obj, "--out", self.proof)
+        package = self.root / "package"
+        subprocess.run([sys.executable, "-IB", ROOT / "core/offer.py", "pack", self.proof, package, "--compact"], check=True)
+        image = (self.proof / "body.bin").read_bytes()
+        self.assertGreater(len(image), 4)
+        mach = sys.platform == "darwin"
+        label = "_load16" if mach else "load16"
+        following = "_after" if mach else "after"
+
+        def link(first, second):
+            asm = [".text", ".p2align 2", f".globl {label}"]
+            if not mach:
+                asm.append(f".type {label}, %function")
+            asm += [f"{label}:", ".byte " + ",".join(map(str, first))]
+            if not mach:
+                asm.append(f".size {label}, .-{label}")
+            asm += [f".globl {following}", f"{following}:", ".byte " + ",".join(map(str, second)), "ret"]
+            obj = self.root / "extent.o"
+            subprocess.run(["cc", "-x", "assembler", "-c", "-", "-o", obj], input="\n".join(asm) + "\n", text=True, check=True)
+            self.linked(obj)
+            subprocess.run([self.exe], check=True)
+
+        def verify(bundle, status=0):
+            return json.loads(self.pel("verify", bundle, self.page, "--program", self.exe, "--json", status=status))
+
+        for first, second, reason in [(image[:4], image[4:], "extend beyond"), (image, image, "more than once")]:
+            link(first, second)
+            for bundle in (self.proof, package):
+                refused = verify(bundle, 1)
+                self.assertFalse(refused["accepted"])
+                self.assertIn(reason, refused["reason"])
+                self.assertNotIn("receipt", refused)
+        for suffix in (image[-4:], bytes(64)):
+            link(image + suffix, image[-4:])
+            self.replay("--program", self.exe, status=1)
+            for bundle in (self.proof, package):
+                answer = verify(bundle)
+                site = answer["program"]
+                self.assertEqual(answer["program_status"], "open")
+                self.assertEqual(site["coverage"], "prefix")
+                self.assertEqual(site["name"], "load16")
+                self.assertEqual(site["at"], self.exe.read_bytes().index(image))
+                self.assertEqual(site["bytes"], len(image))
+                self.assertEqual(site["behind"], len(suffix))
+                self.assertEqual(site["padding"], 0)
+                self.assertEqual(site["sha256"], digest(self.exe.read_bytes()))
+                self.assertEqual(answer["receipt"]["Image"], digest(image))
+                if mach:
+                    self.assertEqual(site["placement"], "receiver")
+                    self.assertEqual(answer["receipt"]["Linked"], site["sha256"])
+                    self.assertEqual(answer["receipt"]["Symbol"], site["name"])
+                else:
+                    self.assertEqual(site["placement"], "local")
+                    self.assertFalse(answer["receipt"].get("Linked"))
+        text = self.pel("verify", package, self.page, "--program", self.exe)
+        self.assertIn("begins with this code", text)
+        self.assertIn("64 bytes behind it are not proved", text)
+        self.assertNotIn("is exactly this code", text)
+        if not mach:
+            subprocess.run(["cc", "-shared", "-nostdlib", self.obj, "-o", self.exe], check=True)
+            answer = verify(package)
+            self.assertEqual(answer["receipt"]["Linked"], digest(self.exe.read_bytes()))
+            self.assertNotIn("behind", answer["program"])
 
     def test_complete_named_machine_image(self):
         self.build("--assume-inputs")
@@ -382,6 +487,65 @@ fn main() -> error {
         self.assertNotIn("receipt", json.loads(self.pel(*replay, status=1)))
         rejected = json.loads(self.pel("check", self.page, "--object", obj, "--json", status=1))
         self.assertIn("trap at byte 0", rejected[0]["reason"])
+
+    def test_verify_group(self):
+        operations = {"toggle": "x ^ y", "overflow": "x.add_high(y)", "combine": "x | y", "carry": "x.add_high(y)"}
+        pages = []
+        bodies = []
+        for i, (name, expression) in enumerate(operations.items()):
+            header = f"fn {name}(x: usize, y: usize) -> usize"
+            post = f"ensures result == {expression}"
+            bodies.append(f"pub {header} {post} {{ return {expression}; }}")
+            path = self.root / f"local{i}.peli"
+            path.write_text(f"{header} stack 0 {post};")
+            pages.append(path)
+        entry = self.root / "main.pel"
+        entry.write_text("\n".join(bodies) + """
+fn main() -> error {
+    if toggle(overflow(1, 1), combine(1, carry(2, 3))) == 1 { return 0; }
+    return 1;
+}
+""")
+        self.pel("check", entry, *reversed(operations), "--out", self.proof)
+        symbols = self.proof / "symbols"
+        for name in operations:
+            (symbols / name / "contract.peli").unlink()
+        program = self.proof / "program"
+        flags = ["--object", self.proof / "component.o", "--program", program, "--json"]
+        report = json.loads(self.pel("verify", self.proof, *pages, *flags, "--python"))
+        self.assertTrue(report["accepted"])
+        self.assertEqual(report["program_status"], "open")
+        self.assertNotIn("receipt", report)
+        self.assertEqual([r["symbol"] for r in report["components"]], list(operations))
+        results = [r["component"] for r in report["components"]]
+        for i, (page, result) in enumerate(zip(pages, results, strict=True)):
+            receipt = result["receipt"]
+            self.assertEqual(receipt["Symbol"], result["object"]["name"])
+            self.assertEqual(receipt["Interface"], digest(page.read_bytes()))
+            self.assertEqual(receipt["Linked"], digest(program.read_bytes()))
+            if i:
+                self.assertEqual(receipt["Reused"][:5], list(range(5)))
+            else:
+                self.assertEqual(receipt["Hits"], 0)
+            self.assertEqual(receipt["PythonModelHits"], 5 if i else 0)
+
+        shutil.copyfile(pages[0], self.page)
+        self.pel("verify", self.proof, pages[0], self.page, *flags, status=2)
+        pages[0].write_text(pages[0].read_text().replace("^", "|"))
+        proof = symbols / "overflow" / "candidate.holproof"
+        shutil.copyfile(proof, proof.with_name("piece00.holproof"))
+        changed = bytearray(program.read_bytes())
+        changed[results[2]["program"]["at"]] ^= 1
+        program.write_bytes(changed)
+        mixed = json.loads(self.pel("verify", self.proof, *pages, *flags, status=1))
+        self.assertFalse(mixed["accepted"])
+        failed = [r["component"] for r in mixed["components"]]
+        self.assertEqual([r["accepted"] for r in failed], [False, False, False, True])
+        for result in failed[:3]:
+            self.assertNotIn("receipt", result)
+            self.assertTrue(result["reason"])
+        self.assertIn("linked bytes differ", failed[2]["reason"])
+        self.assertEqual(failed[3]["receipt"]["Linked"], digest(changed))
 
     def test_scaled_index(self):
         header = "fn sample(table: &[u8], x: usize) -> usize stack 0 "

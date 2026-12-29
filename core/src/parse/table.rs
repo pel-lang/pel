@@ -7,12 +7,29 @@ use crate::model::{Cmp, Part, Region, Size, Unit, Width};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
+pub(super) const TEXT_LIMIT: usize = 65536;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     pub name: String,
     pub spec: usize,
     pub size: Size,
     pub count: u64,
+}
+
+impl Table {
+    fn given(&self) -> (usize, Claim) {
+        let i = || Expr::Name("#i".into());
+        let count = Expr::Num(self.count);
+        let read = Expr::At(self.name.clone(), Box::new(i()), Part::Element);
+        let goal = Condition(read, Cmp::Eq, Expr::Spec(self.spec, vec![i()]));
+        let claim = Claim {
+            range: Some(("#i".to_string(), Expr::Num(0), count)),
+            guards: Vec::new(),
+            goal,
+        };
+        (1, claim)
+    }
 }
 
 fn tree(values: &[u64], from: u64, line: usize) -> Body {
@@ -32,22 +49,35 @@ fn tree(values: &[u64], from: u64, line: usize) -> Body {
     )
 }
 
-fn text_offset(texts: &[u8], bytes: &[u8]) -> Option<usize> {
+pub(super) fn text_offset(texts: &[u8], bytes: &[u8]) -> Option<usize> {
     match bytes.len() {
         0 => Some(0),
         n => texts.windows(n).position(|w| w == bytes),
     }
 }
 
-fn visit(e: &Expr, out: &mut BTreeSet<String>) {
+pub(super) fn include(texts: &mut Vec<u8>, bytes: &[u8]) {
+    if text_offset(texts, bytes).is_none() {
+        texts.extend_from_slice(bytes);
+    }
+}
+
+fn text_body(bytes: &[u8], line: usize) -> Body {
+    let values = bytes.iter().map(|b| u64::from(*b)).collect::<Vec<_>>();
+    tree(&values, 0, line)
+}
+
+type Use<'a> = dyn FnMut(&str, Option<(&Expr, &Expr)>) + 'a;
+
+fn visit(e: &Expr, out: &mut Use<'_>) {
     match e {
         Expr::Name(name) => {
-            out.insert(name.clone());
+            out(name, None);
         }
         Expr::Num(_) | Expr::Variant(..) | Expr::Length(_) => {}
         Expr::Predicate(c) => [&c.0, &c.2].into_iter().for_each(|x| visit(x, out)),
         Expr::At(name, x, _) | Expr::Matches(name, x, _) => {
-            out.insert(name.clone());
+            out(name, None);
             visit(x, out);
         }
         Expr::Old(x) => visit(x, out),
@@ -55,7 +85,7 @@ fn visit(e: &Expr, out: &mut BTreeSet<String>) {
             all.iter().for_each(|x| visit(x, out))
         }
         Expr::Slice(name, a, b) => {
-            out.insert(name.clone());
+            out(name, Some((a, b)));
             visit(a, out);
             visit(b, out);
         }
@@ -70,7 +100,7 @@ fn visit(e: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
-fn tests(guard: &Guard, forms: &super::Definitions<Form>, out: &mut BTreeSet<String>) {
+fn tests(guard: &Guard, forms: &super::Definitions<Form>, out: &mut Use<'_>) {
     match guard {
         Guard::Test(_, c) => {
             visit(&c.0, out);
@@ -82,18 +112,18 @@ fn tests(guard: &Guard, forms: &super::Definitions<Form>, out: &mut BTreeSet<Str
         }
         Guard::Not(a) => tests(a, forms, out),
         Guard::Do(lines, a) => {
-            names(lines, forms, out);
+            references(lines, forms, out);
             tests(a, forms, out);
         }
     }
 }
 
-fn names(lines: &[Line], forms: &super::Definitions<Form>, out: &mut BTreeSet<String>) {
+fn references(lines: &[Line], forms: &super::Definitions<Form>, out: &mut Use<'_>) {
     for Line(_, stmt) in lines {
         match stmt {
             Stmt::Let(_, x, ..) | Stmt::Set(_, x) | Stmt::Return(x) => visit(x, out),
             Stmt::Write(name, i, x, _) => {
-                out.insert(name.clone());
+                out(name, None);
                 visit(i, out);
                 visit(x, out);
             }
@@ -102,31 +132,31 @@ fn names(lines: &[Line], forms: &super::Definitions<Form>, out: &mut BTreeSet<St
             | Stmt::BindCall(_, name, all, _)
             | Stmt::Unpack(_, name, all) => {
                 let hidden = form(forms, name).into_iter().flat_map(|f| &f.tables);
-                out.extend(hidden.cloned());
+                hidden.for_each(|name| out(name, None));
                 all.iter().for_each(|x| visit(x, out));
             }
             Stmt::For(_, a, b, body) => {
                 visit(a, out);
                 visit(b, out);
-                names(body, forms, out);
+                references(body, forms, out);
             }
-            Stmt::Loop(body) => names(body, forms, out),
+            Stmt::Loop(body) => references(body, forms, out),
             Stmt::While(c, body) => {
                 visit(&c.0, out);
                 visit(&c.2, out);
-                names(body, forms, out);
+                references(body, forms, out);
             }
             Stmt::If(guard, yes, no) => {
                 tests(guard, forms, out);
-                names(yes, forms, out);
-                names(no, forms, out);
+                references(yes, forms, out);
+                references(no, forms, out);
             }
             Stmt::Inline(inline) => {
-                names(&inline.head, forms, out);
+                references(&inline.head, forms, out);
                 for window in &inline.windows {
                     visit(&window.part, out);
                 }
-                names(&inline.body, forms, out);
+                references(&inline.body, forms, out);
             }
             Stmt::Snapshot(..)
             | Stmt::Assert(_)
@@ -141,12 +171,37 @@ fn names(lines: &[Line], forms: &super::Definitions<Form>, out: &mut BTreeSet<St
     }
 }
 
+fn names(lines: &[Line], forms: &super::Definitions<Form>, out: &mut BTreeSet<String>) {
+    references(lines, forms, &mut |name, _| {
+        out.insert(name.to_string());
+    });
+}
+
 pub(crate) fn used_slices(line: &Line, out: &mut BTreeSet<String>) {
     let empty = super::Definitions::new(|f: &Form| &f.name);
     names(std::slice::from_ref(line), &empty, out);
 }
 
 impl Function {
+    pub(crate) fn reads_changed_text(&self, name: &str, old: &[u8], fresh: &[u8]) -> bool {
+        let same = |span: Option<(&Expr, &Expr)>| {
+            let Some((Expr::Num(from), Expr::Num(end))) = span else {
+                return false;
+            };
+            let (Ok(from), Ok(end)) = (usize::try_from(*from), usize::try_from(*end)) else {
+                return false;
+            };
+            old.get(from..end)
+                .is_some_and(|bytes| fresh.get(from..end) == Some(bytes))
+        };
+        let empty = super::Definitions::new(|f: &Form| &f.name);
+        let mut changed = false;
+        references(&self.body, &empty, &mut |table, span| {
+            changed |= table == name && !same(span);
+        });
+        changed
+    }
+
     fn outside(&self) -> Vec<Self> {
         let calls = self.helpers.iter().filter(|f| f.system.is_some());
         calls.cloned().collect()
@@ -210,20 +265,55 @@ impl Function {
                     .add_table(k, table.name.clone(), unit, table.count);
             }
         }
-        let mut given = Vec::new();
-        for table in &self.tables {
-            let i = || Expr::Name("#i".into());
-            let count = Expr::Num(table.count);
-            let read = Expr::At(table.name.clone(), Box::new(i()), Part::Element);
-            let goal = Condition(read, Cmp::Eq, Expr::Spec(table.spec, vec![i()]));
-            let claim = Claim {
-                range: Some(("#i".to_string(), Expr::Num(0), count)),
-                guards: Vec::new(),
-                goal,
-            };
-            given.push((1, claim));
-        }
-        self.requires.splice(0..0, given);
+        self.requires
+            .splice(0..0, self.tables.iter().map(Table::given));
+    }
+
+    pub(super) fn replace_texts(&mut self, bytes: Arc<[u8]>) -> Option<()> {
+        let (slot, old) = self
+            .specs
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.texts.is_some())?;
+        let count = bytes.len() as u64;
+        let spec = Arc::new(Spec {
+            body: text_body(&bytes, old.line),
+            texts: Some(bytes),
+            name: old.name.clone(),
+            line: old.line,
+            params: old.params.clone(),
+            result: old.result,
+            fields: old.fields.clone(),
+            rules: old.rules.clone(),
+            fine: old.fine,
+        });
+        let update = |f: &mut Self| {
+            if let Some(own) = f.specs.get_mut(slot) {
+                if own.name != spec.name || own.texts.is_none() {
+                    return None;
+                }
+                *own = spec.clone();
+            }
+            if let Some(k) = f.tables.iter().position(|t| t.name == spec.name) {
+                let buffer = f
+                    .signature
+                    .buffers
+                    .iter_mut()
+                    .find(|b| b.table() && b.name == spec.name)?;
+                if f.tables[k].spec != slot
+                    || buffer.fixed != Some(f.tables[k].count)
+                    || f.requires.get(k)? != &f.tables[k].given()
+                {
+                    return None;
+                }
+                f.tables[k].count = count;
+                buffer.fixed = Some(count);
+                *f.requires.get_mut(k)? = f.tables[k].given();
+            }
+            Some(())
+        };
+        self.helpers.iter_mut().try_for_each(update)?;
+        update(self)
     }
 }
 
@@ -234,6 +324,9 @@ impl Parser<'_> {
 
     pub(super) fn lookup(&mut self, name: String, depth: usize) -> Result<Expr, String> {
         let table = self.known_table(&name).ok_or("missing table")?.clone();
+        if self.texts.as_ref().is_some_and(|t| t.0 == name) {
+            self.tokens.untracked_table();
+        }
         if self.eat(".") {
             for token in ["len", "(", ")"] {
                 self.expect(token)?;
@@ -321,7 +414,7 @@ impl Parser<'_> {
         {
             return Err(format!("duplicate constant '{name}'"));
         }
-        self.enlist(name, size, count, (index, body), line);
+        self.enlist(name, size, count, (index, body), line, None);
         Ok(())
     }
 
@@ -332,6 +425,7 @@ impl Parser<'_> {
         count: u64,
         (index, body): (String, Body),
         line: usize,
+        texts: Option<Arc<[u8]>>,
     ) {
         self.tables.push(Table {
             name: name.clone(),
@@ -347,17 +441,23 @@ impl Parser<'_> {
             body,
             rules: Vec::new(),
             fine: false,
+            texts,
             line,
         }));
     }
 
     pub(super) fn quoted(&mut self) -> Result<Expr, String> {
+        self.pooled().inspect_err(|_| self.tokens.untracked_table())
+    }
+
+    fn pooled(&mut self) -> Result<Expr, String> {
         if self.texts.is_none() {
             self.texts = Some(self.gather()?);
         }
         let (name, texts) = self.texts.as_ref().ok_or("missing table")?;
         let bytes = literal::decode(self.token())?;
         let from = text_offset(texts, &bytes).ok_or("missing byte string in the table")?;
+        self.tokens.quoted_at(self.pos, from, &bytes);
         let place = |n: usize| Box::new(Expr::Num(n as u64));
         let part = Expr::Slice(name.clone(), place(from), place(from + bytes.len()));
         self.pos += 1;
@@ -367,9 +467,9 @@ impl Parser<'_> {
     fn passed_text(&self, at: usize) -> bool {
         let mut open = 0;
         for k in (0..at).rev() {
-            match self.tokens[k].1 {
+            match self.tokens.punctuation(k) {
                 ")" | "]" | "}" => open += 1,
-                "(" if open == 0 => return k > 1 && self.tokens[k - 2].1 != ".",
+                "(" if open == 0 => return k > 1 && self.tokens.punctuation(k - 2) != ".",
                 "(" | "[" | "{" if open > 0 => open -= 1,
                 "{" if k > 0 && self.group(self.tokens[k - 1].1).is_some() => return true,
                 "[" | "{" | ";" => return false,
@@ -382,24 +482,27 @@ impl Parser<'_> {
     fn gather(&mut self) -> Result<(String, Vec<u8>), String> {
         let mut texts = Vec::new();
         for at in self.pos..self.tokens.len() {
-            let token = self.tokens[at].1;
-            if token.starts_with("b\"") && self.passed_text(at) {
-                let bytes = literal::decode(token)?;
-                if text_offset(&texts, &bytes).is_none() {
-                    texts.extend(bytes);
-                }
+            if self.tokens.quoted(at) && self.passed_text(at) {
+                let bytes = self.tokens.text_item(at)?;
+                include(&mut texts, &bytes);
             }
         }
-        if texts.len() > 65536 {
+        if texts.len() > TEXT_LIMIT {
             return Err("the byte strings in calls hold more than 65536 bytes".into());
         }
         let mut names = (1..).map(|n| format!("texts_{n}"));
-        let free = |name: &String| self.tokens.iter().all(|t| t.1 != name);
+        let free = |name: &String| self.tokens.text_name_free(name);
         let name = names.find(free).ok_or("no name is free")?;
         let line = self.line();
-        let values = texts.iter().map(|b| u64::from(*b)).collect::<Vec<_>>();
-        let body = ("i".to_string(), tree(&values, 0, line));
-        self.enlist(name.clone(), Size::Byte, values.len() as u64, body, line);
+        let body = ("i".to_string(), text_body(&texts, line));
+        self.enlist(
+            name.clone(),
+            Size::Byte,
+            texts.len() as u64,
+            body,
+            line,
+            Some(Arc::from(texts.as_slice())),
+        );
         Ok((name, texts))
     }
 

@@ -37,8 +37,11 @@ def regular(path, limit):
 
 
 def sha(path):
+    h = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while block := stream.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
 
 
 def request(directory, linked=None, profile=None):

@@ -56,9 +56,9 @@ impl Still {
         format!("{named}define request image = covered 16 admitted expected {law} {room} image;\n")
     }
 
-    pub(crate) fn told(text: &str) -> Option<String> {
+    pub(crate) fn told(text: &str, reference: &str) -> Option<String> {
         let open = "unfold [offered_def, guaranteed_def, request_def]; intro\n  assumption\nqed";
-        let same = match text.contains("(?answer1. ") {
+        let same = match Self::of(reference).is_some_and(|claim| claim.law == FREELY) {
             true => "",
             false => "theorem same_all: !r h answer after. laws r h answer after = agreed_all r h answer after\nproof intro; rewrite [laws_def, laws_low_def, agreed_all_def, agreed_def, reflexive] qed\n\n",
         };
@@ -443,9 +443,9 @@ define definition_ok = safe_steps /\\ offered;",
         out
     }
 
-    pub fn source(&self, text: &str) -> Result<String, String> {
+    pub fn source(&self, text: &str, reference: &str) -> Result<String, String> {
         let kind = self.kind();
-        let (pointwise, public) = match Still::told(text) {
+        let (pointwise, public) = match Still::told(text, reference) {
             Some(public) => ("\n".to_string(), public),
             None => {
                 let steps = steps(text, kind)?;
@@ -679,9 +679,9 @@ qed"#
             ..unit
         };
         if !out.reference.is_empty() {
+            out.source = self.source(&out.source, &out.reference)?;
             out.reference = self.reference(&out.reference);
             out.demands = self.demands(&out.demands);
-            out.source = self.source(&out.source)?;
         }
         if !out.candidate.is_empty() {
             out.candidate = match raw {

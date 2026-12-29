@@ -452,6 +452,125 @@ fn main() -> error {
         self.assertNotIn("receipt", open_case)
         self.assertIn("trap", open_case["reason"])
 
+    def test_watch_argument_program(self):
+        module = self.work / "steps.pel"
+        source = "pub fn step(x: usize) -> usize { return x + 1; }\n"
+        module.write_text(source)
+        entry = self.work / "application.pel"
+        text = """use steps: step;
+
+pub fn invoke(args: &[u8], buf: &mut [u8]) -> usize with io stack 4096
+    requires buf.len() == 16
+{
+    return step(40);
+}
+"""
+        entry.write_text(text)
+        exe = self.work / "command"
+        other = self.work / "again" / "command"
+        other.parent.mkdir()
+
+        for options in ([], ["--isolate", "step"]):
+            command = [PEL, "build", entry, "invoke", *options]
+            with self.watching(*command, "-o", exe, timeout=30) as edit:
+                def check(status, value):
+                    self.assertIn(b"machine obligations open", status)
+                    self.invoke(exe, status=value)
+                    self.invoke(*command, "-o", other)
+                    self.assertEqual(exe.read_bytes(), other.read_bytes())
+
+                check(edit(), 41)
+                old = exe.read_bytes()
+                self.assertIn(b"could not build", edit(module, source.replace("x + 1", "unknown")))
+                self.assertEqual(exe.read_bytes(), old)
+                self.assertIn(b"could not build", edit(module))
+                self.assertEqual(exe.read_bytes(), old)
+                check(edit(module, source.replace("1;", "2;")), 42)
+                self.assertIn(b"could not build", edit(entry, text.replace("pub fn", "fn")))
+                check(edit(entry, text.replace("step(40)", "step(37)")), 39)
+                self.assertIn(b"could not build", edit(entry, text.replace("buf:", "buf")))
+                check(edit(entry, text), 42)
+                check(edit(module, source), 41)
+                self.assertEqual(exe.read_bytes(), old)
+        self.invoke(PEL, "build", entry, "invoke", "--watch", "-o", module, status=2)
+        self.invoke(PEL, "build", entry, "invoke", "--watch", "--checks", "-o", exe, status=2)
+        error = self.invoke(PEL, "build", entry, "invoke", "--watch", "--without", "missing", "-o", exe, status=2)
+        self.assertIn(b"no fact is called", error.stderr)
+        self.assertNotIn(b"Traceback", error.stderr)
+        self.assertEqual(module.read_text(), source)
+
+    def test_watch_named_program_proof(self):
+        limit = self.work / "limits.pel"
+        budget = "const LIMIT: usize = 100;\n"
+        limit.write_text(budget)
+        page = self.work / "step.pel"
+        source = """use limits;
+
+pub fn step(x: usize) -> usize
+    requires x < LIMIT
+    ensures result == x + 1
+{
+    return x + 1;
+}
+"""
+        page.write_text(source)
+        entry = self.work / "command.pel"
+        text = """use step: step;
+
+pub fn invoke(args: &[u8]) -> usize with io stack 4096
+{
+    return step(40);
+}
+"""
+        exe = self.work / "command"
+        proof = self.work / "proof"
+        self.invoke(PEL, "check", page, "step", "--out", proof)
+
+        def build(current, value):
+            entry.write_text(current)
+            self.invoke(PEL, "build", entry, "invoke", "--isolate", "step", "-o", exe)
+            self.invoke(exe, status=value)
+            return exe.read_bytes()
+
+        second = build(text.replace("step(40)", "step(41)"), 42)
+        first = build(text, 41)
+        self.assertNotEqual(first, second)
+        command = [PEL, "verify", proof, page, "step", "--program", exe, "--json"]
+
+        def accepted(report, program):
+            self.assertTrue(report["accepted"], report)
+            receipt = report["receipt"]
+            self.assertEqual(receipt["Symbol"], "step")
+            self.assertEqual(receipt["Linked"], sha256(program).hexdigest())
+            self.assertEqual(receipt["Linked"], report["program"]["sha256"])
+            self.assertEqual(receipt["Image"], identity(proof / "body.bin")["sha256"])
+            return receipt
+
+        self.assertTrue(accepted(json.loads(self.invoke(*command, "--python").stdout), first)["Python"])
+        with self.watching(*command, timeout=60) as edit:
+            def refused(path, data):
+                rejected = json.loads(edit(path, data))
+                self.assertFalse(rejected["accepted"], rejected)
+                self.assertNotIn("receipt", rejected)
+
+            report = json.loads(edit())
+            self.assertEqual(report["program_status"], "open")
+            self.assertGreater(accepted(report, first)["Replayed"], 0)
+            changed = json.loads(edit(exe, second))
+            self.assertEqual(accepted(changed, second)["Replayed"], 0)
+            bad = bytearray(second)
+            bad[changed["program"]["at"]] ^= 1
+            refused(exe, bad)
+            self.assertEqual(accepted(json.loads(edit(exe, first)), first)["Replayed"], 0)
+            refused(page, source.replace("== x + 1", "== x + 2"))
+            accepted(json.loads(edit(page, source)), first)
+            refused(limit, budget.replace("100", "200"))
+            accepted(json.loads(edit(limit, budget)), first)
+            refused(exe, None)
+            (proof / "source.holproof").write_bytes(b"broken")
+            accepted(json.loads(edit(exe, second)), second)
+        self.invoke(*command, status=1)
+
     def test_program_function_group(self):
         main = self.work / "main.pel"
         start = """pub fn bump(x: usize) -> usize

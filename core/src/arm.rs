@@ -2,6 +2,7 @@ mod allocate;
 mod blocks;
 pub(crate) use blocks::Transfer;
 mod facts;
+pub(crate) mod interval;
 mod mask;
 pub use mask::mask;
 mod memory;
@@ -811,7 +812,13 @@ fn bind(out: &mut Vec<Insn<usize>>, sites: &mut Vec<usize>, following: bool) {
 fn select(m: &Model, pack: bool) -> Result<Vec<Insn>, String> {
     let effect = facts::simplify(m);
     let Outcome::Traverse { entry, .. } = &effect else {
-        return emit(m, &effect, pack, 0);
+        let ordinary = emit(m, &effect, pack, 0)?;
+        if pack {
+            if let Some(code) = interval::select(m, &effect, &ordinary) {
+                return Ok(code);
+            }
+        }
+        return Ok(ordinary);
     };
     if !entry.enters() {
         return emit(m, entry, pack, 0);
@@ -883,6 +890,7 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
                 Call((word & 0x03ffffff) * 4),
                 Mul(d, n, m),
                 Add(d, n, m),
+                Along(d, n, m, ((word >> 10) & 63) as u8),
                 Sub(d, n, m),
                 Subi(d, n, ((word >> 10) & 4095) as u16),
                 Addi(d, n, ((word >> 10) & 4095) as u16),
@@ -893,6 +901,14 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
                 LoadPair(d, ((word >> 10) & 15) as Reg, n),
                 StorePair(d, ((word >> 10) & 15) as Reg, n),
                 Cmp(n, m),
+                Cmpi(n, ((word >> 10) & 4095) as u16),
+                Select(
+                    0,
+                    ((word >> 5) & 31) as Reg,
+                    ((word >> 16) & 31) as Reg,
+                    3,
+                    false,
+                ),
                 if offset >= 1 << 20 {
                     Repeat((1 << 21) - offset)
                 } else {

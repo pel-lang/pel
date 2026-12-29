@@ -1,6 +1,6 @@
 use super::{plain, Cmp, Fact, Node, Solver, State, Term};
 use crate::flow::spec::{Proved, FORMAL};
-use crate::flow::{Actual, Flow, Slot};
+use crate::flow::{Actual, Claim, Flow, Slot};
 use crate::parse::Kind;
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -8,6 +8,15 @@ use std::fmt::Write;
 pub(in crate::flow) const TRY: &str = "{ assumption | arith | { diffs; arith } | { simp >> { arith | { diffs; arith } | { ifs >> { arith | simp } } } } | close }";
 
 const JOINED: usize = usize::MAX;
+
+fn opened(claim: &Claim) -> String {
+    match claim.goal.1 {
+        Cmp::Ne => (0..claim.guards.len() + 2)
+            .map(|i| format!("take g{i}; "))
+            .collect(),
+        _ => "intro; ".to_string(),
+    }
+}
 
 type Given = Vec<Option<Actual>>;
 
@@ -309,20 +318,18 @@ impl Flow {
             let text = self.announce(&real, &plain);
             let goal = self.state(real.goal, &plain);
             let spot = plain(Slot::Param(p));
-            let open = match real.goal.1 {
-                Cmp::Ne => (0..real.guards.len() + 2)
-                    .map(|i| format!("take g{i}; "))
-                    .collect(),
-                _ => "intro; ".to_string(),
-            };
-            write!(close, " {{ {TRY} | {{ have every \"{text}\" {{ assumption }}; intro_as \"{spot}\"; {open}have part \"{goal}\" {{ apply every \"{spot}\" >> {TRY} }}; {turns}simp_at part [{rules}]; simp [{rules}] >> {TRY} }} }}").unwrap();
+            let open = opened(&real);
+            write!(close, " {{ {TRY} | {{ have every \"{text}\" {{ assumption }}; intro_as \"{spot}\"; {open}have part \"{goal}\" {{ apply every \"{spot}\" >> {TRY} }}; {{ assumption | {{ {turns}simp_at part [{rules}]; simp [{rules}] >> {TRY} }} }} }} }}").unwrap();
         }
         let rule = format!("apply {name}{given}{first}{close}");
         let real = self.rebase_claim(&lemma.ensures[j], list, None);
         let moved = real.bound.is_some() && self.announce(&real, &plain) != raw;
-        let inner = match moved {
-            true => format!(" | {{ simp_at raw [add_assoc] >> {TRY} }}"),
-            false => String::new(),
+        let inner = match real.bound {
+            Some((p, ..)) if moved => {
+                let (spot, open) = (plain(Slot::Param(p)), opened(&real));
+                format!(" | {{ intro_as \"{spot}\"; {open}apply raw \"{spot}\" >> {TRY} }} | {{ simp_at raw [add_assoc] >> {TRY} }}")
+            }
+            _ => String::new(),
         };
         let turn = self.align_offsets(list, real.goal);
         format!(

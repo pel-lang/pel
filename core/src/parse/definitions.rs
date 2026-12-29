@@ -1,10 +1,17 @@
 use std::collections::HashMap;
 use std::ops::Deref;
 
+#[derive(Clone)]
 pub(super) struct Definitions<T> {
     items: Vec<T>,
     names: HashMap<String, usize>,
     name: fn(&T) -> &str,
+}
+
+impl<T: PartialEq> PartialEq for Definitions<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items && self.names == other.names
+    }
 }
 
 impl<T> Definitions<T> {

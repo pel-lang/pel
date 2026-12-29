@@ -1,3 +1,4 @@
+mod interval;
 mod memory;
 mod pattern;
 mod traverse;
@@ -52,7 +53,10 @@ struct Proof<'a> {
     steps: usize,
     header: usize,
     loop_setup: Option<(usize, String)>,
+    arm: Option<interval::Arm>,
 }
+
+const VALUE_RULES: &str = "select_yes, select_no, reflexive, add_zero";
 
 fn pc(i: usize) -> String {
     if i == 0 {
@@ -100,7 +104,9 @@ impl Proof<'_> {
             pc(j)
         ));
         let aliases = self.aliases();
-        self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, add_zero, UPDATE_def, pc{i}{extra}{aliases}]"));
+        self.line(format!(
+            "rewrite [go_def, {VALUE_RULES}, UPDATE_def, pc{i}{extra}{aliases}]"
+        ));
     }
     fn span_rules(&self) -> String {
         let mut spans = String::new();
@@ -232,6 +238,25 @@ impl Proof<'_> {
             let op = *self.asm.get(i).ok_or("path falls off the end")?;
             let mut facts = String::new();
             match op {
+                _ if self
+                    .arm
+                    .as_ref()
+                    .is_some_and(|arm| arm.skipped.contains(&i)) =>
+                {
+                    if matches!(op, Along(..)) {
+                        facts = ", ago_def, aadd_def, aput_def".into();
+                    }
+                }
+                Along(d, n, m, k) if self.arm.is_some() => {
+                    self.shifted(i, &mut s, [d, n, m], k);
+                    i += 1;
+                    continue;
+                }
+                Select(0, n, m, 3, false) if self.arm.is_some() => {
+                    self.pick(i, &mut s, n, m)?;
+                    i += 1;
+                    continue;
+                }
                 Call(off) => return self.invoke(i, off, s, depth),
                 Adr(..) | Div(..) | And(..) | Or(..) | Xor(..) | Lslv(..) | Lsrv(..)
                 | Field(..) | Fetch(..) | Place(..) | Stash(..) | Recall(..) | Cmpi(..)
@@ -350,11 +375,11 @@ impl Proof<'_> {
                         let choose = if positive { "take_yes" } else { "take_no" };
                         self.line(format!("have pc{i} \"(if {cond} then WADD {} {t} else WADD {} {f}) = {}\" {{ apply {choose} {{ assumption }} {{ apply wadd_small >> arith }} }}",pc(i),pc(i),pc(j)));
                         let extra = if matches!(op, Beq(_)) {
-                            ", ago_def, aholds_def, select_yes, reflexive"
+                            ", ago_def, aholds_def"
                         } else {
                             ""
                         };
-                        self.line(format!("rewrite [go_def{extra}, pc{i}]"));
+                        self.line(format!("unfold_last [{VALUE_RULES}]\n  rewrite [go_def{extra}, {VALUE_RULES}, pc{i}]"));
                         if s.heap.len() != 0 {
                             self.line(format!("repeat {{ simp_at guard{i} }}"));
                         }
@@ -404,7 +429,9 @@ impl Proof<'_> {
                 Ret => {
                     self.line("apply enter \"Ret\" { assumption }");
                     let aliases = self.aliases();
-                    self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, add_zero, UPDATE_def{aliases}]"));
+                    self.line(format!(
+                        "rewrite [go_def, {VALUE_RULES}, UPDATE_def{aliases}]"
+                    ));
                     self.line("apply leave");
                     if self.phase == Phase::Resume {
                         self.line(format!(
@@ -474,6 +501,7 @@ pub(crate) fn generate(
         steps: 0,
         header: 0,
         loop_setup: None,
+        arm: None,
         text: format!(
             r#"define code_image = {list};
 compute body = assemble code_image [code_image_def, split_word_def];
@@ -504,6 +532,10 @@ qed
     {
         p.traverse()?;
     } else {
+        let plan = crate::arm::interval::Schedule::read(code);
+        if plan.is_some() && code.iter().any(|op| matches!(op, Insn::Along(..))) {
+            p.line(include_str!("../proof/addresses.thy"));
+        }
         let import = p.callee();
         p.line(format!(
             r#"theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
@@ -517,7 +549,11 @@ proof
 "#
         ));
         p.extents();
-        p.path(0, State::initial())?;
+        if let Some(plan) = plan {
+            p.interval(plan)?;
+        } else {
+            p.path(0, State::initial())?;
+        }
     }
     if let Some(target) = target {
         let saved = target.abi.preserved();

@@ -6,4 +6,5 @@ license = "MIT"
 publish = false
 
 [dependencies]
+pel-logic = { path = "../logic" }
 pel-digest = { path = "../digest" }

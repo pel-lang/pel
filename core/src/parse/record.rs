@@ -33,18 +33,21 @@ pub(super) enum Shape {
     View(usize),
 }
 
+#[derive(Clone, PartialEq)]
 struct Field {
     name: String,
     shape: Shape,
     leaves: Range<usize>,
 }
 
+#[derive(Clone, PartialEq)]
 struct Leaf {
     path: String,
     width: Width,
     offset: u64,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Record {
     name: String,
     fields: Vec<Field>,
@@ -75,7 +78,7 @@ impl Record {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Form {
     pub loans: Vec<super::borrow::Loan>,
     pub name: String,

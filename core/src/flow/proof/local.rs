@@ -196,7 +196,13 @@ impl Site {
     }
 }
 
-pub(super) fn code(parts: &[Part], index: usize, tag: usize, tags: &[usize]) -> String {
+pub(super) fn code(
+    parts: &[Part],
+    index: usize,
+    tag: usize,
+    tags: &[usize],
+    positions: &super::position::Positions,
+) -> String {
     let part = &parts[index];
     let sites = sites(parts, index);
     let aims = aims(&part.code);
@@ -211,16 +217,18 @@ pub(super) fn code(parts: &[Part], index: usize, tag: usize, tags: &[usize]) -> 
         all.iter().map(|x| format!(" {}", x.1)).collect::<String>()
     };
     let mut out = String::new();
+    positions.declarations(&part.code, &mut out);
     let mut every = Vec::new();
     for &k in &part.code.placed {
         let segment = &part.code.segments[&k];
         let words = segment.code.iter().enumerate().map(|(i, op)| {
+            let at = segment.offset + 4 * i;
             let term = match op {
                 Insn::Call(_) => "Ext (Bl dist)".to_string(),
                 Insn::Table(d, ..) => format!("Adr {d} to{}", segment.offset + 4 * i),
-                op => op.term(),
+                op => positions.instruction(at, *op),
             };
-            format!("f {} = {term}", place(segment.offset + 4 * i))
+            format!("f {} = {term}", positions.address(at))
         });
         let mut words = words.collect::<Vec<_>>();
         if words.is_empty() {
@@ -278,7 +286,7 @@ pub(super) fn code(parts: &[Part], index: usize, tag: usize, tags: &[usize]) -> 
     .unwrap();
     let defs = every.iter().map(|(k, _)| format!("part{k}_def"));
     let defs = defs.chain((0..batches.len()).map(|b| format!("batch{tag}_{b}_def")));
-    let defs = defs.collect::<Vec<_>>().join(", ");
+    let defs = defs.chain(positions.unfold()).collect::<Vec<_>>().join(", ");
     writeln!(
         out,
         r#"define list{tag}{} rest = {term};
@@ -434,9 +442,8 @@ qed
             Some(kernel) => system::header(&data.list(parts), kernel, data),
             None => match parts.iter().find_map(crew::shape) {
                 Some(shape) => crew::header(&data.list(parts), shape, data),
-                None if !parts[0].code.flat.is_empty() && data.name() == "body" => {
-                    let words = parts[0].code.flat.iter().map(|op| op.encode());
-                    let bytes = words.flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+                None if data.name() == "body" && parts.iter().any(|p| !p.code.flat.is_empty()) => {
+                    let bytes = data.image(parts);
                     format!("define body = {};\n", super::super::data::literal(&bytes))
                 }
                 None => data.header(&defs),

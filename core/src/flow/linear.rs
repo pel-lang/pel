@@ -1,5 +1,8 @@
-use super::{Fact, Flow, Node, Term};
+mod quotients;
+mod trial;
+use super::{plain, solve::ARITH, Fact, Flow, Logic, Node, Term};
 use crate::model::Cmp;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
@@ -52,7 +55,7 @@ impl Hasher for Mix {
 
 pub(super) type Quick<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Row {
     atoms: Vec<(Term, i128)>,
     constant: i128,
@@ -133,18 +136,125 @@ impl Row {
         }
     }
 
-    fn tighten(&mut self) {
+    fn factor(&self) -> i128 {
         let gcd = |mut a: i128, mut b: i128| {
             while b != 0 {
                 (a, b) = (b, a % b);
             }
             a.abs()
         };
-        let common = self.atoms.iter().fold(0, |a, b| gcd(a, b.1));
+        self.atoms.iter().fold(0, |a, b| gcd(a, b.1))
+    }
+
+    fn tighten(&mut self) {
+        let common = self.factor();
         if common > 1 {
             self.atoms.iter_mut().for_each(|a| a.1 /= common);
             self.constant = self.constant.div_euclid(common);
         }
+    }
+
+    fn conflict(&self) -> bool {
+        self.atoms.is_empty() && self.constant < 0
+    }
+
+    fn normalize(rows: &mut Vec<Row>) {
+        rows.retain(|r| !r.atoms.is_empty());
+        rows.sort_unstable();
+        rows.dedup_by(|b, a| a.atoms == b.atoms);
+    }
+
+    fn equality(rows: &[Row], keep: Option<Term>) -> Option<(Term, &Row)> {
+        for group in rows.chunk_by(|a, b| a.atoms[0].0 == b.atoms[0].0) {
+            if group.len() < 2 || group[0].atoms[0].1 >= 0 {
+                continue;
+            }
+            let split = group.partition_point(|r| r.atoms[0].1 < 0);
+            let (lower, upper) = group.split_at(split);
+            if upper.is_empty() {
+                continue;
+            }
+            for row in lower {
+                let Some(&(x, _)) = row
+                    .atoms
+                    .iter()
+                    .find(|a| a.1.abs() == 1 && Some(a.0) != keep)
+                else {
+                    continue;
+                };
+                if upper.binary_search_by(|other| other.against(row)).is_ok() {
+                    return Some((x, row));
+                }
+            }
+        }
+        None
+    }
+
+    fn merge(rows: &mut Vec<Row>, pending: &mut Vec<Row>) {
+        if pending.len() > 32 {
+            rows.append(pending);
+            Self::normalize(rows);
+            return;
+        }
+        for row in pending.drain(..) {
+            if row.atoms.is_empty() {
+                continue;
+            }
+            match rows.binary_search_by(|r| r.atoms.cmp(&row.atoms)) {
+                Ok(i) => rows[i].constant = rows[i].constant.min(row.constant),
+                Err(i) => rows.insert(i, row),
+            }
+        }
+    }
+}
+
+type Bounds = (Option<i128>, Option<i128>);
+const MARK: Term = Term(usize::MAX);
+const RETAINED: usize = 32 * 1024;
+
+#[derive(Default)]
+struct Reductions<T> {
+    size: usize,
+    saved: Quick<Vec<Row>, (bool, usize, T)>,
+}
+
+impl<T: Copy> Reductions<T> {
+    fn resolve(
+        &mut self,
+        flow: &Flow,
+        rows: &[Row],
+        reduce: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        if !(8..=DENSE).contains(&rows.len()) {
+            return reduce();
+        }
+        let start = flow.work.get();
+        let lane = flow.laned();
+        let hit = self.saved.get(rows).filter(|(laned, _, _)| *laned == lane);
+        if let Some(&(_, work, result)) = hit {
+            let limit = flow.most.get().unwrap_or(usize::MAX);
+            if work <= limit.saturating_sub(start) && !crate::heap::over() {
+                flow.work.set(start + work);
+                return Some(result);
+            }
+        }
+        let result = reduce()?;
+        let work = flow.work.get() - start;
+        let size = rows.len() + rows.iter().map(|r| r.atoms.len()).sum::<usize>();
+        if work >= 32 && size <= RETAINED / 32 && !crate::heap::tight() {
+            if self.size + size > RETAINED {
+                self.saved.clear();
+                self.size = 0;
+            }
+            if self
+                .saved
+                .insert(rows.to_vec(), (lane, work, result))
+                .is_none()
+            {
+                self.size += size;
+            }
+        }
+        Some(result)
     }
 }
 
@@ -462,6 +572,84 @@ impl Flow {
         }
     }
 
+    fn alignment(&mut self, high: Term, facts: &[Fact]) -> Option<(u32, Term)> {
+        let mut row = self.row(high)?;
+        for &Fact(from, op, to) in facts.iter().rev() {
+            if op != Cmp::Eq
+                || !matches!(self.node(from), Node::Wrap(_) | Node::Bits(Logic::Or, ..))
+            {
+                continue;
+            }
+            let n = row.at(from);
+            if n != 0 {
+                let inner = self.row(to)?;
+                if inner.keys().all(|t| t < from) {
+                    row.add(&Row::atom(from), n.checked_neg()?)?;
+                    row.add(&inner, n)?;
+                }
+            }
+        }
+        let mut factors = row.atoms.iter().map(|a| a.1).chain([row.constant]);
+        let shift =
+            factors.try_fold(63, |k: u32, n| (n >= 0).then(|| k.min(n.trailing_zeros())))?;
+        if shift == 0 {
+            return None;
+        }
+        Some((shift, self.rebuild(&row, 1 << shift)?))
+    }
+
+    fn even_by(&mut self, high: Term, low: Term, facts: &[Fact]) -> Option<u64> {
+        let zero = self.constant(0);
+        let mut sizes = Vec::new();
+        for &Fact(x, op, y) in facts.iter().filter(|f| f.1 == Cmp::Eq) {
+            for (part, rest) in [(x, y), (y, x)] {
+                if let (Node::Mod(from, c), true) = (self.node(part), op == Cmp::Eq) {
+                    let size = self.number(c).filter(|n| n.is_power_of_two() && *n > 1);
+                    sizes.extend(size.filter(|_| from == high && rest == zero));
+                }
+            }
+        }
+        sizes.sort_unstable();
+        sizes.into_iter().rev().find(|&size| {
+            let limit = self.constant(size);
+            self.entails(facts, Fact(low, Cmp::Lt, limit))
+        })
+    }
+
+    pub(super) fn packed_sum(&mut self, x: Term, facts: &[Fact]) -> Option<(Fact, String)> {
+        let Node::Bits(Logic::Or, a, b) = self.node(x) else {
+            return None;
+        };
+        let sum = self.term(Node::Add(a, b));
+        let fact = Fact(x, Cmp::Eq, sum);
+        if facts.contains(&fact) {
+            return None;
+        }
+        let max = self.constant(u64::MAX);
+        for (rule, high, low) in [("sum_apart", a, b), ("apart_sum", b, a)] {
+            if let Some(size) = self.even_by(high, low, facts) {
+                let bits = size.trailing_zeros();
+                if self.entails(facts, Fact(high, Cmp::Le, max)) {
+                    let proof = format!("apply {rule} \"{bits}\" \"{size}\" {{ simp [pow2_num] }} {{ simp }} {ARITH} {ARITH} {ARITH}");
+                    return Some((fact, proof));
+                }
+            }
+            let Some((bits, whole)) = self.alignment(high, facts) else {
+                continue;
+            };
+            let size = 1u64 << bits;
+            let limit = self.constant(size);
+            if self.entails(facts, Fact(low, Cmp::Lt, limit))
+                && self.entails(facts, Fact(high, Cmp::Le, max))
+            {
+                let [high, whole] = [high, whole].map(|t| self.show(t, &plain));
+                let proof = format!("apply {rule} \"{bits}\" \"{size}\" {{ simp [pow2_num] }} {{ simp }} {ARITH} {{ apply arith_mod \"{high}\" \"{size}\" \"{whole}\" \"0\" >> {ARITH} }} {ARITH}");
+                return Some((fact, proof));
+            }
+        }
+        None
+    }
+
     fn opened(&self, row: &Row, facts: &[Fact]) -> Option<Row> {
         let divided = |y: Term| matches!(self.node(y), Node::Div(..) | Node::Mod(..));
         for &(y, c) in row.atoms.iter().filter(|a| !divided(a.0)) {
@@ -491,6 +679,64 @@ impl Flow {
             next = self.opened(&row, facts);
         }
         out
+    }
+
+    pub(super) fn word_residue(&mut self, x: Term, facts: &[Fact]) -> Option<Term> {
+        let mut row = self.row(x)?;
+        let max = self.constant(u64::MAX);
+        let mut changed = false;
+        loop {
+            let nested = row.atoms.iter().rev().find_map(|&(t, c)| {
+                let inner = match self.node(t) {
+                    Node::Wrap(a) => self.row(a)?,
+                    Node::Bits(Logic::Minus, a, b)
+                        if self.entails(facts, Fact(b, Cmp::Le, max)) =>
+                    {
+                        self.gap(b, a)?
+                    }
+                    _ => return None,
+                };
+                Some((t, c, inner))
+            });
+            let Some((t, c, inner)) = nested else { break };
+            row.add(&Row::atom(t), c.checked_neg()?)?;
+            row.add(&inner, c)?;
+            changed = true;
+        }
+        if !changed {
+            return None;
+        }
+        for signed in [false, true] {
+            let reduce = |k: i128| {
+                if signed {
+                    i128::from(k as i64)
+                } else {
+                    i128::from(k as u64)
+                }
+            };
+            row.constant = reduce(row.constant);
+            for (_, c) in &mut row.atoms {
+                *c = reduce(*c);
+            }
+            row.atoms.retain(|&(_, c)| c != 0);
+            let value = self.rebuild(&row, 1)?;
+            if let Node::Sub(a, b) = self.node(value) {
+                if !self.entails(facts, Fact(b, Cmp::Le, a)) {
+                    continue;
+                }
+            }
+            if self.entails(facts, Fact(value, Cmp::Le, max)) {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    pub(super) fn word_proof(&self, x: Term, rest: Term) -> String {
+        let [word, value] = [x, rest].map(|x| self.show(x, &plain));
+        let width = 1u128 << 64;
+        let scale = format!("have scale \"!a b. MOD (MOD a {width} * b) {width} = MOD (a * b) {width}\" {{ intro; apply scale_residue; arith }}");
+        format!("have same \"{word} = MOD {value} {width}\" {{ arith | {{ {scale}; rewrite [WSUB_def, WORD_def, scale]; arith }} }}; have small \"MOD {value} {width} = {value}\" {{ apply arith_mod \"{value}\" \"{width}\" \"0\" \"{value}\" >> {ARITH} }}; arith")
     }
 
     pub(super) fn split(&mut self, x: Term, n: u64) -> Vec<(Term, Term)> {
@@ -832,7 +1078,7 @@ impl Flow {
     }
 
     fn absurd(&self, mut rows: Vec<Row>, apart: Vec<Vec<Row>>) -> bool {
-        if self.contradiction(rows.clone()) {
+        if self.contradiction(&rows) {
             return true;
         }
         let mut groups = BTreeMap::<Vec<(Term, i128)>, BTreeSet<i128>>::new();
@@ -893,40 +1139,56 @@ impl Flow {
         }
     }
 
-    fn span(&self, rows: &[Row], atoms: &[(Term, i128)]) -> Option<(Option<i128>, Option<i128>)> {
+    fn span(&self, rows: &[Row], atoms: &[(Term, i128)]) -> Option<Bounds> {
         let mut rows = rows.to_vec();
-        let mark = Term(usize::MAX);
         for sign in [1, -1] {
             let mut row = Row {
                 atoms: atoms.iter().map(|&(x, c)| (x, c * sign)).collect(),
                 constant: 0,
             };
-            row.atoms.push((mark, -sign));
+            row.atoms.push((MARK, -sign));
             rows.push(row);
         }
-        let (mut low, mut high) = (None::<i128>, None::<i128>);
-        for row in self.eliminate(rows, Some(mark))? {
-            let &[(_, c)] = row.atoms.as_slice() else {
-                continue;
-            };
-            if c > 0 {
-                let n = -row.constant.div_euclid(c);
-                low = Some(low.map_or(n, |m| m.max(n)));
-            } else {
-                let n = row.constant.div_euclid(-c);
-                high = Some(high.map_or(n, |m| m.min(n)));
-            }
+        self.bounds(&rows)
+    }
+
+    fn bounds(&self, rows: &[Row]) -> Option<Bounds> {
+        thread_local! {
+            static SPANS: RefCell<Reductions<Bounds>> = RefCell::default();
         }
-        Some((low, high))
+        let project = || {
+            let (mut low, mut high) = (None::<i128>, None::<i128>);
+            for row in self.reduce_rows(rows.to_vec(), Some(MARK), None)? {
+                let &[(_, c)] = row.atoms.as_slice() else {
+                    continue;
+                };
+                if c > 0 {
+                    let n = -row.constant.div_euclid(c);
+                    low = Some(low.map_or(n, |m| m.max(n)));
+                } else {
+                    let n = row.constant.div_euclid(-c);
+                    high = Some(high.map_or(n, |m| m.min(n)));
+                }
+            }
+            Some((low, high))
+        };
+        SPANS.with_borrow_mut(|saved| saved.resolve(self, rows, project))
     }
 
-    fn contradiction(&self, rows: Vec<Row>) -> bool {
-        self.eliminate(rows, None)
-            .is_some_and(|rows| rows.iter().any(|r| r.atoms.is_empty() && r.constant < 0))
-    }
-
-    fn eliminate(&self, rows: Vec<Row>, keep: Option<Term>) -> Option<Vec<Row>> {
-        self.reduce_rows(rows, keep, None)
+    fn contradiction(&self, rows: &[Row]) -> bool {
+        thread_local! {
+            static CONTRADICTIONS: RefCell<Reductions<bool>> = RefCell::default();
+        }
+        let test = || {
+            Some(
+                self.reduce_rows(rows.to_vec(), None, None)?
+                    .iter()
+                    .any(Row::conflict),
+            )
+        };
+        CONTRADICTIONS
+            .with_borrow_mut(|saved| saved.resolve(self, rows, test))
+            .unwrap_or(false)
     }
 
     fn reduce_rows(
@@ -935,13 +1197,12 @@ impl Flow {
         keep: Option<Term>,
         mut trail: Option<&mut Vec<(Term, Vec<Row>)>>,
     ) -> Option<Vec<Row>> {
+        if rows.iter().any(Row::conflict) {
+            return Some(rows);
+        }
+        Row::normalize(&mut rows);
+        let mut pending = Vec::new();
         loop {
-            if rows.iter().any(|r| r.atoms.is_empty() && r.constant < 0) {
-                return Some(rows);
-            }
-            rows.retain(|r| !r.atoms.is_empty());
-            rows.sort_unstable();
-            rows.dedup_by(|b, a| a.atoms == b.atoms);
             self.work.set(self.work.get() + rows.len());
             let many = rows.len() > DENSE && (rows.len() > ROWS || !self.laned());
             if many
@@ -950,63 +1211,171 @@ impl Flow {
             {
                 return None;
             }
-            let equal = rows.iter().filter(|r| r.atoms[0].1 < 0).find_map(|row| {
-                let &(x, _) = row
-                    .atoms
-                    .iter()
-                    .find(|a| a.1.abs() == 1 && Some(a.0) != keep)?;
-                rows.binary_search_by(|other| other.against(row))
-                    .ok()
-                    .map(|_| (x, row.clone()))
-            });
-            if let Some((x, row)) = equal {
+            if let Some((x, row)) = Row::equality(&rows, keep) {
                 let sign = row.at(x);
                 if let Some(trail) = &mut trail {
-                    let opposite = Row::default().join(1, &row, -1)?;
+                    let opposite = Row::default().join(1, row, -1)?;
                     trail.push((x, vec![row.clone(), opposite]));
                 }
-                let mut next = Vec::with_capacity(rows.len());
-                for other in rows {
+                let end = rows.partition_point(|r| r.atoms[0].0 <= x);
+                for other in &rows[..end] {
                     let c = other.at(x);
                     if c == 0 {
-                        next.push(other);
                         continue;
                     }
-                    let mut joined = other.join(1, &row, -c * sign)?;
+                    let mut joined = other.join(1, row, -c * sign)?;
                     joined.tighten();
-                    next.push(joined);
+                    pending.push(joined);
                 }
-                rows = next;
-                continue;
-            }
-            if rows.len() > DENSE {
-                return None;
-            }
-            let mut counts = BTreeMap::<Term, (usize, usize)>::new();
-            for &(x, c) in rows.iter().flat_map(|r| &r.atoms) {
-                let slot = counts.entry(x).or_default();
-                if c > 0 {
-                    slot.0 += 1;
-                } else {
-                    slot.1 += 1;
+                if pending.iter().any(Row::conflict) {
+                    for (r, joined) in rows.iter_mut().filter(|r| r.at(x) != 0).zip(pending) {
+                        *r = joined;
+                    }
+                    return Some(rows);
+                }
+                rows.extract_if(..end, |r| r.at(x) != 0).for_each(drop);
+            } else {
+                if rows.len() > DENSE {
+                    return None;
+                }
+                let mut counts = Quick::<Term, (usize, usize)>::default();
+                counts.reserve(rows.len());
+                for &(x, c) in rows.iter().flat_map(|r| &r.atoms) {
+                    let slot = counts.entry(x).or_default();
+                    if c > 0 {
+                        slot.0 += 1;
+                    } else {
+                        slot.1 += 1;
+                    }
+                }
+                let next = counts.iter().filter(|(x, _)| Some(**x) != keep);
+                let Some((_, x)) = next.map(|(&x, (p, n))| (p * n, x)).min() else {
+                    return Some(rows);
+                };
+                let end = rows.partition_point(|r| r.atoms[0].0 <= x);
+                let with = rows.extract_if(..end, |r| r.at(x) != 0).collect::<Vec<_>>();
+                if let Some(trail) = &mut trail {
+                    trail.push((x, with.clone()));
+                }
+                for up in with.iter().filter(|r| r.at(x) > 0) {
+                    for down in with.iter().filter(|r| r.at(x) < 0) {
+                        let mut row = up.join(-down.at(x), down, up.at(x))?;
+                        row.tighten();
+                        pending.push(row);
+                    }
+                }
+                if pending.iter().any(Row::conflict) {
+                    rows.append(&mut pending);
+                    return Some(rows);
                 }
             }
-            let next = counts.iter().filter(|(x, _)| Some(**x) != keep);
-            let Some((&x, _)) = next.min_by_key(|(_, (p, n))| p * n) else {
-                return Some(rows);
-            };
-            let (with, mut next): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.at(x) != 0);
-            if let Some(trail) = &mut trail {
-                trail.push((x, with.clone()));
-            }
-            for up in with.iter().filter(|r| r.at(x) > 0) {
-                for down in with.iter().filter(|r| r.at(x) < 0) {
-                    let mut row = up.join(-down.at(x), down, up.at(x))?;
-                    row.tighten();
-                    next.push(row);
-                }
-            }
-            rows = next;
+            Row::merge(&mut rows, &mut pending);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Flow, Reductions, Row, Term, FAR};
+
+    fn row(atoms: &[(usize, i128)], constant: i128) -> Row {
+        Row {
+            atoms: atoms.iter().map(|&(x, c)| (Term(x), c)).collect(),
+            constant,
+        }
+    }
+
+    #[test]
+    fn substitution_keeps_the_tightest_bound_and_the_pivot_trail() {
+        let equation = row(&[(1, -1), (2, 1)], 0);
+        let opposite = row(&[(1, 1), (2, -1)], 0);
+        let rows = vec![
+            row(&[(2, 1)], -1),
+            equation.clone(),
+            row(&[(2, -1)], 9),
+            row(&[(1, 1)], -5),
+            opposite.clone(),
+        ];
+        for (kept, pivot) in [(1, 2), (2, 1)] {
+            let flow = Flow::default();
+            let mut trail = Vec::new();
+            let reduced = flow.reduce_rows(rows.clone(), Some(Term(kept)), Some(&mut trail));
+            let expected = vec![row(&[(kept, -1)], 9), row(&[(kept, 1)], -5)];
+            assert_eq!(reduced, Some(expected));
+            assert_eq!(flow.work.get(), 7);
+            assert_eq!(
+                trail,
+                [(Term(pivot), vec![equation.clone(), opposite.clone()])]
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_contradiction_respects_the_remaining_work() {
+        let flow = Flow::default();
+        let mut rows = (0..8).map(|i| Row::atom(Term(i))).collect::<Vec<_>>();
+        rows.extend([row(&[(8, 1)], -1), row(&[(8, -1)], 0)]);
+        assert!(flow.contradiction(&rows));
+        assert_eq!(flow.work.get(), 54);
+        flow.work.set(100);
+        flow.most.set(Some(110));
+        assert!(!flow.contradiction(&rows));
+        assert_eq!(flow.work.get(), 119);
+        flow.work.set(100);
+        flow.most.set(Some(154));
+        assert!(flow.contradiction(&rows));
+        assert_eq!(flow.work.get(), 154);
+        flow.most.set(None);
+        rows[8].constant = 0;
+        assert!(!flow.contradiction(&rows));
+        rows[8].constant = -1;
+        rows[9].atoms[0].0 = Term(9);
+        assert!(!flow.contradiction(&rows));
+    }
+
+    #[test]
+    fn projection_depends_on_the_form_and_the_budget() {
+        let flow = Flow::default();
+        let mut rows = (0..8).map(|i| Row::atom(Term(i))).collect::<Vec<_>>();
+        rows.extend([row(&[(0, -1)], 7), row(&[(1, -1)], 9)]);
+        flow.most.set(Some(0));
+        let x = [(Term(0), 1)];
+        assert_eq!(flow.span(&rows, &x), None);
+        flow.most.set(None);
+        assert_eq!(flow.span(&rows, &x), Some((Some(0), Some(7))));
+        assert_eq!(flow.span(&rows, &[(Term(1), 1)]), Some((Some(0), Some(9))));
+        assert_eq!(flow.span(&rows, &x), Some((Some(0), Some(7))));
+    }
+
+    #[test]
+    fn only_finished_reductions_in_the_same_mode_are_reused() {
+        let mut flow = Flow::default();
+        let mut rows = (0..8).map(|i| Row::atom(Term(i))).collect::<Vec<_>>();
+        let mut saved = Reductions::<bool>::default();
+        let test = || {
+            flow.reduce_rows(rows.clone(), None, None)
+                .map(|r| r.iter().any(Row::conflict))
+        };
+        assert_eq!(saved.resolve(&flow, &rows, test), Some(false));
+        assert_eq!(saved.resolve(&flow, &rows, || unreachable!()), Some(false));
+        assert_eq!(flow.work.get(), 72);
+        flow.lanes = true;
+        flow.most.set(Some(72));
+        let open = || {
+            flow.reduce_rows(rows.clone(), None, None)
+                .map(|r| r.iter().any(Row::conflict))
+        };
+        assert_eq!(saved.resolve(&flow, &rows, open), None);
+        assert_eq!(flow.work.get(), 80);
+        flow.most.set(None);
+        let mut saved = Reductions::<bool>::default();
+        rows.extend([
+            row(&[(0, -1), (1, 2)], 0),
+            row(&[(0, 1), (1, -2)], 0),
+            row(&[(0, FAR as i128)], 0),
+        ]);
+        let test = || flow.reduce_rows(rows.clone(), None, None).map(|_| true);
+        assert_eq!(saved.resolve(&flow, &rows, test), None);
+        assert!(saved.saved.is_empty());
     }
 }

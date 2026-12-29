@@ -4,8 +4,32 @@ from pathlib import Path
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hol import BOOL, BYTES, Trace, atom, const, declarations, dest, split
+if __package__:
+    from .hol import BOOL, BYTES, Trace, atom, const, declarations, dest, split
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from hol import BOOL, BYTES, Trace, atom, const, declarations, dest, split
+
+
+def collect(*sections):
+    out = bytearray(b"pel-hol-4\n")
+    offset = 0
+    for section in sections:
+        lines = bytes(section).splitlines()
+        if lines[:2] != [b"pel-hol-4", b"begin"] or lines[-1] != b"end":
+            raise ValueError("expected a closed trace")
+        labels = {}
+        for line in lines[1:-1]:
+            if line.startswith((b"seal ", b"SEALED ")):
+                op, old, *rest = line.split()
+                if op == b"seal":
+                    if old in labels:
+                        raise ValueError("duplicate seal in trace")
+                    offset += 1
+                    labels[old] = str(offset).encode()
+                line = b" ".join([op, labels[old], *rest])
+            out.extend(line + b"\n")
+    return out + b"end\n"
 
 
 def image_name(data):
@@ -99,6 +123,15 @@ def specialize(profile, wrapper, depth, destination):
     t.write(destination, t.eqmp(transport, result))
 
 
+def caller_roles(depth):
+    roles = ["decoding", "bridge", "policy"]
+    for level in range(1, depth + 1):
+        if level < depth:
+            roles.append(f"policy{level}")
+        roles.append(f"caller{level}")
+    return roles
+
+
 def compose(profile, wrapper, package, output):
     if output.exists():
         raise ValueError(f"{output} already exists")
@@ -112,11 +145,7 @@ def compose(profile, wrapper, package, output):
         out = Path(temp) / "export"
         out.mkdir()
         shared = set()
-        roles = ["decoding", "bridge", "policy"]
-        for level in range(1, depth + 1):
-            if level < depth:
-                roles.append(f"policy{level}")
-            roles.append(f"caller{level}")
+        roles = caller_roles(depth)
         for i, role in enumerate(roles):
             proof = (wrapper / (role + ".holproof")).read_bytes()
             (out / f"{i:03}.holproof").write_bytes(proof)

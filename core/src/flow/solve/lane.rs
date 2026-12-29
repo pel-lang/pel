@@ -926,15 +926,135 @@ impl Solver<'_> {
         true
     }
 
-    pub(super) fn parted(&mut self, s: &mut State, atoms: &[Term]) -> bool {
-        if !self.flow.laned() {
-            return false;
+    fn compared_words(&self, x: Term) -> Option<([Term; 2], Size)> {
+        let Node::Bits(Logic::Xor, a, b) = self.flow.node(x) else {
+            return None;
+        };
+        let [Node::Load(_, _, _, left), Node::Load(_, _, _, right)] =
+            [a, b].map(|v| self.flow.node(v))
+        else {
+            return None;
+        };
+        (left == right && matches!(left, Size::Half | Size::Word | Size::Double))
+            .then_some(([a, b], left))
+    }
+
+    fn read_digit(&mut self, s: &State, word: Term, byte: Term, d: Term) -> Option<String> {
+        let Node::Load(memory, region, i, size) = self.flow.node(word) else {
+            return None;
+        };
+        let Node::Load(other, place, j, Size::Byte) = self.flow.node(byte) else {
+            return None;
+        };
+        if (memory, region) != (other, place) || region.0 >= super::super::spec::FORMAL {
+            return None;
         }
+        let span = self.span(memory, region)?;
+        let n = self.flow.constant(size.bytes());
+        let end = self.flow.term(Node::Add(i, n));
+        let room = self.flow.extent(region);
+        let at = self.flow.term(Node::Add(i, d));
+        if !self.exact(s, i)
+            || !self.exact(s, j)
+            || !self.flow.entails(&s.facts, Fact(end, Cmp::Le, room))
+            || !self.flow.entails(&s.facts, Fact(at, Cmp::Eq, j))
+        {
+            return None;
+        }
+        let base = plain(Slot::Arg(region.0));
+        let room = self.flow.room(region);
+        let heap = self.flow.heap(memory, region, &plain);
+        let [word, byte, i, d] = [word, byte, i, d].map(|x| self.flow.show(x, &plain));
+        let n = size.bytes();
+        Some(format!("\"table_digit {word} {d} = {byte}\" {{ {span}apply read_digit \"{base}\" \"{room}\" \"{heap}\" \"{i}\" \"{n}\" \"{d}\" >> {ARITH} }}"))
+    }
+
+    pub(super) fn differing(&mut self, s: &mut State, atoms: &[Term], goal: Fact) -> bool {
+        for &count in atoms {
+            let Node::Bits(Logic::Trailing, xor, _) = self.flow.node(count) else {
+                continue;
+            };
+            let Some(([a, b], size)) = self.compared_words(xor) else {
+                continue;
+            };
+            let zero = self.flow.constant(0);
+            let bits = 8 * size.bytes();
+            let limit = Fact(count, Cmp::Lt, self.flow.constant(bits));
+            let max = self.flow.constant((size.limit() - 1) as u64);
+            if !s.facts.contains(&limit)
+                && self.flow.entails(&s.facts, Fact(zero, Cmp::Lt, xor))
+                && [a, b]
+                    .iter()
+                    .all(|&v| self.flow.entails(&s.facts, Fact(v, Cmp::Le, max)))
+            {
+                let [z, left, right] = [xor, a, b].map(|x| self.flow.show(x, &plain));
+                let proof = format!("apply trailing_limit \"{bits}\" \"{z}\" {{ arith }} {{ apply xor_fits \"{bits}\" \"{left}\" \"{right}\" {{ arith }} {{ simp [pow2_num]; {ARITH} }} {{ simp [pow2_num]; {ARITH} }} }} {ARITH}");
+                self.learn(s, limit, &proof);
+                return true;
+            }
+            let Node::Load(_, _, i, _) = self.flow.node(a) else {
+                continue;
+            };
+            for [x, y] in [[goal.0, goal.2], [goal.2, goal.0]] {
+                let Node::Load(_, _, j, Size::Byte) = self.flow.node(x) else {
+                    continue;
+                };
+                if !self.flow.entails(&s.facts, Fact(i, Cmp::Le, j)) {
+                    continue;
+                }
+                let d = self.flow.onward(j, i);
+                let eight = self.flow.constant(8);
+                let lo = self.flow.term(Node::Mul(d, eight));
+                let hi = self.flow.term(Node::Add(lo, eight));
+                let n = self.flow.constant(size.bytes());
+                if !self.exact(s, d)
+                    || !self.flow.entails(&s.facts, Fact(d, Cmp::Lt, n))
+                    || !self.flow.entails(&s.facts, Fact(lo, Cmp::Le, count))
+                {
+                    continue;
+                }
+                let op = if self.flow.entails(&s.facts, Fact(hi, Cmp::Le, count)) {
+                    Cmp::Eq
+                } else if self.flow.entails(&s.facts, Fact(count, Cmp::Lt, hi)) {
+                    Cmp::Ne
+                } else {
+                    continue;
+                };
+                let fact = Fact(x, op, y);
+                if s.facts.contains(&fact) {
+                    continue;
+                }
+                let (Some(one), Some(two)) =
+                    (self.read_digit(s, a, x, d), self.read_digit(s, b, y, d))
+                else {
+                    continue;
+                };
+                let [d, first, second, t, left, right] =
+                    [d, x, y, count, a, b].map(|x| self.flow.show(x, &plain));
+                let proof = format!("have one {one}; have two {two}; have spot \"({first} = {second}) = (8 * {d} + 8 <= {t})\" {{ apply differing_byte \"{left}\" \"{right}\" \"{t}\" \"{d}\" >> {ARITH} }}; rewrite [spot]; {ARITH}");
+                self.learn(s, fact, &proof);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn parted(&mut self, s: &mut State, atoms: &[Term]) -> bool {
         let zero = self.flow.constant(0);
         for &x in atoms {
             let Node::Bits(Logic::Xor, a, b) = self.flow.node(x) else {
                 continue;
             };
+            if !self.flow.laned() {
+                let max = self.flow.constant(u64::MAX);
+                if self.compared_words(x).is_none()
+                    || ![a, b]
+                        .iter()
+                        .all(|&v| self.flow.entails(&s.facts, Fact(v, Cmp::Le, max)))
+                {
+                    continue;
+                }
+            }
             let [left, right] = [a, b].map(|x| self.flow.show(x, &plain));
             for (know, learn, rule) in [
                 (Fact(x, Cmp::Eq, zero), Fact(a, Cmp::Eq, b), "xor_none"),

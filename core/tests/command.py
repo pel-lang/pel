@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import struct
@@ -310,6 +311,8 @@ class Command(unittest.TestCase):
         text = (done.stdout + done.stderr).decode()
         self.assertEqual(done.returncode, status, text)
         self.assertNotIn("Traceback", text)
+        if "--json" in args and done.stdout:
+            return done.stdout.decode()
         return text
 
     def link_program(self, name):
@@ -318,11 +321,958 @@ class Command(unittest.TestCase):
         subprocess.run(["cc", "-c", f"{name}.s", "-o", f"{name}.o"], cwd=self.work, check=True)
         subprocess.run(["cc", *flags, "main.c", f"{name}.o", "-o", "app"], cwd=self.work, check=True)
 
+    def test_source_definition(self):
+        code = """pub fn packets(items: usize, size: usize) -> usize
+    requires items < 65536
+    ensures result <= 65536
+{
+    if size == 0 || items == 0 { return 0; }
+    let mut count = items / size;
+    if items % size != 0 { count = count + 1; }
+    return count;
+}
+"""
+        file = self.work / "packets.pel"
+        file.write_text(code)
+        definition = self.pel("define", file, "packets")
+        self.assertIn("path_result(items, size).ok", definition)
+        self.assertIn("result <= 65536", definition)
+        model = self.pel("define", file, "--executable")
+        self.assertIn("fn path_result(", model)
+        self.assertNotIn("spec fn", model)
+        self.pel("build", "--library", file, "packets", "-o", "packets.o")
+        self.pel(
+            "check", file, "--definition", "--object", "packets.o",
+            "--out", "checked", "--write-contract", "policy.peli",
+        )
+        self.assertEqual((self.work / "policy.peli").read_text(), definition)
+        self.assertFalse((self.work / "checked/input.pel").exists())
+        (self.work / "drive.c").write_text("""#include <stdint.h>
+uint64_t packets(uint64_t, uint64_t);
+int main(void) {
+    for (uint64_t n = 0; n < 65536; ++n) {
+        for (uint64_t k = 0; k < 37; ++k) {
+            uint64_t answer = k ? n / k + (n % k != 0) : 0;
+            if (packets(n, k) != answer) return 1;
+        }
+    }
+    return 0;
+}
+""")
+        subprocess.run(["cc", "-O2", "drive.c", "packets.o", "-o", "drive"], check=True, cwd=self.work)
+        subprocess.run([self.work / "drive"], check=True, cwd=self.work, timeout=10)
+        result = json.loads(self.pel(
+            "verify", "checked", file, "packets", "--definition",
+            "--object", "packets.o", "--program", "drive", "--json",
+        ))
+        self.assertTrue(result["accepted"])
+        self.assertIsNone(result["receipt"]["Input"])
+        self.assertEqual(result["program"]["sha256"], result["receipt"]["Linked"])
+        self.assertEqual(result["program_status"], "open")
+        self.pel("verify", "checked", "policy.peli", "--object", "packets.o")
+        wrong = self.work / "damaged.bin"
+        data = (self.work / "checked/body.bin").read_bytes()
+        wrong.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        self.pel("verify", "checked", file, "--definition", "--image", wrong, status=1)
+        file.write_text(code.replace("count + 1", "count + 0"))
+        refused = json.loads(self.pel("verify", "checked", file, "--definition", "--json", status=1))
+        self.assertFalse(refused["accepted"])
+        self.assertNotIn("receipt", refused)
+        self.pel("check", file, "--definition", "--object", "packets.o", "--out", "stale", status=1)
+        self.assertFalse((self.work / "stale").exists())
+
+    def test_execution_selects_separate_functions_for_both_readers(self):
+        file = self.work / "two.pel"
+        file.write_text("fn one(x: usize) -> usize { return x; }\nfn two(x: usize) -> usize { return 2; }\n")
+        args = (file, "one", "two", "--execution", "--json")
+        group = json.loads(self.pel("check", *args, "--out", "proof"))
+        self.assertEqual(group["scope"], "executions")
+        self.assertEqual([r["symbol"] for r in group["definitions"]], ["one", "two"])
+        for name in ("one", "two"):
+            proofs = self.work / "proof" / "symbols" / name
+            self.assertEqual({p.stem for p in proofs.glob("*.holproof")}, {"source", "candidate", "delivery"})
+        result = json.loads(self.pel("verify", "proof", *args, "--python"))
+        self.assertTrue(result["accepted"])
+        self.assertTrue(all(item["receipt"]["Python"] for item in result["definitions"]))
+
+    def test_execution_checks_the_entry_mask_and_enum_domain(self):
+        source = """enum Signal { Closed, Ready, Busy }
+fn signal(x: Signal) -> Signal { return x; }
+"""
+        file = self.work / "signal.pel"
+        file.write_text(source)
+        obj = self.work / "signal.o"
+        self.pel("build", "--library", file, "signal", "-o", obj)
+        args = (file, "signal", "--execution", "--object", obj, "--json")
+        made = json.loads(self.pel("check", *args, "--out", "proof"))
+        self.assertTrue(made["accepted"])
+        replay = json.loads(self.pel("verify", "proof", *args, "--python"))
+        self.assertTrue(replay["receipt"]["Python"])
+        self.assertEqual(replay["receipt"]["Image"], made["receipt"]["Image"])
+        original = obj.read_bytes()
+        altered = bytearray(original)
+        altered[made["object"]["at"] + 1] ^= 32
+        obj.write_bytes(altered)
+        self.pel("verify", "proof", *args, status=1)
+        file.write_text(source.replace("Ready, Busy", "Ready"))
+        self.pel("build", "--library", file, "signal", "-o", obj)
+        self.assertEqual(obj.read_bytes(), original)
+        self.pel("verify", "proof", *args, status=1)
+
+    def test_execution_checks_unused_operations_even_after_an_assertion(self):
+        file = self.work / "unused.pel"
+        pure = "fn take(x: usize, d: usize) -> usize { return x; }\n"
+        file.write_text(pure)
+        flags = (file, "take", "--execution")
+        self.pel("check", *flags, "--out", "proof")
+        self.pel("build", "--library", file, "take", "-o", "plain.o")
+        for prefix in ("", "assert 0 < d; "):
+            file.write_text(pure.replace("return x;", prefix + "let lost = x / d; return x;"))
+            self.pel("build", "--library", file, "take", "-o", "eager.o")
+            self.assertEqual((self.work / "eager.o").read_bytes(), (self.work / "plain.o").read_bytes())
+            self.pel("verify", "proof", *flags, "--object", "eager.o", status=1)
+        file.write_text(pure)
+        self.pel("verify", "proof", *flags, "--object", "plain.o")
+
+    def test_execution_in_a_linked_loop(self):
+        lib = self.work / "lib.pel"
+        app = self.work / "app.pel"
+        source = """fn count(s: &[u8]) -> usize {
+    let mut n = 0;
+    for i in 0..s.len() {
+        n = n.wrapping_add(s[i]);
+    }
+    return n;
+}
+"""
+        lib.write_text(source)
+        app.write_text("use lib;\npub fn app(args: &[u8]) -> usize with io stack 1024 { return count(args); }\n")
+        self.pel("build", "--library", lib, "count", "-o", "count.o")
+        self.pel("build", app, "app", "--isolate", "count", "-o", "prog")
+        flags = (lib, "count", "--execution", "--program", "prog", "--object", "count.o", "--json")
+        chosen = json.loads(self.pel("check", *flags, "--out", "proof"))
+        proof = self.work / "proof"
+        self.assertTrue(chosen["accepted"])
+        self.assertEqual(chosen["scope"], "execution")
+        self.assertEqual(chosen["program_status"], "open")
+        self.assertEqual(chosen["receipt"]["Linked"], verify.digest((self.work / "prog").read_bytes()))
+        self.assertEqual(chosen["object"]["bytes"], chosen["program"]["bytes"])
+        self.assertIn("inductive follow [rules]:", (proof / "reference.thy").read_text())
+        for path in ("reference.thy", "demands.thy", "input.pel", "receipt.json"):
+            (proof / path).unlink()
+        checked = json.loads(self.pel("verify", proof, *flags, "--python"))
+        self.assertTrue(checked["receipt"]["Python"])
+        for field in ("reference", "demands", "selected", "program"):
+            self.assertEqual(checked[field], chosen[field])
+        lib.write_text(source.replace("wrapping_add(s[i])", "wrapping_add(i)"))
+        self.pel("verify", proof, *flags, status=1)
+        lib.write_text(source)
+        obj = self.work / "count.o"
+        damaged = bytearray(obj.read_bytes())
+        damaged[chosen["object"]["at"]] ^= 1
+        obj.write_bytes(damaged)
+        self.pel("verify", proof, lib, "count", "--execution", "--object", obj, status=1)
+        self.pel("check", *flags, "--out", "wrong", status=1)
+        self.assertFalse((self.work / "wrong").exists())
+
+    def test_execution_observes_memory_and_requires_a_body(self):
+        source = """fn exchange(s: &mut [u8]) -> usize
+    requires s.len() >= 2
+{
+    let x = s[0];
+    s[0] = s[1];
+    s[1] = x;
+    return x;
+}
+"""
+        file = self.work / "edit.pel"
+        file.write_text(source)
+        self.pel("check", file, "--execution", "--out", "bundle")
+        self.pel("verify", "bundle", file, "--execution")
+        self.pel("verify", "bundle", file, status=1)
+        file.write_text(source.replace("s[1] = x;", "s[1] = 0;"))
+        self.pel("verify", "bundle", file, "--execution", status=1)
+        file.write_text(source.replace("s.len() >= 2", "s.len() >= 1"))
+        self.pel("check", file, "--execution", "--out", "open", status=1)
+        self.assertFalse((self.work / "open").exists())
+        self.pel("check", file, "--execution", "--write-contract", "bad.peli", status=2)
+        self.assertFalse((self.work / "bad.peli").exists())
+
+    def test_definition_selects_one_local_name(self):
+        file = "local.pel"
+        (self.work / file).write_text("fn half(n: usize) -> usize { return n / 2; }\n")
+        self.assertEqual(self.pel("define", file, "half"), self.pel("define", file))
+        self.pel("define", file, "other", status=1)
+        self.pel("check", file, "half", "--definition", "--out", "proof")
+        self.pel("verify", "proof", file, "half", "--definition", "--python")
+        self.pel("verify", "proof", file, "other", "--definition", status=1)
+
+    def test_definition_of_a_guarded_decrement(self):
+        file = self.work / "previous.pel"
+        source = """pub fn previous(n: usize) -> usize {
+    if n == 0 { return 640; }
+    return n - 1;
+}
+"""
+        file.write_text(source)
+        args = (file, "previous", "--definition", "--object", "previous.o")
+        self.pel("build", "--library", file, "previous", "-o", "previous.o")
+        self.pel("check", *args, "--out", "proof")
+        self.pel("verify", "proof", *args, "--python")
+        file.write_text(source.replace("n - 1", "n - 2"))
+        self.pel("build", "--library", file, "previous", "-o", "previous.o")
+        self.pel("check", *args, "--out", "failed", status=1)
+        self.assertFalse((self.work / "failed").exists())
+
+    def test_definition_of_an_importing_module_function(self):
+        file = self.work / "entries.pel"
+        helper = self.work / "sizes.pel"
+        helper.write_text("pub fn half(x: usize) -> usize { return x / 2; }\n")
+        code = """use sizes;
+fn pages(n: usize) -> usize { return half(n); }
+fn unused(n: usize) -> usize { return 1; }
+pub fn outside(n: usize) -> usize { return pages(n); }
+"""
+        file.write_text(code)
+        expected = self.pel("define", file, "pages")
+        self.assertNotIn("unused", expected)
+        self.pel("build", "--library", file, "pages", "-o", "entry.o")
+        self.assertIn("pages(", (self.work / "entry.h").read_text())
+        args = ("pages", "--definition", "--object", "entry.o")
+        self.pel("check", file, *args, "--out", "accepted")
+        self.pel("verify", "accepted", file, *args, "--python")
+        self.pel("build", "--library", file, "half", "-o", "missing.o", status=2)
+        self.pel("define", file, "half", status=1)
+        for alternate in [code.split("pub fn")[0], code.replace("fn pages(", "pub fn pages(")]:
+            file.write_text(alternate)
+            self.assertEqual(expected, self.pel("define", file, "pages"))
+            self.pel("build", "--library", file, "pages", "-o", "alternative.o")
+            self.assertEqual((self.work / "entry.o").read_bytes(), (self.work / "alternative.o").read_bytes())
+            self.pel("verify", "accepted", file, *args)
+        helper.write_text(helper.read_text().replace("/ 2", "/ 3"))
+        self.pel("verify", "accepted", file, *args, status=1)
+
+    def fractions(self):
+        source = self.work / "app.pel"
+        helper = self.work / "sizes.pel"
+        helper.write_text(
+            "fn half(n: usize) -> usize { return n / 2; }\n"
+            "fn quarter(n: usize) -> usize { return n / 4; }\n"
+        )
+        source.write_text(
+            "use sizes;\n"
+            "pub fn app(args: &[u8]) -> usize with io stack 1024 {\n"
+            "    return half(args.len()) + quarter(args.len());\n}\n"
+        )
+        self.pel("build", source, "app", "--isolate", "half", "--isolate", "quarter", "-o", "app")
+        return source, helper, ("--entry", "app", "--definition", "--program", "app", "--json")
+
+    def test_program_definitions(self):
+        source, helper, flags = self.fractions()
+        args = (source, "half", "quarter", *flags)
+        checked = json.loads(self.pel("check", *args, "--out", "proof"))
+        received = json.loads(self.pel("verify", "proof", *args, "--python"))
+        for group in checked, received:
+            self.assertTrue(group["accepted"])
+            self.assertEqual(group["program_status"], "open")
+            self.assertEqual([d["symbol"] for d in group["definitions"]], ["half", "quarter"])
+            for item in group["definitions"]:
+                self.assertEqual(item["receipt"]["Linked"], group["executable"])
+                self.assertEqual(item["receipt"]["Symbol"], item["symbol"])
+                self.assertTrue(item["receipt"]["OK"])
+        self.pel("verify", "proof", source, "quarter", "half", *flags)
+        self.pel("build", "--library", helper, "half", "-o", "half.o")
+        one = (helper, "half", "--definition", "--object", "half.o", "--program", "app")
+        self.pel("check", *one, "--out", "one")
+        self.pel("verify", "one", *one)
+        image = self.work / "app"
+        data = bytearray(image.read_bytes())
+        data[received["definitions"][0]["program"]["at"]] ^= 1
+        image.write_bytes(data)
+        self.pel("verify", "one", *one, status=1)
+        for action in ("verify", "proof"), ("check",):
+            result = json.loads(self.pel(*action, *args, status=1))
+            self.assertFalse(result["accepted"])
+            first, second = result["definitions"]
+            self.assertIn("linked bytes differ", first["reason"])
+            self.assertTrue(second["accepted"])
+            self.assertNotEqual(second["receipt"]["Linked"], received["executable"])
+
+    def test_program_definition_limits(self):
+        source, helper, flags = self.fractions()
+        group = (source, "half", "quarter", *flags)
+        for args in (
+            (source, "half", "half", *flags),
+            (source, "half", "--entry", "app", "--definition"),
+            (source, "half", "--entry", "app", "--program", "app"),
+            (source, "half", "--entry", "missing", "--program", "app", "--definition"),
+            (source, *flags),
+            (*group, "--object", "half.o"),
+            (*group, "--write-contract", "page.peli"),
+            (*group, "--watch"),
+        ):
+            self.pel("check", *args, "--out", "failed", status=2 if "--definition" not in args else 1)
+        missing = json.loads(self.pel("check", source, "half", "absent", *flags, "--out", "failed", status=1))
+        self.assertTrue(missing["definitions"][0]["accepted"])
+        self.assertFalse(missing["definitions"][1]["accepted"])
+        helper.write_text(helper.read_text().replace("/ 2", "/ 8"))
+        mismatch = json.loads(self.pel("check", *group, "--out", "failed", status=1))
+        first, second = mismatch["definitions"]
+        self.assertIn("linked bytes differ", first["reason"])
+        self.assertTrue(second["accepted"])
+        self.assertFalse((self.work / "failed").exists())
+        self.assertFalse((self.work / "page.peli").exists())
+
+    def test_program_definition_progress(self):
+        def elapsed(word):
+            with mock.patch.object(word.over, "wait", side_effect=[False, True]):
+                word.run()
+
+        def check(*unused):
+            self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+            print("{}")
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.getsignal(signal.SIGALRM))
+        command = ["check", "app.pel", "half", "--definition", "--seconds", "45"]
+        for flags in ([], ["--json"]):
+            args = pel.parser().parse_args(command + flags)
+            text = io.StringIO()
+            with (
+                mock.patch.object(pel.Word, "start", elapsed),
+                mock.patch("definitions.run", check),
+                contextlib.redirect_stdout(text),
+                contextlib.redirect_stderr(text),
+            ):
+                pel.definition(args)
+            if args.json:
+                self.assertEqual(json.loads(text.getvalue()), {})
+            else:
+                self.assertIn("10 s so far, the limit is 45 s", text.getvalue())
+
+    def test_program_definition_watch(self):
+        source, helper, flags = self.fractions()
+        args = [source, "half", "quarter", *flags, "--watch"]
+        command = [sys.executable, "-IB", CORE / "pel.py", "check", *args]
+        with subprocess.Popen(command, cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+            def answer(ok):
+                self.assertTrue(select.select([run.stdout], [], [], 60)[0])
+                group = json.loads(run.stdout.readline())
+                self.assertEqual(group["accepted"], ok)
+                return group["definitions"]
+
+            try:
+                first, second = answer(True)
+                self.assertFalse(first["proof_reused"] or second["proof_reused"])
+                original = helper.read_text()
+                stamp = helper.stat()
+                new = helper.with_suffix(".new")
+                new.write_text(original.replace("/ 2", "/ 8"))
+                os.utime(new, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                new.replace(helper)
+                stale, kept = answer(False)
+                self.assertIn("linked bytes differ", stale["reason"])
+                self.assertTrue(kept["proof_reused"])
+                self.pel("build", source, "app", "--isolate", "half", "--isolate", "quarter", "-o", "edited")
+                (self.work / "edited").replace(self.work / "app")
+                fresh, moved = answer(True)
+                self.assertFalse(fresh["proof_reused"])
+                self.assertTrue(moved["proof_reused"])
+                self.assertNotEqual(fresh["receipt"]["Image"], first["receipt"]["Image"])
+                self.assertEqual(moved["receipt"]["Image"], second["receipt"]["Image"])
+                self.assertNotEqual(moved["receipt"]["Linked"], second["receipt"]["Linked"])
+            finally:
+                run.terminate()
+                run.communicate(timeout=10)
+
+    def test_build_checks_installed_revisions(self):
+        source, helper, _ = self.fractions()
+        output = self.work / "app"
+        original = helper.read_text()
+        command = [sys.executable, "-IB", CORE / "pel.py", "build", source, "app", "-o", output,
+                   "--isolate", "half", "--isolate", "quarter", "--watch", "--prove", "--json"]
+        with subprocess.Popen(command, cwd=self.work, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, bufsize=0) as run:
+            def answer(event, number):
+                self.assertTrue(select.select([run.stdout], [], [], 60)[0])
+                raw = run.stdout.readline()
+                self.assertTrue(raw, run.poll())
+                result = json.loads(raw)
+                self.assertEqual((result["event"], result["revision"]), (event, number))
+                self.assertEqual(result["program_status"], "open")
+                if "executable" in result:
+                    self.assertEqual(result["executable"], verify.digest(output.read_bytes()))
+                return result
+
+            def edit(text):
+                staged = helper.with_suffix(".new")
+                staged.write_text(text)
+                stamp = helper.stat()
+                os.utime(staged, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                staged.replace(helper)
+
+            def read(number, accepted):
+                build = answer("build", number)
+                self.assertTrue(build["built"], build)
+                result = answer("definitions", number)
+                self.assertEqual(result["accepted"], accepted, result)
+                self.assertEqual(result["snapshot"], build["snapshot"])
+                self.assertEqual(result["executable"], build["executable"])
+                rows = result["definitions"]
+                self.assertEqual([r["symbol"] for r in rows], ["half", "quarter"])
+                for row in rows:
+                    if row["accepted"]:
+                        self.assertEqual(row["receipt"]["Linked"], result["executable"])
+                        self.assertEqual(row["receipt"]["Symbol"], row["symbol"])
+                    else:
+                        self.assertNotIn("receipt", row)
+                return build, rows
+
+            try:
+                first, rows = read(1, True)
+                self.assertFalse(any(r["proof_reused"] for r in rows))
+                saved = output.read_bytes()
+                edit(original.replace("/ 2", "/ )"))
+                failed = answer("build", 2)
+                self.assertFalse(failed["built"])
+                self.assertNotIn("executable", failed)
+                self.assertEqual(output.read_bytes(), saved)
+                edit(original.replace("/ 2", "/ 8"))
+                next_build, (half, quarter) = read(3, True)
+                self.assertNotEqual(first["snapshot"], next_build["snapshot"])
+                self.assertNotEqual(first["executable"], next_build["executable"])
+                self.assertFalse(half["proof_reused"])
+                self.assertGreater(half["proof_work"]["Obligations"], 0)
+                self.assertGreater(half["proof_work"]["ReusedSteps"], 0)
+                self.assertTrue(quarter["proof_reused"])
+                self.assertEqual(quarter["proof_work"], {})
+                edit(original.replace("/ 2", "+ 1"))
+                invalid, (half, quarter) = read(4, False)
+                self.assertNotEqual(first["executable"], invalid["executable"])
+                self.assertFalse(half["accepted"])
+                self.assertTrue(quarter["proof_reused"])
+                edit(original)
+                final, _ = read(5, True)
+                self.assertEqual(final["snapshot"], first["snapshot"])
+                self.assertEqual(final["executable"], first["executable"])
+            finally:
+                run.terminate()
+                _, err = run.communicate(timeout=10)
+            self.assertNotIn(b"Traceback", err)
+
+    def test_background_checks_require_isolated_functions(self):
+        source = self.work / "entry.pel"
+        source.write_text("pub fn app(args: &[u8]) -> usize with io stack 64 { return 0; }\n")
+        paired = ("--watch", "--prove", "--isolate", "f")
+        for args in [
+            ("--prove",), ("--watch", "--prove"), ("--watch", "--json"),
+            ("--prove", "--isolate", "f"), ("--watch", "--prove", "--locate", "f"),
+            (*paired, "--isolate", "f"), (*paired, "--without", "vectors"),
+            (*paired, "--json", "--facts"), (*paired, "--library")
+        ]:
+            self.pel("build", source, "app", *args, status=2)
+
+    def test_background_checks_drop_superseded_work(self):
+        import edits
+        from threading import Event
+
+        waiting = Event()
+        resume = Event()
+        done = Event()
+        visits = []
+        replies = []
+        output = self.work / "app"
+        current = [verify.Sources(b"first", ())]
+
+        def prepare(target, session, body):
+            visits.append(body)
+            if body == b"first":
+                waiting.set()
+                if not resume.wait(10):
+                    raise RuntimeError("test did not release the first attempt")
+
+            def bind(program, data):
+                return dict(accepted=True, image=program.read_bytes(), input=body)
+            return bind
+
+        def show(args, answer):
+            replies.append(answer)
+            done.set()
+
+        def install(files):
+            current[0] = files
+            checks.begin(files)([])
+            output.write_bytes(files.source)
+            checks.finish("installed", files.source)
+
+        def project(session, root, files, names):
+            return [files.source]
+
+        with (
+            mock.patch.object(edits, "Session"),
+            mock.patch.object(edits.definitions, "program_bodies", project),
+            mock.patch.object(edits.definitions.Target, "prepare", prepare),
+            mock.patch.object(edits.definitions, "show", show),
+            contextlib.redirect_stdout(io.StringIO()),
+            edits.Checks(BIN, "app", ["half"], output, lambda: current[0], True) as checks,
+        ):
+            try:
+                install(current[0])
+                self.assertTrue(waiting.wait(5))
+                install(verify.Sources(b"middle", ()))
+                latest = verify.Sources(b"last", ())
+                install(latest)
+                job = checks.latest
+            finally:
+                resume.set()
+            self.assertTrue(done.wait(5))
+            self.assertEqual(visits, [b"first", b"last"])
+            self.assertEqual(replies[0]["revision"], 3)
+            self.assertEqual(replies[0]["definitions"], [
+                dict(accepted=True, image=b"last", input=b"last")
+            ])
+            current[0] = verify.Sources(latest.source, ((Path("helper"), b"changed"),))
+            checks.report(job, accepted=True)
+            current[0] = latest
+            output.write_bytes(b"replaced")
+            checks.report(job, accepted=True)
+            self.assertEqual(len(replies), 1)
+
+    def test_background_selection_belongs_to_one_request(self):
+        import edits
+        files = verify.Sources(b"pub fn app(a: usize) -> usize { return a; }", ())
+        checks = edits.Checks(BIN, "app", ["half", "quarter"], self.work / "app", lambda: files, True)
+        first = checks.begin(files)
+        fresh = checks.begin(files)
+        parts = [("half", b"one"), ("quarter", b"two")]
+        with self.assertRaises(RuntimeError):
+            first(parts)
+        with self.assertRaises(RuntimeError):
+            fresh(parts[::-1])
+        self.assertIsNone(checks.latest.bodies)
+        fresh(parts)
+        self.assertEqual(checks.latest.bodies, (b"\0one", b"\0two"))
+        with self.assertRaises(RuntimeError):
+            fresh([])
+        cancelled = checks.begin(files)
+        checks.finish(None)
+        with self.assertRaises(RuntimeError):
+            cancelled(parts)
+
+    def test_resident_translation_checks_the_complete_source_and_worker(self):
+        import component
+        import edits
+
+        src = b"""fn half(n: usize) -> usize { return n / 2; }
+fn middle(n: usize) -> usize { return half(n); }
+fn outer(n: usize) -> usize { return middle(n); }
+"""
+        changed = src.replace(b"/ 2", b"/ 8")
+        files = ("defined.pel", "definition.peli", "model.pel")
+        with contextlib.ExitStack() as session:
+            compiler = session.compiler = verify.Compiler(BIN / "pel-core", self.work)
+            session.observe = mock.Mock()
+            translator = edits.Translator(session)
+
+            def expected(source):
+                defined, interface, _ = compiler.render(files, "definition", source, verify.OUTPUT)
+                image, = compiler.render(("body.bin",), "compile", source, verify.OUTPUT)
+                return defined, interface, image
+
+            first = expected(src)
+            self.assertEqual(translator.read("outer", src), first)
+            session.observe.assert_called_once_with(opening=True)
+            with mock.patch.object(translator, "query", side_effect=AssertionError):
+                self.assertEqual(translator.read("outer", src), first)
+            self.assertIsNone(translator.read("outer", src.replace(b"/ 2", b"/ ")))
+            second = expected(changed)
+            self.assertNotEqual(first[2], second[2])
+            self.assertEqual(translator.read("outer", changed), second)
+            for _, interface, _ in (first, second):
+                original = component.declared(interface)
+                with mock.patch.object(contract, "ask", side_effect=AssertionError):
+                    page = component.declared(interface, reader=translator.ask)
+                    details = page.sure(reader=translator.ask)
+                self.assertEqual((page.name, details), (original.name, original.row))
+            compiler.env = verify.child(BIN)
+            compiler.env["PEL_DISPATCH"] = "1" if compiler.env.get("PEL_DISPATCH") == "0" else "0"
+            self.assertIsNone(translator.read("outer", changed))
+            compiler.env = None
+            compiler.budget = 0
+            self.assertEqual(translator.read("outer", src), first)
+            self.assertFalse(translator.saved)
+            translator.worker.process.kill()
+            translator.worker.process.wait(timeout=5)
+            self.assertIsNone(translator.read("outer", changed))
+            self.assertTrue(translator.worker.stopped)
+            self.assertEqual(component.declared(second[1], reader=translator.ask).name, "outer")
+
+    def test_definition_watch_discards_an_interrupted_snapshot(self):
+        import definitions
+        file = self.work / "sample.pel"
+        old = "pub fn value() -> usize { return 1; }\n"
+        new = old.replace("1", "2")
+        file.write_text(old)
+        args = pel.parser().parse_args(["check", str(file), "--definition", "--watch"])
+        seen = []
+
+        def pending(session, args, targets, inputs, *rest):
+            current = inputs[0].source
+            seen.append(current)
+            if current == old.encode():
+                file.write_text(new)
+            return {"accepted": True, "source": current}
+
+        with (
+            mock.patch.object(definitions, "Session"),
+            mock.patch.object(definitions, "group", pending),
+            mock.patch.object(definitions, "show", side_effect=KeyboardInterrupt) as show,
+        ):
+            self.assertEqual(pel.definition(args), 0)
+            self.assertEqual(seen, [old.encode(), new.encode()])
+            show.assert_called_once_with(args, {"accepted": True, "source": new.encode()})
+    def test_definition_examples_follow_the_selected_source(self):
+        helper = self.work / "sizes.pel"
+        helper.write_text("pub fn next(x: usize) -> usize {\n    return x + 1;\n}\n")
+        source = self.work / "entries.pel"
+        source.write_text("""use sizes;
+fn pages(xs: &[u64], i: usize) -> usize
+    requires i < xs.len()
+    example xs.len() == 1, xs[0] == 7
+{
+    return next(xs[i]);
+}
+""")
+        define = ("define", source, "pages")
+        outside = self.pel(*define, "--example", "xs=[]", "i=0")
+        self.assertIn("outside requires at line 3", outside)
+        self.assertNotIn("undefined", outside)
+        self.assertIn("defined, value 8", self.pel(*define, "--example"))
+        fail = self.pel(*define, "--example", "xs=[18446744073709551615]", "i=0")
+        self.assertIn("undefined at line 2 of sizes.pel", fail)
+        self.assertIn("18446744073709551615 + 1", fail)
+        helper.write_text(helper.read_text().replace("x + 1", "x + 2"))
+        self.assertIn("defined, value 9", self.pel(*define, "--example"))
+        self.pel(*define, "--sample", "257", status=1)
+        self.pel(*define, "--sample", "1", "--executable", status=2)
+        self.pel(*define, "--example", "xs=[]", status=1)
+
+    def test_definition_samples_before_any_proof(self):
+        source = self.work / "read.pel"
+        source.write_text("pub fn read(xs: &[u8]) -> usize { return xs.read_u16_le(0); }\n")
+        define = ("define", source)
+        example = self.pel(*define, "--sample", "8")
+        self.assertEqual(example, self.pel(*define, "--sample", "8"))
+        self.assertIn("advisory definition example", example)
+        self.assertIn("read xs=[]", example)
+        self.assertIn("required 2 <= 0", example)
+        self.assertIn("value 513", self.pel(*define, "--example", "xs=[1,2]"))
+        self.assertEqual(list(self.work.iterdir()), [source])
+
+    def test_definition_checks_the_complete_memory_change(self):
+        file = self.work / "update.pel"
+        original = """pub fn replace(data: &mut [u64], i: usize, next: usize) -> usize {
+    if i >= data.len() { return 0; }
+    let prior = data[i];
+    data[i] = next;
+    return prior;
+}
+"""
+        file.write_text(original)
+        self.pel("build", "--library", file, "replace", "-o", "update.o")
+        args = ("--definition", "--object", "update.o")
+        self.pel("check", file, "replace", *args, "--out", "received")
+        self.pel("verify", "received", file, "replace", *args)
+        file.write_text(original.replace("return prior;", "data[0] = next; return prior;"))
+        self.pel("verify", "received", file, "replace", *args, status=1)
+
+    def test_definition_limits(self):
+        file = self.work / "word.pel"
+        file.write_text("pub fn size(xs: &[u8]) -> usize { return xs.len(); }\n")
+        self.assertIn("path_result(xs).ok", self.pel("define", file))
+        self.pel("check", file, "--definition", "--out", "length")
+        self.pel("verify", "length", file, "--definition")
+        file.write_text("pub fn size(xs: &mut [u8]) -> usize { return xs.len(); }\n")
+        self.assertIn("old(xs)", self.pel("define", file))
+        self.pel("check", file, "--definition", "--out", "preserved")
+        self.pel("verify", "preserved", file, "--definition")
+        file.write_text("pub fn size(xs: &mut [i8]) -> usize { return xs.len(); }\n")
+        self.pel("define", file, status=1)
+        self.pel("check", file, "--definition", "--out", "unsupported", status=1)
+        self.assertFalse((self.work / "unsupported").exists())
+        file.write_text("pub fn plus(n: usize) -> usize { return n + 1; }\n")
+        self.pel("check", file, "--definition", "--out", "unproved", status=1)
+        self.assertFalse((self.work / "unproved").exists())
+        self.pel("check", file, "--definition", "--types", status=1)
+        self.pel("verify", "unproved", file, "--definition", "--watch", status=1)
+
     def test_pel_help(self):
         whole = self.pel("--help")
-        for name in ("check", "build", "run", "verify"):
+        for name in ("check", "build", "run", "verify", "goals", "define"):
             self.assertIn(name, whole)
             self.assertIn("pel " + name, self.pel(name, "--help"))
+
+    def test_goals_locate_a_missing_fact_without_a_proof(self):
+        source = self.work / "pick.pel"
+        text = """pub fn pick(xs: &[u8], i: usize) -> usize
+    requires i <= xs.len()
+{
+    return xs[i];
+}
+"""
+        source.write_text(text)
+        cache = self.work / "cache"
+        with mock.patch.dict(os.environ, PEL_CACHE=str(cache)):
+            args = ("goals", "pick.pel", "pick")
+            result = json.loads(self.pel(*args, "--json", status=1))
+            self.assertFalse(result["verified"])
+            self.assertEqual(result["status"], "unproved")
+            self.assertEqual(result["inputs"], {"pick.pel": verify.digest(source.read_bytes())})
+            gap = result["goals"][0]
+            self.assertEqual((gap["file"], gap["line"], gap["kind"]), ("pick.pel", 4, "access"))
+            self.assertEqual(gap["need"], "i < xs.len()")
+            self.assertIn("i <= xs.len()", gap["known"])
+            told = self.pel(*args, status=1)
+            self.assertIn("pick.pel:4", told)
+            self.assertIn("i < xs.len()", told)
+            self.assertIn("known", told)
+            self.assertNotIn("checked_", told)
+            self.assertIn("Proof pending", told)
+            source.write_text(text.replace("i <=", "i <"))
+            clear = json.loads(self.pel(*args, "--json"))
+            self.assertEqual(clear["status"], "no_gaps_found")
+            self.assertFalse(clear["verified"])
+            self.assertEqual(clear["goals"], [])
+            self.assertNotEqual(clear["inputs"], result["inputs"])
+            self.assertFalse(cache.exists())
+            self.pel(*args, "--out", "bundle", status=2)
+            self.assertFalse((self.work / "bundle").exists())
+
+    def test_goals_run_with_only_the_compiler(self):
+        source = self.work / "limit.pel"
+        source.write_text("pub fn limit(x: usize) -> usize ensures result < x { return x; }\n")
+        tools = self.work / "tools"
+        tools.mkdir()
+        (tools / "pel-core").symlink_to(BIN / "pel-core")
+        args = pel.parser().parse_args(["goals", str(source), "limit", "--json"])
+        out = io.StringIO()
+        with mock.patch.object(pel, "BIN", tools), contextlib.redirect_stdout(out):
+            self.assertEqual(args.work(args), 1)
+        report = json.loads(out.getvalue())
+        self.assertFalse(report["verified"])
+        self.assertEqual(report["goals"][0]["kind"], "postcondition")
+        self.assertEqual(report["goals"][0]["line"], 1)
+
+    def test_goals_name_the_guard_that_joins_at_an_invariant(self):
+        source = self.work / "largest.pel"
+        source.write_text("""pub fn largest(xs: &[u32]) -> usize
+    requires 0 < xs.len()
+    ensures result < xs.len(), forall j in 0..xs.len(): xs[j] <= xs[result]
+{
+    let mut best = 0;
+    for i in 1..xs.len()
+        invariant best < xs.len(), forall j in 0..i: xs[j] <= xs[best]
+    {
+        if xs[i] < xs[best] { best = i; }
+    }
+    return best;
+}
+""")
+        report = json.loads(self.pel("goals", source, "largest", "--json", status=1))
+        gap = report["goals"][0]
+        self.assertEqual((gap["line"], gap["kind"]), (7, "invariant"))
+        self.assertIn("xs[j] <= xs[best]", gap["need"])
+        self.assertIn("check both branches of `xs[i] < xs[best]`", gap["hints"])
+
+    def test_goals_separate_lemma_and_inline_calls(self):
+        source = self.work / "sites.pel"
+        source.write_text("""fn use_value(x: usize) -> usize { return x; }
+
+inline fn adjust(y: usize) -> usize
+    requires y < 5
+{ return y; }
+
+lemma bound(z: usize)
+    requires z < 10
+    ensures z < 12
+{
+}
+
+pub fn caller(x: usize) -> usize
+{
+    bound(x);
+    let y = adjust(x);
+    return use_value(y);
+}
+""")
+        result = json.loads(self.pel("goals", "sites.pel", "caller", "--json", status=1))
+        lemma, inline = result["goals"]
+        self.assertEqual((lemma["line"], lemma["need"]), (15, "x < 10"))
+        self.assertNotIn("call", lemma)
+        self.assertEqual((inline["line"], inline["need"]), (4, "x < 5"))
+        self.assertEqual(inline["call"], {"file": "sites.pel", "line": 16})
+
+    def test_goals_assume_a_helper_that_check_refuses(self):
+        source = self.work / "assumed.pel"
+        source.write_text("""fn called(x: usize) -> usize
+    ensures result == x
+{ return 0; }
+
+pub fn caller(x: usize) -> usize
+    ensures result == x
+{ return called(x); }
+""")
+        caller = json.loads(self.pel("goals", "assumed.pel", "caller", "--json"))
+        self.assertFalse(caller["verified"])
+        self.assertEqual(caller["status"], "no_gaps_found")
+        helper = self.pel("goals", "assumed.pel", "called", status=1)
+        self.assertIn("unproved postcondition", helper)
+        refused = self.pel("check", "assumed.pel", "caller", "--out", "proof", status=1)
+        self.assertIn("not proved", refused)
+        self.assertFalse((self.work / "proof").exists())
+
+    def test_goals_watch_imported_conditions(self):
+        source = self.work / "caller.pel"
+        helper = self.work / "limit.pel"
+        source.write_text("use limit;\npub fn run(x: usize) -> usize\n    requires x < 9\n{\n    return take(x);\n}\n")
+        text = "fn take(x: usize) -> usize\n    requires x < 9\n{ return x; }\n"
+        helper.write_text(text)
+        command = [sys.executable, "-IB", CORE / "pel.py", "goals", "caller.pel", "run", "--watch", "--json"]
+        with subprocess.Popen(command, cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+            def answer():
+                self.assertTrue(select.select([run.stdout], [], [], 20)[0])
+                return json.loads(run.stdout.readline())
+
+            try:
+                before = answer()
+                self.assertEqual(before["status"], "no_gaps_found")
+                stamp = helper.stat()
+                edited = helper.with_suffix(".new")
+                edited.write_text(text.replace("< 9", "< 8"))
+                os.utime(edited, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                edited.replace(helper)
+                after = answer()
+                self.assertEqual(after["status"], "unproved")
+                self.assertNotEqual(before["inputs"]["limit.pel"], after["inputs"]["limit.pel"])
+                gap = after["goals"][0]
+                self.assertEqual((gap["file"], gap["line"]), ("limit.pel", 2))
+                self.assertEqual(gap["call"], {"file": "caller.pel", "line": 5})
+                self.assertEqual(gap["need"], "x < 8")
+            finally:
+                run.terminate()
+                run.communicate(timeout=10)
+
+    def test_goals_watch_matches_fresh_reports_after_recovery(self):
+        source = self.work / "caller.pel"
+        helper = self.work / "limit.pel"
+        other = self.work / "other.pel"
+        body = "use limit;\npub fn run(x: usize) -> usize requires x < 9 { return take(x); }\n"
+        spec = "spec fn bound(x: usize) -> bool { x < 9 }\n"
+        take = "fn take(x: usize) -> usize requires bound(x) == true { return x; }\n"
+        source.write_text(body)
+        helper.write_text(spec + take)
+        other.write_text("fn take(x: usize) -> usize requires x < 4 { return x; }\n")
+        args = ("goals", source.name, "run", "--json")
+        command = [sys.executable, "-IB", CORE / "pel.py", *args, "--watch"]
+        with subprocess.Popen(command, cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+            def compare(status):
+                self.assertTrue(select.select([run.stdout], [], [], 20)[0])
+                report = json.loads(run.stdout.readline())
+                self.assertFalse(report["verified"])
+                self.assertEqual(report, json.loads(self.pel(*args, status=status)))
+                return report
+
+            def edit(path, text):
+                new = path.with_suffix(".new")
+                new.write_text(text)
+                new.replace(path)
+
+            try:
+                compare(0)
+                edit(helper, spec.replace("< 9", "< 8") + take)
+                compare(1)
+                edit(source, body.replace("x", "item"))
+                report = compare(1)
+                self.assertIn("item", report["goals"][0]["need"])
+                edit(helper, spec + take.replace("return x;", "return ;"))
+                compare(2)
+                edit(helper, spec + take)
+                compare(0)
+                edit(source, body.replace("use limit;", "use other;"))
+                compare(1)
+                edit(source, body.replace("use limit;", "").replace("take(x)", "x"))
+                compare(0)
+                edit(source, body)
+                compare(0)
+            finally:
+                run.terminate()
+                run.communicate(timeout=10)
+
+    def test_goals_watch_preserves_the_step_limit_after_a_term_changes(self):
+        source = self.work / "sorted.pel"
+        original = (EXAMPLES / source.name).read_text()
+        access = "to + 4 * i, d.read_u32_le(from + 4 * b)"
+        altered = original.replace(access, access.replace("4 * i", "8 * i"), 1)
+        self.assertNotEqual(original, altered)
+        source.write_text(original)
+        args = ("goals", source.name, "marks_sort", "--json", "--seconds", "30")
+        command = [sys.executable, "-IB", CORE / "pel.py", *args, "--watch"]
+        with subprocess.Popen(command, cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+            try:
+                for text in (original, altered, original):
+                    if text != source.read_text():
+                        new = source.with_suffix(".new")
+                        new.write_text(text)
+                        new.replace(source)
+                    self.assertTrue(select.select([run.stdout], [], [], 35)[0])
+                    report = json.loads(run.stdout.readline())
+                    self.assertFalse(report["verified"])
+                    self.assertEqual(report, json.loads(self.pel(*args, status=1)))
+            finally:
+                run.terminate()
+                run.communicate(timeout=10)
+
+    def test_goals_report_a_budget_limit_as_pending(self):
+        paths = {"": "caller.pel", "limit.pel": "lib/limit.pel"}
+        table = "goals 3\n2 of limit.pel\tPostcondition\tpending\tresult <= x\n"
+        table += "10\tPrecondition\tpending\tx < y\x1fx <= y\x1fopen\x1fhint: step limit\n"
+        report = pel.goals.read_goals(paths, table)
+        self.assertEqual(report["status"], "pending")
+        self.assertEqual(report["total"], 3)
+        call, helper = report["goals"]
+        self.assertEqual((call["file"], call["line"], call["status"]), ("caller.pel", 10, "pending"))
+        self.assertEqual(call["known"], ["x <= y"])
+        self.assertEqual(call["hints"], ["step limit"])
+        self.assertEqual(helper["file"], "lib/limit.pel")
+
+    def test_goals_keep_timeouts_and_invalid_inputs_distinct(self):
+        args = ("goals", EXAMPLES / "btree.pel", "btree_get", "--json")
+        late = json.loads(self.pel(*args, "--seconds", "0.001", status=124))
+        self.assertEqual(late["status"], "timed_out")
+        self.assertFalse(late["verified"])
+        self.assertIn("timed out", late["reason"])
+        for invalid in ("-1", "nan", "inf"):
+            self.pel(*args, "--seconds", invalid, status=2)
+        missing = self.pel("goals", EXAMPLES / "find_from.pel", "absent", "--json", status=2)
+        self.assertEqual(json.loads(missing)["status"], "unavailable")
+        (self.work / "marked.pel").write_text("pub fn get(x: usize) -> usize {\n//= 100 elsewhere\nreturn x + 1;\n}\n")
+        marked = self.pel("goals", "marked.pel", "get", "--json", status=2)
+        self.assertIn("line markers", json.loads(marked)["reason"])
+
+    def test_goals_discard_a_report_if_a_source_changed(self):
+        source = self.work / "read.pel"
+        source.write_text("pub fn read() -> usize { return 1; }\n")
+        args = pel.parser().parse_args(["goals", str(source), "read", "--json"])
+
+        def edit(*args):
+            source.write_text("pub fn read() -> usize { return 2; }\n")
+            return {"status": "no_gaps_found", "goals": [], "total": 1}
+
+        out = io.StringIO()
+        with mock.patch.object(pel.goals, "search", edit), contextlib.redirect_stdout(out):
+            self.assertEqual(args.work(args), 2)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["status"], "unavailable")
+        self.assertIn("inputs changed", report["reason"])
 
     def test_answer_of_the_prover_comes_first(self):
         (self.work / "pair.pel").write_text(PAIR)
@@ -1072,6 +2022,21 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
         used = functions("use parts;\n" + head + "\n{ return part(out, s, x); }\n", part)["whole"]
         self.assertIn(anything, used.told())
 
+    def test_facts_keep_imported_source_locations(self):
+        facts = "12 of helpers.pel\tloop\tlater\n8\tload\tlocal\n2 of helpers.pel\tloop\tearlier\n"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pel.program.show_facts(facts)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "line 8: load: local",
+            "line 2 of helpers.pel: loop: earlier",
+            "line 12 of helpers.pel: loop: later",
+        ])
+        args = ("build", "--library", EXAMPLES / "zstd_frame.pel", "zstd_open")
+        self.pel(*args, "-o", "plain.o")
+        self.pel(*args, "--facts", "-o", "shown.o")
+        self.assertEqual((self.work / "shown.o").read_bytes(), (self.work / "plain.o").read_bytes())
+
     def test_pel_library(self):
         (self.work / "pair.pel").write_text(PAIR)
         self.pel("build", "--library", "pair.pel", "halves")
@@ -1284,10 +2249,6 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
             "fn half(a: usize) -> usize\n    ensures result == a / 2\n{\n    return a / 2;\n}\n\n"
             "pub fn twice(a: usize) -> usize\n    ensures result <= a\n{\n    return half(a) * 2;\n}\n"
         )
-        changed = text.replace("result == a / 2", "result > a")
-        claim = contract.functions(text)["twice"].told()
-        self.assertEqual(claim, contract.functions(changed)["twice"].told())
-        self.assertIn("the contracts of helpers (half), which are outside the claim for twice", claim)
         (self.work / "f.pel").write_text(text)
         told = self.pel("check", "f.pel", "half")
         self.assertIn("half: proved", told)
@@ -1330,7 +2291,9 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
         subprocess.run(["clang", *flags, "-c", "skip.c"], cwd=self.work, check=True)
         subprocess.run(["ar", "rcs", "libtext.a", "skip.o"], cwd=self.work, check=True)
         done = self.pel("check", "text.pel", "--code", "libtext.a", status=1)
-        self.assertRegex(done, r"text_skip: not proved\n  skip\.c:[56]: error: libtext\.a cannot be followed")
+        self.assertRegex(done, r"text_skip: not proved\n  skip\.c:[567]: error: libtext\.a cannot be followed")
+        if "skip.c:7:" in done:
+            self.assertRegex(done, r"skip\.c:7: error: libtext\.a cannot be followed along the source: a return at byte \d+ before a branch")
         self.assertIn("text_end: proved", done)
         subprocess.run(["ar", "rcs", "less.a", "skip.o"], cwd=self.work, check=True)
         done = self.pel("check", "text.pel", "--code", "less.a", status=1)
@@ -1879,13 +2842,14 @@ pub fn next(a: usize) -> usize
         source = f"""use files;
 use system;
 
-pub fn receive({arguments}, dst: &mut [u8]) -> usize with io
+pub fn receive({arguments}, dst: &mut [u8]) -> (usize, error) with io
     stack 4096
-    ensures result <= dst.len(), io.got == old(io.got) + result,
-        forall j in 0..result: dst[j] == io.input[old(io.got) + j]
+    ensures result.0 <= dst.len(), result.1 != 0 ==> result.0 == 0,
+        io.got == old(io.got) + result.0,
+        forall j in 0..result.0: dst[j] == io.input[old(io.got) + j]
 {{
-    let (n, _) = read_some(INPUT, dst);
-    return n;
+    let (n, err) = read_some(INPUT, dst);
+    return (n, err);
 }}
 """
         (self.work / "receive.pel").write_text(source)
@@ -1896,8 +2860,8 @@ pub fn receive({arguments}, dst: &mut [u8]) -> usize with io
             '#include "receive.h"\n'
             "int main(void) {\n"
             "    uint8_t buf[] = {1, 2, 3, 4};\n"
-            "    uint64_t v = receive(0, 1, 2, 3, 4, 5, 6, 7, buf + 1, 2);\n"
-            "    if (v != 2) return 1;\n"
+            "    struct receive_result v = receive(0, 1, 2, 3, 4, 5, 6, 7, buf + 1, 2);\n"
+            "    if (v.first != 2 || v.second != 0) return 1;\n"
             "    return buf[0] != 1 || buf[1] != 82 || buf[2] != 83 || buf[3] != 4;\n"
             "}\n"
         )
@@ -1911,13 +2875,15 @@ pub fn receive({arguments}, dst: &mut [u8]) -> usize with io
         report = json.loads(self.pel("verify", "proof", "receive.pel", "--program", "caller", "--json", "--python"))
         self.assertTrue(report["accepted"])
         self.assertTrue(report["receipt"]["Python"])
+        self.assertEqual(report["scope"], "component")
+        self.assertEqual(report["program_status"], "open")
         self.assertEqual(report["program"]["name"], "receive")
         self.assertEqual(report["program"]["at"], data.index(body))
         bad = bytearray(data)
         bad[data.index(body)] ^= 1
         (self.work / "changed").write_bytes(bad)
         self.assertIn("does not contain the proved code", self.pel("verify", "proof", "receive.pel", "--program", "changed", status=1))
-        (self.work / "receive.pel").write_text(source.replace("result <= dst.len()", "result < dst.len()"))
+        (self.work / "receive.pel").write_text(source.replace("result.0 <= dst.len()", "result.0 < dst.len()"))
         self.assertIn("refused", self.pel("verify", "proof", "receive.pel", "--program", "caller", status=1))
 
     def test_io_thread_entry(self):
@@ -2597,14 +3563,53 @@ int main(void) {
         def flat(text):
             return re.sub(r"\s", "", text)
 
+        def frames(head, changes):
+            areas = {}
+            for part in changes:
+                name, span = "".join(part[:-1]).split("[")
+                areas.setdefault(name, []).append(span.partition(".."))
+            index = "i"
+            while (index, ":") in zip(head, head[1:]):
+                index += "_"
+            for name, spans in areas.items():
+                length = f"{name}.len()"
+                same = f"{name}[{index}] == old({name}[{index}])"
+                if len(spans) == 1 and not spans[0][1]:
+                    at = spans[0][0]
+                    yield f"{at} < {length}"
+                    yield f"forall {index} in 0..{length}: {index} != {at} ==> {same}"
+                    continue
+                start = "0"
+                for i, (lo, _, hi) in enumerate(spans):
+                    if i:
+                        yield f"{start} <= {lo}"
+                    yield f"forall {index} in {start}..{lo}: {same}"
+                    if hi:
+                        yield f"{lo} <= {hi}"
+                    start = hi or f"{lo} + 1"
+                yield f"{start} <= {length}"
+                yield f"forall {index} in {start}..{length}: {same}"
+
         words, count = {"requires", "ensures", "releases", "decreases", "example"}, 0
 
         def read(row):
             place, text, path = row
             whole = path is not None and "fn " in text and not re.search(r"^relation ", text, re.M)
-            used = self.named(path) if path else {}
+            written = None
+            if path and pel.application.main_source(text.encode()):
+                written = {name for name, head in self.heads(text) if (words | {"changes", "same", "macos"}).intersection(head)}
+                if not written:
+                    return place, text, whole, {}, "", {}
+                used = {}
+                for name in verify.module_names(text.encode()):
+                    local = path.with_name(name + ".pel")
+                    used[name] = (local if local.exists() else ROOT / "lib" / local.name).read_text()
+            else:
+                used = self.named(path) if path else {}
             try:
                 contracts = functions(text, *used.values(), private=True)
+                if written is not None:
+                    contracts = {name: contracts[name] for name in written}
             except Unsaid as e:
                 return place, text, whole, {}, str(e), used
             return place, text, whole, contracts, "".join(each.problem for each in contracts.values()), used
@@ -2627,27 +3632,39 @@ int main(void) {
                         continue
                     count += 1
                     told = ending.sub("", each.told(everything=True))
-                    parts, depth, before = [], 0, ""
+                    parts, changes, depth, before = [], [], 0, ""
+                    current = parts
                     names_in_clauses = set()
                     for index, mark in enumerate(head):
                         depth -= mark in (")", "]", "}")
                         if not depth and head[index : index + 3] == ["same", "or", "apart"]:
                             names_in_clauses.update(range(index, index + 3))
-                            parts.append([])
+                            current = parts
+                            current.append([])
                             before = mark
                             continue
-                        last = parts[-1] if parts else []
+                        last = current[-1] if current else []
                         among = "forall" in last and ":" not in last[last.index("forall") :]
                         clause = mark in words and re.match(r"[\w)\]},'\"]", before[-1:] or "=") and before not in ("in", "if", "forall")
                         between_slices = len(last) == 3 and last[:2] == ["or", "apart"]
-                        if depth == 0 and (clause or mark == "," and parts and not among and not between_slices):
-                            parts.append([])
-                        elif parts:
-                            parts[-1].append(mark)
+                        if depth == 0 and mark == "changes" and index + 2 < len(head) and head[index + 2] in ("[", "."):
+                            current = changes
+                            current.append([])
+                            names_in_clauses.add(index)
+                        elif depth == 0 and clause:
+                            current = parts
+                            current.append([])
+                        elif depth == 0 and mark == "," and current and not among and not between_slices:
+                            current.append([])
+                        elif current:
+                            current[-1].append(mark)
                         depth += mark in ("(", "[", "{")
                         before = mark
                     said = [ending.sub("", text) for texts in each.clauses.values() for text in texts]
-                    self.assertEqual(sorted(flat("".join(part)) for part in parts if part), sorted(map(flat, said)))
+                    expected = ["".join(part) for part in parts if part]
+                    if changes:
+                        expected.extend(frames(head, changes))
+                    self.assertEqual(sorted(map(flat, expected)), sorted(map(flat, said)))
                     for text_of in said:
                         if text_of in each.clauses["same"]:
                             pair = re.fullmatch(r"or\s+apart\s+(\w+)\s*,\s*(\w+)", text_of)

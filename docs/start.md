@@ -190,7 +190,55 @@ the code, so the same page accepts your next, faster version. With `--program FI
 `pel verify` also looks for the proved bytes. It tells you whether it could match them
 to a named function and whether any bytes of that function remain outside the proof.
 
-You can also prove code that your C compiler made: [proving your C function](c.md).
+A contract can leave room for several implementations. To check what a
+written Pel function does even where its contract is silent, follow the
+[loop and function call examples](../core/README.md#checking-loops-against-the-source).
+They use `--execution` to check the returned values and memory against
+your local source.
+
+You can also [prove a function compiled from C](c.md).
+
+## Looking for gaps while you edit
+
+For a quick answer about the body of a function, run
+
+```sh
+pel goals largest.pel largest --watch
+```
+
+Try changing `>` to `<` in the loop above. Look for the missing invariant
+on line 7, the facts about `i` and `best` under `known`, and the hint to check
+both branches of `xs[i] < xs[best]`. For a call, Pel can show both the
+condition in the other file and the place that calls it.
+You can also name a private function.
+
+The search assumes the contracts of called functions and the lemmas you use.
+Facts under `known` can depend on earlier obligations that are still open.
+It checks no proof and makes no bundle. Even if it finds no gaps, run
+`pel check largest.pel largest` to check the proof, including the helpers.
+
+| Result | Meaning | Exit |
+| --- | --- | --- |
+| No gaps found | The quick search found no outstanding goal in this body. | 0 |
+| Unproved | The search found no proof for this condition. A full check can still succeed. | 1 |
+| Pending | The search reached a limit or left a goal for the full check. | 1 |
+| Unavailable | The search could not produce a report for these inputs. | 2 |
+| Timed out | The search ran out of time. Any early finding is provisional. | 124 |
+
+Omit `--watch` for a single search. The default deadline is 10 seconds per
+edit. `--seconds N` changes it and `--seconds 0` removes the deadline.
+Each goal still has a fixed search budget. A pending line while the search
+runs can change in the final report. With `--watch`, editing the file or an
+import cancels the old search. Use `--json` for all outstanding goals and
+the hashes of the source files, one report per line. Every report has
+`"verified": false`, including those with `"status": "no_gaps_found"`.
+
+While you watch, Pel keeps the compiler running and reuses unchanged
+helpers and matching searches. The counts on standard error include
+searches for hints. Changing a call, a declaration, or how expressions are
+numbered can make Pel search again even when the goal looks the same.
+Stopping the watcher discards its work. A later `pel check` still checks
+the proof independently.
 
 ## When a proof does not work
 

@@ -1,0 +1,19 @@
+use btree;
+use btree_page;
+use btree_store;
+
+pub fn btree_repeat(t: &mut [u64], area: &mut [u8], keys: &[u8], out: &mut [u8]) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, cache_ready(t, area) == true,
+        Store::at(t).root_stamp <= LOW32, Store::at(t).depth <= DEEPEST
+    example t.len() == 514, area.len() == 278528, t[Store::shift] == 63, t[Store::mask] == 1, t[Store::stack] == 514,
+        t[Store::list] == 514, t[Store::root_stamp] == LOW32, t[Store::depth] == DEEPEST
+    ensures cache_ready(t, area) == true, Store::at(t).root_stamp == old(Store::at(t).root_stamp),
+        Store::at(t).depth == old(Store::at(t).depth)
+{
+    let split = keys.len() / 2;
+    let first = btree_get(t, area, keys[..split], out);
+    cache_closed(t, area);
+    let second = btree_get(t, area, keys[split..], out);
+    cache_closed(t, area);
+    return (first.status, second.status);
+}

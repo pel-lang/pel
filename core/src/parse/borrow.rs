@@ -4,7 +4,7 @@ use super::{
 };
 use crate::model::Returned;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Loan {
     pub source: String,
     pub argument: usize,

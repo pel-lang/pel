@@ -8,6 +8,7 @@ import contextlib
 import io
 import itertools
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import application
 import component
 import fastest
+import goals
 import lines
 import objects
 import obligations
@@ -31,8 +33,10 @@ import program
 import switches
 import unneeded as needless
 from contract import CHANGES, NUMBERS, STACK, Unsaid, declaration_rows, declarations, functions
-from check import still
-from verify import ROOT, SYSTEM, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
+from check import linked as locations, still
+from verify import ROOT, SYSTEM, InstalledCompiler, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
+from activity import Activity
+from verify import public as public_names
 from workplace import workplace
 
 BIN = ROOT / "target/release"
@@ -43,15 +47,22 @@ ABOUT = """Pel builds ARM64 programs and checks proofs about machine code.
 
   pel build FILE            build a native executable
   pel run FILE -- ARGS      build and run a program
+  pel define FILE [NAME]    show the result, memory changes and safety conditions
+  pel goals FILE NAME       look for gaps in a function without checking a proof
   pel check --types FILE    check types and ownership for a program with fn main()
   pel check FILE            check machine obligations and report open claims
   pel check FILE NAME...    prove public functions in the linked executable
-  pel verify BUNDLE FILE    check a proof against your own declaration or source
+  pel compose CALLER.pel    prove a call using a separate implementation
+  pel verify BUNDLE FILE... check proofs against your own declarations or source
 
 FILE can be a directory containing main.pel.
 Run 'pel COMMAND --help' for options and examples."""
 
-WITHOUT = "do not use these facts to make loops faster: readable, writable, order, range, released or vectors, with commas between them"
+WITHOUT = (
+    "skip optimizations using readable, writable, order, range, released or vectors, "
+    "which may change the machine code. Use haste to allow longer proof search "
+    "with the same code. Separate names with commas"
+)
 
 
 class Told(Exception):
@@ -220,6 +231,16 @@ def discovered(rows):
         print(f"  line {line}, {name}: found {kind}{text}", flush=True)
 
 
+def show_goals(args):
+    if args.file.suffix != ".pel":
+        raise Told("goals needs a .pel file and a function name")
+    if not math.isfinite(args.seconds) or args.seconds < 0:
+        raise Told("--seconds takes a number from 0 on")
+    with contextlib.suppress(KeyboardInterrupt) if args.watch else contextlib.nullcontext():
+        return goals.run(args, BIN / "pel-core")
+    return 0
+
+
 def check(args):
     ready()
     if args.object:
@@ -314,6 +335,7 @@ def show_components(args, reports, accepted):
             print(f"{label} {receipt['Symbol']} in the executable ({size(receipt['Bytes'])})")
             print(f"contract {receipt['Interface']}")
             print(f"program {receipt['Linked']}")
+            component.show_padding(result["program"])
         else:
             name = report.get("symbol") or report["module"]
             print(f"{name}: not proved\n{result['reason']}", flush=True)
@@ -424,11 +446,12 @@ class Word(threading.Thread):
 
 
 @contextlib.contextmanager
-def limited(seconds, file):
+def limited(seconds, file, *, progress=True):
     word = Word(seconds, file)
     signal.signal(signal.SIGALRM, ended)
     signal.setitimer(signal.ITIMER_REAL, seconds)
-    word.start()
+    if progress:
+        word.start()
     try:
         yield word
     except Late:
@@ -977,6 +1000,13 @@ def proofs(args, session, word, source, known, used, names, client, *, save=None
             whose = f" from {args.code}" if args.code else ""
             print(f"{label}: proved, {size(receipt['Bytes'])} of machine code{whose} ({seconds:.1f} s)", flush=True)
             print(f"  image {receipt['Image']}", flush=True)
+            if selection := receipt.get("Selection"):
+                same = selection["InitialImage"] == selection["Image"]
+                change = "kept the same machine code" if same else "selected different machine code"
+                if reason := selection.get("Reason"):
+                    place = reason if args.verbose else reason.partition(":")[0]
+                    print(f"  The initial search stopped at {place}.")
+                print(f"  The proof retry {change}. Reproduce with --without {selection['Without']}.")
             together(helpers, args.verbose)
             discovered(rows)
             if args.python:
@@ -1032,15 +1062,18 @@ def rooms(pairs):
     return made
 
 
-def build_object(path, name, system, out, checks, without="", facts=False):
+def build_object(files, name, system, out, checks, without="", facts=False, isolate=()):
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        chosen = path
-        if public(path):
-            command = [BIN / "pel-core", "select", path, name, folder, *used_files(path, system)]
+        chosen = folder / "chosen.pel"
+        chosen.write_bytes(files.entry(InstalledCompiler(BIN / "pel-core", folder), name))
+        if isolate:
+            command = [BIN / "pel-core", "compile-library", chosen, folder, system, *isolate]
             subprocess.run(command, check=True, capture_output=True)
-            chosen = folder / "chosen.pel"
-        if checks:
+            print(f"image {digest((folder / 'body.bin').read_bytes())}, no proof checked")
+            if facts:
+                program.shown(folder / "facts.txt")
+        elif checks:
             command = [BIN / "pel-core", f"compile-{checks}", chosen, folder]
             subprocess.run(command, check=True, capture_output=True)
         else:
@@ -1055,7 +1088,7 @@ def build_object(path, name, system, out, checks, without="", facts=False):
 
 def make(args, name, out, say=None, report=None):
     try:
-        found = program.build(args.file, name, args.system, out, rooms(args.room), args.checks, True, say, getattr(args, "without", ""), getattr(args, "facts", False), report=report)
+        found = program.build(args.file, name, args.system, out, rooms(args.room), args.checks, True, say, getattr(args, "without", ""), getattr(args, "facts", False), report=report, isolate=getattr(args, "isolate", ()))
     except program.Unfit as e:
         refused, missing = e.args
         lines = [f"found no sizes for the buffers of {name}", f"  {refused}"]
@@ -1076,9 +1109,15 @@ def picked(args, names, command):
         raise Told(str(e).replace("{command}", command)) from None
 
 
-def library_entry(args):
-    contracts = told_by(args.file)
-    name = picked(args, list(contracts), "build --library")
+def library_entry(args, files=None):
+    if files is not None and args.function:
+        contracts = contracts_of(files, private=True)
+        name = args.function
+        if name not in contracts:
+            raise Told(f"{args.file} has no function '{name}' with a separate body")
+    else:
+        contracts = told_by(args.file) if files is None else contracts_of(files)
+        name = picked(args, list(contracts), "build --library")
     if contracts[name].threaded:
         raise Told("a function taking '&mut Threads' needs the thread launcher, build a program without --library")
     return contracts, name
@@ -1087,20 +1126,39 @@ def library_entry(args):
 def library(args):
     if args.room:
         raise Told("--room is for programs, a library gets its buffers from the caller")
-    contracts, name = library_entry(args)
+    files = sources(args.file, args.system, read=read)
+    contracts, name = library_entry(args, files)
+    if args.isolate and contracts[name].acts:
+        raise Told("--isolate with io needs an ordinary executable build without --library")
     out = args.out or Path(name + ".o")
     head = out.with_suffix(".h")
     if head == out:
         raise Told("the header gets the ending .h, choose another name with --out")
-    found = build_object(args.file, name, args.system, out, args.checks, args.without, args.facts)
-    if found:
-        program.told(found)
-    print(f"wrote the object file {out}")
+    plan = None
+    if args.infer_stack:
+        import stack_plan
+        plan = stack_plan.infer(BIN / "pel-core", files, name, args.without)
     try:
-        head.write_text(everywhere(contracts[name]).header())
+        header = everywhere(plan.contract if plan else contracts[name]).header()
+    except KeyError as error:
+        if head.exists() or head.is_symlink():
+            raise Told(f"cannot generate an ABI-compatible declaration for {name} beside the existing C header {head}, choose a new output path") from None
+        header, missing = None, error.args[0]
+    if plan:
+        stack_plan.library(BIN, args, files, name, out, plan, header)
+        if args.facts:
+            program.show_facts(plan.facts.decode())
+    else:
+        found = build_object(files, name, args.system, out, args.checks, args.without, args.facts, args.isolate)
+        if found:
+            program.told(found)
+    print(f"wrote the object file {out}")
+    if header is None:
+        print(f"wrote no C header: the type {missing} has no form in C")
+    else:
+        if not plan:
+            head.write_text(header)
         print(f"wrote the C header {head}")
-    except KeyError as e:
-        print(f"wrote no C header: the type {e.args[0]} has no form in C")
     if args.checks:
         print(f"link it with {ROOT / 'core/checks.c'}")
     return name
@@ -1184,6 +1242,100 @@ def implement(args):
     return application.library(args, read(args.file), read(args.contract))
 
 
+def watch_program(args):
+    ready()
+    allowed = {"command", "work", "file", "function", "system", "out", "room", "isolate", "watch", "without", "facts", "prove", "json"}
+    for key, value in vars(args).items():
+        if key not in allowed and value:
+            raise Told(f"use --{key.replace('_', '-')} without --watch on this program")
+    name = args.function or picked(args, programs(args.file), "build")
+    out = args.out or Path(args.function or args.file.stem)
+    reserved = [BIN / tool for tool in TOOLS]
+
+    known = {}
+
+    def current():
+        nonlocal known
+        previous, seen = known, {}
+
+        def imports(text):
+            result = previous.get(text)
+            if result is None:
+                result = module_names(text)
+            seen[text] = result
+            return result
+
+        try:
+            result = sources(args.file, args.system, names=imports)
+        except (OSError, UnicodeDecodeError) as error:
+            return str(error)
+        known = seen
+        return result
+
+    proofs = contextlib.nullcontext()
+    if args.prove:
+        import edits
+        names = [n for n in args.isolate if not n.startswith("@")]
+        if len(set(names)) != len(names) or any(not n.isascii() or not n.isidentifier() for n in names):
+            raise Told("choose distinct function names for --isolate")
+        proofs = edits.Checks(BIN, name, names, out, current, args.json)
+
+    def update(inputs, offer):
+        if isinstance(inputs, str):
+            raise Rejected(inputs)
+        paths = [args.file, *(path for path, _ in inputs.modules)]
+        application.protect([out], [*paths, *reserved], args.file, paths)
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "bin").mkdir()
+            staged = folder / "bin" / out.name
+            facts, reused, total = builder.build(inputs, folder, staged, out.parent == Path("."), offer)
+            if inputs != current():
+                return None
+            application.protect([out], [*paths, *reserved], args.file, paths)
+            application.install(staged, out)
+            if args.facts:
+                program.show_facts(facts.decode())
+            line = f"wrote {out}, reused {reused} of {total} functions, machine obligations open"
+            return line, staged.read_bytes() if args.prove else None, reused, total
+
+    try:
+        session = program.Builder(name, args.system, rooms(args.room), args.without, args.isolate)
+        with session as builder, contextlib.closing(Activity()) as changes, proofs as checks:
+            last = None
+            while True:
+                inputs = current()
+                if inputs == last:
+                    changes.pause()
+                    continue
+                paths = [args.file]
+                if not isinstance(inputs, str):
+                    paths.extend(p for p, _ in inputs.modules)
+                changes.follow(b"\0".join(os.fsencode(path.resolve()) for path in paths))
+                offer = checks.begin(inputs) if checks else None
+                try:
+                    status = update(inputs, offer)
+                except (application.Usage, BrokenPipeError):
+                    raise
+                except (Rejected, ValueError, OSError, subprocess.CalledProcessError) as error:
+                    status = (f"could not build {name}: {error}",)
+                if status is None or inputs != current():
+                    if checks:
+                        checks.finish(None)
+                    last = None
+                    continue
+                if checks:
+                    checks.finish(*status)
+                else:
+                    print(status[0], flush=True)
+                last = inputs
+                print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
+    except (RuntimeError, BrokenPipeError) as error:
+        raise Told(f"the compiler stopped, restart this build ({error})") from None
+    except KeyboardInterrupt:
+        return 0
+
+
 def build(args):
     ready()
     if args.contract:
@@ -1222,7 +1374,12 @@ def build(args):
         else:
             make(args, name, out, print)
         print(f"wrote the program {out}")
-    print(f"this proves nothing, for a proof: pel check {args.file} {name}")
+    if args.library and args.isolate:
+        helpers = " ".join(f"--isolate {n}" for n in args.isolate)
+        print(f"check this object with pel check {args.file} {name} --definition {helpers} --object {args.out or name + '.o'}")
+    else:
+        request = (args.out or Path(name + ".o")).with_suffix(".stack.pel") if args.infer_stack else args.file
+        print(f"this proves nothing, for a proof: pel check {request} {name}")
     return 0
 
 
@@ -1246,18 +1403,7 @@ def run(args):
     return code
 
 
-def placed(path, sha, bundle, image):
-    code = read(image or bundle / "body.bin")
-    if digest(code) != sha:
-        raise Told(f"{image or bundle} changed while it was read")
-    whole = read(path)
-    found = whole.count(code)
-    if found != 1:
-        raise Refused(f"{path} {'does not contain the proved code' if not found else 'contains the proved code more than once'}")
-    return {"path": str(path), "at": whole.index(code)}
-
-
-def linked(args):
+def linked(args, whole, code):
     """The constants that a claim names, compared with those of the program."""
     file = args.bundle / BESIDE
     for contract in told_by(args.file).values():
@@ -1274,73 +1420,90 @@ def linked(args):
         raise Told(f"{file} is damaged")
     if not args.program:
         raise Told(f"the proved code uses constants outside of itself ({', '.join(own for _, own, _, _ in held)}), so the claim holds only in a file that has them: give it with --program")
-    data, code = read(args.program), read(args.image or args.bundle / "body.bin")
     try:
-        data = objects.native(data)
+        data = objects.native(whole)
     except objects.Unread as e:
-        raise Refused(f"{args.program}: {e}") from None
+        raise Rejected(f"{args.program}: {e}") from None
     if data.count(code) != 1:
-        raise Refused(f"{args.program} {'contains the proved code more than once' if code in data else 'does not contain the proved code'}")
+        raise Rejected(f"{args.program} {'contains the proved code more than once' if code in data else 'does not contain the proved code'}")
     try:
         if not objects.linked(data):
             raise Told(f"{args.program} is not linked yet, so the constants of the proved code have no place: give the library or the program")
         at = objects.address(data, data.index(code))
         if page is not None and at % 4096 != page:
-            raise Refused(f"in {args.program} the proved code lies at another place of its page than in the claim ({at % 4096} for {page}): prove the code of this file with --code {args.program}")
+            raise Rejected(f"in {args.program} the proved code lies at another place of its page than in the claim ({at % 4096} for {page}): prove the code of this file with --code {args.program}")
         for far, own, _, value in held:
             if objects.held(data, (at + far) % (1 << 64), len(value)) != value:
-                raise Refused(f"in {args.program} the constant '{own}' of the proved code has another place or other bytes than in the claim: prove the code of this file with --code {args.program}")
+                raise Rejected(f"in {args.program} the constant '{own}' of the proved code has another place or other bytes than in the claim: prove the code of this file with --code {args.program}")
     except objects.Unread as e:
-        raise Refused(f"{args.program}: {e}") from None
+        raise Rejected(f"{args.program}: {e}") from None
     except (struct.error, IndexError):
-        raise Refused(f"{args.program}: the file is damaged") from None
+        raise Rejected(f"{args.program}: the file is damaged") from None
     return page, held
 
 
-def longer(args, name):
-    code = read(args.image or args.bundle / "body.bin")
-    with contextlib.suppress(objects.Unread):
-        if objects.whole(args.program, name)[0].startswith(code):
-            return objects.behind(args.program, name, code)
-    return 0
+def located(path, data, name, image):
+    try:
+        return component.match(data, name, image, prefix=True)
+    except Rejected as error:
+        if data.startswith(objects.MACHO) and len(data) >= 32 and struct.unpack_from("<I", data, 12)[0] in (1, 6, 8):
+            return None
+        try:
+            at, actual = component.extract(data, name, True, mirrors=data.startswith(objects.ELF))
+        except Rejected:
+            pass
+        else:
+            if not data.startswith(image, at):
+                raise Rejected(f"a function '{name}' in {path} is other code than the proved one") from None
+            if len(actual) < len(image):
+                raise
+        try:
+            locations.check(data, name, image)
+        except (ValueError, struct.error) as e:
+            if str(e) == "missing or ambiguous linked symbol" and isinstance(error, component.MissingSymbol):
+                return False
+            if str(e) in ("expected one ELF symbol table", "expected an unstripped Mach-O executable"):
+                return None
+        raise
 
 
 @contextlib.contextmanager
-def single(path):
-    """The program itself, or its part for ARM64 if it is made for several processors."""
-    data = read(path)
-    if not data.startswith(objects.FAT):
-        yield path
+def placement(path, whole, name, image, macos):
+    if path is None:
+        yield None, None
         return
-    with tempfile.TemporaryDirectory() as folder:
-        part = Path(folder) / path.name
-        try:
-            part.write_bytes(objects.native(data))
-        except objects.Unread as e:
-            raise Refused(f"{path}: {e}") from None
-        yield part
-
-
-def called(session, args, name, given):
+    at = whole.find(image)
+    if at < 0:
+        raise Rejected(f"{path} does not contain the proved code")
+    if whole.find(image, at + 1) >= 0:
+        raise Rejected(f"{path} contains the proved code more than once")
     try:
-        with single(args.program) as program:
-            if (args.bundle / "000.holproof").is_file():
-                submitted(args, name, program)
-            else:
-                session.receive(linked=(program, name), **given)
-        return True
-    except Rejected as e:
-        named = re.search(rb"\0_?" + name.encode() + rb"\0", read(args.program))
-        if re.search("missing or ambiguous linked symbol", e.whole) and not named:
-            return False
-        if re.search("one ELF symbol table|expected an unstripped", e.whole):
-            return None
-        if re.search("linked bytes differ|expected an ELF function", e.whole):
-            if longer(args, name):
-                return True
-            raise Refused(f"a function '{name}' in {args.program} is other code than the proved one") from None
-        reason = e.whole.strip().splitlines()[-1]
-        raise Refused(f"cannot tell that '{name}' in {args.program} is the proved code: {reason}") from None
+        native = objects.native(whole)
+    except objects.Unread as e:
+        raise Rejected(f"{path}: {e}") from None
+    if macos and not native.startswith(objects.MACHO):
+        raise Rejected(f"the claim holds for macOS only, and {path} is no program for macOS")
+    universal = whole.startswith(objects.FAT)
+    if universal and image not in native:
+        raise Rejected(f"the ARM64 part of {path} does not contain the proved code")
+    site = located(path, native, name, image) if name else None
+    if not site:
+        site = dict(name=None, at=at, bytes=len(image), sha256=digest(whole), coverage="occurrence",
+                    symbols="unavailable" if site is None else "missing")
+    elif universal:
+        site.update(slice_at=site["at"], container=digest(whole), at=at)
+    site["path"] = str(path)
+    if not site["name"] or site.get("placement") == "local":
+        yield site, None
+    elif not universal:
+        yield site, path
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            part = Path(folder) / path.name
+            part.write_bytes(native)
+            yield site, part
+    if read(path) != whole:
+        raise Told(f"{path} changed while it was read")
 
 
 def submitted(args, name=None, program=None):
@@ -1379,6 +1542,42 @@ def either(session, given, chosen, found):
                 raise
 
 
+def verify_group(args):
+    files = [args.file, *map(Path, args.more)]
+    if not args.object or not args.program or args.image or any(f.suffix != ".peli" for f in files):
+        raise Told("multiple declarations need .peli files, --object and --program, without --image")
+    data, program = read(args.object), read(args.program)
+    checker = ROOT / "hol/check.py" if args.python else None
+    native = proved_native(BIN) if args.records else None
+    with Session(BIN, ROOT / "prover/theories", checker, native, group=True) as session:
+        try:
+            reports = component.receive_group(session, args.bundle, files, data, program)
+        except Rejected as error:
+            raise Told(str(error)) from None
+    accepted = all(row["component"]["accepted"] for row in reports)
+    if args.json:
+        print(json.dumps({"scope": "components", "program_status": "open",
+                          "accepted": accepted, "components": reports}, indent=2))
+    else:
+        for report in reports:
+            result = report["component"]
+            if result["accepted"]:
+                verified_component(args, result, report["file"])
+            else:
+                print(f"refused {report['file']}: {result['reason']}")
+        print("the rest of the program remains open")
+    return 0 if accepted else 1
+
+
+def verified_component(args, result, file):
+    body = result["object"]
+    print(f"verified {body['name']} in {args.object}, all {body['bytes']} bytes, against {file}")
+    if args.program:
+        site = result["program"]
+        print(f"the same instructions occupy byte offset {site['at']} in {args.program}")
+        component.show_padding(site)
+
+
 def verify_component(args):
     if args.function or args.file.suffix != ".peli" or args.image:
         raise Told("--object needs one .peli file without --image or a separate function name")
@@ -1394,19 +1593,118 @@ def verify_component(args):
     if args.json:
         print(json.dumps(result, indent=2))
     else:
-        body = result["object"]
-        print(f"verified {body['name']} in {args.object}, all {body['bytes']} bytes, against {args.file}")
+        verified_component(args, result, args.file)
         if args.program:
-            site = result["program"]
-            print(f"the same instructions occupy byte offset {site['at']} in {args.program}")
-            if site["padding"]:
-                print(f"the next {site['padding']} bytes are alignment padding outside this proof")
             print("the claim covers this function only")
     return 0
 
 
-def verify(args):
+def watched_executable(args):
+    if (not args.program or args.file.suffix != ".pel" or len(args.more) != 1
+            or args.object or args.records or args.image or (args.bundle / "000.holproof").exists()):
+        raise Told("--watch needs verify BUNDLE FILE.pel FUNCTION --program EXECUTABLE")
+    name = args.more[0]
+
+    def current():
+        try:
+            return sources(args.file), args.program.read_bytes()
+        except (OSError, UnicodeDecodeError) as error:
+            return str(error)
+
+    checker = ROOT / "hol/check.py" if args.python else None
+    with Session(BIN, ROOT / "prover/theories", checker) as session, contextlib.closing(Activity()) as changes:
+        with session.pinned_source(args.bundle) as (image, place):
+            last = previous = None
+            while True:
+                inputs = current()
+                if inputs == last:
+                    changes.pause()
+                    continue
+                report = {"scope": "component", "symbol": name, "program_status": "open", "pinned_image": digest(image)}
+                paths = [args.file, args.program]
+                try:
+                    if isinstance(inputs, str):
+                        raise Rejected(inputs)
+                    files, program_data = inputs
+                    paths.extend(path for path, _ in files.modules)
+                    report["inputs"] = {str(args.file): digest(files.source), str(args.program): digest(program_data),
+                                        **{str(path): digest(data) for path, data in files.modules}}
+                    session.observe()
+                    if files != previous:
+                        if name not in public_names(files.source):
+                            raise Rejected(f"expected a public function '{name}' in {args.file}")
+                        selected = session.choose(files.source, name, files.imports())
+                        previous = files
+                    built = component.match(program_data, name, image)
+                    receipt = place(selected, program_data, name)
+                    component.confirm(receipt, built)
+                    if not receipt["OK"] or receipt.get("Input") != digest(selected) or receipt.get("Image") != digest(image):
+                        raise Rejected("the receipt does not match the selected source and image")
+                    report.update(accepted=True, receipt=receipt, program=built)
+                except (Rejected, Unsaid) as error:
+                    report.update(accepted=False, reason=str(error))
+                changes.follow(b"\0".join(os.fsencode(path.resolve()) for path in paths))
+                if inputs != current():
+                    last = None
+                    continue
+                if args.json:
+                    print(json.dumps(report), flush=True)
+                elif report["accepted"]:
+                    print(f"accepted '{name}' at byte {built['at']} of {args.program}, "
+                          f"{receipt['Replayed']} steps replayed, program proof open", flush=True)
+                    component.show_padding(built)
+                else:
+                    print(f"refused '{name}': {report['reason']}", flush=True)
+                last = inputs
+                print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
+
+
+def definition(args):
+    import definitions
     ready()
+    if args.command == "define":
+        return definitions.inspect(BIN, args)
+
+    def run():
+        if args.calls:
+            import call_plan
+            return call_plan.run(BIN, args)
+        return definitions.run(BIN, args, save_contract)
+
+    if args.command == "check":
+        if args.watch:
+            with contextlib.suppress(KeyboardInterrupt):
+                return run()
+            return 0
+        seconds = 3600 if args.seconds is None else args.seconds
+        if seconds < 0:
+            raise Told("--seconds takes a number from 0 on")
+        with limited(seconds, args.file, progress=not args.json) as word:
+            if args.calls:
+                word.doing = "checking calls"
+            return run()
+    return run()
+
+
+def composed(args):
+    import composition
+    ready()
+    return composition.run(BIN, args)
+
+
+def verify(args):
+    if args.convention:
+        return composed(args)
+    ready()
+    if args.watch:
+        with contextlib.suppress(KeyboardInterrupt):
+            watched_executable(args)
+        return 0
+    if args.file.suffix == ".peli" and args.more:
+        return verify_group(args)
+    if len(args.more) > 1:
+        raise Told("choose one function when checking a source file")
+    args.function = args.more[0] if args.more else None
     if args.object:
         return verify_component(args)
     if not (args.bundle / "body.bin").is_file():
@@ -1424,24 +1722,31 @@ def verify(args):
             source = session.choose(source, name, imports(args.file))
         known = told_by(args.file)
         own = name or next(iter(known), None)
-        outside = linked(args) if contract else None
-        interface = beside(interface, own, outside) if outside else interface
-        given = {"source": source, "bundle": args.bundle, "image": image, "interface": interface}
         chosen = known.get(own)
         if chosen and not args.json:
             chosen.sure()
         code = args.image or args.bundle / "body.bin"
-        data = read(code)
+        data = read(code) if image is None else image
         moved = still.moved(data)
+        package = (args.bundle / "000.holproof").is_file()
+        whole = read(args.program) if args.program else None
         try:
+            outside = linked(args, whole, data) if contract else None
+            interface = beside(interface, own, outside) if outside else interface
+            given = {"source": source, "bundle": args.bundle, "image": image, "interface": interface}
             if contract and chosen and chosen.stack == "0" and moved:
                 raise Rejected(f"{moved}: {BREAKS}")
-            if (args.bundle / "000.holproof").is_file():
-                receipt = submitted(args)
-            elif contract and chosen and chosen.macos:
-                receipt, chosen = either(session, given, chosen, outside)
-            else:
-                receipt = session.receive(**given)
+            with placement(args.program, whole, own, data, chosen and chosen.macos) as (built, program):
+                if program:
+                    given["linked"] = (program, own)
+                if package:
+                    receipt = submitted(args, own if program else None, program)
+                elif contract and chosen and chosen.macos:
+                    receipt, chosen = either(session, given, chosen, outside)
+                else:
+                    receipt = session.receive(**given)
+                if program:
+                    component.confirm(receipt, built)
         except Rejected as e:
             if not args.json:
                 print(f"refused: {args.bundle} does not prove {args.file}")
@@ -1449,20 +1754,16 @@ def verify(args):
                 return 1
             print(json.dumps({"accepted": False, "reason": str(e)}, indent=2))
             return 1
-        built = None
         if digest(data) != receipt["Image"]:
             raise Told(f"{code} changed while it was read")
-        if args.program:
-            if chosen and chosen.macos and not objects.macos(args.program):
-                raise Refused(f"the claim holds for macOS only, and {args.program} is no program for macOS")
-            built = placed(args.program, receipt["Image"], args.bundle, args.image)
-            found = called(session, args, own, given) if own else False
-            built["name"] = own if found else None
-            if more := found and longer(args, own):
-                built["behind"] = more
     if args.json:
         more = {"constants": [{"name": own, "distance": far, "bytes": value.hex()} for far, own, _, value in outside[1]]} | ({"page": outside[0]} if outside[0] is not None else {}) if outside else {}
-        print(json.dumps({"accepted": True} | more | ({"macos": chosen.macos} if chosen and chosen.macos else {}) | {"receipt": receipt} | ({"program": built} if built else {}), indent=2))
+        result = {"accepted": True, **more, "receipt": receipt}
+        if chosen and chosen.macos:
+            result["macos"] = chosen.macos
+        if built:
+            result.update(scope="component", program_status="open", program=built)
+        print(json.dumps(result, indent=2))
         return 0
     print(f"accepted: {code}, {size(receipt['Bytes'])}, SHA-256 {receipt['Image']}")
     if args.python:
@@ -1480,12 +1781,20 @@ def verify(args):
         if "behind" in built:
             print(f"the function '{own}' in {args.program} begins with this code, at byte {built['at']}")
             print(f"  until it returns, a call of '{own}' that keeps the conditions of the claim runs only this code; the {size(built['behind'])} behind it are not proved")
+            if built["placement"] == "local":
+                print("  Pel checked the ELF symbol locally. The receipt covers the proved bytes alone.")
+            component.show_padding(built)
+        elif built.get("padding"):
+            print(f"the proved code of '{own}' in {args.program} starts at byte {built['at']}")
+            component.show_padding(built)
         elif built["name"]:
             print(f"the function '{own}' in {args.program} is exactly this code, at byte {built['at']}")
         else:
             print(f"{args.program} contains exactly this code, once, at byte {built['at']}")
-            reason = "names are only looked up in executables with a symbol table" if found is None else f"no function there has the name '{own}'"
+            reason = "names are only looked up in executables with a symbol table" if built["symbols"] == "unavailable" else f"no function there has the name '{own}'"
             print(f"  {reason}, so it is not said which function this is")
+        if "slice_at" in built:
+            print(f"  the linked receipt covers the ARM64 part, with the code at byte {built['slice_at']} of that part")
         print("  the rest of the file, with the code that starts the program, is not proved")
     return 0
 
@@ -1497,6 +1806,9 @@ def parser():
 
     def command(name, work, about, example):
         made = commands.add_parser(name, prog="pel " + name, description=about, epilog="example:\n" + "\n".join("  " + e for e in example), formatter_class=argparse.RawDescriptionHelpFormatter)
+        if name in ("check", "verify"):
+            made.add_argument("--infer-stack", action="store_true", help="with --execution, compute a missing stack bound from your local source and keep a declared bound")
+            made.add_argument("--stack-bytes", type=int, metavar="N", help="with --infer-stack, require exactly N stack bytes for each selected function")
         if name in ("build", "run", "check"):
             made.add_argument("--link", nargs=2, type=Path, action="append", default=[], metavar=("FILE.peli", "FILE.o"),
                               help="use the specified component for a module imported by fn main()")
@@ -1506,18 +1818,52 @@ def parser():
         made.set_defaults(work=work)
         return made
 
+    p = command("define", definition, "Show the generated conditions for the named function.", [
+        "pel define packets.pel packets", "pel define packets.pel packets --executable",
+        "pel define packets.pel packets --example items=7 size=3",
+        "pel define packets.pel packets --sample 32",
+        "pel define packets.pel packets --suggest-requires"
+    ])
+    p.add_argument("file", type=Path)
+    p.add_argument("function", nargs="*", metavar="NAME")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--executable", action="store_true", help="print an executable Pel model of the result and its definedness")
+    mode.add_argument("--example", nargs="*", metavar="NAME=VALUE",
+                      help="try supplied inputs or the source example on the guarded definition")
+    mode.add_argument("--sample", metavar="N", help="try up to N deterministic examples (1 to 256)")
+    mode.add_argument("--suggest-requires", action="store_true", help="suggest additional input bounds for review without editing the source")
+    p.add_argument("--json", action="store_true", help="include exact source edits with --suggest-requires")
+
+    p = command("compose", composed, "Prove callers and a replaceable implementation as a single ARM64 function.", [
+        "pel compose read.pel --callee copy.peli copy.pel -o first",
+        "pel compose read.pel --callee copy.peli alternate.pel --reuse first -o next",
+        "pel verify next/package read.peli --caller --python",
+    ])
+    p.add_argument("callers", nargs="+", type=Path, metavar="CALLER.pel", help="one to eight callers, from the innermost to the public entry")
+    p.add_argument("--callee", type=Path, nargs=2, required=True, metavar=("FILE.peli", "SOURCE_OR_PACKAGE"), help="helper declaration and a Pel source or submission directory")
+    p.add_argument("--reuse", type=Path, metavar="BUILD", help="reuse caller proofs from a previous composition with the same callers and helper declaration")
+    p.add_argument("-o", "--out", type=Path, required=True, metavar="DIR", help="write a new build including the proof package and linkable object")
+    p.add_argument("--system", choices=["linux", "macos"], default=SYSTEM, help="object format for the target")
+    p.add_argument("--python", action="store_true", help="also replay the final submission with the Python checker")
+    p.add_argument("--json", action="store_true")
+
     p = command("build", build, "Build a program without requiring a proof.", ["pel build examples/cat -o cat", "pel build examples/packet -o packet --objects parts"])
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="?")
     p.add_argument("-o", "--out", type=Path, help="the name of the executable")
-    p.add_argument("--watch", action="store_true", help="rebuild a program with fn main() after each edit, keeping the last successful executable")
+    p.add_argument("--watch", action="store_true", help="rebuild after each edit, keeping the last successful executable")
+    p.add_argument("--prove", action="store_true", help="check definitions of --isolate functions in the background during --watch")
+    p.add_argument("--json", action="store_true", help="emit build and proof events with --watch --prove")
+    p.add_argument("--locate", action="append", default=[], metavar="NAME", help="label the existing code of a retained helper with its internal calling convention")
+    p.add_argument("--isolate", action="append", default=[], metavar="NAME", help="keep a callee under its own name in an executable or inside a library function, repeat for each helper")
     p.add_argument("--objects", type=Path, metavar="DIR", help="save program, platform and component objects in a new directory")
     p.add_argument("--obligations", type=Path, metavar="FILE", help="write open obligations as JSON, using new paths for FILE and the executable")
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="with --library, compile an impl body under this declaration")
     p.add_argument("--assume-inputs", action="store_true", help="with --contract, require the caller to establish the entry conditions")
     p.add_argument("--fastest", type=Path, metavar="INPUTS.json", help="with --library: measure several codes on these inputs and write the fastest one that has a proof")
     p.add_argument("--variant", type=Path, action="append", default=[], metavar="FILE", help="with --fastest: another file with a function of this name that keeps the same contract")
-    p.add_argument("--library", action="store_true", help="make an object file and a C header from one public function instead, for callers in other languages")
+    p.add_argument("--library", action="store_true", help="build an object and C header for one function, including a private one if named")
+    p.add_argument("--infer-stack", action="store_true", help="with --library, infer a missing stack bound and write a standalone .stack.pel file beside the new object")
     p.add_argument("--system", choices=("linux", "macos"), default=SYSTEM)
     p.add_argument("--room", action="append", default=[], metavar="NAME=BYTES", help="the size of a buffer that the program gets, 16 MiB or what its conditions ask for if not given")
     p.add_argument("--checks", action="store_const", const="checked", help="stop at a wrong index, an overflow or a broken condition and name the line")
@@ -1534,9 +1880,18 @@ def parser():
     p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
     p.set_defaults(args=[])
 
+    p = command("goals", show_goals, "Find proof gaps in one function. " + goals.SCOPE, ["pel goals core/examples/btree.pel btree_get --watch", "pel goals core/examples/find_from.pel find_from --json"])
+    p.add_argument("file", type=Path)
+    p.add_argument("function")
+    p.add_argument("--watch", action="store_true", help="repeat after edits to the source or an import")
+    p.add_argument("--seconds", type=float, default=10, metavar="N", help="stop each search after N seconds, 10 by default, 0 for no deadline")
+    p.add_argument("--json", action="store_true", help="report all gaps and input hashes as one JSON object per search")
+
     p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", ["pel check --types examples/cat", "pel check examples/tail_bytes advance contiguous --watch", "pel check --types --watch examples/packet", "pel check examples/packet/load16.peli --object parts/load16.o", "pel check core/examples/find_from.pel"])
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="*", help="only these functions, or public functions in a program with fn main()")
+    p.add_argument("--pages", metavar="HELPER", help="check allocation and release sites in a helper built with --locate")
+    p.add_argument("--program", type=Path, metavar="FILE", help="select an executable for --pages or --definition")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
     p.add_argument("--types", action="store_true", help="check a program with fn main() for type and ownership errors only")
     p.add_argument("--component", metavar="MODULE", help="build the program and prove just the linked function declared by MODULE.peli")
@@ -1544,6 +1899,12 @@ def parser():
     p.add_argument("--code", type=Path, metavar="FILE.o", help="prove the function of this name in an object file or program from another compiler, not our own code for it")
     p.set_defaults(images={})
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="prove this contract too, so that a recipient needs no source")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--definition", action="store_true", help="prove the ordinary machine code against the definition from the source")
+    mode.add_argument("--execution", action="store_true", help="prove the ordinary code reaches the result and memory of the local source, including loops")
+    p.add_argument("--entry", metavar="NAME", help="select isolated functions from this program entry with --definition and --program")
+    p.add_argument("--calls", action="store_true", help="check the isolated scalar calls and their returns with --definition, --entry and --program")
+    p.add_argument("--isolate", action="append", default=[], metavar="NAME", help="with --definition, check the caller and its call graph, repeat for each helper")
     p.add_argument("--write-contract", type=Path, metavar="FILE.peli", help="write the contract of the function to this file and prove it")
     p.add_argument("--python", action="store_true", help="also check the proof with the second checker, written in Python")
     p.add_argument("--lemmas", action="store_true", help="also prove the lemmas that no function uses")
@@ -1558,11 +1919,21 @@ def parser():
     p.add_argument("--without", default="", metavar="FACT", help=WITHOUT)
     p.add_argument("--json", action="store_true")
 
-    p = command("verify", verify, "Check a proof that somebody else made. FILE is your own copy of what you expect: a contract (.peli) or the source (.pel).", ["pel check core/examples/copy_bytes.pel --contract core/examples/copy_bytes/interface.peli --out copy", "pel verify copy core/examples/copy_bytes/interface.peli", "pel verify bundle tool.pel --program ./tool"])
+    p = command("verify", verify, "Check proofs against your own contract (.peli) or source (.pel). Use --object and --program for a group of contracts.", ["pel check core/examples/copy_bytes.pel --contract core/examples/copy_bytes/interface.peli --out copy", "pel verify copy core/examples/copy_bytes/interface.peli", "pel verify bundle tool.pel --program ./tool", "pel verify proofs advance.peli contiguous.peli --object proofs/component.o --program proofs/program"])
     p.add_argument("bundle", type=Path)
     p.add_argument("file", type=Path)
-    p.add_argument("function", nargs="?", help="the function, if the source has several")
-    p.add_argument("--program", type=Path, metavar="FILE", help="also check that this executable contains the proved code")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--definition", action="store_true", help="derive the required result and safety conditions from your local source")
+    mode.add_argument("--execution", action="store_true", help="derive the execution rules from your own source and check the submitted proof")
+    p.add_argument("--entry", metavar="NAME", help="select isolated functions from this program entry with --definition and --program")
+    p.add_argument("--calls", action="store_true", help="check the isolated scalar calls and their returns with --definition, --entry and --program")
+    p.add_argument("--isolate", action="append", default=[], metavar="NAME", help="with --definition, check the caller and its call graph, repeat for each helper")
+    mode.add_argument("--caller", dest="convention", action="store_const", const="caller", help="verify a composed package under the caller convention")
+    mode.add_argument("--callee", dest="convention", action="store_const", const="callee", help="verify a replacement package under the callee convention")
+    p.add_argument("more", nargs="*", metavar="NAME_OR_FILE", help="a function name for source, or additional .peli declarations for a group")
+    p.add_argument("--pages", metavar="HELPER", help="check the page sites against the selected source and executable")
+    p.add_argument("--program", type=Path, metavar="FILE", help="locate the proved bytes in an executable and report any unproved suffix or missing name")
+    p.add_argument("--watch", action="store_true", help="pin this proof until restart and recheck the named executable function after source or program edits")
     p.add_argument("--records", action="store_true", help="also check the proof with the checker written in Pel")
     p.add_argument("--object", type=Path, metavar="FILE.o", help="require the complete named object symbol and, with --program, the same linked function")
     p.add_argument("--image", type=Path, help="check these bytes of machine code instead of the ones in the bundle")
@@ -1589,6 +1960,30 @@ def main():
         args.args = rest
     with workplace() as folder:
         tempfile.tempdir = str(folder)
+        if args.command in ("check", "verify") and args.isolate and (not args.definition or args.calls or args.pages):
+            raise Told("--isolate needs --definition without --calls or --pages")
+        if getattr(args, "calls", False) and (not args.definition or not args.entry or not args.program or args.pages):
+            raise Told("--calls needs --definition, --entry and --program, without --pages")
+        execution = getattr(args, "execution", False)
+        if args.command in ("check", "verify"):
+            if args.infer_stack and not execution:
+                raise Told("--infer-stack needs --execution")
+            if args.stack_bytes is not None and not args.infer_stack:
+                raise Told("--stack-bytes needs --infer-stack")
+            if args.stack_bytes is not None and args.stack_bytes < 0:
+                raise Told("--stack-bytes must be nonnegative")
+        if execution and (args.pages or getattr(args, "write_contract", None)):
+            raise Told("--execution cannot be used with --pages or --write-contract")
+        if getattr(args, "entry", None) is not None and not (getattr(args, "definition", False) or execution):
+            raise Told("--entry needs --definition or --execution with --program")
+        if getattr(args, "pages", None) is not None:
+            import page_plan
+            ready()
+            return page_plan.run(BIN, args)
+        if execution or getattr(args, "definition", False):
+            return definition(args)
+        if args.command == "check" and args.program:
+            raise Told("use --program with --pages or --definition when checking a helper")
         if args.command in ("build", "run", "check"):
             if args.file.is_dir() and (args.file / "main.pel").is_file():
                 args.file = args.file / "main.pel"
@@ -1596,15 +1991,43 @@ def main():
                     return check_component(args)
             if args.command == "check" and args.component is not None:
                 return check_component(args)
+            if args.command == "build":
+                if args.infer_stack and args.isolate:
+                    raise Told("--infer-stack does not yet support --isolate")
+                if args.infer_stack and (not args.library or args.checks or args.watch or args.contract or args.fastest):
+                    raise Told("--infer-stack needs an ordinary --library build without runtime checks")
+                if args.prove and (not args.watch or not args.isolate):
+                    raise Told("--prove needs --watch and --isolate")
+                if args.prove and args.without:
+                    raise Told("--prove needs the ordinary compiler settings")
+                if args.json and (not args.prove or args.facts):
+                    raise Told("--json on builds needs --watch --prove without --facts")
+                if any(name.startswith("@") for name in args.isolate):
+                    raise Told("--isolate expects function names")
+                if args.library and args.locate:
+                    raise Told("--locate needs an ordinary executable build without --library")
+                args.isolate.extend("@" + name for name in args.locate)
+                del args.locate
+            if args.command == "build" and args.isolate:
+                if args.library and (args.watch or args.without):
+                    raise Told("--isolate with --library needs a single build without --watch or --without")
+                if args.checks or args.contract or args.fastest:
+                    raise Told("--isolate or --locate needs an ordinary executable or library build without runtime checks")
+                if args.file.suffix != ".pel" or application.main_source(read(args.file)):
+                    raise Told("--isolate or --locate needs a Pel program with a public entry taking arguments")
             if args.command == "build" and args.watch:
                 if args.file.suffix != ".pel":
                     raise Told("build --watch needs a .pel program or a directory with main.pel")
-                return application.watch_build(args)
+                if application.main_source(read(args.file)):
+                    return application.watch_build(args)
+                return watch_program(args)
             if args.file.suffix == ".pel" and not (args.command == "build" and args.contract):
                 if args.command == "check" and args.types and args.watch:
                     return application.watch(args)
                 source = read(args.file)
                 if application.main_source(source):
+                    if args.command == "build" and args.infer_stack:
+                        raise Told("--infer-stack needs a Pel function with a result type")
                     if application.checked_symbols(args):
                         return check_component(args)
                     return application.application(args, source)

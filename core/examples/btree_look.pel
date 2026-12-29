@@ -1,0 +1,19 @@
+use btree;
+use btree_store;
+use btree_page;
+use system;
+
+pub fn btree_look(t: &mut [u64], area: &mut [u8], path: &[u8], key: &[u8], out: &mut [u8]) -> Answer with io
+    stack 16384
+    ensures result.size <= LOW32, result.status == 0 ==> result.size <= out.len(),
+        result.size > out.len() ==> result.status == SMALL,
+        forall j in result.size..out.len(): result.status == 0 ==> out[j] == old(out[j]),
+        forall j in 0..out.len(): result.size > out.len() ==> out[j] == old(out[j])
+{
+    let refused = btree_open(t, area, path, READS);
+    if refused != 0 { return Answer { status: refused, size: 0 }; }
+    let found = btree_get(t, area, key, out);
+    let (_, kept) = close(Store::at(t).file);
+    if kept != 0 { return Answer { status: kept, size: 0 }; }
+    return found;
+}

@@ -1,7 +1,7 @@
 use super::{record, Cmp, Condition, Expr, Guard, Line, Parser, Shape, Stmt, Width};
 use std::ops::Range;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Cleanup {
     line: usize,
     name: String,

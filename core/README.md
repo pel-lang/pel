@@ -10,6 +10,7 @@ This page is about the proofs: how somebody who does not trust the author, the c
 checks that machine code keeps a contract.
 
 - [What the recipient chooses](#what-the-recipient-chooses), [calling another function](#calling-another-function),
+  [checking a definition](#checking-the-result-of-a-written-function),
   [borrowing a subrange](#borrowing-a-subrange)
 - [Finding a delimiter](#finding-a-delimiter), [reading](#reading-binary-data) and
   [writing binary data](#writing-records), [block transfers](#block-transfers)
@@ -47,8 +48,19 @@ directory for each export. To check a different implementation, pass
 
 ## What the recipient chooses
 
-Supply the source to check the exact behavior of the function. To check
-only what a caller needs, supply a declaration. This [copy contract](examples/copy_bytes/interface.peli)
+Supply local source to reconstruct the [claim](../docs/reference.md#the-words-of-a-claim)
+about the submitted bytes. For example, [take_named](tests/two_results.pel)
+requires the returned size to fit in `out` and to be zero on error. A size
+of zero on every successful read would also meet those conditions. To
+[check the count](tests/read_claims.py), add
+`io.got == old(io.got) + result.size` to `ensures`.
+
+The [system call rules](../docs/reference.md#system-calls) check which
+calls are allowed and the conditions on their arguments. The list alone
+leaves the order and number of calls unspecified.
+
+Where [contract files](../docs/reference.md#contract-files) apply, you can
+supply a declaration alone. This [copy contract](examples/copy_bytes/interface.peli)
 requires space for the source. It fixes the result, every byte copied
 and every byte left over.
 
@@ -69,6 +81,424 @@ The recipient builds the model and the selected contract locally. With
 source it also reconstructs the reference and safety obligations. It ignores
 the sender's source, scripts, model, manifest and receipts. A compact bundle
 omits those files. Proof traces can still reveal implementation details.
+
+## Checking the result of a written function
+
+A bound such as `result <= 65536` permits both rounding up and rounding down.
+To check which one the function implements, use its definition as an
+additional condition. For example, save the following as `packets.pel`.
+
+```pel
+pub fn packets(items: usize, size: usize) -> usize
+    requires items < 65536
+    ensures result <= 65536
+{
+    if size == 0 || items == 0 { return 0; }
+    let mut count = items / size;
+    if items % size != 0 { count = count + 1; }
+    return count;
+}
+```
+
+```sh
+pel define packets.pel packets
+pel build --library packets.pel packets -o packets.o
+pel check packets.pel packets --definition --object packets.o --out proof
+pel verify proof packets.pel packets --definition --object packets.o --python
+```
+
+The first command prints a Pel declaration with a specification function
+that follows the decisions in the body. For inputs meeting the preconditions,
+the chosen path must be defined and its value must equal the machine result.
+The original postconditions still apply. Short-circuit evaluation matters here.
+When the size is zero the definition returns zero before the division.
+
+Checking uses the instructions from ordinary compilation of the original body.
+When given an object, Pel also requires that entire symbol to match. Use
+`--write-contract packets.peli` to save the declaration. A recipient can
+review that declaration or generate it from a local copy of the source.
+Verification does not take a proposed definition from the bundle.
+Add `--program app` to verify the named function in a linked executable.
+The image must start at the symbol and cannot cross into the next one.
+For a macOS executable, `program.bytes` counts the proved instructions and
+`program.padding` reports any following alignment bytes outside the proof.
+Pel recognizes short runs of NOPs. A run of zero words must end at the
+next symbol in the same code section and occupy just the space needed to
+align it to 16, 32 or 64 bytes within the section's declared alignment.
+The entire object symbol must still match, as must the function size
+declared by an ELF executable.
+
+For ordinary bundles and portable packages, `pel verify BUNDLE FILE
+--program app` without `--object` or `--definition` looks for one
+occurrence of the image. If the named function exists, the image must
+start there and fit inside that symbol. A longer function can have a
+proved prefix. In JSON, `program.coverage` then says `prefix`,
+`program.bytes` gives its proved length and `program.behind` counts the
+unproved suffix before any reported alignment padding. The rest of the
+program remains open.
+
+For a macOS prefix, `program.placement` says `receiver` and the receipt's
+`Linked` field identifies the executable. In a universal file the receipt
+identifies its ARM64 part. In that case `program.at` counts from the start
+of the entire file and `program.slice_at` from the start of the ARM64 part.
+
+For an ELF prefix, `program.placement` says `local`. Pel compares the
+prefix at the mapped symbol, while the receipt covers the image alone
+because the readers require an exact ELF function size. A function
+appearing in both ELF symbol tables must agree in section, address and
+size.
+
+If Pel cannot look up a name or the name is absent, it reports only
+the byte occurrence with `program.coverage` set to `occurrence` and
+`program.name` set to `null`. This makes no claim about a named entry.
+For a compact bundle and a `.peli` declaration, use `--object` to require
+the complete named function.
+
+`pel define packets.pel --executable` prints a runnable model that returns
+a flag and the result values. The model is for inspecting the interpretation. The
+proof checks the submitted instructions against the selected declaration.
+The reader relies on the local parser and the translation to that declaration
+when starting from source. Two bodies with the same defined results can meet
+the same declaration. No instruction order is prescribed.
+
+A definition can also describe reads from borrowed slices. The
+[command decoder](examples/command.pel) promises a result at most two.
+Changing its last two cases to always return one would still meet that
+bound. To check the decisions that distinguish the cases, run these commands
+from the repository root.
+
+```sh
+pel define core/examples/command.pel
+pel check core/examples/command.pel --definition --out command-proof
+pel verify command-proof core/examples/command.pel --definition --python
+```
+
+In the decoder, `record.len() < 3` guards later reads of `record[2]`.
+Each read must fit on every path that reaches it. A little-endian load
+such as `data.read_u32_le(at)` needs four bytes starting at `at`.
+
+A scalar result or argument can be `bool`, `u8`, `u16`, `u32`, `u64` or
+`usize`. Inputs may also be slices of unsigned integers. Boolean predicates
+keep their type through calls and branches. The executable model reports
+a Boolean result as `bool` and an unsigned result as `usize`. It checks
+that values fit at each narrowing assignment, argument and return.
+For example, returning 256 from a function declared to return `u8`
+makes that path undefined.
+
+An entry can return two scalars or a record with up to two scalar fields.
+For a pair, the declaration checks `result.0` and `result.1`. For a record
+it names each field. The generated model reports them as `value` and
+`value_1` in declaration order. A private helper can return more fields
+within the model's result limit. Discarding a component at the call still
+requires its computation to succeed. Record parameters can contain nested
+records of these scalars.
+
+A counted search can return the first matching index in a range or its
+upper endpoint if no element matches. The definition checks the match
+and rules out earlier matches. A read such as `let byte = s[i];` before
+the test must fit at every index visited, including the matching index.
+A read inside `i >= s.len() || s[i] == 7` runs only when `i < s.len()`.
+Pel also checks any invariant the author supplied. This form needs scalar
+or slice arguments and a single `usize` or `u64` result. See
+[find](lib/bytes.pel).
+
+A definition can use assignments, checked arithmetic,
+branches, early returns, element access and little-endian reads from bytes.
+Shared suffixes of branches become specification functions. For each call
+to an earlier helper, the definition checks the preconditions on the
+arguments supplied at that call.
+For example, in `d == 0 || quotient(x, d) < limit`, a requirement `d != 0`
+on `quotient` applies only when the comparison runs. The model follows the
+written order of the conditions and checks each read it evaluates.
+
+A helper's `requires` uses [contract arithmetic](../docs/reference.md#specification-functions).
+For example, `x + 1 > x` holds even at the largest word. Executing
+`return x + 1;` in the same helper still needs room for the addition.
+The generated specification keeps the natural expressions. To generate
+an executable model, Pel must bound the intermediate natural values in
+a helper precondition to 128 bits, with word-sized operands for division
+and remainder. It declines a definition when these bounds cannot be
+established or the helper precondition contains a quantifier. These
+bounds are computed from types and expressions before using any assumptions.
+
+Helpers can borrow whole slices for reading or writing. A writable argument
+must be distinct from every other slice in the same call. For example,
+after `put(dst, i, value)`, a call to `get(dst, j)` sees the updated cell
+when `i == j`. The definition follows the helper body through each return,
+including calls whose results the caller discards. Each helper must also
+establish its own result and the final contents of its writable slices.
+Slice windows and calls whose paths exceed the definition limits remain open.
+
+The declaration keeps the entry's contracts, constants and specification
+functions. The source check also proves the helper contracts, assertions
+and lemmas used in the body. A change confined to a proof can leave the
+declaration unchanged. Run `pel check` with `--definition` again to check
+the changed proof.
+
+For each writable slice the definition also specifies every element on
+return. A write that changes the right element but damages its neighbour
+fails this check. The executable model takes a query index and reports
+the final element of each writable slice at that index. Only in-bounds
+queries matter. A loop, an unsupported memory operation or a system call
+can leave the definition open. You can still build and run the program.
+
+### Checking loops against the source
+
+Save the following function as `count.pel`.
+
+```pel
+fn count(s: &[u8]) -> usize {
+    let mut n = 0;
+    for i in 0..s.len() {
+        n = n.wrapping_add(s[i]);
+    }
+    return n;
+}
+```
+
+```sh
+pel build --library count.pel count -o count.o
+pel check count.pel count --execution --object count.o --out sum
+pel verify sum count.pel count --execution --object count.o --python
+```
+
+The result must be the sum of the bytes modulo 2⁶⁴. The body supplies that
+requirement. No separate formula for partial sums is needed.
+
+With `--execution`, the local front end translates a typed body into rules
+for reaching each point in the function. One rule starts the execution.
+Each further rule requires a reachable state, defined operations and the
+corresponding branch condition. A return records the answer and final
+memory. The proof must show that the machine code reaches a result allowed
+by those rules on every admitted input. The written contract still applies.
+A proof can still need invariants, for example to bound an index or show
+that a loop ends.
+
+The bundle includes the selected source, the rules in `sum/reference.thy`,
+the code and the new proof steps. Verification derives the rules again
+from your source and uses the local machine model. This relies on the local
+parser, type checker and translation to the execution rules. The derivation
+of the rules from source text is outside the machine proof. The rules
+observe the returned words and final memory. They require each evaluated
+operation to be defined, even when its result is unused. Proof annotations
+such as assertions do not execute. They can help prove a step but cannot
+remove its conditions. The rules make no claim about timing or the trace
+of intermediate memory accesses.
+
+Use `--program FILE` to check the function's placement. The rest of the
+executable stays open. This mode handles scalar and slice arguments passed
+in registers and results of one to eight register words. It can also
+bind read-only tables stored in the function image. System effects,
+recursive calls, borrowed results and some optimized control flows
+remain open. If the proof fails, you can still build and run the code.
+
+#### What a call means
+
+[`packed_erase`](lib/packed.pel) checks the range to erase before it
+calls `packed_move`. On the successful path, the returned length alone
+would tell you very little about the bytes that survived the move.
+
+```sh
+src=core/lib/packed.pel
+pel build --library "$src" packed_erase -o erase.o
+pel check "$src" packed_erase --execution --object erase.o --out erase
+pel verify erase "$src" packed_erase --execution --object erase.o --python
+```
+
+Each reached call must meet the helper's preconditions. The helper
+starts with the actual arguments and memory at that point. Its
+execution must produce the returned words and the memory the caller
+sees next, and its postconditions must hold. This covers the calls
+made by `packed_erase` under its own entry conditions. Other uses of
+`packed_move` need their own proofs.
+
+These rules also apply when the compiler inlines a call. For example,
+the two inlined comparisons in [`first_window`](examples/tcp.pel) still
+have separate source rules. The compiler can prove some straight-line
+and branching expansions. More complex expansions can require a proof
+it cannot produce yet.
+
+#### Checking several functions
+
+Check several functions from the same source in one command, then replay
+their proofs with both readers.
+
+```sh
+pel check core/lib/packed.pel packed_next packed_count --execution --out packed
+pel verify packed core/lib/packed.pel packed_next packed_count --execution --python --json
+```
+
+Each function has its own bundle under `packed/symbols/NAME`. You can
+verify one by passing that directory and its function name. In a group,
+the Python reader keeps the five checked proofs of the local machine model.
+It checks their digests on every reuse and discards the saved model if
+a replay fails. It checks each function's execution rules, proof steps
+and machine image separately. The receipt's `PythonModelHits` counts how
+many of the five model proofs the Python reader reused for that function.
+
+#### Checking a function with a stack frame
+
+The checksum in [dump.pel](examples/dump.pel) uses a 16-word lookup
+table. To infer its [stack bound](../docs/reference.md#stack-frames),
+run these commands from the repository root.
+
+```sh
+pel build --library core/examples/dump.pel dump_check --infer-stack -o dump.o
+pel check core/examples/dump.pel dump_check --execution --infer-stack --object dump.o --out checksum
+pel verify checksum core/examples/dump.pel dump_check --execution --infer-stack --stack-bytes 128 --object dump.o --python
+```
+
+Both readers use your local source. Neither needs the `.stack.pel` file
+written by the library build. Each preserves an existing bound and leaves
+a function that needs no frame unchanged. The optional `--stack-bytes N`
+requires exactly N bytes for each selected function. A larger or smaller
+bound fails that check.
+
+Here the caller must supply 128 readable and writable bytes immediately
+below a 16-byte aligned stack pointer, separate from every argument
+slice. The function may change those bytes and must restore the stack
+pointer. With `--json`, the receipt records `SelectedInput` for the original
+selection, `Input` for the checked input, and `StackBytes` and
+`StackOrigin` for the bound.
+
+In `reference.thy`, `local_exit` places each array inside that space,
+separate from the other arrays and the argument slices. Initial local
+bytes are arbitrary. The local front end checks for a covering store
+before a read, even when the value is discarded. For loops like the
+checksum it adds conditions to the execution rules that track the
+initialized prefix in bytes. Each extension needs a store without a gap.
+Reading the last word requires the full 128 bytes. Filling only 15 words
+fails the proof. Some safe patterns, including scattered writes across
+loop iterations, may also be refused.
+
+### Trying the definition on an input
+
+Try an input before the proof is ready. These commands interpret the
+guarded definition in memory. They never call the function's machine code.
+
+```sh
+pel define packets.pel packets --example items=7 size=3
+pel define packets.pel packets --example items=65536 size=3
+pel define packets.pel packets --sample 32
+pel define core/examples/column_run.pel rows_of --example 'c=[0;408]' 'plan=[2]' first=0
+```
+
+The first call returns 3. The second is outside `requires`. The last call
+satisfies the entry requirement on `c`, then tries to read element 2 of a
+one-element plan. The report gives the source line and the failed check.
+
+Supply each scalar field of a record by its source name. For example,
+this checks a pool handle against a descriptor and returns `true`.
+
+```sh
+pel define core/lib/byte_pool.pel block_live --example \
+  'm=[0,0,0,0,7,15,0,0,0,0,0,0,0,0,31]' b.pool=7 b.slot=10 b.stamp=31
+```
+
+Supply every parameter by name. Write `true` or `false` for a Boolean and
+an unsigned decimal number in range for an integer. For a slice, write a
+list such as `[1,2]` or a repetition such as `[0;408]`. Quote slices in the shell.
+With no arguments after `--example`, Pel uses the function's
+[`example` clause](../docs/reference.md#an-example-for-requires), filling
+unspecified inputs with zero. The report lists up to eight changed cells.
+
+`--sample N` tries up to N distinct inputs in a fixed order, stopping at
+the first undefined path under the entry requirements. Choose 1 through
+256. This search uses simple lower bounds, short slices and boundary
+values. A successful example says nothing about other inputs.
+Neither mode checks postconditions or issues a proof.
+
+A quantified entry requirement, an unsupported expression or an
+evaluation limit can make the result inconclusive. Contract numbers
+are evaluated up to 128 bits. Input text is limited to 65,536 bytes.
+Repeated read-only slices use constant space. Inspecting the final
+contents of a writable slice supports up to 4,096 cells. Input trials
+share a budget of 262,144 evaluation steps per request. The interpreter
+supports 64 nested helper calls.
+
+### Reviewing missing input bounds
+
+When an ordinary definition leaves a read or arithmetic operation open, ask
+Pel for extra `requires` clauses. The command leaves the files unchanged.
+
+```sh
+pel define core/examples/walk.pel walk_base --suggest-requires
+```
+
+Here Pel suggests two conditions. Every input needs `p + 24 <= m.len()` for
+the four-byte read at `p + 20`. Only one branch reads `t[27]`, so the other
+condition is `m.read_u32_le(p + 20) == 8 ==> 28 <= t.len()`. The command
+also shows a concrete input satisfying the revised requirements.
+
+Review which inputs the caller should be allowed to pass. A suggestion
+can restrict earlier helpers and therefore affect their other callers.
+Pel keeps existing conditions and examples. It can propose an `example`
+clause if the checker needs help finding an input. A loop, an unexpressible
+value or the bounded search can prevent a suggestion. These bounds can be
+stronger than necessary and can still leave proof obligations open.
+
+Pel compares the ordinary function bytes compiled before and after the
+suggested edits. A stronger contract can change the code. If the bytes
+change or Pel cannot compare them, build the edited function before
+checking it. Recheck any edits you accept with
+`pel check FILE NAME --definition --object FILE.o` and the corresponding
+object. The suggestion itself provides no proof.
+
+Add `--json` for editor use. Verify the SHA-256 of each original file against
+its `sha256` field. Each edit gives the file, function, one-based line,
+zero-based `byte_offset` and exact text to `insert`. Apply the edits in the
+order shown, highest offset first per file. Pel reselects the edited function
+in memory to check these offsets. `selected_sha256` and `revised_sha256`
+identify the selected source before and after all edits. The `ordinary`
+field gives the hashes of the two compiled function images. Its `same`
+flag is `null` if a build failed. See `errors` for details.
+
+### A private function in a running program
+
+Select a concrete function by name in the file that defines it. This
+also works when the file imports other modules or exports no functions.
+For example, from the repository root, build the disk server with a
+separate entry for the function that sizes the connection table.
+
+```sh
+src=core/lib/tcp_service.pel
+pel build core/examples/disk_server.pel disk_server --isolate tcp_cells -o server
+pel build --library "$src" tcp_cells -o cells.o
+pel check "$src" tcp_cells --definition --object cells.o --out cells
+pel verify cells "$src" tcp_cells --definition --object cells.o --program server --python
+```
+
+The object exposes a C entry. Other Pel modules still see the original
+module interface. The last command checks the function under its entry
+conditions at the named location in the executable. The caller must
+establish those conditions. See [the transfer rule](author/transfer.md)
+for checks on the call instruction and adapter.
+
+To check several functions in the same executable, give the entry point
+and the names used by the program. This also selects functions from imports.
+
+```sh
+src=core/examples/disk_server.pel
+pel build "$src" disk_server --isolate tcp_cells --isolate scan_kind --isolate collection_kind -o server
+pel check "$src" tcp_cells scan_kind collection_kind --entry disk_server --definition --program server --out proofs
+pel verify proofs "$src" tcp_cells scan_kind collection_kind --entry disk_server --definition --program server --python
+```
+
+The last command derives each definition from your local source and
+checks its proof against the named bytes in `server`. The rest of the
+program stays open. The proof directory is published only if all the
+requested functions pass.
+
+To rebuild and check in one terminal, add `--watch --prove` to the
+build command. Pel writes the executable before reporting results for
+its isolated helpers. [Build and proof events](../docs/reference.md#build-and-check-while-editing)
+can also be read as JSON.
+
+For a separate checker, use `--watch --json` in place of `--out proofs`. The
+checker reads changes to the source, its imports and the executable.
+A changed definition or a changed instruction needs a new proof. A
+function that moved can reuse its proof after the new placement is
+checked. An older executable can still pass for unchanged functions.
 
 ## Calling another function
 
@@ -92,6 +522,102 @@ The contract compares lengths and contents. A bound on the prefix length
 alone would allow `common` to return zero for every input. The
 [declaration](examples/common/interface.peli) also requires matching bytes
 throughout the prefix and a mismatch if both slices continue.
+
+### Building with a replaceable helper
+
+`pel compose` accepts a standalone Pel caller, the declaration it imports
+and a helper implementation. The [record reader](examples/read_value/main.pel)
+checks the lengths in a header before it calls
+[copy_bytes](examples/copy_bytes.pel). Its contract specifies both the
+bytes it copies and the suffix it leaves untouched.
+
+```sh
+work=$(mktemp -d)
+ex=core/examples
+pel compose "$ex/read_value/main.pel" \
+  --callee "$ex/copy_bytes/interface.peli" "$ex/copy_bytes.pel" -o "$work/read"
+pel verify "$work/read/package" "$ex/read_value/interface.peli" --caller \
+  --object "$work/read/component.o" --python
+```
+
+The first command checks the composition and writes a linkable AArch64
+object, the proposed outer declaration in `contract.peli` and the complete
+submission in `package`. The second command uses an independently chosen
+declaration and checks the whole symbol. Add `--program FILE` to check
+its placement in a linked executable. The claim covers this function
+under the supplied declaration. The rest of the program remains open.
+
+The caller branches to the helper, whose instructions immediately follow
+the caller in the same symbol. The caller proof works for any implementation
+of the selected declaration. After editing the helper, repeat the first
+command with `--reuse "$work/read"` and a new output directory.
+Keep the previous `caller` and `package` directories together. Reuse
+requires byte-identical caller sources and helper declaration.
+Pel regenerates the caller instructions and compares them with the
+earlier build. It checks the saved proof files against their recorded
+hashes, reuses the caller proofs and proves the new helper. It then
+specializes those proofs to the new bytes and rechecks the submission.
+Relink the object when changing the helper.
+
+To reuse an existing helper with new callers, pass its separate submission
+directory in place of its source. The recipient of that submission can
+check it under the helper convention.
+
+```sh
+pel verify "$work/read/callee" "$ex/copy_bytes/interface.peli" --callee
+pel compose "$ex/copy_if_fits/main.pel" "$ex/copy_value/main.pel" \
+  --callee "$ex/copy_bytes/interface.peli" "$work/read/callee" -o "$work/value-call"
+pel verify "$work/value-call/package" "$ex/copy_value/interface.peli" --caller
+```
+
+`--callee` requires preservation from register x16 and `--caller` from x18.
+The readers also reject an instruction that moves the stack pointer or
+uses x18. See the [submission format](check/README.md#replacing-a-callee)
+for the independent tools. This workflow supports up to eight callers,
+ordered from inner to outer, with one imported function per layer.
+The [line scanner](examples/next_line/main.pel) uses the helper's result
+before returning.
+
+```sh
+pel compose "$ex/next_line/main.pel" \
+  --callee "$ex/find_from/interface.peli" "$ex/find_from.pel" -o "$work/line"
+pel verify "$work/line/package" "$ex/next_line/interface.peli" --caller --python
+```
+
+To call the result from a [Pel program](../docs/programming.md), import
+the module named by the stem of the declaration, here `interface`. The
+program needs only the bound on the return value to select a prefix of
+the input. Use that bound for linking and check the full line-scanning
+contract against the linked function.
+
+```sh
+cat > "$work/interface.peli" <<'PEL'
+fn next_line(input: &[u8], start: usize) -> usize
+    ensures result <= input.len();
+PEL
+cat > "$work/main.pel" <<'PEL'
+use io: read_all, write_all;
+use interface: next_line;
+
+fn main() -> error with io {
+    let data = read_all(0)?;
+    let n = next_line(data, 0);
+    write_all(1, data[..n])?;
+    return 0;
+}
+PEL
+pel build "$work/main.pel" --link "$work/interface.peli" "$work/line/component.o" \
+  -o "$work/first-line"
+pel verify "$work/line/package" "$ex/next_line/interface.peli" --caller \
+  --object "$work/line/component.o" --program "$work/first-line" --python
+printf 'first\nsecond\n' | "$work/first-line"
+```
+
+With `--json`, inspect `accepted` and `receipt` for the selected function.
+A composition also reports `caller_proofs_reused`, `callee_provided` and
+`callee_image`. A linked check reports `program_status` as `open`.
+
+### Checking each layer separately
 
 [copy_if_fits](examples/copy_if_fits/main.pel) checks that the destination
 is large enough before calling `copy_bytes`. A second caller,
@@ -160,6 +686,67 @@ chain. A composed entry may use x16 and x17 as scratch registers and must preser
 and above, including the link register and stack pointer. Any function
 may change the vector registers v0 to v7 and v16 to v31, as the platform
 calling convention allows. It must preserve v8 to v15.
+
+## Checking a page allocation in the executable
+
+Use `--locate` to name a retained helper with its existing internal
+calling convention. `--isolate` gives the function a separate entry with
+the library calling convention. The page check uses the internal one.
+
+```sh
+src=core/examples/disk_server.pel
+pel build "$src" disk_server --locate start_server -o server
+pel check "$src" disk_server --pages start_server --program server --out frame
+pel verify frame "$src" disk_server --pages start_server --program server --python --json
+```
+
+The check takes the exact linked symbol and derives the allocation counts
+and stack layout from the local source. It covers empty requests, size
+overflow, failed mappings and reverse-order cleanup. The environment
+must obey the selected system interface. A failed release can leave a
+mapping live.
+
+Look at `wrapper` in the JSON result. With `conditional`, the proof follows
+the wrapper from entry to return assuming the called body satisfies
+[its frame contract](proof/wrapper.thy). The additional [capacity
+claim](proof/capacity.thy) needs no such assumption. If any count in
+`error_at` reaches its threshold, the wrapper returns an error. A paired
+result then has value zero. The register numbers refer to the original
+argument words at entry. The threshold is the first count that would
+require at least 2^63 bytes.
+
+With `blocks`, only the individual blocks and paired sites have been
+checked. This applies beyond 12 incoming words or a 4,080-byte frame.
+Both modes leave the called body, its callers and the enclosing program
+open.
+
+### Checking the called body
+
+Add `--definition` when the helper takes up to eight unsigned word
+arguments and returns a single `error`. For example, the following
+helper allocates a slice and checks its length.
+
+```sh
+src=core/tests/paging.pel
+pel build "$src" fresh --locate large -o example
+pel check "$src" fresh --pages large --definition --program example --out proof
+pel verify proof "$src" fresh --pages large --definition --program example --python --json
+```
+
+The recipient derives the body’s result and safety obligations from the
+local source. A successful check covers the call and return inside the
+wrapper, including the exact body instructions. Both `wrapper` and
+`body_status` read `proved`. If the call takes place, the body returns
+the specified status and leaves memory unchanged. Allocation failure
+can skip the call. Release failure can still affect the final status.
+The operating system must respect the [page model](proof/page_call.thy).
+The caller and the rest of the program remain open.
+
+A body may use an allocation’s length, which is its original element
+count. Reading or writing the allocated data needs a further memory
+proof. Calls, loops and arithmetic can also leave this check open.
+An unsupported body fails the request. To check just the wrapper,
+omit `--definition` from both commands and use a fresh proof directory.
 
 ## Borrowing a subrange
 
@@ -316,6 +903,24 @@ A read observes the writes that precede it, even when fields overlap.
 [Updating a field](examples/patch_field.pel) changes the middle two bytes of
 a four-byte word and returns the new word. [Exchanging a word](examples/exchange_word.pel)
 returns its old value. Both contracts preserve every byte outside the update.
+
+A loop can fill one or two disjoint ranges of a writable `[u64]` slice
+with paired stores. Each iteration must write the next word in each range.
+Each range can have its own value, supplied by a constant or an argument.
+The contract or a preceding check must establish that the ranges are
+ordered and fit in the slice.
+
+The compiler can expand a short fixed loop or group eight iterations at a
+time. For a run-time count, it checks that eight words remain before each
+group and uses the original loop for the tail. An empty range writes
+nothing. The proof checks the stores, loop invariants and final index.
+A contract can describe the filled words and the unchanged words around
+them without an explicit loop invariant.
+
+[Initializing a frame](examples/lz4_frame.pel) fills a fixed range and
+[opening a link](examples/net_link.pel) fills a slice of run-time length.
+Both then set fields individually. Use `--without vectors` to keep the
+original loop.
 
 [Encoding a record](examples/try_encode.pel) checks that the payload fits
 in a 32-bit length field and that the destination can hold the record.
@@ -682,14 +1287,14 @@ The local parser and elaborator translate the chosen contract into logic.
 When supplied with source they also select the typed reference and generate
 safety obligations. Review the generated `reference.thy` and `demands.thy`
 when evaluating that translation. The proof checks a witness for the input
-conditions, the generated obligations, and the public laws on the same
-final state as the exact computation. The machine proof starts from the
-bytes. The [execution lemmas](proof/execution.thy) relate execution inside the image to
-instruction fetch from memory, including return, preserved registers and
-the memory frame. Loop proofs establish progress and record the sequence of
-reachable states. They use the same transition rules for fixed and variable
-strides.
-A failed proof ends the request.
+conditions, the generated obligations and the public laws whenever the
+function returns. Different source bodies can give the same claim. The
+machine proof starts from the bytes. The [execution lemmas](proof/execution.thy)
+relate execution inside the image to instruction fetch from memory,
+including return, preserved registers and the memory frame. Loop proofs
+establish progress and record the sequence of reachable states. They use
+the same transition rules for fixed and variable strides. A failed proof
+ends the request.
 
 The machine model describes floating point for one state of the processor: all bits
 of `FPCR` that change a result are 0. So `RMode` rounds to the nearest double and

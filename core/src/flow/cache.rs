@@ -1,14 +1,15 @@
+use super::alone::{Asked, Lean, Reach};
 use super::solve::Known;
 use super::{plain, Claim, Fact, Flow, Names};
 use pel_digest::store::{room, Key, Store};
 use pel_digest::Hash;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-const SEARCH: [(&str, &str); 28] = [
+const SEARCH: &[(&str, &str)] = &[
     ("act.rs", include_str!("act.rs")),
     ("alone.rs", include_str!("alone.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
@@ -21,6 +22,8 @@ const SEARCH: [(&str, &str); 28] = [
     ("infer.rs", include_str!("infer.rs")),
     ("least.rs", include_str!("least.rs")),
     ("linear.rs", include_str!("linear.rs")),
+    ("linear/quotients.rs", include_str!("linear/quotients.rs")),
+    ("linear/trial.rs", include_str!("linear/trial.rs")),
     ("parts.rs", include_str!("parts.rs")),
     ("ring.rs", include_str!("ring.rs")),
     ("rounds.rs", include_str!("rounds.rs")),
@@ -28,6 +31,13 @@ const SEARCH: [(&str, &str); 28] = [
     ("scan.rs", include_str!("scan.rs")),
     ("signed.rs", include_str!("signed.rs")),
     ("solve.rs", include_str!("solve.rs")),
+    ("solve/digits.rs", include_str!("solve/digits.rs")),
+    (
+        "solve/digits/diagram.rs",
+        include_str!("solve/digits/diagram.rs"),
+    ),
+    ("digits.thy", include_str!("../../proof/digits.thy")),
+    ("logic/lib.rs", include_str!("../../../logic/src/lib.rs")),
     ("solve/joined.rs", include_str!("solve/joined.rs")),
     ("solve/lane.rs", include_str!("solve/lane.rs")),
     ("solve/sum.rs", include_str!("solve/sum.rs")),
@@ -38,21 +48,26 @@ const SEARCH: [(&str, &str); 28] = [
     ("flow.rs", include_str!("../flow.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const REST: [(&str, &str); 62] = [
+const REST: &[(&str, &str)] = &[
     ("adopt.rs", include_str!("adopt.rs")),
     ("adopt/batches.rs", include_str!("adopt/batches.rs")),
     ("adopt/sure.rs", include_str!("adopt/sure.rs")),
     ("adopt/vector.rs", include_str!("adopt/vector.rs")),
     ("adopt/versions.rs", include_str!("adopt/versions.rs")),
     ("blocks.rs", include_str!("blocks.rs")),
+    ("blocks/fills.rs", include_str!("blocks/fills.rs")),
     ("blocks/records.rs", include_str!("blocks/records.rs")),
     ("build.rs", include_str!("build.rs")),
     ("build/borrow.rs", include_str!("build/borrow.rs")),
+    ("build/dispatch.rs", include_str!("build/dispatch.rs")),
     ("chain.rs", include_str!("chain.rs")),
     ("checks.rs", include_str!("checks.rs")),
     ("data.rs", include_str!("data.rs")),
+    ("entry.rs", include_str!("entry.rs")),
     ("drive.rs", include_str!("drive.rs")),
     ("emit.rs", include_str!("emit.rs")),
+    ("emit/dispatch.rs", include_str!("emit/dispatch.rs")),
+    ("emit/packed.rs", include_str!("emit/packed.rs")),
     ("emit/rooms.rs", include_str!("emit/rooms.rs")),
     ("frame.rs", include_str!("frame.rs")),
     ("grow.rs", include_str!("grow.rs")),
@@ -68,10 +83,21 @@ const REST: [(&str, &str); 62] = [
     ("proof.rs", include_str!("proof.rs")),
     ("proof/array.rs", include_str!("proof/array.rs")),
     ("proof/batches.rs", include_str!("proof/batches.rs")),
+    ("behavior/calls.rs", include_str!("behavior/calls.rs")),
+    (
+        "behavior/calls/inline.rs",
+        include_str!("behavior/calls/inline.rs"),
+    ),
+    ("behavior/tree.rs", include_str!("behavior/tree.rs")),
+    ("behavior/literals.rs", include_str!("behavior/literals.rs")),
+    ("behavior/stack.rs", include_str!("behavior/stack.rs")),
+    ("behavior.rs", include_str!("behavior.rs")),
+    ("behavior/sharing.rs", include_str!("behavior/sharing.rs")),
     ("proof/blend.rs", include_str!("proof/blend.rs")),
     ("proof/call.rs", include_str!("proof/call.rs")),
     ("proof/crew.rs", include_str!("proof/crew.rs")),
     ("proof/fields.rs", include_str!("proof/fields.rs")),
+    ("proof/span.rs", include_str!("proof/span.rs")),
     ("proof/foreign.rs", include_str!("proof/foreign.rs")),
     (
         "proof/foreign/sure.rs",
@@ -85,6 +111,7 @@ const REST: [(&str, &str); 62] = [
     ("proof/glide.rs", include_str!("proof/glide.rs")),
     ("proof/library.rs", include_str!("proof/library.rs")),
     ("proof/local.rs", include_str!("proof/local.rs")),
+    ("proof/position.rs", include_str!("proof/position.rs")),
     ("proof/manner.rs", include_str!("proof/manner.rs")),
     ("proof/calm.rs", include_str!("proof/calm.rs")),
     ("proof/vector.rs", include_str!("proof/vector.rs")),
@@ -93,6 +120,9 @@ const REST: [(&str, &str); 62] = [
     ("proof/system.rs", include_str!("proof/system.rs")),
     ("proof/turn.rs", include_str!("proof/turn.rs")),
     ("proof/wipe.rs", include_str!("proof/wipe.rs")),
+    ("reuse.rs", include_str!("reuse.rs")),
+    ("separate.rs", include_str!("separate.rs")),
+    ("separate/session.rs", include_str!("separate/session.rs")),
     ("sieve.rs", include_str!("sieve.rs")),
     ("span.rs", include_str!("span.rs")),
     ("system.rs", include_str!("system.rs")),
@@ -102,10 +132,12 @@ const REST: [(&str, &str); 62] = [
     ("together.rs", include_str!("together.rs")),
     ("why.rs", include_str!("why.rs")),
     ("wipe.rs", include_str!("wipe.rs")),
+    ("addresses.thy", include_str!("../../proof/addresses.thy")),
     ("batches.thy", include_str!("../../proof/batches.thy")),
     ("foreign.thy", include_str!("../../proof/foreign.thy")),
     ("vectors.thy", include_str!("../../proof/vectors.thy")),
     ("halves.thy", include_str!("../../proof/halves.thy")),
+    ("span.thy", include_str!("../../proof/span.thy")),
     ("wipe.thy", include_str!("../../proof/wipe.thy")),
 ];
 pub(super) const FRAMES: &str = "frames";
@@ -152,7 +184,7 @@ pub fn open(folder: &Path, again: &[String]) {
     }
     let mut other = frames.clone();
     other.extend(crate::switch::changed());
-    let (salt, whole) = salts(&other, &SEARCH, &REST);
+    let (salt, whole) = salts(&other, SEARCH, REST);
     let _ = SESSION.set(Session {
         store: Store::open(folder, "goals", room() / 16),
         salt,
@@ -186,6 +218,86 @@ pub(super) fn session() -> Option<&'static Session> {
     SESSION.get()
 }
 
+enum Purpose {
+    Invariant(usize),
+    Lemmas,
+}
+
+pub(super) struct Limits<'a> {
+    store: &'a Store,
+    salt: [u8; 32],
+    limit: usize,
+}
+
+impl Limits<'_> {
+    pub(super) fn search(
+        &self,
+        question: &Question,
+        terms: &[u8],
+        search: impl FnOnce() -> Answer,
+    ) -> Answer {
+        let mut hash = Hash::new();
+        hash.field(&self.salt);
+        hash.field(&question.key);
+        hash.field(terms);
+        let key = hash.finish()[..16].try_into().expect("key");
+        let saved = self
+            .store
+            .get(&key)
+            .and_then(|b| b.strip_prefix(b"spent")?.try_into().ok());
+        if let Some(cost) = saved.map(usize::from_be_bytes).filter(|n| *n > self.limit) {
+            return (cost, None);
+        }
+        let found = search();
+        if found.0 > self.limit
+            && !crate::heap::gave()
+            && found.1.as_deref() != Some(super::solve::FULL)
+        {
+            let mut bytes = b"spent".to_vec();
+            bytes.extend(found.0.to_be_bytes());
+            self.store.put(key, bytes);
+        }
+        found
+    }
+}
+
+pub(super) struct Trials<'a> {
+    store: &'a Store,
+    salt: [u8; 32],
+    specs: HashMap<String, [u8; 32]>,
+    limit: usize,
+}
+
+impl Trials<'_> {
+    fn saved(&self, key: &Key) -> Option<(bool, usize)> {
+        let body = self.store.get(key)?;
+        let (&found, bytes) = body.split_first()?;
+        let cost = usize::from_be_bytes(bytes.try_into().ok()?);
+        (found <= 1 && cost <= self.limit).then_some((found != 0, cost))
+    }
+
+    pub(super) fn check(
+        &self,
+        flow: &Flow,
+        lean: &Lean,
+        reach: &Reach,
+        asked: Asked,
+        search: impl FnOnce() -> (bool, usize),
+    ) -> (bool, usize) {
+        let key = Question::bounded(&self.salt, &self.specs, flow, asked, lean, reach);
+        if let Some(found) = self.saved(&key) {
+            return found;
+        }
+        let (found, cost) = search();
+        if cost <= self.limit && !crate::heap::gave() {
+            let mut body = vec![u8::from(found)];
+            body.extend(cost.to_be_bytes());
+            self.store.put(key, body);
+        }
+        (found, cost)
+    }
+}
+
 pub(super) fn parameters(text: &str, mut with: impl FnMut(&str, Option<usize>)) {
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let bytes = text.as_bytes();
@@ -217,11 +329,216 @@ pub(super) struct Question {
 
 pub(super) type Answer = (usize, Option<String>);
 
+#[derive(Clone, Copy)]
+enum Outcome {
+    Found,
+    Open,
+    Stopped,
+}
+
+type Input = (Known, Vec<Fact>, Claim);
+type Prepared = (Reach, Vec<u8>, Question);
+
+#[derive(Default)]
+struct Forms {
+    hits: usize,
+    terms: Option<Flow>,
+    jobs: Vec<Option<(Input, Arc<Prepared>)>>,
+}
+
+fn same_terms(a: &Flow, b: &Flow) -> bool {
+    fn same<T>(left: &[Arc<T>], right: &[Arc<T>]) -> bool {
+        left.len() == right.len() && left.iter().zip(right).all(|(x, y)| Arc::ptr_eq(x, y))
+    }
+    a.nodes == b.nodes
+        && a.lists == b.lists
+        && a.params == b.params
+        && a.ids == b.ids
+        && a.tabled == b.tabled
+        && a.climbing == b.climbing
+        && a.share == b.share
+        && a.units == b.units
+        && a.fixed == b.fixed
+        && a.known == b.known
+        && a.sizes == b.sizes
+        && a.classes == b.classes
+        && a.wide == b.wide
+        && a.turned == b.turned
+        && a.bare == b.bare
+        && a.others == b.others
+        && a.laned() == b.laned()
+        && a.rooms == b.rooms
+        && a.twins == b.twins
+        && a.quiet == b.quiet
+        && a.keeping == b.keeping
+        && a.apart == b.apart
+        && same(&a.specs, &b.specs)
+        && same(&a.lemmas, &b.lemmas)
+}
+
+#[derive(Default)]
+pub(super) struct Edits {
+    forms: Mutex<Forms>,
+    fine: bool,
+    previous: HashSet<Key>,
+    queries: AtomicUsize,
+    hits: AtomicUsize,
+    saved: Mutex<HashMap<Key, (usize, Outcome)>>,
+}
+
+impl Edits {
+    pub(super) fn clear(&self) {
+        self.saved.lock().expect("search").clear();
+        *self.forms.lock().expect("terms") = Forms::default();
+    }
+
+    pub(super) fn prepare(&self, flow: &Flow, count: usize) {
+        let mut forms = self.forms.lock().expect("terms");
+        if forms
+            .terms
+            .as_ref()
+            .is_none_or(|last| !same_terms(last, flow))
+        {
+            forms.jobs.clear();
+            forms.terms = Some(flow.clone());
+        }
+        forms.hits = 0;
+        forms.jobs.resize_with(count, || None);
+    }
+
+    pub(super) fn question(
+        &self,
+        index: usize,
+        input: &Input,
+        make: impl FnOnce() -> Prepared,
+    ) -> Arc<Prepared> {
+        let mut forms = self.forms.lock().expect("terms");
+        if let Some((old, known)) = &forms.jobs[index] {
+            if old == input {
+                let known = known.clone();
+                forms.hits += 1;
+                return known;
+            }
+        }
+        drop(forms);
+        let prepared = Arc::new(make());
+        self.forms.lock().expect("terms").jobs[index] = Some((input.clone(), prepared.clone()));
+        prepared
+    }
+
+    pub(super) fn run<T>(&mut self, fine: bool, work: impl FnOnce(&Memo) -> T) -> T {
+        let saved = self.saved.get_mut().expect("search");
+        if fine != self.fine || saved.len() >= 16_384 || crate::heap::tight() {
+            saved.clear();
+            *self.forms.get_mut().expect("terms") = Forms::default();
+        }
+        self.fine = fine;
+        self.previous.clear();
+        self.previous.extend(saved.keys());
+        *self.queries.get_mut() = 0;
+        *self.hits.get_mut() = 0;
+        let memo = Memo {
+            edits: Some(Box::new(std::mem::take(self))),
+            ..Memo::default()
+        };
+        let result = work(&memo);
+        *self = *memo.edits.expect("editing a function");
+        result
+    }
+
+    pub(super) fn metrics(&self) -> String {
+        let forms = self.forms.lock().expect("terms");
+        let hits = self.hits.load(Ordering::Relaxed);
+        let count = self.queries.load(Ordering::Relaxed);
+        format!(
+            "{}/{} prepared goals, {hits}/{count} searches",
+            forms.hits,
+            forms.jobs.len()
+        )
+    }
+
+    fn recall(&self, key: &Key) -> Option<(usize, Outcome)> {
+        self.queries.fetch_add(1, Ordering::Relaxed);
+        if !self.previous.contains(key) {
+            return None;
+        }
+        let result = self.saved.lock().expect("search").get(key).copied()?;
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(result)
+    }
+
+    fn save(&self, key: Key, answer: (usize, Outcome)) {
+        if !crate::heap::gave() {
+            self.saved.lock().expect("search").insert(key, answer);
+        }
+    }
+
+    pub(super) fn search(
+        &self,
+        question: &Question,
+        terms: &[u8],
+        purse: usize,
+        search: impl FnOnce() -> Answer,
+    ) -> Answer {
+        use super::solve::{FULL, STOPPED};
+        let mut hash = Hash::new();
+        hash.field(&question.key);
+        hash.field(terms);
+        hash.field(&purse.to_be_bytes());
+        let key = hash.finish()[..16].try_into().expect("key");
+        if let Some((cost, outcome)) = self.recall(&key) {
+            let text = match outcome {
+                Outcome::Found => Some(String::new()),
+                Outcome::Open => None,
+                Outcome::Stopped => Some(STOPPED.to_string()),
+            };
+            return (cost, text);
+        }
+        let (cost, answer) = search();
+        let outcome = match answer.as_deref() {
+            None => Outcome::Open,
+            Some(STOPPED) => Outcome::Stopped,
+            Some(FULL) => return (cost, answer),
+            text if question.encode((cost, text)).is_some() => Outcome::Found,
+            _ => return (cost, answer),
+        };
+        self.save(key, (cost, outcome));
+        (cost, answer)
+    }
+
+    pub(super) fn trial(
+        &self,
+        flow: &Flow,
+        asked: Asked,
+        purse: usize,
+        search: impl FnOnce() -> (bool, usize),
+    ) -> (bool, usize) {
+        let lean = Lean::new(flow);
+        let reach = Reach::of(&lean, asked);
+        let key = Question::bounded(
+            &purse.to_be_bytes(),
+            &definitions(flow),
+            flow,
+            asked,
+            &lean,
+            &reach,
+        );
+        if let Some((cost, outcome)) = self.recall(&key) {
+            return (matches!(outcome, Outcome::Found), cost);
+        }
+        let (found, cost) = search();
+        let outcome = if found { Outcome::Found } else { Outcome::Open };
+        self.save(key, (cost, outcome));
+        (found, cost)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Memo {
     known: Mutex<HashMap<Key, Vec<u8>>>,
     spent: Mutex<HashMap<Key, usize>>,
     tired: AtomicBool,
+    pub(super) edits: Option<Box<Edits>>,
 }
 
 impl Memo {
@@ -257,6 +574,19 @@ impl Memo {
 }
 
 impl Question {
+    fn bounded(
+        salt: &[u8],
+        specs: &HashMap<String, [u8; 32]>,
+        flow: &Flow,
+        asked: Asked,
+        lean: &Lean,
+        reach: &Reach,
+    ) -> Key {
+        let mut order = reach.order(lean);
+        order.extend(reach.terms(lean));
+        Self::new(salt, specs, flow, asked, &order).key
+    }
+
     pub fn new(
         salt: &[u8],
         specs: &HashMap<String, [u8; 32]>,
@@ -386,6 +716,90 @@ pub(super) fn definitions(flow: &Flow) -> HashMap<String, [u8; 32]> {
 }
 
 impl Session {
+    fn inputs(&self, flow: &Flow, most: usize, purpose: Purpose) -> Option<[u8; 32]> {
+        if !self.again.is_empty() {
+            return None;
+        }
+        let mut hash = Hash::new();
+        hash.field(&self.whole);
+        hash.field(&most.to_be_bytes());
+        match purpose {
+            Purpose::Invariant(ascent) => {
+                hash.field(b"invariant trial");
+                hash.field(&ascent.to_be_bytes());
+            }
+            Purpose::Lemmas => hash.field(b"lemma search limit"),
+        }
+        hash.field(&self.arithmetic(flow));
+        let graph = (
+            &flow.lists,
+            &flow.classes,
+            &flow.wide,
+            &flow.apart,
+            flow.awake,
+            flow.brisk,
+        );
+        hash.field(format!("{graph:?}").as_bytes());
+        let rule = |hash: &mut Hash, lemma: &super::spec::Proved| {
+            let shape = (
+                &lemma.name,
+                &lemma.kinds,
+                lemma.words,
+                lemma.induction,
+                lemma.rule,
+                lemma.keeps,
+                lemma.joins,
+                &lemma.requires,
+                &lemma.ensures,
+            );
+            hash.field(format!("{shape:?}").as_bytes());
+        };
+        for def in &flow.specs {
+            let support = (
+                (&def.name, &def.kinds, def.result, &def.fields, def.words),
+                (def.descent, &def.reach, &def.lens, &def.still),
+                (&def.base, &def.step),
+                &def.carry,
+                def.fine,
+                def.rules.len(),
+            );
+            hash.field(format!("{support:?}").as_bytes());
+            for lemma in &def.rules {
+                rule(&mut hash, lemma);
+            }
+        }
+        for lemma in &flow.lemmas {
+            if matches!(purpose, Purpose::Lemmas)
+                || lemma.keeps.is_some()
+                || lemma.joins.is_some()
+                || lemma.locates()
+            {
+                rule(&mut hash, lemma);
+            }
+        }
+        Some(hash.finish())
+    }
+
+    pub(super) fn limits(&self, flow: &Flow, limit: usize) -> Option<Limits<'_>> {
+        if limit == usize::MAX {
+            return None;
+        }
+        Some(Limits {
+            store: &self.store,
+            salt: self.inputs(flow, limit, Purpose::Lemmas)?,
+            limit,
+        })
+    }
+
+    pub(super) fn trials(&self, flow: &Flow, most: usize, ascent: usize) -> Option<Trials<'_>> {
+        Some(Trials {
+            store: &self.store,
+            salt: self.inputs(flow, most, Purpose::Invariant(ascent))?,
+            specs: definitions(flow),
+            limit: most.saturating_add(ascent),
+        })
+    }
+
     pub fn salt(&self) -> &[u8] {
         &self.salt
     }
@@ -448,7 +862,7 @@ mod tests {
     fn every_source_is_in_a_key() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/flow");
         let mut found = BTreeSet::from(["flow.rs".into(), "contract.rs".into()]);
-        for (name, source) in SEARCH.iter().chain(&REST) {
+        for (name, source) in SEARCH.iter().chain(REST) {
             if *name == "cache.rs" || !name.ends_with(".rs") {
                 continue;
             }
@@ -457,23 +871,20 @@ mod tests {
                 found.insert(file.to_owned());
             }
         }
-        let mut folders = vec![root.clone()];
-        while let Some(folder) = folders.pop() {
+        let logic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../logic/src");
+        let mut folders = vec![(&root, root.clone(), ""), (&logic, logic.clone(), "logic/")];
+        while let Some((base, folder, prefix)) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    folders.push(path);
+                    folders.push((base, path, prefix));
                 } else {
-                    let name = path.strip_prefix(&root).unwrap();
-                    found.insert(name.to_str().unwrap().to_string());
+                    let name = path.strip_prefix(base).unwrap();
+                    found.insert(format!("{prefix}{}", name.display()));
                 }
             }
         }
-        let known = SEARCH
-            .iter()
-            .chain(&REST)
-            .map(|s| s.0.to_string())
-            .collect();
+        let known = SEARCH.iter().chain(REST).map(|s| s.0.to_string()).collect();
         assert_eq!(found, known);
     }
 
@@ -504,7 +915,7 @@ mod tests {
         ];
         let ours = SEARCH.iter().flat_map(|s| functions(s.1));
         let ours = ours.collect::<BTreeSet<_>>();
-        for (left, text) in REST {
+        for &(left, text) in REST {
             let theirs = functions(text);
             let module = left.split(['/', '.']).next().unwrap();
             let from = format!("use {module}::");
@@ -514,7 +925,7 @@ mod tests {
                 .flat_map(|(_, names)| words(names))
                 .map(|(_, name)| name);
             let handed = handed.collect::<BTreeSet<_>>();
-            for (name, search) in SEARCH {
+            for &(name, search) in SEARCH {
                 if name == "contract.rs" {
                     assert!(!search.contains("flow"));
                     continue;
@@ -632,6 +1043,129 @@ mod tests {
             recall(&["spec_f_same".into()], "a", "b"),
             [None, None, None]
         );
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    fn opened(path: &Path) -> Session {
+        Session {
+            store: Store::open(path, "goals", 1 << 20),
+            salt: [1; 32],
+            whole: [2; 32],
+            again: BTreeSet::new(),
+            reused: Mutex::default(),
+            counts: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn an_exhausted_lemma_search_only_skips_the_same_limited_attempt() {
+        let path = std::env::temp_dir().join(format!("pel-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut flow = Flow::default();
+        let source =
+            "lemma small(x: usize) requires x < 3 ensures x <= 3 {} fn f() -> usize { return 0; }";
+        let parsed = crate::parse::parse(source).unwrap();
+        flow.prove(&parsed.lemmas[0], false).unwrap();
+        let question = Question {
+            key: [3; 16],
+            params: vec![],
+            next: 0,
+        };
+        let first = opened(&path);
+        let limit = first.limits(&flow, 40).unwrap();
+        let stop = (45, None);
+        assert_eq!(limit.search(&question, b"a", || stop.clone()), stop);
+        let full = (46, Some(super::super::solve::FULL.to_owned()));
+        assert_eq!(limit.search(&question, b"b", || full.clone()), full);
+        first.store.save().unwrap();
+        let mut next = opened(&path);
+        let limit = next.limits(&flow, 40).unwrap();
+        assert_eq!(limit.search(&question, b"a", || panic!("repeated")), stop);
+        assert!(next.reused.lock().unwrap().is_empty());
+        assert_eq!(*next.counts.lock().unwrap(), (0, 0));
+        assert!(next.recall(&question, "checked_1").is_none());
+        let success = || (39, Some("fresh".into()));
+        assert_eq!(limit.search(&question, b"b", success), success());
+        let longer = next.limits(&flow, 50).unwrap();
+        assert_eq!(longer.search(&question, b"a", success), success());
+        assert!(next.limits(&flow, usize::MAX).is_none());
+        Arc::make_mut(&mut flow.lemmas[0]).requires.clear();
+        let changed = next.limits(&flow, 40).unwrap();
+        assert_eq!(changed.search(&question, b"a", success), success());
+        next.again.insert("checked_1".into());
+        assert!(next.limits(&flow, 40).is_none());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn invariant_trials_are_exact_and_debit_the_original_work() {
+        use crate::model::Cmp;
+        let path = std::env::temp_dir().join(format!("pel-trials-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut flow = Flow::default();
+        let fact = Fact(
+            flow.term(super::super::Node::Arg(0)),
+            Cmp::Le,
+            flow.constant(3),
+        );
+        let goal = Claim::from(fact);
+        let known = Known::default();
+        let asked = (&known, &[fact][..], &goal);
+        let lean = Lean::new(&flow);
+        let reach = Reach::of(&lean, asked);
+        let first = opened(&path);
+        let saved = first.trials(&flow, 40, 0).unwrap();
+        let found = saved.check(&flow, &lean, &reach, asked, || (true, 23));
+        assert_eq!(found, (true, 23));
+        first.store.save().unwrap();
+        let mut next = opened(&path);
+        let saved = next.trials(&flow, 40, 0).unwrap();
+        let hit = saved.check(&flow, &lean, &reach, asked, || panic!("searched again"));
+        assert_eq!(hit, found);
+        assert!(next.reused.lock().unwrap().is_empty());
+        assert_eq!(*next.counts.lock().unwrap(), (0, 0));
+        for trials in [next.trials(&flow, 41, 0), next.trials(&flow, 40, 1)] {
+            let changed = trials
+                .unwrap()
+                .check(&flow, &lean, &reach, asked, || (false, 26));
+            assert_eq!(changed, (false, 26));
+        }
+        let bare: Asked = (&known, &[], &goal);
+        let less = Reach::of(&lean, bare);
+        assert_eq!(
+            saved.check(&flow, &lean, &less, bare, || (false, 27)),
+            (false, 27)
+        );
+        assert_eq!(
+            saved.check(&flow, &lean, &less, bare, || panic!("lost cost")),
+            (false, 27)
+        );
+        let mut other = flow.clone();
+        other.brisk = true;
+        let quick = next.trials(&other, 40, 0).unwrap();
+        let quick_lean = Lean::new(&other);
+        let quick_reach = Reach::of(&quick_lean, asked);
+        let decision = quick.check(&other, &quick_lean, &quick_reach, asked, || (false, 9));
+        assert_eq!(decision, (false, 9));
+        other.brisk = false;
+        other.constant(9);
+        let other_lean = Lean::new(&other);
+        let other_reach = Reach::of(&other_lean, asked);
+        let trial = next.trials(&other, 40, 0).unwrap();
+        let decision = trial.check(&other, &other_lean, &other_reach, asked, || (true, 12));
+        assert_eq!(decision, (true, 12));
+        let key = Question::bounded(&saved.salt, &saved.specs, &flow, asked, &lean, &reach);
+        let mut expensive = vec![1];
+        expensive.extend(41usize.to_be_bytes());
+        for damaged in [vec![], vec![2; 9], expensive] {
+            next.store.put(key, damaged);
+            assert_eq!(
+                saved.check(&flow, &lean, &reach, asked, || (true, 8)),
+                (true, 8)
+            );
+        }
+        next.again.insert("checked_2".into());
+        assert!(next.trials(&flow, 40, 0).is_none());
         std::fs::remove_dir_all(path).unwrap();
     }
 

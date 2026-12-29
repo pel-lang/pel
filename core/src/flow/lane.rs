@@ -266,6 +266,16 @@ impl Flow {
         }
     }
 
+    pub(super) fn address_step(&self, index: Term) -> (Term, u8) {
+        match self.node(index) {
+            Node::Mul(a, n) => match self.number(n).and_then(super::exponent) {
+                Some(by) => (a, by),
+                None => (index, 0),
+            },
+            _ => (index, 0),
+        }
+    }
+
     pub(super) fn settle_places(&mut self) {
         let regions = self.nodes.iter().filter_map(|n| match n {
             Node::Load(_, region, _, Size::Quad) => Some(*region),
@@ -298,13 +308,7 @@ impl Flow {
             let at = match index {
                 None => base,
                 Some(index) => {
-                    let (step, by) = match self.node(index) {
-                        Node::Mul(a, n) => match self.number(n).and_then(super::exponent) {
-                            Some(by) => (a, by),
-                            None => (index, 0),
-                        },
-                        _ => (index, 0),
-                    };
+                    let (step, by) = self.address_step(index);
                     if plain && (by == 0 || others) {
                         self.places.insert(x, (base, Step::Far(index)));
                         continue;

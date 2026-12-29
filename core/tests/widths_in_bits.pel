@@ -1,0 +1,45 @@
+spec fn cells(p: &[u8]) -> usize { p.read_u16_le(14) }
+
+fn step_past(p: &[u8], i: usize, same: bool) -> usize
+    requires p.len() == 4096, i <= cells(p)
+    ensures result <= cells(p) + 1
+{
+    let mut k = i;
+    if same { k = i + 1; }
+    return k;
+}
+
+fn width_of(x: usize) -> usize
+    requires 128 <= x, x <= 268435000
+    ensures 9 <= result, result <= 30, 1 << result <= 4 * x, 1 << result > 2 * x
+{
+    return 65 - x.leading_zeros();
+}
+
+fn mask_of(b: usize) -> usize
+    requires 1 <= b, b <= 63
+    ensures result == (1 << b) - 1
+{
+    return 18446744073709551615 >> 64 - b;
+}
+
+fn zeros_of(x: usize) -> usize
+    requires x == 268435000 || x == 1 || x == 0
+    ensures x == 0 ==> result == 64, x == 1 ==> result == 63, x > 1 ==> result == 36
+{
+    return x.leading_zeros();
+}
+
+fn set_bit(x: usize) -> usize
+    requires x & 2 == 0
+    ensures result == x + 2
+{
+    return x | 2;
+}
+
+fn mix(x: usize, y: usize) -> usize
+    requires x & y == 0, x < 1000, y < 1000
+    ensures result == x + y
+{
+    return y | x;
+}

@@ -69,6 +69,14 @@ const CASES: usize = 64;
 const FEW: usize = 8;
 const AGAIN: char = '\u{1}';
 
+impl Definition {
+    pub(super) fn case_limit(&self) -> Option<String> {
+        let count = self.cases();
+        let name = self.name.trim_start_matches("spec_");
+        (count > CASES).then(|| format!("'{name}' has {count} cases, and the compiler finds out which elements it reads for up to {CASES}, so its value is not known to survive a write to another slice; split it into smaller specification functions"))
+    }
+}
+
 impl Flow {
     pub(super) fn carry(&mut self, this: usize, def: &mut Definition) {
         if def.cases() > CASES {
@@ -157,9 +165,8 @@ impl Flow {
         let (line, name) = (self.specs[k].line, &self.specs[k].name);
         let name = name.trim_start_matches("spec_").to_string();
         if self.specs[k].reach.is_none() {
-            let count = self.specs[k].cases();
-            if count > CASES {
-                return Some(format!("line {line}: '{name}' has {count} cases, and the compiler finds out which elements it reads for up to {CASES}, so its value is not known to survive a write to another slice; split it into smaller specification functions"));
+            if let Some(reason) = self.specs[k].case_limit() {
+                return Some(format!("line {line}: {reason}"));
             }
             return Some(format!("line {line}: '{name}' {OUTSIDE}, so its value is not known to survive a write to another slice"));
         }
@@ -200,7 +207,31 @@ impl Flow {
             let x = self.term(Node::Param(p));
             near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
         }
-        (!self.entails(&near, need.goal)).then_some(need)
+        if self.entails(&near, need.goal) {
+            return None;
+        }
+        let floors = self.floors(&need.guards);
+        near.extend(floors.iter().map(|f| f.0));
+        (floors.is_empty() || !self.entails(&near, need.goal)).then_some(need)
+    }
+
+    pub(super) fn floors(&mut self, guards: &[Fact]) -> Vec<(Fact, Term, u64)> {
+        let mut all = Vec::new();
+        for &Fact(a, _, b) in guards {
+            self.subterms(a, &mut all);
+            self.subterms(b, &mut all);
+        }
+        let mut out = Vec::new();
+        for x in all {
+            let Node::Div(whole, by) = self.node(x) else {
+                continue;
+            };
+            if let Some(size) = self.number(by).filter(|&n| n > 1) {
+                let most = self.term(Node::Mul(x, by));
+                out.push((Fact(most, Cmp::Le, whole), whole, size));
+            }
+        }
+        out
     }
 
     pub(super) fn reaches_end(&mut self, this: usize, def: &Definition, x: Term) -> bool {

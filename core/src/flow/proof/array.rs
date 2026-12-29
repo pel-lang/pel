@@ -78,6 +78,10 @@ impl Writer<'_> {
             let len = self.law.signature.room(b.region);
             needs.push(format!("clear H ({}) ({len})", word(b.region.0)));
         }
+        let mut claims = self.promised();
+        if !self.behavior.finish.is_empty() {
+            claims.push(self.behavior.finish.clone());
+        }
         writeln!(
             self.out,
             r#"
@@ -86,7 +90,7 @@ define yield{tag} (r:num -> num) (h:num -> num) {formals}(after:num -> num) = {}
 define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s = ?{names} m (g:num -> num). settles s (\u. {ends}) (veil H g m) (r 30) /\ still H (r 31) g G /\ yield{tag} r h {names} m;"#,
             self.spots(),
             needs.join(" /\\ "),
-            self.promised().join(" /\\ "),
+            claims.join(" /\\ "),
         )
         .unwrap();
     }
@@ -300,13 +304,14 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         let before = std::mem::take(&mut out);
         let known = self.known(first).texts(self.flow, &plain).len();
         let entries = self.entries(first).len() + self.kept().len();
+        let initial = self.start_execution();
         let arrive = format!(
-            "{{ apply arrive{first}{} {{ intro; have calmed \"q j = r j\" {{ apply calm; assumption }}; arith }} {{ assumption | arith }} {{ apply still_same; assumption }} }}",
+            "{{ apply arrive{first}{initial}{} {{ intro; have calmed \"q j = r j\" {{ apply calm; assumption }}; arith }} {{ assumption | arith }} {{ apply still_same; assumption }} }}",
             " { assumption | arith | simp }".repeat(entries)
         );
         let arrive = match self.sunk() {
             false => arrive,
-            true => format!("{{ apply arrive{first}{} {{ intro; have away \"~(j = 31)\" {{ assumption }}; have calmed \"q j = r j\" {{ apply calm; assumption }}; rewrite [calmed]; simp [UPDATE_def, away] }} {{ rewrite [e31]; simp [UPDATE_def] }} {{ apply still_same; assumption }} }}", " { simp [UPDATE_def] | { simp [UPDATE_def] >> { assumption | arith } } }".repeat(entries)),
+            true => format!("{{ apply arrive{first}{initial}{} {{ intro; have away \"~(j = 31)\" {{ assumption }}; have calmed \"q j = r j\" {{ apply calm; assumption }}; rewrite [calmed]; simp [UPDATE_def, away] }} {{ rewrite [e31]; simp [UPDATE_def] }} {{ apply still_same; assumption }} }}", " { simp [UPDATE_def] | { simp [UPDATE_def] >> { assumption | arith } } }".repeat(entries)),
         };
         let mut line = |text: String| {
             out.push_str("  ");
@@ -448,6 +453,14 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         let mut exists = String::new();
         for v in &answers {
             write!(exists, "exists \"{v}\"; ").unwrap();
+        }
+        if !self.behavior.finish.is_empty() {
+            line(format!(
+                r#"have run "local_exit r h {shown} w"
+  {{ unfold [local_exit_def]; exists "q"; exists "e"; exists "m"; exists "A"
+    rewrite [{rules}]
+    conjs >> {{ assumption | arith | {{ intro; rewrite [view]; apply veil_out; assumption }} | {{ intro; rewrite [last]; apply veil_out; assumption }} }} }}"#
+            ));
         }
         line(format!("unfold [done{tag}_def]; {exists}exists \"w\"; exists \"veil A m g\"; split {{ rewrite [settles_def]; conjs >> {{ assumption | arith | simp }} }}"));
         line(format!("split {{ assumption }} {{ unfold [give{tag}_def]; conjs >> {{ assumption | {{ apply live_frame; assumption }} | {TRY} }} }}"));

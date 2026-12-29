@@ -87,6 +87,7 @@ impl Script {
 
     pub fn load(&mut self, text: &str) -> Res<()> {
         let toks = lex(text)?;
+        crate::resident::prepare(&toks);
         let mut p = Parser { toks: &toks, pos: 0 };
         let goals = crate::request::var("PEL_GOALS").is_ok();
         let skips = crate::request::var("PEL_SKIP_FAILED").is_ok();
@@ -110,6 +111,7 @@ impl Script {
                 got => got?,
             }
         }
+        crate::resident::finish();
         Ok(())
     }
 
@@ -123,7 +125,7 @@ impl Script {
                 let mut unit = None;
                 if let (Some(units), Some(size)) = (&mut self.units, end) {
                     let end = start + size + 1;
-                    let key = units.key(&p.toks[start..end]);
+                    let key = units.key(&p.toks[start..end], self.ctx.simp_rules());
                     if let Some(th) = units.find(&key, &name, &self.ctx.thms)? {
                         let simp = p.at("[");
                         p.pos = end;
@@ -148,10 +150,19 @@ impl Script {
                 }
                 p.need("proof")?;
                 let cmds = parse_cmds(p, "qed")?;
+                let (reused, record) = crate::resident::begin(&name, &t, &p.toks[start..p.pos], &self.ctx)?;
+                if let Some(th) = reused {
+                    self.admit(&name, &th, simp)?;
+                    self.statements.push((name, th, simp));
+                    return Ok(());
+                }
                 let began = crate::stats::on().then(std::time::Instant::now);
                 let unit = unit.filter(|(_, end)| *end == p.pos).map(|(key, _)| key);
                 let (th, open) = self.ctx.prove_open(&t, &cmds).map_err(|e| format!("{name}: {e}")).inspect_err(|_| self.unproved = true)?;
                 let result = self.save(&name, &th, simp);
+                if let (Ok(()), Some(record)) = (&result, record) {
+                    record.complete(&name, &self.ctx.thms, &open)?;
+                }
                 if let (Ok(()), Some(units), Some(key)) = (&result, &mut self.units, unit) {
                     units.learn(key, &self.ctx.thms[&name], &self.ctx.thms)?;
                 }

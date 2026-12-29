@@ -9,6 +9,7 @@ pub(super) enum Mode {
     Consume,
 }
 
+#[derive(Clone, PartialEq)]
 struct Place {
     index: usize,
     start: usize,
@@ -39,7 +40,7 @@ impl Place {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Protocol {
     inputs: Vec<Place>,
     outputs: Vec<Place>,

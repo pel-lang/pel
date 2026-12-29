@@ -10,6 +10,7 @@ const DEPTH: usize = 3;
 
 struct Trials<'a> {
     flow: &'a Flow,
+    edits: Option<&'a super::cache::Edits>,
     known: &'a Known,
     base: &'a [Fact],
     purse: usize,
@@ -19,7 +20,11 @@ impl Trials<'_> {
     fn holds(&mut self, goal: &Claim) -> Option<bool> {
         let most = self.purse.min(TRIAL);
         let left = self.purse.checked_sub(TRIAL);
-        let (found, cost) = Solver::fairly(self.flow, self.known, self.base, goal, most);
+        let search = || Solver::fairly(self.flow, self.known, self.base, goal, most);
+        let (found, cost) = match self.edits {
+            Some(edits) => edits.trial(self.flow, (self.known, self.base, goal), most, search),
+            None => search(),
+        };
         self.purse = left.map(|_| self.purse.saturating_sub(cost))?;
         Some(found)
     }
@@ -124,12 +129,13 @@ impl Flow {
         base: &[Fact],
         goal: &Claim,
         text: &mut String,
+        edits: Option<&super::cache::Edits>,
     ) {
         let mut now = goal.clone();
         let mut cases = Vec::new();
         let mut purse = PURSE;
         for _ in 0..DEPTH {
-            let Some((case, left)) = self.case(known, base, &now, purse) else {
+            let Some((case, left)) = self.case(known, base, &now, purse, edits) else {
                 break;
             };
             now.guards.push(case);
@@ -145,7 +151,7 @@ impl Flow {
                 texts.join(" and ")
             ));
         }
-        if let Some((name, parts)) = self.broken(known, base, &now, purse) {
+        if let Some((name, parts)) = self.broken(known, base, &now, purse, edits) {
             let texts = parts.iter().map(|c| self.voiced(known, c));
             let texts = texts.map(|t| format!("`{t}`")).collect::<Vec<_>>();
             out.push(format!("not shown of '{name}': {}", texts.join(", ")));
@@ -162,6 +168,7 @@ impl Flow {
         base: &[Fact],
         goal: &Claim,
         purse: usize,
+        edits: Option<&super::cache::Edits>,
     ) -> Option<(String, Vec<Claim>)> {
         let Fact(a, Cmp::Eq, b) = goal.goal else {
             return None;
@@ -180,6 +187,7 @@ impl Flow {
         let flow = &*self;
         let mut trials = Trials {
             flow,
+            edits,
             known,
             base,
             purse,
@@ -205,6 +213,7 @@ impl Flow {
         base: &[Fact],
         goal: &Claim,
         purse: usize,
+        edits: Option<&super::cache::Edits>,
     ) -> Option<(Fact, usize)> {
         let mut tests = Vec::new();
         for x in [goal.goal.0, goal.goal.2] {
@@ -217,6 +226,7 @@ impl Flow {
         let flow = &*self;
         let mut trials = Trials {
             flow,
+            edits,
             known,
             base,
             purse,

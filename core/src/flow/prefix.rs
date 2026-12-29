@@ -36,7 +36,7 @@ fn truth(e: &Expr) -> Option<bool> {
     }
 }
 
-fn guard(g: &mut Guard) {
+pub(crate) fn guard(g: &mut Guard) {
     match g {
         Guard::Test(line, Condition(a, op @ (Cmp::Eq | Cmp::Ne), b)) => {
             let (found, other) = match (&a, &b) {

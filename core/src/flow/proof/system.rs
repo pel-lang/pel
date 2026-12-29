@@ -76,7 +76,15 @@ pub(super) struct Ended {
 }
 
 pub(super) fn ended(flow: &Flow) -> Ended {
-    let words = flow.replies().split_off(flow.answers.max(1));
+    ended_after(flow, flow.answers.max(1))
+}
+
+pub(super) fn published(flow: &Flow) -> Ended {
+    ended_after(flow, 1)
+}
+
+fn ended_after(flow: &Flow, told: usize) -> Ended {
+    let words = flow.replies().split_off(told);
     let all = |f: &dyn Fn(usize) -> String| words.iter().map(|&k| f(k)).collect::<Vec<_>>();
     let names = all(&answer).join(" ");
     let formals = all(&|k| format!("({}:num) ", plain(Slot::Answer(k)))).concat();
@@ -813,7 +821,7 @@ qed
             true => format!("unfold [need{tag}_def]; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}"),
             false => format!("unfold [need{tag}_def]; conjs >> assumption"),
         };
-        let ended = ended(self.flow);
+        let ended = published(self.flow);
         let (names, given_names) = (ended.names, ended.given);
         let own = match tag {
             0 => format!("have equal \"give0 r h v {names} m = agreed r h v {names} m\" {{ rewrite [give0_def, agreed_def, reflexive] }}; unfold_at gave [equal]; assumption"),

@@ -14,7 +14,7 @@ pub enum Word {
     Num(u64),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pages {
     pub name: String,
     pub unit: Unit,
@@ -34,7 +34,7 @@ impl Pages {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct System {
     pub line: usize,
     pub kernel: Kernel,

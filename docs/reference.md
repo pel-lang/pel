@@ -692,9 +692,17 @@ fn split(n: usize, d: usize) -> (usize, usize)
 let (q, r) = split(n, 10);
 ```
 
-A private function can return up to eight words. A slice takes two
-words in either direction. A `pub fn` returns at most two words, in `x0`
-and `x1`, like a C struct of two words.
+Public and private Pel functions can return up to eight words. The first
+word goes in `x0`, the next in `x1` and so on through `x7`. Count the fields
+of a struct in declaration order and the elements of an array in index
+order. A slice takes two words. Only [private helpers](#borrowing-a-slice)
+can return a borrowed slice.
+
+For example, a result of type `(usize, usize, error)` puts `result.0` in
+`x0`, `result.1` in `x1` and `result.2` in `x2`. A proof from the Pel source
+binds the postconditions to those registers. [Contract files](#contract-files)
+and [cleared functions](#clearing-what-a-call-leaves-behind) allow at most
+two result words.
 
 The compiler proves each function once. A call relies only on the
 contract of the called function, and the caller proves what it
@@ -1320,6 +1328,9 @@ reaches. So a rule must ask for everything that it needs.
 `stack N` after the result type lets the selected function and its helpers
 use up to `N` bytes below the stack pointer. `N` is a multiple of 16.
 Without this clause the image uses no stack.
+[`pel build --library --infer-stack`](library.md#exporting-a-helper-that-needs-stack-space)
+can write a standalone entry with its own explicit bound for an acyclic
+function. The original source retains its meaning.
 
 The bound is part of the public contract. The caller must provide an aligned
 stack pointer and `N` readable and writable bytes below it that do not
@@ -1404,7 +1415,7 @@ fn letter(n: usize) -> usize
   [during the call](#what-the-system-may-change-during-a-call). `pel verify` takes a package of
   [other tools](../core/check/README.md) only with `stack 0`.
 - The caller must be able to read the machine code itself, because its tables lie there.
-- At most two results. A constant must not have the name of a parameter or of the result.
+- At most two result words. A constant must not have the name of a parameter or of the result.
 - The name of the function and the names of the parameters do not matter. The order of the
   clauses and the text of each `spec fn` do.
 - `pel verify` also takes a proof that [other tools](../core/check/README.md) wrote, for machine
@@ -1549,6 +1560,12 @@ The code may keep values on its stack, up to 4096 bytes, or as many as `stack N`
 word, raises it before each return, and reads and writes numbers of 32 or 64 bits there.
 
 ### Arguments and results in C
+
+Returning three to eight words in registers is a Pel calling convention.
+For a function with that many result words, `pel build --library` writes
+an object without a C header. If a header already exists beside the
+requested object, the build refuses to replace either file. For a C caller,
+use a wrapper that writes the extra values to a buffer supplied by the caller.
 
 Check the contract against your C prototype. `pel check --code` uses the types in the contract.
 It accepts at most eight argument words. A slice such as `&[u8]` stands for two arguments,
@@ -1876,7 +1893,15 @@ with error 12 without calling the system to map that slice.
 
 [Sorting lines](programs/sort_lines.md) uses buffers sized by the file
 and its line count. `pel build` supports `pages` on Linux and macOS.
-`pel check` rejects it until the mapping and release have a machine-code proof.
+
+To check an allocation in its linked helper, build with `--locate NAME`
+and use [`pel check --pages NAME --program FILE`](../core/README.md#checking-a-page-allocation-in-the-executable).
+The result distinguishes checked blocks from an entry-to-return proof
+conditional on a body contract. Add `--definition` to check the body
+too. This requires a single status result and a body whose result can
+be derived from the incoming words without accessing the mapped data.
+The check applies to the named helper. Verification of the enclosing
+program remains open.
 
 ### Passing an error on
 
@@ -2406,7 +2431,8 @@ and new input form a batch.
 | | At most |
 | --- | ---: |
 | input words of a public function, counting two per slice | 20 |
-| words returned by a public function | 2 |
+| words returned by a public Pel function | 8 |
+| result words in a contract file or a `cleared` function | 2 |
 | private input and local array slots, counting two per array | 256 |
 | input words in a private call with a proof | 20 |
 | words returned by a private helper | 8 |
@@ -2486,6 +2512,266 @@ limit of a variable.
 
 `pel build --library --checks` does the same for a function that another language calls. Link it with
 [checks.c](../core/checks.c), which prints the message.
+
+### Checking one function in an executable
+
+Suppose `app.pel` has a public program `run` that calls a public function
+`successor`. Keep the function under its own name in the executable, prove it
+separately and check that proof against the file you will run.
+
+```sh
+pel build app.pel run --isolate successor --out app
+pel check app.pel successor --out proof
+pel verify proof app.pel successor --program app --json
+```
+
+The build checks no proof. For an exact match, look for `accepted` set to
+`true`, `program.name` equal to `successor` and no `program.behind`. The
+proved bytes must occur once in the file. If only the bytes match,
+`program.name` can be `null`. The proof covers the named code under its entry conditions.
+It leaves open whether the program ever calls it, whether callers meet those
+conditions and what the rest of the executable does.
+
+Repeat `--isolate NAME` for distinct functions reachable by calls from the
+program. No selected function may call another selected function, even through
+a helper. Each needs a concrete, non-inline Pel body. The program entry,
+recursive functions, system calls and functions taking `&mut Threads` cannot
+be selected. Ordinary `pel check --out` requires `pub fn`. To check a
+private function against the result and memory changes derived from its
+body, use [`--definition`](../core/README.md#checking-the-result-of-a-written-function).
+To check the steps of the written body, select [`--execution`](../core/README.md#checking-loops-against-the-source).
+The returned words and final memory must be reachable under the local
+execution rules. These include evaluated operations even when their
+results are unused. For each reached [helper call](../core/README.md#what-a-call-means),
+the rules bind its arguments, its memory before and after the call, its
+returned values and its contract. Some inlined calls can also be proved.
+Name the function in its defining file. This also lets `pel build --library`
+produce a separate object for a private helper without changing which
+names other Pel modules can import.
+
+To select functions from a program and its imports, supply the same public
+entry used for the build. Use the names of the isolated functions as they
+appear in that program.
+
+```sh
+pel check app.pel one two --entry run --definition --program app --out proofs
+pel verify proofs app.pel one two --entry run --definition --program app --python
+```
+
+Both commands derive the required definitions from local source. Each
+proof covers one named function under its own entry conditions. The
+checker replays the proof on the bytes found at that symbol. A group
+stores a separate bundle under `symbols/NAME` for each member. A single
+function uses the usual bundle layout. A separate `--object`, `--image`
+or `--write-contract` applies to one function at a time. With multiple
+functions, `--json` returns a `definitions` array. Only a successful
+check of every member publishes a group.
+
+For live feedback, use `pel check` with `--watch --json` and omit
+`--out`, `--write-contract` and `--seconds`. Each result describes
+one snapshot of the inputs. The field `proof_reused` reports reuse of
+unchanged code and its definition. Even on reuse the checker binds the
+result to the current executable. `program_status` remains `open`
+because those proofs leave the rest of the program unchecked.
+
+An isolated function returns at most eight words. It takes at most 20 input
+words, or 12 if it declares `with io`. Count two per slice. From the ninth word on,
+scalar arguments must be `usize` or `u64`. The caller may need a larger
+[stack bound](#stack-frames) to pass those words on the stack and save
+registers. That extra calling code lies outside the named region.
+
+For an executable, use a public program taking command-line arguments.
+Builds with `fn main()`, `--contract`, `--fastest`, `--checks`
+or `--checks-needed` cannot use `--isolate`. For a scalar library, see
+[checking a caller and its helpers](#checking-a-scalar-caller-and-its-helpers-together).
+
+Use `--locate NAME` to label the code of a helper that the compiler
+already keeps in the program. The helper retains its internal calling
+convention. If the compiler has inlined every call and removed the body,
+there is no such region and the build reports an error. A label alone
+gives no proof about the helper or its callers.
+
+For a helper that acquires pages, `--pages` checks the allocation and
+release sites at their actual offsets. For example, save the
+[example program](../core/tests/page_frames.py) in `SOURCE` as `ticket.pel`
+and run the following commands.
+
+```sh
+pel build ticket.pel dispatch --system linux --locate ticket --out ticket
+pel check ticket.pel dispatch --pages ticket --program ticket --out page-proof
+pel verify page-proof ticket.pel dispatch --pages ticket --program ticket --python --json
+```
+
+The reply identifies the selected sites under `layout.mappings`. The check
+leaves the rest of the helper, its callers and the program open.
+
+### Build and check while editing
+
+Build and check isolated helpers in one session as you edit.
+
+```sh
+pel build app.pel run --isolate successor --out app --watch --prove --json
+```
+
+The executable is ready as soon as the build succeeds. Proofs run in
+the background. A later edit can start a new build while a check is
+in progress. Pel drops superseded replies and keeps the last successful
+executable after a build error.
+
+With `--json`, each line is a `build` or `definitions` event. Match
+`revision` and `snapshot` within a session. A successful build also
+reports the SHA-256 digest of the executable. A definitions event for
+that revision has the same digest. Look for `accepted` and the linked
+receipt of each function. `proof_work` describes the work before the
+placement check and is empty when the last proof was reused. The receipt
+reports the placement check itself. A failed build has no matching
+definitions event.
+
+Only `--isolate` requests a definition here. A `--locate` label adds
+no proof. The surrounding program remains open. To keep a proof bundle,
+run `pel check` on the saved program and source.
+
+To check a fixed proof against each new build, start the verifier in a
+second terminal once you have the executable and proof.
+
+```sh
+pel build app.pel run --isolate successor --out app --watch
+pel verify proof app.pel successor --program app --watch --json
+```
+
+The builder watches the program and its imports. It keeps reusable functions
+in memory and replaces the executable only after a successful build. Save
+`--obligations` separately in a single build. A rebuild checks no proof.
+
+The verifier pins a copy of the proof at startup. On a change to the source,
+its imports or the executable it checks the current selection and requires
+an exact named match in the new file. Previously checked proof steps may be
+reused in the same process. Each reply identifies its inputs and the scope
+of the claim. Restart the verifier to use a different proof. If a build
+failed, the executable still belongs to the last successful build.
+
+### Checking calls through the return
+
+Use `--calls` with one isolated scalar helper to check the call instructions,
+any adapter, the helper against its generated definition and the return to
+each continuation. For example, run these commands from the repository root.
+
+```sh
+source=core/examples/disk_server.pel
+pel build "$source" disk_server --isolate tcp_cells --isolate scan_kind \
+    --isolate collection_kind --locate start_server -o server
+pel check "$source" tcp_cells --definition --entry disk_server \
+    --program server --calls --out calls
+pel verify calls "$source" tcp_cells --definition --entry disk_server \
+    --program server --calls --python --json
+```
+
+Both commands independently rebuild the program body from local source,
+check its placement against the executable and select calls from the
+compiler's instruction records. No list of offsets or prior proof of
+the helper is needed. The `calls` array identifies the callers and file
+offsets. The `adapter` object reports the frame, stack words and saved x15.
+The receipt covers every byte from the start of the compiled body through
+the end of the named helper. The launcher and the rest of the executable
+are outside this interval.
+
+At each reported branch, the theorem assumes loaded protected code, an
+aligned stack pointer, word-sized inputs and read and write permission
+for any adapter frame below the stack pointer. It proves argument delivery
+and return to the next instruction with the helper's unique scalar result
+in x0. The helper must preserve memory. The adapter may change its scratch
+frame. Reaching those branches, establishing their inputs and executing
+the surrounding program remain open. The list makes no claim about other
+ways to call the helper.
+
+The definition generator must support the helper, including its parameter
+limit. Additional entry conditions must follow from the branch assumptions.
+The checked interval must be smaller than one MiB. This mode needs an exact
+rebuild and has no `--watch` option. See the [call proof guide](../core/author/invoke.md)
+for the detailed assumptions and the separate workflow for explicit offsets.
+
+### Checking a scalar caller and its helpers together
+
+To check the result all the way from a caller's entry to its return, build
+one library symbol with separate code for each helper. For example, save
+this as `pair.pel`.
+
+```pel
+fn half(n: usize) -> usize {
+    return n / 2;
+}
+
+pub fn combine(n: usize) -> usize stack 64 {
+    let x = half(n);
+    let y = half(x);
+    return x + y;
+}
+```
+
+```sh
+pel build pair.pel combine --library --isolate half -o pair.o
+pel check pair.pel combine --definition --isolate half --object pair.o --out proof
+pel verify proof pair.pel combine --definition --isolate half --object pair.o --python
+```
+
+The object exports `combine`. Its code includes both calls, the instructions
+after each call and one copy of `half` compiled as a separate function.
+The proof establishes that for every word `n`, `combine` returns
+`n / 2 + (n / 2) / 2` with integer division and no overflow. It covers the
+values kept across calls and proves that each call satisfies the helper's
+entry conditions. It also covers restoration of the stack pointer, return
+to the original link address and preservation of memory outside the
+[declared stack frame](#stack-frames). In this example the caller must
+provide an aligned stack pointer and 64 readable and writable bytes below
+it. The usual code placement and protection conditions apply.
+
+Use `--program PATH` after linking `pair.o` into a native executable to
+check the bytes at the exported `combine` symbol. The proof starts there.
+Execution before that entry or after its return remains open. The helper
+has no separate exported name. With `--json`, `caller.bytes` and
+`caller.sha256` describe the caller alone. Each entry of `caller.helpers`
+gives the helper's offset `at`, length, digest and `calls`. All these byte
+offsets are relative to the start of `combine`. The proved image includes
+the caller and all its helpers. The `program.padding` field reports any
+macOS alignment padding after those bytes separately.
+
+Repeat `--isolate NAME` for every helper reached directly or through
+another helper. Multiple callers inside the symbol can use one copy of a
+helper. For example, in the Pel checkout, `why_define` calls `number_at`
+both directly and through `pick`.
+
+```sh
+file=core/examples/refusal.pel
+pel build "$file" why_define --library --isolate pick --isolate number_at -o why_define.o
+pel check "$file" why_define --definition --isolate pick --isolate number_at \
+    --object why_define.o --out why_proof
+pel verify why_proof "$file" why_define --definition --isolate pick --isolate number_at \
+    --object why_define.o --python
+```
+
+In the JSON report, `kind` is `leaf` for a helper such as `number_at` with
+no further calls. The proof commands also compare its bytes with a fresh
+standalone build. A helper such as `pick` has `kind` set to `internal`.
+It uses the private calling convention within the symbol. Each helper's
+`sites` lists the immediate `caller` and byte offset `at` of each call.
+A shared helper has one instruction proof in the symbol, and the proof
+checks the arguments and conditions at each call.
+
+Use nonrecursive functions taking up to eight input words. A word argument
+uses one register and a read-only slice uses two, for its pointer and
+length. Each result is a word or a Boolean. The caller must provide
+readable slices and satisfy the source preconditions. For example,
+`why_define` requires at least `LOG` elements in `s` and `o < NONE`.
+The helper bodies must be available and cannot be marked `inline`.
+This mode needs a supported generated definition and excludes writable
+buffers, local arrays, tables, I/O and call adapters. Omit `--entry`,
+`--calls` and `--watch`. The separate rules for isolating named functions
+in executable builds still apply there.
+
+The build checks no proof. Both proof commands recompile the selected
+source and check placement of every helper and direct call. Changing a
+helper can leave all its callers' instructions unchanged while changing
+the result. Recheck the whole symbol after the edit.
 
 ## Speed
 

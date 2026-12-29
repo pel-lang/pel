@@ -1,8 +1,8 @@
 use system;
 use files: open_input;
 use bytes: copy, same;
-use btree_page: PAGE, KEY_MOST;
-use btree_store: Store, CELLS, FIRST_FRAME, READS, EDITS, DAMAGED, SMALL, LARGE, ABSENT;
+use btree_page: PAGE, KEY_MOST, LOW32;
+use btree_store: Store, CELLS, FIRST_FRAME, READS, EDITS, DAMAGED, SMALL, LARGE, ABSENT, DEEPEST, cache_ready, cache_right, cache_opened;
 use btree;
 
 struct TreeBuffers { state: &mut [u64], cache: &mut [u8] }
@@ -148,16 +148,22 @@ fn timed_decode(buf: &[u8], used: usize, now: usize) -> (Timed, error)
     return timed_header(buf, used, now);
 }
 
-fn timed_get(db: TimedStore, key: &[u8], now: usize) -> (Timed, error) with io
-    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME
-    ensures result.0.present == true ==> result.1 == 0 && timed_live(result.0.deadline, now) == true &&
+pub fn timed_get(db: TimedStore, key: &[u8], now: usize) -> (Timed, error) with io
+    stack 4096
+    requires db.tree.state.len() >= CELLS, db.tree.cache.len() >= PAGE * FIRST_FRAME,
+        cache_ready(db.tree.state, db.tree.cache) == true,
+        Store::at(db.tree.state).root_stamp <= LOW32, Store::at(db.tree.state).depth <= DEEPEST
+    ensures cache_right(db.tree.state, db.tree.cache) == true, result.0.present == true ==> result.1 == 0 && timed_live(result.0.deadline, now) == true &&
             timed_record(db.scratch, TIMED_PREFIX + result.0.size) == true &&
             TIMED_PREFIX + result.0.size <= db.scratch.len() && result.0.deadline == TimedHeader::at(db.scratch).deadline,
         result.0.present == true ==> result.0.kind == timed_type(TimedHeader::at(db.scratch).tag),
         result.0.present == false ==> result.0.size == 0 && result.0.deadline == 0 && result.0.kind == 0
 {
     let mut name: [u8; 512];
-    if key.len() > TIMED_KEY { return (timed_missing(), LARGE); }
+    if key.len() > TIMED_KEY {
+        cache_opened(db.tree.state, db.tree.cache);
+        return (timed_missing(), LARGE);
+    }
     let n = timed_key(name, key);
     let found = btree_get(db.tree.state, db.tree.cache, name[..n], db.scratch);
     if found.status == ABSENT { return (timed_missing(), 0); }

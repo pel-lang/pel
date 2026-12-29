@@ -379,3 +379,9 @@ bridge define handed f5fb2d7ad0e32417
 bridge define conforms_io a2478c9bd59caae4
 bridge define conforms_io_data 49324d2f06342916
 bridge define answerable da992e5e8955ecad
+bridge define covers 1b838ff4fb736284
+bridge define anywhere 5db618e69a54ef37
+bridge define off_stack 45d55cf8c49b1bde
+bridge define halts 96b8c965865256df
+bridge define halted a937971b97a2861b
+bridge define halting 61c53115ccfb15a9

@@ -15,6 +15,7 @@ pub(in crate::flow) struct Table {
     pub choices: Vec<(usize, usize)>,
     pub other: (usize, usize),
     pub links: BTreeSet<usize>,
+    pub packed: bool,
     pub shift: u8,
     pub base: usize,
 }
@@ -25,6 +26,10 @@ impl Table {
         let all = self.choices.iter().map(|c| c.1);
         all.filter(|&to| seen.insert(to)).collect()
     }
+}
+
+pub(in crate::flow) fn dense(count: u64, leaves: usize) -> bool {
+    count <= u64::from(LIMIT) && count <= (SPARSE * leaves) as u64
 }
 
 pub(super) fn wanted() -> bool {
@@ -45,6 +50,10 @@ impl Flow {
         plans: &BTreeMap<usize, Plan>,
         fused: &BTreeSet<usize>,
     ) -> Option<Table> {
+        self.mapping(k, |j| plans[&j].computed.is_empty() && !fused.contains(&j))
+    }
+
+    pub(super) fn mapping(&self, k: usize, allowed: impl Fn(usize) -> bool) -> Option<Table> {
         let End::Branch(fact, ..) = self.blocks[k].end else {
             return None;
         };
@@ -57,8 +66,7 @@ impl Flow {
                 && same
                 && block.entries.len() == 1
                 && block.loops == self.blocks[k].loops
-                && plans[&j].computed.is_empty()
-                && !fused.contains(&j)
+                && allowed(j)
         };
         let mut links = BTreeSet::new();
         let mut count = 0;
@@ -108,13 +116,14 @@ impl Flow {
             choices,
             other,
             links,
+            packed: false,
             shift: 0,
             base: 0,
         };
         let leaves = table.leaves();
         let distinct = leaves.len();
         let entered = leaves.iter().all(|&to| self.blocks[to].params.is_empty());
-        let dense = usize::from(count) <= SPARSE * distinct;
+        let dense = dense(u64::from(count), distinct);
         (distinct >= LEAST && dense && entered).then_some(table)
     }
 
@@ -219,7 +228,9 @@ pub(super) fn furnish(
         *lengths.entry(*i).or_default() += segments[k].code.len();
     }
     let size = |to: &usize| 4 * lengths[&order.run[to]];
-    let roots = segments.iter().filter(|(_, s)| s.table.is_some());
+    let roots = segments
+        .iter()
+        .filter(|(_, s)| s.table.as_ref().is_some_and(|t| !t.packed));
     let roots = roots.map(|(&k, _)| k).collect::<Vec<_>>();
     let mut outside = BTreeSet::new();
     let mut shifts = BTreeMap::new();

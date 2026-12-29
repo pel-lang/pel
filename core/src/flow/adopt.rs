@@ -93,20 +93,22 @@ pub(super) fn turned(function: &mut Function) {
         }
         2 => turn_all(&mut function.body, &ahead),
         WRITTEN => function.body = write_out(&function.body, &mut 0),
-        _ => {
-            let line = function.body.first().map_or(function.line, |l| l.0);
-            let zero = |width: Width| match width {
-                Width::Bool | Width::Enum(_) => Expr::Variant(width, 0),
-                _ => Expr::Num(0),
-            };
-            let mut all = function.results().into_iter().map(zero).collect::<Vec<_>>();
-            let last = match all.len() {
-                1 => Stmt::Return(all.remove(0)),
-                _ => Stmt::Give(all),
-            };
-            function.body = vec![Line(line, last)];
-        }
+        _ => signature_only(function),
     }
+}
+
+pub(super) fn signature_only(function: &mut Function) {
+    let line = function.body.first().map_or(function.line, |l| l.0);
+    let zero = |width: Width| match width {
+        Width::Bool | Width::Enum(_) => Expr::Variant(width, 0),
+        _ => Expr::Num(0),
+    };
+    let mut all = function.results().into_iter().map(zero).collect::<Vec<_>>();
+    let last = match all.len() {
+        1 => Stmt::Return(all.remove(0)),
+        _ => Stmt::Give(all),
+    };
+    function.body = vec![Line(line, last)];
 }
 
 fn write_out(lines: &[Line], copies: &mut usize) -> Vec<Line> {
@@ -307,6 +309,7 @@ struct Walk<'a> {
     made: BTreeMap<usize, Term>,
     passed: BTreeSet<usize>,
     plan: BTreeMap<usize, Vec<Term>>,
+    step_proofs: BTreeMap<usize, Vec<(Fact, String)>>,
     known: Vec<Fact>,
     open: Vec<(usize, usize, State)>,
     free: bool,
@@ -364,6 +367,14 @@ fn carries(code: &mut [Insn], steps: &mut [Scalar]) {
 }
 
 pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), String> {
+    read(part, bytes, free, alone())
+}
+
+pub(super) fn leaf(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
+    read(part, bytes, true, true)
+}
+
+fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), String> {
     let words = bytes
         .chunks(4)
         .map(|w| w.try_into().map(u32::from_le_bytes));
@@ -467,10 +478,10 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), Str
             start.insert(r, x);
         }
     }
-    part.flow.bare = alone();
+    part.flow.bare = bare;
     part.flow.others = true;
     part.flow.twins.clone_from(&part.law.signature.twins);
-    if !alone() && !part.flow.twins.is_empty() {
+    if !bare && !part.flow.twins.is_empty() {
         return Err("'same or apart' has no reading here for code with a loop".into());
     }
     let mut needed = live(&steps);
@@ -499,6 +510,7 @@ pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), Str
             made: BTreeMap::new(),
             passed: BTreeSet::new(),
             plan: BTreeMap::new(),
+            step_proofs: BTreeMap::new(),
             known: Vec::new(),
             open: Vec::new(),
             free,
@@ -810,10 +822,11 @@ impl Walk<'_> {
             };
         }
         self.at.insert(k, at);
-        if alone() {
+        if self.flow.bare {
             self.made.clear();
             self.passed.clear();
             self.plan.clear();
+            self.step_proofs.clear();
         }
         let mut segment = Segment {
             offset: 4 * at,
@@ -855,7 +868,7 @@ impl Walk<'_> {
         segment.entry = state.iter().map(|(&r, &x)| (x, r)).collect();
         segment.seats = state.iter().map(|(&r, &x)| (r, x)).collect();
         match end {
-            End::Return(..) if alone() && self.splits(k, at, &state, &mut segment)? => {}
+            End::Return(..) if self.flow.bare && self.splits(k, at, &state, &mut segment)? => {}
             End::Return(..) if versioned() && self.exit(k, at, &state, &mut segment)? => {}
             End::Return(line, answers) => {
                 let count = answers.len();
@@ -877,7 +890,7 @@ impl Walk<'_> {
                 if let Some(all) = given.collect::<Option<Vec<_>>>().filter(|_| self.free) {
                     self.flow.blocks[k].end = End::Return(line, all);
                 }
-                if alone() {
+                if self.flow.bare {
                     self.told_of(k);
                 }
             }
@@ -961,6 +974,11 @@ impl Walk<'_> {
         segment.hops = segment.passed.iter().filter(sure).copied().collect();
         let plan = self.plan.iter().filter(|e| own.contains(e.0));
         segment.plan = plan.map(|(&i, all)| (i - at, all.clone())).collect();
+        segment.step_proofs = self
+            .step_proofs
+            .range(own)
+            .map(|(&i, pairs)| (i - at, pairs.clone()))
+            .collect();
         self.segments.insert(k, segment);
         Ok(())
     }
@@ -1326,10 +1344,17 @@ impl Walk<'_> {
         } else {
             let stop = self.run(at, state.clone(), memory, |_, _| false)?;
             let step = self.steps[stop.at];
-            let (to, always) =
-                lands(self.steps, stop.at).ok_or("a return before a branch".to_string())?;
+            let byte = 4 * stop.at;
+            let (to, always) = lands(self.steps, stop.at).ok_or_else(|| {
+                let op = if step == Scalar::Ret {
+                    "return"
+                } else {
+                    "stop"
+                };
+                format!("a {op} at byte {byte} before a branch")
+            })?;
             if always {
-                return Err(Wrong::Not("a jump before a branch".into()));
+                return Err(Wrong::Not(format!("a jump at byte {byte} before a branch")));
             }
             segment.code = self.code[at..=stop.at].to_vec();
             let test = self.test(step, &stop)?;
@@ -1531,6 +1556,22 @@ impl Walk<'_> {
         }
     }
 
+    fn quotient_bounds(&mut self, mut value: Term) {
+        while let Node::Div(n, d) = self.flow.node(value) {
+            if !self.flow.number(d).is_some_and(|k| k > 0) {
+                break;
+            }
+            let product = self.flow.term(Node::Mul(value, d));
+            let lower = Fact(product, Cmp::Le, n);
+            if self.known.contains(&lower) {
+                break;
+            }
+            let next = self.flow.term(Node::Add(product, d));
+            self.known.extend([lower, Fact(n, Cmp::Lt, next)]);
+            value = n;
+        }
+    }
+
     fn known_store(&mut self, node: Node) -> Term {
         let own = self.flow.term(node);
         let Node::Store(from, region, index, value, size) = node else {
@@ -1670,7 +1711,7 @@ impl Walk<'_> {
 
     fn bounded(&mut self, x: Term) -> Term {
         if let Node::Sub(a, k) = self.flow.node(x) {
-            let far = self.flow.number(k).filter(|k| *k > 0 && alone());
+            let far = self.flow.number(k).filter(|k| *k > 0 && self.flow.bare);
             if let Some(far) = far.filter(|_| !self.flow.entails(&self.known, Fact(k, Cmp::Le, a)))
             {
                 let far = self.flow.constant(far.wrapping_neg());
@@ -1719,7 +1760,7 @@ impl Walk<'_> {
     }
 
     fn bit(&mut self, x: Term, at: usize) -> Result<Term, String> {
-        if !alone() || self.flow.number(x).is_some() || !self.fits(x, 1) {
+        if !self.flow.bare || self.flow.number(x).is_some() || !self.fits(x, 1) {
             return Ok(x);
         }
         let (zero, one) = (self.flow.constant(0), self.flow.constant(1));
@@ -2049,8 +2090,42 @@ impl Walk<'_> {
     }
 
     fn excluded(&mut self, step: Scalar, stop: &Stop) -> bool {
-        let test = self.test(step, stop);
-        test.is_ok_and(|test| self.flow.entails(&self.known, test.invert()))
+        let Ok(test) = self.test(step, stop) else {
+            return false;
+        };
+        let guard = test.invert();
+        if self.flow.entails(&self.known, guard) {
+            return true;
+        }
+        let mut terms = Vec::new();
+        self.flow.subterms(guard.0, &mut terms);
+        self.flow.subterms(guard.2, &mut terms);
+        let mut pairs = Vec::new();
+        let mark = self.known.len();
+        for word in terms {
+            let Node::Wrap(a) = self.flow.node(word) else {
+                continue;
+            };
+            if let Some(rest) = self.flow.word_residue(a, &self.known) {
+                let fact = Fact(word, Cmp::Eq, rest);
+                pairs.push((fact, self.flow.word_proof(word, rest)));
+                self.known.push(fact);
+            }
+        }
+        let mut holds = !pairs.is_empty() && self.flow.entails(&self.known, guard);
+        if !holds {
+            if let Some((fact, proof)) = self.flow.quotient_guard(guard, &self.known) {
+                pairs.push((fact, proof));
+                self.known.push(fact);
+                self.quotient_bounds(fact.2);
+                holds = self.flow.entails(&self.known, guard);
+            }
+        }
+        self.known.truncate(mark);
+        if holds {
+            self.step_proofs.insert(stop.at, pairs);
+        }
+        holds
     }
 
     fn act(
@@ -2600,10 +2675,25 @@ impl Walk<'_> {
             Scalar::Single(op) => (op.written(), self.single(at, op, state)?),
             _ => return Err(format!("the word at byte {} has no reading here", 4 * at)),
         };
+        let value = if let Some((q, proof)) = self.flow.wide_quotient(value, &self.known) {
+            let mut pairs = Vec::new();
+            if let Node::Div(a, _) = self.flow.node(value) {
+                if self.flow.upper(a).is_some() {
+                    let cap = self.flow.constant(u64::MAX - 1);
+                    pairs.push((Fact(a, Cmp::Le, cap), format!("apply high_most >> {SMALL}")));
+                }
+            }
+            pairs.push((Fact(value, Cmp::Eq, q), proof));
+            self.step_proofs.insert(at, pairs);
+            q
+        } else {
+            value
+        };
         plan.push(value);
         self.made.insert(at, value);
         self.plan.insert(at, plan);
         if d != 31 {
+            self.quotient_bounds(value);
             state.insert(d, value);
         }
         Ok(())

@@ -28,7 +28,7 @@ def relative(marks, start, end):
     return [m - start for m in marks[bisect_left(marks, start):bisect_left(marks, end)]]
 
 
-def linux(data):
+def linux(data, mirrors=False):
     machine = struct.unpack_from("<H", data, 18)[0]
     if machine != 183:
         raise Unread("the file is not for ARM64")
@@ -41,19 +41,26 @@ def linux(data):
             marks.setdefault(row[7], []).extend(r[0] for r in table(data, row[4], "<QQq", row[5] // 24))
     for entries in marks.values():
         entries.sort()
-    found = []
+    found, tables = [], {}
     for kind, place, size, link in ((r[1], r[4], r[5], r[6]) for r in rows if r[1] in (2, 11)):
         names = rows[link][4]
         for name, info, _, section, value, length in table(data, place, "<IBBHQQ", size // 24):
             if info & 15 == 2 and 0 < section < count and rows[section][2] & 4:
+                label = word(data[names + name :])
+                if mirrors:
+                    symbol = label, section, value, length
+                    if symbol in tables and tables[symbol] != kind:
+                        del tables[symbol]
+                        continue
+                    tables[symbol] = kind
                 own = rows[section]
                 begin = value - own[3] if moved else value
                 spots = relative(marks.get(section, ()), value, value + length)
-                found.append((word(data[names + name :]), own[4] + begin, own[4] + begin + length, spots))
+                found.append((label, own[4] + begin, own[4] + begin + length, spots))
     return found
 
 
-def apple(data):
+def apple_symbols(data):
     count = struct.unpack_from("<I", data, 16)[0]
     at, sections, symbols = 32, [], None
     for _ in range(count):
@@ -68,6 +75,11 @@ def apple(data):
         raise Unread("the file has no table of names")
     place, total, names, _ = symbols
     rows = [r for r in table(data, place, "<IBBHQ", total) if r[1] & 0xEE == 0x0E and 0 < r[2] <= len(sections)]
+    return sections, names, rows
+
+
+def apple(data):
+    sections, names, rows = apple_symbols(data)
     starts = sorted({(r[2], r[4]) for r in rows})
     ends = {left: right[1] for left, right in zip(starts, starts[1:]) if left[0] == right[0]}
     relocations = {}
@@ -283,13 +295,6 @@ def code(path, name):
     return out
 
 
-def behind(path, name, begins):
-    rest = whole(path, name)[0].removeprefix(begins)
-    while rest.endswith((NOP, bytes(4))):
-        rest = rest[:-4]
-    return len(rest)
-
-
 def members(data):
     """The object files in an archive, as ar writes them on macOS and on Linux."""
     at, long, found = len(ARCHIVE), b"", []
@@ -323,12 +328,12 @@ def fitting(data):
     raise Unread("the file is not for ARM64")
 
 
-def functions(data):
+def functions(data, *, mirrors=False):
     object = data[16:18] == b"\1\0" if data.startswith(ELF) else data[12:16] == b"\1\0\0\0"
     if data.startswith(BITCODE) or object and any(mark in data for mark in (b".gnu.lto_", b".llvm.lto", b"__GNU_LTO")):
         raise Unread(LATER)
     if data.startswith(ELF):
-        return linux(data)
+        return linux(data, mirrors)
     if data.startswith(MACHO):
         return apple(data)
     if data.startswith(MACHO[:4]):

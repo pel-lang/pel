@@ -55,30 +55,33 @@ type request struct {
 }
 
 type receipt struct {
-	OK        bool
-	Prepared  bool   `json:",omitempty"`
-	Retained  bool   `json:",omitempty"`
-	Error     string `json:",omitempty"`
-	Model     string
-	Reference string
-	Demands   string
-	Source    string
-	Reused    []int
-	Pieces    []string `json:",omitempty"`
-	Candidate string
-	Delivery  string
-	Policy    string        `json:",omitempty"`
-	Client    string        `json:",omitempty"`
-	Layers    []composition `json:",omitempty"`
-	Image     string
-	Linked    string `json:",omitempty"`
-	Symbol    string `json:",omitempty"`
-	Platform  string `json:",omitempty"`
-	Bytes     int
-	Files     int
-	Hits      int
-	Steps     int
-	Replayed  int
+	OK                bool
+	Prepared          bool   `json:",omitempty"`
+	Retained          bool   `json:",omitempty"`
+	Error             string `json:",omitempty"`
+	Model             string
+	Reference         string
+	Demands           string
+	Source            string
+	Reused            []int
+	Pieces            []string `json:",omitempty"`
+	Candidate         string
+	Delivery          string
+	Policy            string        `json:",omitempty"`
+	Client            string        `json:",omitempty"`
+	Layers            []composition `json:",omitempty"`
+	Image             string
+	Linked            string `json:",omitempty"`
+	Symbol            string `json:",omitempty"`
+	Platform          string `json:",omitempty"`
+	Bytes             int
+	Files             int
+	Hits              int
+	Steps             int
+	Replayed          int
+	Obligations       int `json:",omitempty"`
+	ReusedObligations int `json:",omitempty"`
+	ReusedSteps       int `json:",omitempty"`
 }
 
 type checked struct {
@@ -126,10 +129,12 @@ func (j *judgments) add(key [32]byte, r receipt) {
 }
 
 type session struct {
-	linked  judgments
-	model   []*checked
-	recent  []*checked
-	scratch tables
+	revisions bool
+	previous  *obligations
+	linked    judgments
+	model     []*checked
+	recent    []*checked
+	scratch   tables
 }
 
 func init() { deliveryCommand = receive }
@@ -178,10 +183,11 @@ func receive(args []string) {
 		must(err)
 		return
 	}
-	need(len(args) == 1, "expected one request file or --serve")
+	need(len(args) == 1, "expected one request file, --serve or --revisions")
 	s := new(session)
 	enc := json.NewEncoder(os.Stdout)
-	if args[0] == "--serve" {
+	if args[0] == "--serve" || args[0] == "--revisions" {
+		s.revisions = args[0] == "--revisions"
 		lines := bufio.NewScanner(os.Stdin)
 		lines.Buffer(nil, 1<<20)
 		for lines.Scan() {
@@ -356,7 +362,15 @@ func (s *session) replay(files []object, r *receipt) (nodes []*checked) {
 		parents := dependencies(parts, pieces)
 		h, err := hex.DecodeString(file.SHA256)
 		need(err == nil && len(h) == 32 && hex.EncodeToString(h) == file.SHA256, "invalid proof digest")
+		role := i
 		payload := append([]byte("pel-arm64-reference-1"), byte(i))
+		if i >= pieceRole {
+			role -= pieces
+			if file.Piece {
+				role = noRole
+			}
+			payload = append(payload, byte(role+1))
+		}
 		for _, prev := range dependencies(keys, pieces) {
 			payload = append(payload, prev[:]...)
 		}
@@ -370,19 +384,26 @@ func (s *session) replay(files []object, r *receipt) (nodes []*checked) {
 			r.Hits++
 			r.Reused = append(r.Reused, i)
 		} else {
-			role := i
-			if file.Piece {
-				role = noRole
-			} else if i >= pieceRole {
-				role -= pieces
-			}
 			st := &state{axioms: map[string]bool{}, tables: s.scratch}
+			var partial reuse
+			if s.revisions && role == pieceRole {
+				partial.old = s.previous
+				partial.sequence = true
+				st.digest = file.SHA256
+				st.reuse = &partial
+			}
 			exports, steps, _, hash := readDelta(file.Path, parents, st)
 			need(hash == file.SHA256, "wrong proof digest for "+file.Path)
 			n = &checked{key: key, exports: exports, steps: steps, image: approved(exports, st, role)}
 			s.scratch = st.tables
 			s.remember(i, n)
-			r.Replayed += steps
+			if st.reuse != nil {
+				s.previous = partial.next
+				r.Obligations += partial.count
+				r.ReusedObligations += partial.hits
+				r.ReusedSteps += partial.saved
+			}
+			r.Replayed += steps - partial.saved
 		}
 		parts = append(parts, n.exports)
 		r.Files++

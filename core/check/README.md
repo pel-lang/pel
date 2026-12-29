@@ -282,6 +282,11 @@ the events truthfully.
 
 ## Replacing a callee
 
+For a source caller and a helper written in Pel, the
+[`pel compose` workflow](../README.md#building-with-a-replaceable-helper)
+produces the same submission format in one command. The following steps
+also work when an author supplies a proof from a different tool.
+
 [Reading a value](../examples/read_value/main.pel) checks a record header
 and passes a borrowed range to [a copy routine](../examples/copy_bytes.pel).
 The compiled routine can move sixteen bytes at once. A [different proof](../examples/submit/reverse.thy)

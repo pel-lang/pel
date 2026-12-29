@@ -282,6 +282,43 @@ impl Reach {
         out
     }
 
+    pub(super) fn terms(&self, lean: &Lean) -> Vec<u8> {
+        let flow = &lean.flow;
+        let mut out = Vec::with_capacity(64 + 12 * self.walk.len());
+        let counts = [
+            flow.nodes.len(),
+            flow.lists.len(),
+            flow.params,
+            flow.share,
+            self.walk.len(),
+            self.joined.len(),
+        ];
+        for n in counts {
+            out.extend(n.to_le_bytes());
+        }
+        for x in self.walk.iter().chain(&self.joined) {
+            out.extend(x.0.to_le_bytes());
+            match flow.node(*x) {
+                Node::Param(p) => {
+                    out.push(1);
+                    out.extend(p.to_le_bytes());
+                }
+                Node::Spec(k, list) => {
+                    out.push(2);
+                    out.extend(k.to_le_bytes());
+                    out.extend(list.to_le_bytes());
+                }
+                _ => out.push(0),
+            }
+        }
+        out.push(u8::from(flow.climbing));
+        out.push(u8::from(flow.keeping));
+        if !flow.tabled.is_empty() {
+            out.extend(format!("{:?}", flow.tabled).bytes());
+        }
+        out
+    }
+
     pub fn flow(&self, Lean { flow: lean, .. }: &Lean) -> Flow {
         let mut flow = lean.clone();
         let own = self.seen.iter().chain(&self.joined);

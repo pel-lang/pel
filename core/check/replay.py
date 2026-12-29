@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import threading
@@ -88,7 +89,7 @@ def context(prior, pieces):
     return prior
 
 
-def replay(k, binary, sha, *arguments):
+def replay(k, binary, sha, *arguments, model=None):
     pieces = 0
     if arguments[0] == "--pieces":
         pieces = int(arguments[1])
@@ -109,8 +110,20 @@ def replay(k, binary, sha, *arguments):
         "invalid executable image",
     )
     parts = []
+    if model is not None:
+        required, identities, saved = model
+        k.need(count == required, "wrong proof count for this replay worker")
+        k.need(arguments[1:10:2] == identities, "wrong replay model")
+        for i, delta in enumerate(saved):
+            h = hashlib.sha256()
+            with open(paths[i], "rb") as proof:
+                while block := proof.read(1 << 20):
+                    h.update(block)
+            k.need(h.hexdigest() == identities[i], f"changed proof {paths[i]}")
+            parts.append(delta)
     data = b""
-    for i, (path, identity) in enumerate(zip(paths, arguments[1::2], strict=True)):
+    for i in range(len(parts), len(paths)):
+        path, identity = paths[i], arguments[2 * i + 1]
         k.enter(context(parts, pieces))
         k.Stream.cur = k.Delta()
         theorems, info = [], {}
@@ -129,6 +142,31 @@ def replay(k, binary, sha, *arguments):
         parts.append(k.Stream.cur)
         k.Stream.cur = None
     k.need(data == expected, "the proof establishes a different image")
+    return tuple(parts[:5])
+
+
+def serve(k, identities, required):
+    k.need(len(identities) == 5, "expected five model proofs")
+    saved = ()
+    for line in sys.stdin:
+        hits = len(saved)
+        try:
+            args = json.loads(line)
+            k.need(
+                isinstance(args, list) and len(args) >= 4 and all(isinstance(a, str) for a in args),
+                "invalid replay request",
+            )
+            saved = replay(k, *args, model=(required, identities, saved))
+        except (k.Bad, OSError, ValueError) as error:
+            saved = ()
+            reply = {"Error": str(error)}
+        else:
+            reply = {"Checked": args, "ModelHits": hits}
+        finally:
+            k.Stream.cur = None
+            k.clear_terms()
+            k.enter(())
+        print(json.dumps(reply), flush=True)
 
 
 def main():
@@ -139,7 +177,11 @@ def main():
 
     def run():
         try:
-            replay(kernel, *sys.argv[2:])
+            if sys.argv[2] in ("--serve", "--serve-execution"):
+                required = 10 if sys.argv[2] == "--serve-execution" else 12
+                serve(kernel, tuple(sys.argv[3:]), required)
+            else:
+                replay(kernel, *sys.argv[2:])
         except kernel.Bad as e:
             print(f"rejected: {e}", file=sys.stderr)
         else:

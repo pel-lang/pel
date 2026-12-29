@@ -9,28 +9,28 @@ from pathlib import Path
 
 import objects
 from check import linked, still
-from contract import declarations, functions
-from verify import Rejected, destination, digest
+from contract import Unsaid, declarations, functions
+from verify import Disagreement, Rejected, Undecided, destination, digest
 
 
-def declared(text):
+def declared(text, *, reader=None):
     try:
         source = text.decode("ascii")
     except UnicodeError:
         raise Rejected("the component declaration must be ASCII") from None
-    items = declarations(source)
+    items = declarations(source, reader=reader)
     if len(items.functions) != 1 or items.lemmas:
         raise Rejected("choose a file with a single function declaration")
     pages = functions(source, declared=items)
     if len(pages) != 1:
         raise Rejected("expected a single contract")
     page = next(iter(pages.values()))
-    page.sure()
+    page.sure(reader=reader)
     return page
 
 
 @lru_cache(maxsize=2)
-def _index(data, executable):
+def _index(data, executable, mirrors):
     if data.startswith(objects.ELF):
         kind = struct.unpack_from("<H", data, 16)[0]
         if kind not in ((2, 3) if executable else (1,)):
@@ -48,17 +48,23 @@ def _index(data, executable):
     else:
         raise Rejected("expected a single AArch64 object or executable")
     index = {}
-    for name, start, end, marks in objects.functions(data):
+    for name, start, end, marks in objects.functions(data, mirrors=mirrors):
         index[name] = None if name in index else (start, end, tuple(marks))
     return index
 
 
-def extract(data, name, executable=False):
+class MissingSymbol(Rejected):
+    pass
+
+
+def extract(data, name, executable=False, *, mirrors=False):
     data = bytes(data)
     try:
-        entry = _index(data, executable).get(name)
+        symbols = _index(data, executable, mirrors)
+        entry = symbols.get(name)
         if entry is None:
-            raise Rejected(f"missing or ambiguous symbol '{name}'")
+            error = Rejected if name in symbols else MissingSymbol
+            raise error(f"missing or ambiguous symbol '{name}'")
         start, end, marks = entry
         if not (0 <= start < end <= len(data)) or start % 4 or end % 4:
             raise Rejected(f"invalid extent for '{name}'")
@@ -69,18 +75,69 @@ def extract(data, name, executable=False):
         raise Rejected(f"cannot extract '{name}'") from None
 
 
-def match(data, name, image):
-    at, actual = extract(data, name, True)
+def alignment(data, at, end, extra):
+    size = len(extra)
+    if size < 16 and extra == objects.NOP * (size // 4):
+        return True
+    if size >= 64 or size % 4 or any(extra) or at + size >= end:
+        return False
+    sections, _, rows = objects.apple_symbols(data)
+    for index, row in enumerate(sections, 1):
+        section, segment, address, length, offset, power = row[:6]
+        if (objects.word(segment), objects.word(section)) != ("__TEXT", "__text"):
+            continue
+        if not offset <= at < end < offset + length:
+            continue
+        following = address + end - offset
+        widths = (1 << n for n in range(4, min(power, 6) + 1))
+        if not any(size < width and following % width == 0 for width in widths):
+            continue
+        return any(s[2] == index and s[4] == following for s in rows)
+    return False
+
+
+def show_padding(site, prefix=""):
+    if site["padding"]:
+        print(f"{prefix}the next {site['padding']} bytes are alignment padding outside this proof", flush=True)
+
+
+def trailing_padding(data, at, end, extra):
+    last = extra[-4:]
+    if last not in (objects.NOP, bytes(4)):
+        return 0
+    size = 4
+    while size < min(len(extra), 64) and extra[-size - 4:-size] == last:
+        size += 4
+    return size if alignment(data, at, end, extra[-size:]) else 0
+
+
+def match(data, name, image, *, prefix=False):
+    elf = prefix and data.startswith(objects.ELF)
+    at, actual = extract(data, name, True, mirrors=elf)
+    if prefix and len(actual) < len(image) and data.startswith(image, at):
+        raise Rejected(f"the {len(image)} proved bytes extend beyond the {len(actual)} bytes of '{name}'")
+    target = actual if elf else image
     try:
-        platform = linked.check(data, name, image)
+        platform = linked.check(data, name, target)
     except (ValueError, struct.error) as exc:
         raise Rejected(f"cannot place '{name}' in the program: {exc}") from None
     if not actual.startswith(image):
         raise Rejected(f"different code at '{name}'")
     extra = actual[len(image):]
-    if extra and (platform != "macos-arm64" or len(extra) >= 16 or extra != objects.NOP * (len(extra) // 4)):
-        raise Rejected(f"unexpected instructions after '{name}'")
-    return dict(name=name, at=at, bytes=len(image), padding=len(extra), platform=platform, sha256=digest(data))
+    site = dict(name=name, at=at, bytes=len(image), padding=0, platform=platform, sha256=digest(data))
+    if extra and platform == "macos-arm64":
+        site["padding"] = trailing_padding(data, at, at + len(actual), extra)
+    if behind := len(extra) - site["padding"]:
+        if not prefix:
+            raise Rejected(f"unexpected instructions after '{name}'")
+        site.update(coverage="prefix", behind=behind, placement="local" if platform == "linux-arm64" else "receiver")
+    return site
+
+
+def confirm(receipt, program):
+    if (receipt.get("Linked") != program["sha256"] or receipt.get("Symbol") != program["name"]
+            or receipt.get("Platform") != program["platform"]):
+        raise Rejected("the receipt does not match the selected executable and name")
 
 
 def witness(tool, policy):
@@ -109,6 +166,35 @@ def receive(session, bundle, text, data, program):
     return _receive(session, bundle, text, data, program, declared(text))
 
 
+def receive_group(session, bundle, files, data, program):
+    reports = []
+    selected = {}
+    for file in files:
+        report = {"scope": "component", "file": str(file), "program_status": "open"}
+        reports.append(report)
+        try:
+            text = file.read_bytes()
+            page = declared(text)
+        except (OSError, Rejected, Unsaid) as error:
+            report["component"] = {"accepted": False, "reason": str(error)}
+            continue
+        if page.name in selected:
+            raise Rejected(f"duplicate declaration for '{page.name}'")
+        report["symbol"] = page.name
+        selected[page.name] = page, text, report
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "program"
+        path.write_bytes(program)
+        for name, (page, text, report) in selected.items():
+            try:
+                proof = bundle / "symbols" / name
+                report["component"] = _receive(session, proof, text, data, program, page, path=path)
+            except (OSError, Rejected, Unsaid, Disagreement, Undecided) as error:
+                report["component"] = {"accepted": False, "reason": str(error)}
+    return reports
+
+
 def _receive(session, bundle, text, data, program, page, place=None, path=None):
     offset, image = selected(data, page)
     if (bundle / "body.bin").read_bytes() != image:
@@ -130,8 +216,8 @@ def _receive(session, bundle, text, data, program, page, place=None, path=None):
             receipt = place(location)
     if not receipt["OK"] or receipt.get("Image") != digest(image) or receipt.get("Interface") != digest(text):
         raise Rejected("the receipt does not match the selected contract and image")
-    if program is not None and (receipt.get("Linked") != result["program"]["sha256"] or receipt.get("Symbol") != page.name or receipt.get("Platform") != result["program"]["platform"]):
-        raise Rejected("the receipt does not match the selected executable and name")
+    if program is not None:
+        confirm(receipt, result["program"])
     return {"accepted": True, "receipt": receipt, **result}
 
 

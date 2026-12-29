@@ -425,7 +425,8 @@ submitted proof against its own declaration.
 
 To save the results together, omit `--watch`. Every selected claim must
 succeed for the command to write the directory. The proofs share one
-object and executable.
+object and executable. To verify both claims, supply a separate local
+declaration for each function.
 
 ```sh
 work=$(mktemp -d)
@@ -436,9 +437,39 @@ fn advance(pos: usize, delta: usize, size: usize) -> usize
     requires pos < size, delta <= size, size <= 9223372036854775808
     ensures result == (pos + delta) % size;
 EOF
-pel verify "$work/proofs/symbols/advance" "$work/advance.peli" \
+cat > "$work/contiguous.peli" <<'EOF'
+fn contiguous(pos: usize, count: usize, size: usize) -> usize
+    stack 0
+    requires pos <= size
+    ensures count <= size - pos ==> result == count,
+        count > size - pos ==> result == size - pos;
+EOF
+pel verify "$work/proofs" "$work/advance.peli" "$work/contiguous.peli" \
     --object "$work/proofs/component.o" --program "$work/proofs/program" --python
 ```
+
+For two or more declarations, the name in each file selects
+`symbols/NAME` under the proof directory. You can choose a subset of the
+exported names. Duplicate names are an error. The verifier uses your
+declarations and ignores any `contract.peli` shipped with a proof.
+For one claim, pass its directory directly, for example
+`"$work/proofs/symbols/advance"`, followed by your local declaration
+and the same options.
+
+The default verifier shares its checked foundations across the selected
+proofs for this invocation. With `--python`, a second checker independently
+replays the foundations and uses its own checked copy for each proof.
+Both checkers compare the files with their digests before reuse.
+
+Compact proof directories depend on the checked definitions in the local
+toolchain. If you exported a directory before the shared foundation
+changed, regenerate it with `pel check` and the matching tools. Keep the
+recipient's own declarations when you verify it again.
+
+With `--json`, the `components` array gives one result per declaration
+in command order. A refusal has no receipt and makes the command fail.
+Each receipt covers only its named function in the supplied object and
+executable. The program remains open.
 
 ### A separate declaration
 

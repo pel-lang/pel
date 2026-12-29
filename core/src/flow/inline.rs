@@ -3,7 +3,7 @@ use crate::model::{Buffer, Signature, Width};
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inline {
     pub head: Vec<Line>,
     pub windows: Vec<Window>,
@@ -13,7 +13,7 @@ pub struct Inline {
     pub ensures: Vec<(usize, Claim)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
     pub part: Expr,
     pub buffer: Buffer,
@@ -270,7 +270,7 @@ fn guarded(guard: &Guard, out: &mut Vec<String>) {
     }
 }
 
-fn called(lines: &[Line], out: &mut Vec<String>) {
+pub(super) fn called(lines: &[Line], out: &mut Vec<String>) {
     for Line(_, stmt) in lines {
         match stmt {
             Stmt::Call(f, _) | Stmt::BindCall(_, f, ..) | Stmt::Unpack(_, f, _) => {
@@ -457,7 +457,10 @@ fn replace(
     Ok(())
 }
 
-pub(super) fn expand(function: &mut Function) -> Result<String, String> {
+pub(super) fn expand(
+    function: &mut Function,
+    plan: &super::separate::Plan,
+) -> Result<String, String> {
     let mut told = String::new();
     if function.inline {
         return Err("the selected function cannot be inline".into());
@@ -465,7 +468,7 @@ pub(super) fn expand(function: &mut Function) -> Result<String, String> {
     let mut tiny = BTreeSet::new();
     let wanted = even::wanted() || super::adopt::given().is_some();
     for h in function.helpers.iter_mut().filter(|_| wanted) {
-        if !h.inline && even::tiny(h) && openable(h).is_ok() {
+        if !h.inline && !plan.has_entry(&h.name) && even::tiny(h) && openable(h).is_ok() {
             h.inline = true;
             tiny.insert(h.name.clone());
         }

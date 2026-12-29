@@ -1,6 +1,9 @@
 pub(crate) mod act;
 pub mod adopt;
 mod alone;
+mod behavior;
+pub(crate) use behavior::prove_tree;
+pub use behavior::{behavior, Behavior};
 mod blocks;
 mod build;
 mod bytes;
@@ -13,6 +16,7 @@ mod closed;
 pub(crate) mod data;
 mod drive;
 mod emit;
+mod entry;
 mod even;
 pub mod facts;
 mod frame;
@@ -28,14 +32,18 @@ mod merge;
 pub mod only;
 mod order;
 mod pages;
+pub use pages::page_plan;
 mod parts;
 mod prefix;
+pub(crate) use prefix::guard as expand_patterns;
 mod proof;
 mod release;
+mod reuse;
 mod ring;
 mod rounds;
 pub(crate) mod sample;
 mod scan;
+pub mod separate;
 mod sieve;
 pub(crate) mod signed;
 mod solve;
@@ -58,11 +66,13 @@ use std::sync::Arc;
 
 use build::build;
 use drive::Part;
-pub use drive::{compile, constants, fits, sizes, Goal, RunChecks};
-pub(crate) use drive::{library, scans};
+pub use drive::{compile, constants, fits, sizes, Feedback, Goal, RunChecks};
+pub(crate) use drive::{library, measured, scans};
+pub use entry::{Entry, Prepared};
 pub use frame::{proof_frames, FrameWords};
 pub use proof::workers;
 pub(crate) use proof::{File, SPILL};
+pub use reuse::Helpers;
 pub use spec::{Actual, Definition, Proved};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -189,6 +199,7 @@ impl Claim {
 enum Item {
     Need(usize, Reason, Claim),
     Typed(Term, Fact),
+    Forward(Fact, solve::ReadBack),
     Learned(Claim, usize, usize, usize),
     Write(Term),
     Lane(Term),
@@ -199,7 +210,7 @@ impl Item {
     fn fact(&self) -> Option<Fact> {
         match self {
             Self::Need(_, _, claim) => claim.is_plain().then_some(claim.goal),
-            Self::Typed(_, fact) => Some(*fact),
+            Self::Typed(_, fact) | Self::Forward(fact, _) => Some(*fact),
             Self::Learned(claim, ..) => claim.is_plain().then_some(claim.goal),
             Self::Write(_) | Self::Lane(_) | Self::Test(_) => None,
         }
@@ -208,7 +219,7 @@ impl Item {
     fn claim(&self) -> Option<Claim> {
         match self {
             Self::Need(_, _, claim) | Self::Learned(claim, ..) => Some(claim.clone()),
-            Self::Typed(_, fact) => Some((*fact).into()),
+            Self::Typed(_, fact) | Self::Forward(fact, _) => Some((*fact).into()),
             Self::Write(_) | Self::Lane(_) | Self::Test(_) => None,
         }
     }
@@ -224,7 +235,7 @@ enum End {
     Return(usize, Vec<Term>),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Path {
     facts: Vec<Fact>,
     claims: Vec<Claim>,
@@ -305,14 +316,25 @@ impl Block {
     }
 }
 
+#[derive(Clone)]
+struct Numbers {
+    table: usize,
+    declarations: usize,
+    earlier: Arc<[u64]>,
+    observed: Arc<[std::sync::atomic::AtomicU64]>,
+    budget: usize,
+}
+
 #[derive(Clone, Default)]
 pub struct Flow {
+    numbers: Option<Numbers>,
     nodes: Vec<Node>,
     turned: bool,
     tested: bool,
     ids: linear::Quick<Node, Term>,
     free: Vec<BTreeSet<usize>>,
     blocks: Vec<Block>,
+    dispatch_exits: BTreeSet<usize>,
     order: Vec<usize>,
     params: usize,
     loose: BTreeSet<usize>,
@@ -357,6 +379,7 @@ pub struct Flow {
     rich: bool,
     classes: Vec<scan::Class>,
     glides: BTreeMap<usize, scan::Glide>,
+    vector_loops: BTreeMap<usize, blocks::VectorLoop>,
     licences: Vec<String>,
     single: BTreeMap<usize, String>,
     clean: BTreeSet<usize>,
@@ -441,6 +464,7 @@ fn passing(image: &[u8]) -> bool {
 }
 
 pub struct Unit {
+    pub(crate) touched: std::collections::BTreeSet<crate::arm::Reg>,
     pub(crate) kernel: Option<crate::parse::Kernel>,
     pub image: Vec<u8>,
     pub listing: String,
@@ -519,6 +543,23 @@ impl Flow {
             Node::Mod(_, own) if own == size => self.once(a),
             _ => value,
         }
+    }
+
+    fn observe(&self, node: Node) {
+        if let (Some(numbers), Node::Num(n)) = (&self.numbers, node) {
+            if let Ok(n) = u16::try_from(n) {
+                let word = &numbers.observed[usize::from(n / 64)];
+                let bit = 1 << (n % 64);
+                if word.load(std::sync::atomic::Ordering::Relaxed) & bit == 0 {
+                    word.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    fn interned(&self, node: Node) -> Option<Term> {
+        self.observe(node);
+        self.ids.get(&node).copied()
     }
 
     fn term(&mut self, node: Node) -> Term {
@@ -612,7 +653,7 @@ impl Flow {
                 node => node,
             },
         };
-        if let Some(&x) = self.ids.get(&node) {
+        if let Some(x) = self.interned(node) {
             return x;
         }
         let x = Term(self.nodes.len());
@@ -662,6 +703,15 @@ impl Flow {
         self.nodes.push(node);
         self.ids.insert(node, x);
         x
+    }
+
+    fn implicit<T>(&mut self, table: Option<usize>, run: impl FnOnce(&mut Self) -> T) -> T {
+        let observed = self.numbers.take_if(|n| Some(n.table) == table);
+        let found = run(self);
+        if let Some(numbers) = observed {
+            self.numbers = Some(numbers);
+        }
+        found
     }
 
     fn constant(&mut self, n: u64) -> Term {
@@ -990,6 +1040,10 @@ impl Flow {
     }
 }
 
+fn ones(n: u64) -> Option<u64> {
+    (n > 0 && n.trailing_ones() == n.count_ones()).then(|| u64::from(n.count_ones()))
+}
+
 fn exponent(n: u64) -> Option<u8> {
     n.is_power_of_two().then(|| n.trailing_zeros() as u8)
 }
@@ -1155,6 +1209,26 @@ impl Flow {
                 add(guard, Fact(x, Cmp::Le, a), proof.clone());
                 add(guard, Fact(whole, Cmp::Le, a), proof.clone());
                 add(guard, Fact(a, Cmp::Lt, next), proof);
+                if let (Some(size), Node::Pow2(k)) = (self.number(a).and_then(ones), self.node(b)) {
+                    let limit = self.constant(size);
+                    let (guard, kept, rule) = match self.node(k) {
+                        Node::Sub(most, z) if most == limit => (z, z, "ones_kept"),
+                        _ => (k, self.term(Node::Sub(limit, k)), "ones_shift"),
+                    };
+                    let raised = self.term(Node::Pow2(kept));
+                    let low = self.term(Node::Sub(raised, one));
+                    let near = show(self, guard);
+                    let proof = format!(
+                        "have near \"{near} <= {size}\" {{ arith | {{ diffs; arith }} }}; have full \"pow2 {size} = {}\" {{ simp [pow2_num] }}; note gone {rule} \"{size}\" \"{near}\" \"{}\"; apply gone >> arith",
+                        1u128 << size,
+                        show(self, a)
+                    );
+                    add(
+                        Some(Fact(guard, Cmp::Le, limit)),
+                        Fact(x, Cmp::Eq, low),
+                        proof,
+                    );
+                }
                 if let Some((inner, limit, rule)) = self.home(x) {
                     let limit = self.constant(limit);
                     let proof = format!("apply {rule}; arith");
@@ -1351,11 +1425,11 @@ impl Flow {
                         add(None, Fact(x, Cmp::Le, b), proof);
                     }
                     Logic::Or => {
-                        let proof = format!("have small \"{left} < WORD\" {{ arith }}; note bounds or_bounds \"{left}\" \"{right}\"; arith");
+                        let proof = format!("have small \"{left} < WORD\" {{ arith | {{ rewrite [WORD_def]; arith }} }}; note bounds or_bounds \"{left}\" \"{right}\"; arith");
                         let guard = Some(Fact(a, Cmp::Le, max));
                         add(guard, Fact(a, Cmp::Le, x), proof.clone());
                         add(guard, Fact(x, Cmp::Le, sum), proof);
-                        let proof = format!("have small \"{right} < WORD\" {{ arith }}; note bounds or_bounds \"{right}\" \"{left}\"; note swap bor_comm \"{left}\" \"{right}\"; arith");
+                        let proof = format!("have small \"{right} < WORD\" {{ arith | {{ rewrite [WORD_def]; arith }} }}; note bounds or_bounds \"{right}\" \"{left}\"; note swap bor_comm \"{left}\" \"{right}\"; arith");
                         add(Some(Fact(b, Cmp::Le, max)), Fact(b, Cmp::Le, x), proof);
                         if self.bare && self.utmost(a) < u64::MAX && self.utmost(b) < u64::MAX {
                             let none = Some(Fact(x, Cmp::Eq, zero));
@@ -1403,8 +1477,40 @@ impl Flow {
                 add(
                     Some(Fact(b, Cmp::Le, limit)),
                     Fact(x, Cmp::Le, top),
-                    "apply power_bounds; arith".into(),
+                    "apply power_bounds >> { arith | { diffs; arith } }".into(),
                 );
+                if let Node::Sub(top, z) = self.node(b) {
+                    let top = self.number(top).filter(|n| (63..=65).contains(n));
+                    if let (Some(top), Node::Bits(Logic::Leading, a, _)) = (top, self.node(z)) {
+                        let inner = show(self, a);
+                        let part = |flow: &mut Self, n: u64| match n {
+                            1 => a,
+                            _ => {
+                                let n = flow.constant(n);
+                                flow.term(Node::Mul(a, n))
+                            }
+                        };
+                        let (high, low) = match top {
+                            63 => (a, None),
+                            _ => (
+                                part(self, 1 << (top - 63)),
+                                Some(part(self, 1 << (top - 64))),
+                            ),
+                        };
+                        let under = match low {
+                            Some(low) => Fact(low, Cmp::Lt, x),
+                            None => {
+                                let two = self.constant(2);
+                                let twice = self.term(Node::Mul(x, two));
+                                Fact(a, Cmp::Lt, twice)
+                            }
+                        };
+                        let proof = format!("have some \"0 < {inner}\" {POSITIVE}; have small \"{inner} < 18446744073709551616\" {{ arith | {{ diffs; arith }} }}; note bounds zeros_{top} \"{inner}\"; have both \"{} <= {} /\\ {} < {}\" {{ apply bounds >> assumption }}; arith", show(self, x), show(self, high), show(self, under.0), show(self, under.2));
+                        for fact in [Fact(x, Cmp::Le, high), under] {
+                            add(Some(Fact(zero, Cmp::Lt, a)), fact, proof.clone());
+                        }
+                    }
+                }
                 if let Node::Add(l, r) = self.node(b) {
                     let twice = |k, n| (self.number(n) == Some(1)).then_some(k);
                     if let Some(k) = twice(l, r).or_else(|| twice(r, l)) {

@@ -451,6 +451,36 @@ pub(super) fn recursive(body: &Body, name: usize) -> bool {
     }
 }
 
+pub(super) fn needed(lemmas: &[Arc<parse::Lemma>], count: usize) -> usize {
+    fn bounds(range: &Option<(String, Expr, Expr)>, k: usize) -> bool {
+        range
+            .as_ref()
+            .is_some_and(|(_, a, b)| calls(a, k) || calls(b, k))
+    }
+    fn claim(c: &parse::Claim, k: usize) -> bool {
+        let mut tests = c.guards.iter().chain([&c.goal]);
+        bounds(&c.range, k) || tests.any(|c| calls(&c.0, k) || calls(&c.2, k))
+    }
+    fn steps(all: &[Step], k: usize) -> bool {
+        all.iter().any(|step| match step {
+            Step::Call(_, args, range) => bounds(range, k) || args.iter().any(|a| calls(a, k)),
+            Step::If(g, yes, no) => itself(g, k) || steps(yes, k) || steps(no, k),
+            Step::State(_, claims) => claims.iter().any(|c| claim(c, k)),
+        })
+    }
+    let uses = |k: usize| {
+        lemmas.iter().any(|lemma| {
+            let mut claims = lemma.requires.iter().chain(&lemma.ensures);
+            lemma.rule.is_some_and(|r| r.0 == k)
+                || lemma.keeps.is_some_and(|r| r.0 == k)
+                || lemma.joins == Some(k)
+                || claims.any(|(_, c)| claim(c, k))
+                || steps(&lemma.steps, k)
+        })
+    };
+    (0..count).rposition(uses).map_or(0, |k| k + 1)
+}
+
 const WRONG: &str = "incorrect return type";
 
 struct Answer {
@@ -1445,7 +1475,7 @@ impl Flow {
 
     pub(super) fn length(&mut self, region: Region) -> Term {
         match self.fixed.get(&region.0) {
-            Some(&n) => self.constant(n),
+            Some(&n) => self.implicit(self.tabled.get(&region).copied(), |flow| flow.constant(n)),
             None => {
                 let count = self.size(region);
                 let own = self.term(Node::Arg(count.slot));
@@ -1625,7 +1655,14 @@ impl Flow {
         let mut env = env.clone();
         let bound = match &c.range {
             None => None,
-            Some(range) => Some(self.bind(&mut env, range)?),
+            Some(range) => {
+                let table = if let Expr::Spec(k, _) = c.goal.2 {
+                    Some(k)
+                } else {
+                    None
+                };
+                Some(self.implicit(table, |flow| flow.bind(&mut env, range))?)
+            }
         };
         let guards = c
             .guards
@@ -1650,18 +1687,7 @@ impl Flow {
     }
 
     pub(super) fn words(&self, list: usize, names: Names) -> Vec<String> {
-        let mut out = Vec::new();
-        for actual in &self.lists[list] {
-            match *actual {
-                Actual::Slice(memory, region, start, len) => {
-                    out.push(self.heap(memory, region, names));
-                    out.push(self.place(region, start, names));
-                    out.push(self.show(len, names));
-                }
-                Actual::Scalar(x) => out.push(self.show(x, names)),
-            }
-        }
-        out
+        Render::words(self, list, names)
     }
 
     pub(super) fn applied(&self, k: usize, words: &[String]) -> String {
@@ -1711,6 +1737,10 @@ impl Flow {
 
     pub(super) fn rebase(&mut self, x: Term, list: usize, descent: Option<(usize, Term)>) -> Term {
         match self.node(x) {
+            node @ Node::Num(_) if self.numbers.as_ref().is_some_and(|n| x.0 < n.declarations) => {
+                self.observe(node);
+                x
+            }
             Node::Arg(k) if k >= FORMAL => {
                 let word = k - FORMAL;
                 match descent {
@@ -2211,6 +2241,51 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
     }
 
     pub(super) fn place(&self, region: Region, start: Term, names: Names) -> String {
+        Render::place(self, region, start, names)
+    }
+
+    pub(super) fn heap(&self, memory: Term, region: Region, names: Names) -> String {
+        Render::heap(self, memory, region, names)
+    }
+
+    pub(super) fn state(&self, f: Fact, names: Names) -> String {
+        Render::state(self, f, names)
+    }
+
+    pub(super) fn show(&self, x: Term, names: Names) -> String {
+        Render::show(self, x, names)
+    }
+
+    pub(super) fn announce(&self, claim: &Claim, names: Names) -> String {
+        Render::announce(self, claim, names)
+    }
+}
+
+impl Render for Flow {
+    fn flow(&self) -> &Flow {
+        self
+    }
+}
+
+pub(super) trait Render {
+    fn flow(&self) -> &Flow;
+
+    fn words(&self, list: usize, names: Names) -> Vec<String> {
+        let mut out = Vec::new();
+        for actual in &self.flow().lists[list] {
+            match *actual {
+                Actual::Slice(memory, region, start, len) => {
+                    out.push(self.heap(memory, region, names));
+                    out.push(self.place(region, start, names));
+                    out.push(self.show(len, names));
+                }
+                Actual::Scalar(x) => out.push(self.show(x, names)),
+            }
+        }
+        out
+    }
+
+    fn place(&self, region: Region, start: Term, names: Names) -> String {
         let base = names(Slot::Arg(region.0));
         match self.show(start, names).as_str() {
             "0" => base,
@@ -2218,24 +2293,28 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
         }
     }
 
-    pub(super) fn heap(&self, memory: Term, region: Region, names: Names) -> String {
+    fn heap(&self, memory: Term, region: Region, names: Names) -> String {
         shade::memory(region, self.show(memory, names))
     }
 
-    pub(super) fn state(&self, f: Fact, names: Names) -> String {
+    fn state(&self, f: Fact, names: Names) -> String {
         comparison(f.1, &self.show(f.0, names), &self.show(f.2, names))
     }
 
-    pub(super) fn show(&self, x: Term, names: Names) -> String {
-        if let Some(n) = self.large(x) {
+    fn show(&self, x: Term, names: Names) -> String {
+        self.describe(x, names)
+    }
+
+    fn describe(&self, x: Term, names: Names) -> String {
+        if let Some(n) = self.flow().large(x) {
             return n.to_string();
         }
-        match self.node(x) {
+        match self.flow().node(x) {
             Node::Num(n) => n.to_string(),
             Node::Answer(k) => names(Slot::Answer(k)),
             Node::Link => "(r 30)".into(),
             Node::Arg(k) => names(Slot::Arg(k)),
-            Node::Param(p) => match self.labels.get(&p) {
+            Node::Param(p) => match self.flow().labels.get(&p) {
                 Some(label) => label.clone(),
                 None => names(Slot::Param(p)),
             },
@@ -2268,7 +2347,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                 format!("(DIFF {} {})", self.show(a, names), self.show(b, names))
             }
             Node::Mul(a, b) => format!("({} * {})", self.show(a, names), self.show(b, names)),
-            Node::Spec(k, list) => self.applied(k, &self.words(list, names)),
+            Node::Spec(k, list) => self.flow().applied(k, &self.words(list, names)),
             Node::Div(a, b) => format!("(DIV {} {})", self.show(a, names), self.show(b, names)),
             Node::Mod(a, b) => format!("(MOD {} {})", self.show(a, names), self.show(b, names)),
             Node::Bits(Logic::Leading, a, _) => format!("(aone 1 4 {})", self.show(a, names)),
@@ -2282,7 +2361,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             Node::Bits(Logic::Swap, a, _) => format!("(aone 1 3 {})", self.show(a, names)),
             Node::Bits(Logic::Flip, a, _) => super::signed::up(&self.show(a, names)),
             Node::Bits(Logic::Extend, a, b) => {
-                let bits = self.number(b).unwrap_or(0);
+                let bits = self.flow().number(b).unwrap_or(0);
                 let size = 1u64 << bits.min(63);
                 format!("(asx {bits} (MOD {} {size}))", self.show(a, names))
             }
@@ -2318,17 +2397,17 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                 let at = self.place(region, index, names);
                 let memory = self.heap(memory, region, names);
                 let key = key.map(|k| self.show(k.byte, names));
-                let clean = self.classes[class].applied(key.as_deref());
+                let clean = self.flow().classes[class].applied(key.as_deref());
                 format!("(run 16 (\\i. {clean} ({memory} ({at} + i))))")
             }
         }
     }
 
-    pub(super) fn announce(&self, claim: &Claim, names: Names) -> String {
+    fn announce(&self, claim: &Claim, names: Names) -> String {
         let mut parts = Vec::new();
         let mut open = String::new();
         if let Some((p, lo, hi)) = claim.bound {
-            let v = match self.labels.get(&p) {
+            let v = match self.flow().labels.get(&p) {
                 Some(label) => label.clone(),
                 None => names(Slot::Param(p)),
             };

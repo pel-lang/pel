@@ -166,7 +166,7 @@ impl Walk<'_> {
         value: Term,
     ) -> Result<Term, String> {
         let whole = Node::Store(old, region, index, value, Size::Quad);
-        if super::alone() || self.flow.ids.contains_key(&whole) {
+        if self.flow.bare || self.flow.ids.contains_key(&whole) {
             return Ok(self.flow.term(whole));
         }
         let [low, high] = self.halves(value, at)?;

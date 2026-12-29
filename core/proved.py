@@ -52,9 +52,8 @@ def proofs(system, folder):
     for name, sha in sums(system).items():
         if not name.endswith(".holproof"):
             continue
-        with open(folder / name, "rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != sha:
-                raise verify.Rejected(f"{name} is another file than the one in the list")
+        if verify.stamp(folder / name) != sha:
+            raise verify.Rejected(f"{name} is another file than the one in the list")
         piece = name.split("-")[1].startswith("piece")
         found.append(verify.Proof(folder / name, sha, "", (), piece))
     return found

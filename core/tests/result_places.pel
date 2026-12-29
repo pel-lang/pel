@@ -1,0 +1,17 @@
+fn dot(room: &mut [u8]) -> usize
+    requires room.len() == 4096
+    ensures 0 < result, result <= 4096, room[result - 1] == 0
+{
+    room[0] = b'.';
+    room[1] = 0;
+    return 2;
+}
+
+fn past(room: &mut [u8]) -> usize
+    requires room.len() == 4096
+    ensures 0 < result, result <= 4096, room[result + 1] == 7, room[2 * result] == 0
+{
+    room[3] = 7;
+    room[4] = 0;
+    return 2;
+}

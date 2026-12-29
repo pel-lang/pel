@@ -259,7 +259,7 @@ impl Model {
         }
     }
 
-    fn meaning(&self, saved: u8) -> String {
+    pub(crate) fn meaning(&self, saved: u8) -> String {
         let mut terms = String::new();
         let mut expected = &self.effect;
         if let Outcome::Traverse {
@@ -521,6 +521,48 @@ impl<E> Graph<E> {
             self.dependencies(t.2, seen, false);
         }
     }
+    fn value_basis(&self, id: Id, s: &mut String, rewrite: &mut String) {
+        self.read_basis(id, s, rewrite);
+        if let Value::Find(view, _) = self.value(id) {
+            writeln!(
+                s,
+                "  have upper{} \"{} <= {}\" {{ apply find_bounded }}",
+                id.0,
+                self.formula(id),
+                self.formula(view.length)
+            )
+            .unwrap();
+        }
+        if let Value::Minus(a, b) = self.value(id) {
+            let (x, y) = (self.formula(a), self.formula(b));
+            writeln!(
+                s,
+                "  have sub{} \"{x} = {y} + DIFF {x} {y}\" {{ apply diff_spec; {{ arith | close }} }}",
+                id.0
+            )
+            .unwrap();
+        }
+    }
+    pub(crate) fn path_basis(
+        &self,
+        operands: &[Id],
+        version: Version,
+        proof: &mut String,
+    ) -> String {
+        let mut seen = BTreeSet::new();
+        for &value in operands {
+            self.dependencies(value, &mut seen, false);
+        }
+        for store in self.writes(version) {
+            self.dependencies(store.index, &mut seen, false);
+            self.dependencies(store.value, &mut seen, false);
+        }
+        let mut rewrite = "UPDATE_def".to_string();
+        for id in seen {
+            self.value_basis(id, proof, &mut rewrite);
+        }
+        rewrite
+    }
     fn obligation(
         &self,
         c: &Obligation,
@@ -608,26 +650,7 @@ impl<E> Graph<E> {
         let mut simplify = String::new();
         for &id in &seen {
             self.after_writes(id, &mut simplify, &mut packed);
-            self.read_basis(id, &mut s, &mut rewrite);
-            if let Value::Find(view, _) = self.value(id) {
-                writeln!(
-                    s,
-                    "  have upper{} \"{} <= {}\" {{ apply find_bounded }}",
-                    id.0,
-                    self.formula(id),
-                    self.formula(view.length)
-                )
-                .unwrap();
-            }
-            if let Value::Minus(a, b) = self.value(id) {
-                let (x, y) = (self.formula(a), self.formula(b));
-                writeln!(
-                    s,
-                    "  have sub{} \"{x} = {y} + DIFF {x} {y}\" {{ apply diff_spec; {{ arith | close }} }}",
-                    id.0
-                )
-                .unwrap();
-            }
+            self.value_basis(id, &mut s, &mut rewrite);
         }
         let mut extra = facts_from_calls.establish(self, c, &mut s);
         if cursor {

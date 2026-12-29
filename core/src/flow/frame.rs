@@ -52,7 +52,7 @@ impl FrameWords {
 pub fn proof_frames(mut f: Function, system: &str) -> Result<BTreeMap<String, FrameWords>, String> {
     let (_, target) = Goal::Image.for_system(system)?.split();
     pages::target(&f, true, target)?;
-    inline::expand(&mut f)?;
+    inline::expand(&mut f, &Default::default())?;
     let all = f.helpers.iter().chain([&f]);
     Ok(all
         .map(|part| (part.name.clone(), FrameWords::of(part)))

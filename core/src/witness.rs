@@ -8,6 +8,7 @@ use std::fmt::Write;
 
 const SLOTS: usize = 512;
 const CELLS: usize = 16;
+const CANDIDATES: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Slot {
@@ -40,7 +41,15 @@ impl Point {
         }
     }
     fn lookup(&self, slot: Slot) -> Result<u64, Probe> {
-        self.0.get(&slot).copied().ok_or(Probe::Missing(slot))
+        match self.0.get(&slot) {
+            Some(&n) => Ok(n),
+            None if matches!(slot, Slot::Memory(..))
+                && self.1.as_ref().is_some_and(|z| z.fixed) =>
+            {
+                Ok(0)
+            }
+            None => Err(Probe::Missing(slot)),
+        }
     }
     fn zero(&self, region: Region, i: u64, size: u64) -> Option<u64> {
         let seen = &mut *self.1.as_ref()?.seen.borrow_mut();
@@ -59,7 +68,7 @@ impl Point {
             Gap::Cell(region, i, size) => return self.zero(self.seen(region), i, size),
             Gap::Invalid | Gap::Long(_) => return None,
         };
-        self.0.get(&slot).copied()
+        self.lookup(slot).ok()
     }
     fn value<E>(&self, m: &Graph<E>, x: Id) -> Result<u64, Probe> {
         match m.value(x) {
@@ -314,8 +323,10 @@ impl Point {
         let buffers = m.signature.buffers.iter().filter_map(Buffer::length);
         let scalars = m.signature.scalars.iter().map(|s| s.slot);
         let slots = buffers.chain(scalars).map(|k| (Slot::Register(k), 0));
-        let mut out = slots.collect::<BTreeMap<_, _>>();
-        for own in &m.library.example {
+        Self::seed(&m.library.example, slots.collect())
+    }
+    fn seed(entries: &[Given], mut out: BTreeMap<Slot, u64>) -> Self {
+        for own in entries {
             let Some((at, size)) = own.bytes else {
                 out.insert(Slot::Register(own.slot), own.value);
                 continue;
@@ -326,7 +337,7 @@ impl Point {
             }
         }
         let zeros = Zeros {
-            fixed: false,
+            fixed: true,
             seen: RefCell::default(),
             work: Cell::new(1 << 25),
         };
@@ -353,6 +364,81 @@ impl Point {
     fn word(&self, slot: usize) -> String {
         let found = self.0.get(&Slot::Register(slot));
         found.copied().unwrap_or(0).to_string()
+    }
+}
+
+impl Declaration {
+    pub(crate) fn suggest(&mut self, callee: &Self, actual: impl Fn(usize) -> Option<usize>) {
+        let library = &callee.library;
+        if self.library.candidates.len() == CANDIDATES
+            || library.example.is_empty() && library.candidates.is_empty()
+        {
+            return;
+        }
+        let mut places = BTreeMap::new();
+        for from in callee.signature.real() {
+            let Some(slot) = actual(from.region.0) else {
+                continue;
+            };
+            let Some(to) = self.signature.real().find(|b| b.region.0 == slot) else {
+                continue;
+            };
+            if from.unit != to.unit
+                || from.known != to.known
+                || from.fixed != to.fixed
+                || from.sized.is_some()
+                || to.sized.is_some()
+                || from.access == Access::Write && to.access != Access::Write
+            {
+                continue;
+            }
+            if let Some(length) = from.length() {
+                if actual(length) != to.length() {
+                    continue;
+                }
+                places.insert(length, to.region.length());
+            }
+            places.insert(from.region.0, slot);
+        }
+        for from in &callee.signature.scalars {
+            if let Some(slot) = actual(from.slot) {
+                if !from.shade() && self.signature.scalar(slot) == Some(from.width) {
+                    places.insert(from.slot, slot);
+                }
+            }
+        }
+        for example in std::iter::once(&library.example).chain(&library.candidates) {
+            if self.library.candidates.len() == CANDIDATES {
+                break;
+            }
+            if example.is_empty() || example.len() > SLOTS {
+                continue;
+            }
+            let mut mapped = BTreeMap::new();
+            let inputs = example.iter().map(|given| {
+                let slot = *places.get(&given.slot)?;
+                if mapped
+                    .insert(slot, given.slot)
+                    .is_some_and(|old| old != given.slot)
+                    || self
+                        .signature
+                        .scalar(slot)
+                        .is_some_and(|w| given.value > w.most(&self.enums))
+                    || given.bytes.is_some_and(|(_, size)| size.bytes() > 8)
+                {
+                    return None;
+                }
+                Some(Given {
+                    slot,
+                    ..given.clone()
+                })
+            });
+            if let Some(values) = inputs.collect::<Option<Vec<_>>>() {
+                if !self.library.candidates.contains(&values) {
+                    self.library.candidates.push(values);
+                }
+            }
+        }
     }
 }
 
@@ -470,6 +556,17 @@ impl<E> Graph<E> {
                 found = point.explore(self, &choices, &mut fuel.clone());
             }
         }
+        let mut suggested = false;
+        if !found && pair.is_none() {
+            for example in &self.library.candidates {
+                point = Point::seed(example, start.clone());
+                if point.explore(self, &choices, &mut 8192) {
+                    found = true;
+                    suggested = true;
+                    break;
+                }
+            }
+        }
         if !found {
             return Err(match pair {
                 None => "no entry witness found for the preconditions".into(),
@@ -494,7 +591,9 @@ impl<E> Graph<E> {
             }
         };
         let memory = point.function(false);
+        let demand = self.library.demand.as_ref();
         let reads = if point.1.is_some() && memory != "0"
+            || point.1.is_none() && demand.is_some_and(|d| d.reads_words())
             || seen.iter().any(
                 |&id| matches!(self.value(id), Value::Read(_, _, _, size) if size != Size::Byte),
             ) {
@@ -510,8 +609,7 @@ impl<E> Graph<E> {
                 format!(", {own}empty"),
             ),
         };
-        let demand = self.library.demand.as_ref();
-        let most = if self.library.example.is_empty() {
+        let most = if self.library.example.is_empty() && !suggested {
             64
         } else {
             1024
@@ -542,20 +640,22 @@ impl<E> Graph<E> {
                             .collect()
                     }
                 };
+                let ops = "[and_byte, or_byte, xor_byte, anded_if, ored_if, xored_if, and_bit_def, or_bit_def, xor_bit_def]";
+                let bits = format!("compute {ops}");
                 let rest = match wide {
-                    true => format!("intro; {{ arith | ifs >> {{ arith | simp }} | {{ simp{open} >> ifs >> simp }} }}"),
+                    true => format!("intro; {{ arith | {{ reduce {ops} >> {{ arith | ifs >> {{ arith | simp }} | close }} }} | ifs >> {{ arith | simp }} | {{ simp{open} >> ifs >> simp }} | close }}"),
                     false => "intro; arith".to_string(),
                 };
                 for (name, places) in ranges {
                     tries.push_str(" | { intro1; ");
                     for n in &places {
                         let case = format!("{name} = {n}");
-                        write!(tries, "cases \"{case}\" {{ have same \"{case}\" {{ assumption }}; rewrite [same]; simp{open} }} {{ ").unwrap();
+                        write!(tries, "cases \"{case}\" {{ have same \"{case}\" {{ assumption }}; rewrite [same]; simp{open} >> {bits} }} {{ ").unwrap();
                     }
                     tries.push_str(&rest);
                     tries.push_str(&" }".repeat(places.len() + 1));
                 }
-                tries.push_str(" | compute [and_byte, or_byte, xor_byte, anded_if, ored_if, xored_if, and_bit_def, or_bit_def, xor_bit_def]");
+                write!(tries, " | {bits} | {{ rewrite [nnf_imp]; {bits} }} | {{ intro; close }}").unwrap();
                 format!(" >> {{ conjs >> {{ assumption | arith | {{ simp{open} >> arith }} | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")
             }
         };

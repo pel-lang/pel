@@ -139,12 +139,14 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
     };
     pel_prover::stats::add("prepare script", prepare.elapsed());
     let loading = std::time::Instant::now();
-    for (path, text) in &libraries[ready..] {
+    pel_prover::resident::imports(&libraries[..ready], &s.ctx);
+    for (index, (path, text)) in libraries.iter().enumerate().skip(ready) {
         match (scope.as_mut(), cache.as_deref_mut()) {
             (Some(scope), _) => scope.load(&mut s, text, vocabulary.contains(path)),
             (_, Some(cache)) => cache.apply(&mut s, path, text),
             _ => library::load(&mut s, text),
         }.map_err(|e| format!("{path}: {e}"))?;
+        pel_prover::resident::imports(&libraries[..=index], &s.ctx);
     }
     pel_prover::stats::add("load libraries", loading.elapsed());
     pel_prover::stats::loaded(loading.elapsed());
@@ -292,10 +294,13 @@ fn main() {
             [] => Some(Mode::Standard),
             [flag] if flag == "--pipeline" => Some(Mode::Pipeline),
             [flag, n] if flag == "--preload" => n.parse().ok().filter(|&v| v > 0).map(Mode::Preload),
+            [flag, n, keep] if flag == "--preload" && keep == "--resident" => {
+                n.parse().ok().filter(|&v| v > 0).map(Mode::Resident)
+            }
             _ => None,
         };
         let Some(mode) = mode else {
-            eprintln!("pel-prover: expected --worker [--pipeline | --preload COUNT]");
+            eprintln!("pel-prover: expected --worker [--pipeline | --preload COUNT [--resident]]");
             std::process::exit(1);
         };
         heap::quiet();

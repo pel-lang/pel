@@ -4,7 +4,7 @@ use crate::module::{declared, rename};
 use crate::parse::{fold, Condition, Expr, Fold, Guard};
 use std::fmt::Write;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
     first: u64,
     empty: u64,

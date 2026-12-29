@@ -68,7 +68,7 @@ impl Count {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Buffer {
     pub name: String,
     pub region: Region,
@@ -105,7 +105,7 @@ impl Buffer {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scalar {
     pub name: String,
     pub slot: usize,
@@ -118,7 +118,7 @@ impl Scalar {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Beside {
     pub page: Option<u64>,
     pub all: Vec<(u64, String, Vec<u8>)>,
@@ -144,14 +144,14 @@ impl Beside {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Returned {
     pub source: Region,
     pub access: Access,
     pub slot: usize,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Signature {
     pub returned: Vec<Returned>,
     pub buffers: Vec<Buffer>,

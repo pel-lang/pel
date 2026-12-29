@@ -17,6 +17,7 @@ pub(super) struct Segment {
     pub entry: BTreeMap<Term, Reg>,
     pub offset: usize,
     pub jumped: Option<usize>,
+    pub following: Option<usize>,
     pub passed: BTreeSet<usize>,
     pub hops: BTreeSet<usize>,
     pub wraps: BTreeSet<usize>,
@@ -25,10 +26,12 @@ pub(super) struct Segment {
     pub turns: BTreeMap<usize, Turned>,
     pub made: BTreeMap<usize, Term>,
     pub plan: BTreeMap<usize, Vec<Term>>,
+    pub step_proofs: BTreeMap<usize, Vec<(Fact, String)>>,
     pub back: BTreeMap<Term, (usize, Reg)>,
     pub chain: Option<Chain>,
     pub choice: Option<Choice>,
     pub table: Option<Table>,
+    pub epilogue: Option<usize>,
     pub sure: Option<usize>,
     pub seats: BTreeMap<Reg, Term>,
 }
@@ -55,7 +58,7 @@ pub(super) enum Joined {
     Outside(Term, u16, u16),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Input {
     slot: usize,
     place: usize,
@@ -103,7 +106,7 @@ const VECTOR: Reg = SLOT + 24;
 const CONSTANT: Reg = VECTOR + 3;
 const ZERO: Reg = VECTOR + 7;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Depth {
     pub unit: u64,
     pub base: u64,
@@ -167,8 +170,10 @@ pub(super) const SKIP: u32 = u32::MAX;
 const NEAR: u32 = 16;
 pub(super) const CODE: usize = 1 << 20;
 
+mod dispatch;
+mod packed;
 mod rooms;
-pub(super) use rooms::{Table, LEAST};
+pub(super) use rooms::{dense, Table, LEAST};
 
 struct Near<'a> {
     callees: &'a [&'a Code],
@@ -560,10 +565,6 @@ impl Flow {
             | Node::Spec(..)
             | Node::Lane(..)
             | Node::Decide(..) => Vec::new(),
-            Node::Store(.., value, Size::Quad) => {
-                let (at, step) = self.places[&x];
-                [step.reads(at), vec![value]].concat()
-            }
             Node::Load(_, region, index, size) => {
                 let base = self.ids[&Node::Arg(region.0)];
                 match self.steady(index, size) {
@@ -572,6 +573,9 @@ impl Flow {
                 }
             }
             Node::Store(_, region, index, value, size) => {
+                if let Some(&(at, step)) = self.places.get(&x) {
+                    return [step.reads(at), vec![value]].concat();
+                }
                 let base = self.ids[&Node::Arg(region.0)];
                 let value = self.stored(value, size);
                 match self.steady(index, size) {
@@ -660,9 +664,6 @@ impl Flow {
     }
 
     fn calm(&self, k: usize, values: [Term; 2]) -> bool {
-        let mut known = self.globals.clone();
-        known.extend(self.facts_after(k));
-        let most = self.ids.get(&Node::Num(u64::MAX));
         let made = |x: Term| {
             let mut at = Some(k);
             while let Some(j) = at {
@@ -677,10 +678,17 @@ impl Flow {
         };
         let calm = |x: Term| match self.node(x) {
             Node::Num(_) | Node::Param(_) | Node::Arg(_) => true,
-            _ => made(x) || most.is_some_and(|&m| self.entails(&known, Fact(x, Cmp::Le, m))),
+            _ => made(x) || self.fits_after(k, x),
         };
         let arms = self.arms(k, values);
         [arms.first, arms.second].into_iter().flatten().all(calm)
+    }
+
+    pub(super) fn fits_after(&self, k: usize, x: Term) -> bool {
+        let mut known = self.globals.clone();
+        known.extend(self.facts_after(k));
+        let most = self.ids.get(&Node::Num(u64::MAX));
+        most.is_some_and(|&m| self.entails(&known, Fact(x, Cmp::Le, m)))
     }
 
     fn choice(&self, k: usize) -> Option<Choice> {
@@ -765,6 +773,16 @@ impl Flow {
         out.push(x);
     }
 
+    fn paired_offset(&self, x: Term, y: Term) -> Option<u16> {
+        let &(ptr, Step::Fixed(off)) = self.places.get(&x)? else {
+            return None;
+        };
+        (off.is_multiple_of(8)
+            && off / 8 < 64
+            && self.places.get(&y) == Some(&(ptr, Step::Fixed(off + 8))))
+        .then_some(off / 8)
+    }
+
     pub(super) fn beside(&self, x: Term, y: Term) -> Option<(Term, Term)> {
         let part = |x: Term| match self.node(x) {
             Node::Num(n) => (None, n),
@@ -786,8 +804,12 @@ impl Flow {
             _ => return None,
         };
         let ((a, m), (b, n)) = (part(i), part(j));
-        let plain = near && self.element(i, Size::Double).is_none();
-        let plain = plain && !self.beyond(i);
+        let plain = if self.places.contains_key(&x) || self.places.contains_key(&y) {
+            matches!(self.node(x), Node::Store(..)) && self.paired_offset(x, y).is_some()
+        } else {
+            self.element(i, Size::Double).is_none()
+        };
+        let plain = near && plain && !self.beyond(i);
         (plain && a == b && m.checked_add(8) == Some(n)).then_some((i, j))
     }
 
@@ -870,7 +892,16 @@ impl Flow {
             }
             return Ok(());
         }
-        if let Some(k) = self.steady(pair.0, Size::Double) {
+        let offset = if self.places.contains_key(&x) {
+            let off = self
+                .paired_offset(x, y)
+                .ok_or("inconsistent paired store")?;
+            m.made.insert(m.code.len(), x);
+            Some(off)
+        } else {
+            self.steady(pair.0, Size::Double)
+        };
+        if let Some(k) = offset {
             m.pins.clear();
             operands.iter().for_each(|&z| m.used(z));
             m.twins.insert(m.code.len(), pair);
@@ -1424,6 +1455,9 @@ impl Flow {
                 }
                 _ => wait.map(|w| w.3),
             };
+        }
+        if !self.dispatch_exits.is_empty() {
+            placed.sort_by_key(|k| self.dispatch_exits.contains(k));
         }
         let landing = self.landing();
         for k in placed.clone() {
@@ -2278,12 +2312,14 @@ impl Flow {
                 k,
                 Segment {
                     plan: BTreeMap::new(),
+                    step_proofs: BTreeMap::new(),
                     sure: None,
                     seats: BTreeMap::new(),
                     code: m.code,
                     entry,
                     offset: 0,
                     jumped,
+                    following: None,
                     passed: BTreeSet::new(),
                     hops: BTreeSet::new(),
                     wraps: m.wraps,
@@ -2295,6 +2331,7 @@ impl Flow {
                     chain,
                     choice,
                     table,
+                    epilogue: None,
                 },
             );
             if let End::Jump(to, _) = self.blocks[k].end {
@@ -2321,8 +2358,16 @@ impl Flow {
                 segments.get_mut(k).unwrap().code.pop();
             }
         }
-        let mut spots = BTreeMap::new();
-        let (frame, cells) = self.lower(&mut segments, &mut spots)?;
+        let mut spills = BTreeMap::new();
+        let (frame, cells) = self.lower(&mut segments, &mut spills)?;
+        if !self.dispatch_exits.is_empty() {
+            self.forward_comparisons(placed, &mut segments);
+        }
+        if self.carry.is_empty() {
+            for (&k, table) in &tables {
+                self.pack_table(k, spots[&k], table, &order, &mut segments);
+            }
+        }
         rooms::furnish(&order, &mut segments).map_err(Stop::Wide)?;
         left.retain(|j, r| *r < FRAME && (!self.fixed.contains_key(j) || self.known.contains(j)));
         let traps = placed.iter().flat_map(|k| &segments[k].code);
@@ -2428,7 +2473,7 @@ impl Flow {
             inputs,
             frame,
             cells,
-            spots,
+            spots: spills,
             depth: Depth::default(),
             flat: Vec::new(),
             raw: Vec::new(),
@@ -2549,6 +2594,9 @@ impl Flow {
             return self.lanes(m, x, form, &regs);
         }
         if let Node::Store(_, _, index, value, size) = self.node(x) {
+            if self.places.contains_key(&x) {
+                return Err("missing paired store".into());
+            }
             if self.stored(value, size) != value {
                 m.spared.insert(m.code.len(), value);
             }

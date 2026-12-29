@@ -1,0 +1,50 @@
+use system;
+
+struct Got { status: usize, size: usize }
+
+pub fn take_some(fd: usize, out: &mut [u8]) -> (usize, usize) with io
+    requires out.len() <= 65536
+    ensures result.1 <= out.len(), result.0 != 0 ==> result.1 == 0
+{
+    let (n, code) = read(fd, out);
+    if code != 0 { return (code, 0); }
+    return (0, n);
+}
+
+pub fn take_named(fd: usize, out: &mut [u8]) -> Got with io
+    requires out.len() <= 65536
+    ensures result.size <= out.len(), result.status != 0 ==> result.size == 0
+{
+    let (n, code) = read(fd, out);
+    if code != 0 { return Got { status: code, size: 0 }; }
+    return Got { status: 0, size: n };
+}
+
+pub fn take_framed(fd: usize, out: &mut [u8]) -> (usize, usize) with io stack 4096
+    requires out.len() <= 65536
+    ensures result.1 <= out.len(), result.0 != 0 ==> result.1 == 0
+{
+    let mut room: [u8; 64];
+    let (n, code) = read(fd, room);
+    if code != 0 { return (code, 0); }
+    if n > out.len() { return (1, 0); }
+    for i in 0..n { out[i] = room[i]; }
+    return (0, n);
+}
+
+pub fn narrow_in_wide(p: &[u8], a: usize) -> (usize, usize)
+    requires a <= p.len(), p.len() - a >= 8
+    ensures result.0 == p.read_u16_le(a + 2), result.1 == p.read_u32_le(a + 4)
+{
+    let x = p.read_u64_le(a);
+    return (x >> 16 & 65535, x >> 32);
+}
+
+pub fn one_flag(p: &[u8], a: usize) -> (usize, usize)
+    requires a <= p.len(), p.len() - a >= 8
+    ensures result.0 == 0 ==> p.read_u16_le(a) < 32768, result.0 != 0 ==> p.read_u16_le(a) >= 32768,
+        result.1 == p.read_u64_le(a) / 16 % 2 * 16
+{
+    let x = p.read_u64_le(a);
+    return (x & 32768, x & 16);
+}

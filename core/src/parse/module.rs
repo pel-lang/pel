@@ -1,5 +1,8 @@
 mod claim;
 mod instance;
+mod projection;
+pub(crate) use projection::Isolates;
+pub(super) use projection::Projection;
 
 use super::place::{Places, MARK};
 use super::{scan, Token};
@@ -156,6 +159,14 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
     Ok(out)
 }
 
+pub(super) fn declarations(tokens: &[Token]) -> Result<Vec<Range<usize>>, String> {
+    Ok(items(tokens)?
+        .into_iter()
+        .filter(|item| !matches!(item.kind, "fn" | "lemma"))
+        .map(|item| item.tokens)
+        .collect())
+}
+
 fn strange(rest: &[Token<'_>]) -> bool {
     let word = |k: usize| {
         let first = rest.get(k).and_then(|t| t.1.chars().next());
@@ -205,6 +216,7 @@ struct Index {
 
 #[derive(Clone)]
 struct Text<'a> {
+    input: usize,
     name: &'a str,
     source: &'a str,
     tokens: Rc<Vec<Token<'a>>>,
@@ -238,6 +250,7 @@ impl<'a> Text<'a> {
         Self {
             name,
             source,
+            input: 0,
             tokens: Rc::new(tokens),
             items: Rc::new(items),
             names: Rc::new(names),
@@ -540,6 +553,7 @@ impl<'a> Loader<'a, '_> {
                     self.known.insert(next, None);
                     let mut text = text.map_err(|e| titled(next, e))?;
                     text.name = next;
+                    text.input = self.known.len();
                     let k = self.load(text)?;
                     self.known.insert(next, Some(k));
                     k
@@ -722,14 +736,88 @@ impl<'a> Imports<'a> {
         Ok(Imports(files))
     }
 
+    pub fn select(&self, src: &str, name: &str, used: &[&str]) -> Result<String, String> {
+        self.using(src, name, used, None)
+    }
+
+    fn using(
+        &self,
+        src: &str,
+        name: &str,
+        used: &[&str],
+        launch: Option<&mut super::Launch>,
+    ) -> Result<String, String> {
+        let files = used
+            .iter()
+            .enumerate()
+            .map(|(k, &source)| match self.0.get(k) {
+                Some(Ok(text)) if source == text.source => Ok(text.clone()),
+                _ => Text::read("", source),
+            });
+        checked(src, name, files, launch)
+    }
+
     pub fn focus(&self, src: &str, name: &str) -> Result<String, String> {
-        choose_from(src, name, self.0.iter().cloned()).map(|(text, _, _)| text)
+        choose_from(src, name, self.0.iter().cloned(), None).map(|(text, _, _)| text)
+    }
+}
+
+impl super::Launch {
+    pub fn select(
+        &mut self,
+        imports: &Imports,
+        src: &str,
+        name: &str,
+        used: &[&str],
+    ) -> Result<String, String> {
+        self.select_with(imports, src, name, used, |_| Ok(false))
+    }
+
+    pub fn select_with(
+        &mut self,
+        imports: &Imports,
+        src: &str,
+        name: &str,
+        used: &[&str],
+        offer: impl FnOnce(Option<&str>) -> Result<bool, String>,
+    ) -> Result<String, String> {
+        if let Some((text, read)) = self.projection.apply(src, name, used) {
+            let sent = offer(Some(&text))?;
+            if self.projection.validated(&read) || self.validate(&read).is_ok() {
+                return Ok(text);
+            }
+            let checked = imports.select(src, name, used)?;
+            if sent && text != checked {
+                return Err("the selected program changed during validation".into());
+            }
+            return Ok(checked);
+        }
+        offer(None)?;
+        imports.using(src, name, used, Some(self))
     }
 }
 
 pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
-    let (text, reached, modules) = chosen(src, name, used)?;
-    readable(&modules, reached)?;
+    checked(src, name, indexed(used), None)
+}
+
+fn checked<'a>(
+    src: &'a str,
+    name: &str,
+    given: impl Iterator<Item = Result<Text<'a>, String>>,
+    launch: Option<&mut super::Launch>,
+) -> Result<String, String> {
+    let mut launch = launch;
+    let mut record = launch.as_ref().map(|_| projection::Record::default());
+    let proof = record.as_mut().map(|r| &mut r.proof);
+    let (text, reached, modules) = choose_from(src, name, given, proof)?;
+    let read = record.as_mut().map(|r| &mut r.read);
+    let whole = readable(&modules, reached, launch.as_deref_mut(), read)?;
+    if let (Some(session), Some(record), Some(whole)) = (launch, record, whole) {
+        session.projection = record
+            .finish(&modules, name, &text, whole)
+            .unwrap_or_default();
+    }
     Ok(text)
 }
 
@@ -738,13 +826,14 @@ fn chosen<'a>(
     name: &str,
     used: &[&'a str],
 ) -> Result<(String, Vec<String>, Modules<'a>), String> {
-    choose_from(src, name, indexed(used))
+    choose_from(src, name, indexed(used), None)
 }
 
 fn choose_from<'a>(
     src: &'a str,
     name: &str,
     given: impl Iterator<Item = Result<Text<'a>, String>>,
+    record: Option<&mut projection::Origins>,
 ) -> Result<(String, Vec<String>, Modules<'a>), String> {
     let mut alone = false;
     let mut kind = "lemma";
@@ -776,11 +865,12 @@ fn choose_from<'a>(
         .iter()
         .position(|i| i.kind == kind && i.name == name);
     let root = root.ok_or_else(|| format!("there is no function or lemma '{name}'"))?;
-    let (text, reached) = collect(
+    let (text, reached) = projected(
         &modules,
         Purpose::Proof,
         vec![root],
         (!alone).then_some(root),
+        record,
     )?;
     let text = match alone {
         _ if kind == "lemma" => text + DRIVER,
@@ -790,7 +880,12 @@ fn choose_from<'a>(
     Ok((text, reached, modules))
 }
 
-fn readable(modules: &Modules, reached: Vec<String>) -> Result<(), String> {
+fn readable(
+    modules: &Modules,
+    reached: Vec<String>,
+    launch: Option<&mut super::Launch>,
+    record: Option<&mut projection::Origins>,
+) -> Result<Option<String>, String> {
     let mut seen = reached.into_iter().collect::<BTreeSet<_>>();
     let all = &modules.main().items;
     let rest = (0..all.len()).filter(|&k| {
@@ -799,13 +894,18 @@ fn readable(modules: &Modules, reached: Vec<String>) -> Result<(), String> {
     });
     let rest = rest.collect::<Vec<_>>();
     if rest.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let whole = collect(modules, Purpose::Read, rest.clone(), None)
+    let whole = projected(modules, Purpose::Read, rest.clone(), None, record)
         .and_then(|(text, _)| driven("all", &text));
-    let whole = whole.and_then(|text| super::validate(&text));
-    if whole.is_ok() {
-        return Ok(());
+    if let Ok(text) = whole {
+        let checked = match launch {
+            Some(launch) => launch.validate(&text),
+            None => super::validate(&text),
+        };
+        if checked.is_ok() {
+            return Ok(Some(text));
+        }
     }
     for k in rest.into_iter().rev() {
         let item = &all[k];
@@ -821,7 +921,7 @@ fn readable(modules: &Modules, reached: Vec<String>) -> Result<(), String> {
         super::validate(&whole).map_err(|e| Places::of(&whole).told(&e))?;
         seen.extend(reached);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn driven(name: &str, text: &str) -> Result<String, String> {
@@ -927,6 +1027,36 @@ fn load<'a>(
     })
 }
 
+pub struct Entries<'a>(Modules<'a>);
+
+impl<'a> Entries<'a> {
+    pub fn new(src: &'a str, used: &[&'a str]) -> Result<Self, String> {
+        load(Text::read("", src)?, indexed(used)).map(Self)
+    }
+
+    pub fn body(&self, name: &str) -> Result<String, String> {
+        self.project(name, None)
+    }
+
+    fn project(
+        &self,
+        name: &str,
+        record: Option<&mut projection::Origins>,
+    ) -> Result<String, String> {
+        let items = &self.0.main().items;
+        let found = items.iter().position(|i| i.kind == "fn" && i.name == name);
+        let k = found.ok_or_else(|| format!("there is no function '{name}'"))?;
+        if items[k].inline || items[k].outside || !items[k].parameters.is_empty() {
+            return Err(format!("'{name}' needs a concrete non-inline body"));
+        }
+        projected(&self.0, Purpose::Proof, vec![k], Some(k), record).map(|(text, _)| text)
+    }
+}
+
+pub fn project(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
+    Entries::new(src, used)?.body(name)
+}
+
 fn gather(
     src: &str,
     used: &[&str],
@@ -950,6 +1080,16 @@ fn collect(
     purpose: Purpose,
     roots: Vec<usize>,
     root: Option<usize>,
+) -> Result<(String, Vec<String>), String> {
+    projected(modules, purpose, roots, root, None)
+}
+
+fn projected(
+    modules: &Modules,
+    purpose: Purpose,
+    roots: Vec<usize>,
+    root: Option<usize>,
+    mut record: Option<&mut projection::Origins>,
 ) -> Result<(String, Vec<String>), String> {
     let texts = &modules.texts;
     let last = texts.len() - 1;
@@ -1070,6 +1210,9 @@ fn collect(
     for (t, text) in texts.iter().enumerate() {
         let own = kept.range((t, 0)..=(t, usize::MAX)).map(|p| p.1);
         let own = own.collect::<Vec<_>>();
+        if let Some(data) = record.as_mut() {
+            data.omitted(text, &own);
+        }
         if t < last && own.is_empty() {
             if render && !text.omitted().is_empty() {
                 out.push_str(&squeezed(text.omitted(), text.name));
@@ -1098,6 +1241,9 @@ fn collect(
             changes.insert(at, "");
         }
         let renamed = |at: usize| changes.get(&at).copied();
+        if let Some(data) = record.as_mut() {
+            data.add(text, &own, &gone[t], &changes);
+        }
         let name = match text.name {
             "" => ".",
             name => name,
@@ -1122,6 +1268,9 @@ fn collect(
         out.push_str(&part);
     }
     if generic {
+        if let Some(data) = record {
+            data.expanded = out.len();
+        }
         out = instance::expand(&out, scan(&out)?)?;
     }
     let own = main.items.iter().enumerate();

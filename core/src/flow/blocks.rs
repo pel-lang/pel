@@ -7,6 +7,7 @@ use crate::model::{Cmp, Reason, Region, Size};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod fills;
 mod records;
 use records::{Field, Run, Shape};
 
@@ -19,6 +20,13 @@ enum Place {
     Halves(Term, Term),
     Quarters(Term, Term),
     Part(Term, Size),
+}
+
+#[derive(Clone)]
+pub(super) struct VectorLoop {
+    pub outer: usize,
+    pub header: usize,
+    pub index: usize,
 }
 
 struct Search {
@@ -716,12 +724,16 @@ impl Flow {
         if !Licence::Vectors.open() {
             return false;
         }
-        for k in self.order.clone() {
-            if self.blocks[k].loops.last() != Some(&k) || !self.blocks[k].cases.is_empty() {
-                continue;
-            }
+        let headers = self.order.iter().copied().filter(|&k| {
+            self.blocks[k].loops.last() == Some(&k) && self.blocks[k].cases.is_empty()
+        });
+        for k in headers.collect::<Vec<_>>() {
             if let Some(row) = self.single.get(&self.blocks[k].line) {
                 self.licences.push(row.clone());
+                continue;
+            }
+            if self.fill_words_in(k) {
+                any = true;
                 continue;
             }
             let kept = self.licences.len();
@@ -1310,6 +1322,14 @@ impl Flow {
             false => self.parts_down(&turn, (held.clone(), rest), search.lanes() / 2, &mut placed),
         }
         let spot = self.order.iter().position(|&k| k == h).expect("placed");
+        self.vector_loops.insert(
+            top,
+            VectorLoop {
+                outer,
+                header: h,
+                index: search.index,
+            },
+        );
         self.order.splice(spot..spot, placed);
         let ways = self.blocks[h].entries.iter().copied();
         if let [only] = ways.filter(|&k| !inside(self, k)).collect::<Vec<_>>()[..] {

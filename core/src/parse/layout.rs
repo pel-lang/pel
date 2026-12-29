@@ -2,6 +2,7 @@ use super::record::Shape;
 use super::{Condition, Expr, Function, Line, Op, Parser, Stmt};
 use crate::model::{Cmp, Part, Size, Unit};
 
+#[derive(Clone, PartialEq)]
 struct Field {
     name: String,
     offset: u64,
@@ -10,6 +11,7 @@ struct Field {
     block: bool,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Layout {
     name: String,
     unit: Unit,
@@ -17,7 +19,7 @@ pub(super) struct Layout {
     size: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct View {
     layout: usize,
     slice: String,

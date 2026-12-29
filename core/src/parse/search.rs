@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Searches {
     next: usize,
     pub(super) traversal: bool,

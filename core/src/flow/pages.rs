@@ -120,7 +120,7 @@ impl Mapping {
         }
     }
 
-    fn release(self, out: &mut Vec<Insn>, kernel: Kernel, value: bool) {
+    fn release(self, out: &mut Vec<Insn>, kernel: Kernel, value: bool) -> (usize, usize) {
         length(out, self.count);
         let empty = out.len();
         out.push(Empty(1, 0));
@@ -133,6 +133,7 @@ impl Mapping {
         out.extend([Empty(7, 0), Recall(6, STATUS)]);
         let prior = out.len();
         out.push(Filled(6, 0));
+        let failed = out.len();
         out[self.overflow] = Bhs(offset(out, self.overflow));
         out[self.missing] = Filled(7, offset(out, self.missing));
         out.push(Stash(STATUS, 7));
@@ -142,21 +143,20 @@ impl Mapping {
         out[empty] = Empty(1, offset(out, empty));
         out[success] = Empty(7, offset(out, success));
         out[prior] = Filled(6, offset(out, prior));
+        (empty, failed)
     }
 }
 
 impl Frame {
-    pub(super) fn wrap(
+    fn wrapper(
         self,
-        code: &mut Code,
+        frame: u16,
         function: &Function,
         kernel: Kernel,
-    ) -> Result<(), String> {
-        if !code.flat.is_empty() || function.decreases.is_some() {
-            return Err("pages requires an ordinary function body with a fixed stack bound".into());
-        }
+        mut details: Option<&mut Vec<Span>>,
+    ) -> Result<Vec<Insn>, String> {
         let error = function.others.len() as Reg;
-        let mut out = steps(code.frame).map(Lower).collect::<Vec<_>>();
+        let mut out = steps(frame).map(Lower).collect::<Vec<_>>();
         out.push(Stash(LINK, 30));
         let inputs = (0..self.inputs).map(|j| (ARGS + j, self.input(usize::from(j))));
         for (slot, r) in inputs.clone() {
@@ -169,7 +169,17 @@ impl Frame {
         let mut live = Vec::new();
         for (i, page) in function.pages.iter().enumerate() {
             let slot = self.mapping(i);
-            live.push(Mapping::acquire(&mut out, kernel, page, slot));
+            let start = out.len();
+            let current = Mapping::acquire(&mut out, kernel, page, slot);
+            if let Some(spans) = details.as_deref_mut() {
+                spans.push(Span {
+                    start,
+                    check: current.overflow - 3,
+                    store: current.missing + 1,
+                    ..Span::default()
+                });
+            }
+            live.push(current);
         }
         for (slot, r) in inputs.take(INPUTS).rev() {
             if r < SLOT {
@@ -177,25 +187,43 @@ impl Frame {
             } else {
                 out.extend([Recall(8, slot), Stash(r, 8)]);
             }
-            code.touched.insert(r);
-            code.touched.extend(lost(r));
         }
         let call = out.len();
         out.extend([Hole, Stash(STATUS, error)]);
         if error != 0 {
             out.push(Stash(VALUE, 0));
         }
-        for mapping in live.into_iter().rev() {
-            mapping.release(&mut out, kernel, error != 0);
+        for (index, mapping) in live.into_iter().enumerate().rev() {
+            let start = out.len();
+            let (empty, failed) = mapping.release(&mut out, kernel, error != 0);
+            if let Some(spans) = details.as_deref_mut() {
+                let span = &mut spans[index];
+                span.drop = start;
+                span.empty = empty;
+                span.failed = failed;
+            }
         }
         if error != 0 {
             out.push(Recall(0, VALUE));
         }
         out.extend([Recall(error, STATUS), Recall(30, LINK)]);
-        out.extend(steps(code.frame).rev().map(Raise));
+        out.extend(steps(frame).rev().map(Raise));
         out.push(Ret);
         out[call] = Raw(Call(offset(&out, call)).encode());
-        self.resolve(&mut out, code.frame, true)?;
+        self.resolve(&mut out, frame, true)?;
+        Ok(out)
+    }
+
+    pub(super) fn wrap(
+        self,
+        code: &mut Code,
+        function: &Function,
+        kernel: Kernel,
+    ) -> Result<(), String> {
+        if !code.flat.is_empty() || function.decreases.is_some() {
+            return Err("pages requires an ordinary function body with a fixed stack bound".into());
+        }
+        let out = self.wrapper(code.frame, function, kernel, None)?;
         let size = out.len() * 4;
         for segment in code.segments.values_mut() {
             segment.offset += size;
@@ -211,10 +239,95 @@ impl Frame {
         );
         code.size += size;
         code.left.clear();
+        for i in 0..usize::from(self.inputs).min(INPUTS) {
+            let r = self.input(i);
+            code.touched.insert(r);
+            code.touched.extend(lost(r));
+        }
         code.touched.extend(0..9);
         if kernel == Kernel::Macos {
             code.touched.insert(16);
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct Span {
+    start: usize,
+    check: usize,
+    store: usize,
+    drop: usize,
+    empty: usize,
+    failed: usize,
+}
+
+fn header(image: &[u8]) -> Option<(u16, u16)> {
+    let mut size = 0u16;
+    for &group in image.as_chunks::<4>().0 {
+        let word = u32::from_le_bytes(group);
+        let offset = ((word >> 10) & 4095) as u16;
+        if word == Lower(offset).encode() && offset != 0 && offset.is_multiple_of(16) {
+            size = size.checked_add(offset)?;
+        } else if word == Stash(FRAME + offset, 30).encode() && size != 0 {
+            return Some((size, offset));
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+pub fn page_plan(src: &str, name: &str, system: &str, image: &[u8]) -> Result<String, String> {
+    let kernel = match system {
+        "linux" => Kernel::Linux,
+        "macos" => Kernel::Macos,
+        _ => return Err("select linux or macos for pages".into()),
+    };
+    let chosen = crate::parse::module::project(src, name, &[])?;
+    let owner = crate::parse::parse(&chosen)?;
+    if owner.name != name || owner.pages.is_empty() {
+        return Err(format!("'{name}' needs a helper with a pages allocation"));
+    }
+    let (bytes, outgoing) = header(image).ok_or("expected an ordinary pages frame")?;
+    let mut frame = Frame::bind(&owner, &mut owner.signature.clone());
+    frame.plan(INPUTS + usize::from(outgoing))?;
+    if frame.words() > bytes / 8 {
+        return Err("insufficient space for the pages frame".into());
+    }
+    let mut spans = Vec::with_capacity(owner.pages.len());
+    let prefix = frame.wrapper(bytes, &owner, kernel, Some(&mut spans))?;
+    if !image.starts_with(&crate::arm::bytes(&prefix)) || image.len() <= prefix.len() * 4 {
+        return Err(format!(
+            "the pages wrapper of '{name}' differs from this source"
+        ));
+    }
+    let mut text = format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\n",
+        owner.name,
+        owner.signature.slots(),
+        owner.others.len(),
+        bytes,
+        outgoing * 8,
+        prefix.len() * 4,
+    );
+    for (i, (page, span)) in owner.pages.iter().zip(spans).enumerate() {
+        let count = match page.count {
+            Word::Slot(i) => format!("stack\t{}", (usize::from(outgoing + ARGS - FRAME) + i) * 8),
+            Word::Num(n) => format!("literal\t{n}"),
+        };
+        text.push_str(&format!(
+            "{}\t{}\t{count}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            page.name,
+            page.unit.stride,
+            8 * (outgoing + frame.mapping(i) - FRAME),
+            span.start * 4,
+            span.check * 4,
+            span.store * 4,
+            span.drop * 4,
+            span.empty * 4,
+            span.failed * 4,
+        ));
+    }
+    Ok(text)
 }

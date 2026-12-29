@@ -1,5 +1,5 @@
 [workspace]
-members = ["hol", "prover", "digest", "core", "compiler"]
+members = ["hol", "prover", "logic", "digest", "core", "compiler"]
 resolver = "2"
 
 [workspace.package]

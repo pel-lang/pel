@@ -12,6 +12,7 @@ pub mod narrow;
 pub mod parse;
 pub mod prefix;
 mod shade;
+pub mod stack;
 pub mod stacked;
 pub mod switch;
 mod witness;
@@ -62,6 +63,15 @@ pub enum Route {
 
 pub const OPEN: &str = "no proof is available yet for system calls with a stack bound";
 
+pub fn behavior(src: &str) -> Result<flow::Behavior, String> {
+    let mut selected = flow::behavior(src)?;
+    if let Some(narrow) = narrow::Narrow::of(&parse::parse(src)?)? {
+        selected.reference = narrow.reference(&selected.reference);
+        selected.demands = narrow.demands(&selected.demands);
+    }
+    Ok(selected)
+}
+
 pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     let function = parse::parse(src)?;
     let requested = goal;
@@ -108,6 +118,17 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
 }
 
 fn choose(src: &str, goal: Goal) -> Result<Route, String> {
+    if goal == Goal::Execution {
+        let mut unit = flow::compile(src, goal)?;
+        match choose(src, Goal::Image)? {
+            Route::Tree(model) => flow::prove_tree(src, &model, &mut unit)?,
+            Route::Graph(ordinary) if unit.image != ordinary.image => {
+                return Err("the execution proof needs the ordinary compiled image".into());
+            }
+            Route::Graph(_) => {}
+        }
+        return Ok(Route::Graph(Box::new(unit)));
+    }
     if matches!(goal, Goal::Checked | Goal::Needed) || flow::adopt::given().is_some() {
         return flow::compile(src, goal).map(|unit| Route::Graph(Box::new(unit)));
     }

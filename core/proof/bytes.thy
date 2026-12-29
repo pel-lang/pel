@@ -623,6 +623,43 @@ proof
   unfold_at go [pad, none]; arith
 qed
 
+theorem or_with_and: !n a b. a < pow2 n ==> b < pow2 n ==> bitw or_bit n a b + bitw and_bit n a b = a + b
+proof
+  apply num_induct
+  { intro; unfold_at h1 [pow2_zero]; unfold_at h2 [pow2_zero]; rewrite [bitw_zero, bitw_zero]; arith }
+  { intro; unfold_at h2 [pow2_suc]; unfold_at h3 [pow2_suc]
+    have la "DIV a 2 < pow2 n" { arith }
+    have lb "DIV b 2 < pow2 n" { arith }
+    have rest "bitw or_bit n (DIV a 2) (DIV b 2) + bitw and_bit n (DIV a 2) (DIV b 2) = DIV a 2 + DIV b 2" { apply h1 >> assumption }
+    have ca "MOD a 2 = 0 \/ MOD a 2 = 1" { arith }
+    have cb "MOD b 2 = 0 \/ MOD b 2 = 1" { arith }
+    have bit "or_bit (MOD a 2) (MOD b 2) + and_bit (MOD a 2) (MOD b 2) = MOD a 2 + MOD b 2"
+    { cases ca { cases cb >> { rewrite [h4, h5]; simp [or_bit_def, and_bit_def] } } { cases cb >> { rewrite [h4, h5]; simp [or_bit_def, and_bit_def] } } }
+    rewrite [bitw_suc, bitw_suc]; arith }
+qed
+
+theorem or_apart_sum: !a b. a < 18446744073709551616 ==> b < 18446744073709551616 ==> BAND a b = 0 ==> BOR a b = a + b
+proof
+  intro
+  have size "pow2 64 = 18446744073709551616" { simp [pow2_num] }
+  have la "a < pow2 64" { rewrite [size]; assumption }
+  have lb "b < pow2 64" { rewrite [size]; assumption }
+  have both "bitw or_bit 64 a b + bitw and_bit 64 a b = a + b" { apply or_with_and >> assumption }
+  unfold_at h3 [BAND_def]; unfold [BOR_def]; arith
+qed
+
+theorem mask_one: !a k c. pow2 k = c ==> k < 64 ==> BAND a c = c * MOD (DIV a c) 2
+proof
+  intro
+  have whole "c * 1 = c" { arith }
+  have room "k + DIFF 64 k = 64" { diffs; arith }
+  have some "0 < c" { have pos "0 < pow2 k" { apply pow2_pos }; unfold_at pos [h1]; assumption }
+  have one "1 < pow2 (DIFF 64 k)"
+  { have far "DIFF 64 k = SUC (DIFF 63 k)" { diffs; arith }; have pos "0 < pow2 (DIFF 63 k)" { apply pow2_pos }; rewrite [far, pow2_def]; arith }
+  have skip "BAND a (c * 1) = c * BAND (DIV a c) 1" { apply mask_skip "a" "k" "DIFF 64 k" "c" "1" >> assumption }
+  unfold_at skip [whole, band_1]; assumption
+qed
+
 theorem lane_rest1: !x z. (!j. j < 8 ==> x j < 256) ==> (!j. j < 8 ==> z j = (if j < 1 then x j else 0)) ==> MOD (fan x) 256 = fan z
 proof
   intro
@@ -774,6 +811,145 @@ proof
   rewrite [fan_load2]; unfold [fan_def]; simp; { rewrite [zero]; arith } | arith
 qed
 
+theorem part8_0_2: !(h:num -> num) a. (!j. j < 8 ==> h (a + j) < 256) ==> load 2 h a = MOD (load 8 h a) 65536
+proof
+  intro
+  have z "h (a + 0) < 256" { apply h1; arith }
+  have b0 "h a < 256" { have same "a + 0 = a" { arith }; unfold_at z [same]; assumption }
+  have b1 "h (a + 1) < 256" { apply h1; arith }
+  have b2 "h (a + 2) < 256" { apply h1; arith }
+  have b3 "h (a + 3) < 256" { apply h1; arith }
+  have b4 "h (a + 4) < 256" { apply h1; arith }
+  have b5 "h (a + 5) < 256" { apply h1; arith }
+  have b6 "h (a + 6) < 256" { apply h1; arith }
+  have b7 "h (a + 7) < 256" { apply h1; arith }
+
+  rewrite [spread8, spread2]; arith
+qed
+
+theorem part8_2_2: !(h:num -> num) a. (!j. j < 8 ==> h (a + j) < 256) ==> load 2 h (a + 2) = MOD (DIV (load 8 h a) 65536) 65536
+proof
+  intro
+  have z "h (a + 0) < 256" { apply h1; arith }
+  have b0 "h a < 256" { have same "a + 0 = a" { arith }; unfold_at z [same]; assumption }
+  have b1 "h (a + 1) < 256" { apply h1; arith }
+  have b2 "h (a + 2) < 256" { apply h1; arith }
+  have b3 "h (a + 3) < 256" { apply h1; arith }
+  have b4 "h (a + 4) < 256" { apply h1; arith }
+  have b5 "h (a + 5) < 256" { apply h1; arith }
+  have b6 "h (a + 6) < 256" { apply h1; arith }
+  have b7 "h (a + 7) < 256" { apply h1; arith }
+  have e1 "a + 2 + 1 = a + 3" { arith }
+  rewrite [spread8, spread2, e1]; arith
+qed
+
+theorem part8_4_2: !(h:num -> num) a. (!j. j < 8 ==> h (a + j) < 256) ==> load 2 h (a + 4) = MOD (DIV (load 8 h a) 4294967296) 65536
+proof
+  intro
+  have z "h (a + 0) < 256" { apply h1; arith }
+  have b0 "h a < 256" { have same "a + 0 = a" { arith }; unfold_at z [same]; assumption }
+  have b1 "h (a + 1) < 256" { apply h1; arith }
+  have b2 "h (a + 2) < 256" { apply h1; arith }
+  have b3 "h (a + 3) < 256" { apply h1; arith }
+  have b4 "h (a + 4) < 256" { apply h1; arith }
+  have b5 "h (a + 5) < 256" { apply h1; arith }
+  have b6 "h (a + 6) < 256" { apply h1; arith }
+  have b7 "h (a + 7) < 256" { apply h1; arith }
+  have e1 "a + 4 + 1 = a + 5" { arith }
+  rewrite [spread8, spread2, e1]; arith
+qed
+
+theorem part8_6_2: !(h:num -> num) a. (!j. j < 8 ==> h (a + j) < 256) ==> load 2 h (a + 6) = DIV (load 8 h a) 281474976710656
+proof
+  intro
+  have z "h (a + 0) < 256" { apply h1; arith }
+  have b0 "h a < 256" { have same "a + 0 = a" { arith }; unfold_at z [same]; assumption }
+  have b1 "h (a + 1) < 256" { apply h1; arith }
+  have b2 "h (a + 2) < 256" { apply h1; arith }
+  have b3 "h (a + 3) < 256" { apply h1; arith }
+  have b4 "h (a + 4) < 256" { apply h1; arith }
+  have b5 "h (a + 5) < 256" { apply h1; arith }
+  have b6 "h (a + 6) < 256" { apply h1; arith }
+  have b7 "h (a + 7) < 256" { apply h1; arith }
+  have e1 "a + 6 + 1 = a + 7" { arith }
+  rewrite [spread8, spread2, e1]; arith
+qed
+
+theorem part8_0_4: !(h:num -> num) a. (!j. j < 8 ==> h (a + j) < 256) ==> load 4 h a = MOD (load 8 h a) 4294967296
+proof
+  intro
+  have z "h (a + 0) < 256" { apply h1; arith }
+  have b0 "h a < 256" { have same "a + 0 = a" { arith }; unfold_at z [same]; assumption }
+  have b1 "h (a + 1) < 256" { apply h1; arith }
+  have b2 "h (a + 2) < 256" { apply h1; arith }
+  have b3 "h (a + 3) < 256" { apply h1; arith }
+  have b4 "h (a + 4) < 256" { apply h1; arith }
+  have b5 "h (a + 5) < 256" { apply h1; arith }
+  have b6 "h (a + 6) < 256" { apply h1; arith }
+  have b7 "h (a + 7) < 256" { apply h1; arith }
+
+  rewrite [spread8, spread4]; arith
+qed
+
+theorem part8_4_4: !(h:num -> num) a. (!j. j < 8 ==> h (a + j) < 256) ==> load 4 h (a + 4) = DIV (load 8 h a) 4294967296
+proof
+  intro
+  have z "h (a + 0) < 256" { apply h1; arith }
+  have b0 "h a < 256" { have same "a + 0 = a" { arith }; unfold_at z [same]; assumption }
+  have b1 "h (a + 1) < 256" { apply h1; arith }
+  have b2 "h (a + 2) < 256" { apply h1; arith }
+  have b3 "h (a + 3) < 256" { apply h1; arith }
+  have b4 "h (a + 4) < 256" { apply h1; arith }
+  have b5 "h (a + 5) < 256" { apply h1; arith }
+  have b6 "h (a + 6) < 256" { apply h1; arith }
+  have b7 "h (a + 7) < 256" { apply h1; arith }
+  have e1 "a + 4 + 1 = a + 5" { arith }
+  have e2 "a + 4 + 2 = a + 6" { arith }
+  have e3 "a + 4 + 3 = a + 7" { arith }
+  rewrite [spread8, spread4, e1, e2, e3]; arith
+qed
+
+theorem part4_0_2: !(h:num -> num) a. (!j. j < 4 ==> h (a + j) < 256) ==> load 2 h a = MOD (load 4 h a) 65536
+proof
+  intro
+  have z "h (a + 0) < 256" { apply h1; arith }
+  have b0 "h a < 256" { have same "a + 0 = a" { arith }; unfold_at z [same]; assumption }
+  have b1 "h (a + 1) < 256" { apply h1; arith }
+  have b2 "h (a + 2) < 256" { apply h1; arith }
+  have b3 "h (a + 3) < 256" { apply h1; arith }
+
+  rewrite [spread4, spread2]; arith
+qed
+
+theorem part4_2_2: !(h:num -> num) a. (!j. j < 4 ==> h (a + j) < 256) ==> load 2 h (a + 2) = DIV (load 4 h a) 65536
+proof
+  intro
+  have z "h (a + 0) < 256" { apply h1; arith }
+  have b0 "h a < 256" { have same "a + 0 = a" { arith }; unfold_at z [same]; assumption }
+  have b1 "h (a + 1) < 256" { apply h1; arith }
+  have b2 "h (a + 2) < 256" { apply h1; arith }
+  have b3 "h (a + 3) < 256" { apply h1; arith }
+  have e1 "a + 2 + 1 = a + 3" { arith }
+  rewrite [spread4, spread2, e1]; arith
+qed
+
+theorem xor_none: !a b. a < WORD ==> b < WORD ==> BXOR a b = 0 ==> a = b
+proof
+  intro; have w "WORD = pow2 64" { apply word_size }
+  unfold_at h1 [w]; unfold_at h2 [w]
+  have both "bitw xor_bit 64 a b = 0 <=> a = b" { apply differ_none >> assumption }
+  unfold_at h3 [BXOR_def, both]; assumption
+qed
+
+theorem xor_some: !a b. a < WORD ==> b < WORD ==> 0 < BXOR a b ==> ~(a = b)
+proof
+  intro; have w "WORD = pow2 64" { apply word_size }
+  unfold_at h1 [w]; unfold_at h2 [w]
+  have both "bitw xor_bit 64 a b = 0 <=> a = b" { apply differ_none >> assumption }
+  have none "BXOR a b = 0" { unfold [BXOR_def]; rewrite [both]; assumption }
+  arith
+qed
+
 theorem odd_part: !n x. ~(x = 0) ==> x < pow2 n ==> ?t y. x = pow2 t * (1 + 2 * y) /\ t < n
 proof
   apply num_induct
@@ -794,6 +970,127 @@ proof
     { exists "0"; exists "DIV x 2"
       rewrite [pow2_zero]
       split >> arith } }
+qed
+
+theorem trailing_factor: !n z t. n <= 64 ==> z < pow2 n ==> 0 < z ==>
+  t = aone 1 4 (MOD (aone 1 0 z) 18446744073709551616) ==> t < n /\ (?y. z = pow2 t * (1 + 2 * y))
+proof
+  intro
+  note range mirror_range "64" "z" "0"
+  have flat "MOD (aone 1 0 z) 18446744073709551616 = aone 1 0 z"
+  { apply table_small
+    unfold_at range [pow2_64]; have wide "abits 1 = 64" { simp [abits_def] }
+    have open "aone 1 0 z = arev 64 2 z 0" { rewrite [aone_def, wide]; simp }
+    rewrite [open]; arith }
+  obtain "?k y. z = pow2 k * (1 + 2 * y) /\ k < n" { apply odd_part { arith } { assumption } }
+  have same "t = k" { rewrite [h4,flat]; rewrite [h5]; apply trailing_count; arith }
+  rewrite [same]; split { assumption } { exists "y"; assumption }
+qed
+
+theorem trailing_limit: !n z. n <= 64 ==> z < pow2 n ==> 0 < z ==>
+  aone 1 4 (MOD (aone 1 0 z) 18446744073709551616) < n
+proof
+  intro
+  have both "aone 1 4 (MOD (aone 1 0 z) 18446744073709551616) < n /\ (?y. z = pow2 (aone 1 4 (MOD (aone 1 0 z) 18446744073709551616)) * (1 + 2 * y))"
+  { apply trailing_factor >> { assumption | arith } }
+  cases both; assumption
+qed
+
+theorem trailing_digit: !z t d. 0 < z ==> z < 18446744073709551616 ==>
+  t = aone 1 4 (MOD (aone 1 0 z) 18446744073709551616) ==> 8 * d <= t ==>
+  ((table_digit z d = 0) = (8 * d + 8 <= t))
+proof
+  intro
+  have factor "t < 64 /\ (?y. z = pow2 t * (1 + 2 * y))"
+  { apply trailing_factor "64" "z" "t" { arith } { rewrite [pow2_64]; assumption } { assumption } { assumption } }
+  cases factor
+  obtain "?k. 8 * d + k = t" { exists "DIFF t (8 * d)"; diffs; arith }
+  note parts table_power "8 * d" "k"
+  unfold_at parts [h7]
+  note pos pow2_pos "8 * d"
+  note assoc arith_mult_assoc "pow2 (8 * d)" "pow2 k" "1 + 2 * y"
+  note turn arith_mult_comm "pow2 (8 * d)" "pow2 k * (1 + 2 * y)"
+  have part "DIV z (pow2 (8 * d)) = pow2 k * (1 + 2 * y)"
+  { apply arith_div "z" "pow2 (8 * d)" "pow2 k * (1 + 2 * y)" "0"
+    { rewrite [h6,h8,assoc,turn]; arith } { assumption } }
+  unfold [table_digit_def]; rewrite [part]
+  cases "k < 8"
+  { have few "k = 0 \/ k = 1 \/ k = 2 \/ k = 3 \/ k = 4 \/ k = 5 \/ k = 6 \/ k = 7" { apply below_eight; assumption }
+    cases few >> { rewrite [h10]; simp [pow2_num]; split >> { intro; arith } } }
+  { have rest "8 + DIFF k 8 = k" { diffs; arith }
+    note power table_power "8" "DIFF k 8"; unfold_at power [rest,pow2_8]
+    note group arith_mult_assoc "256" "pow2 (DIFF k 8)" "1 + 2 * y"
+    have none "MOD (pow2 k * (1 + 2 * y)) 256 = 0"
+    { apply arith_mod "pow2 k * (1 + 2 * y)" "256" "pow2 (DIFF k 8) * (1 + 2 * y)" "0" { rewrite [h10,group]; arith } { arith } }
+    split >> { intro; arith } }
+qed
+
+theorem taken_digit: !n h a d. (!j. j < n ==> h (a + j) < 256) ==> d < n ==>
+  table_digit (load n h a) d = h (a + d)
+proof
+  apply num_induct
+  { intro; arith }
+  { intro
+    have small "h a < 256" { have low "h (a + 0) < 256" { apply h2; arith }; unfold_at low [add_zero]; assumption }
+    cases "d = 0"
+    { rewrite [h4,digit_first,load_def,add_zero]; arith }
+    { obtain "?k. d = k + 1" { exists "DIFF d 1"; diffs; arith }
+      have high "DIV (load (SUC n) h a) 256 = load n h (a + 1)" { rewrite [load_def]; arith }
+      have turn "a + (k + 1) = a + 1 + k" { arith }
+      rewrite [h5,digit_next,high,turn]
+      apply h1
+      { intro; have at "a + 1 + j = a + (j + 1)" { arith }; rewrite [at]; apply h2; arith }
+      { arith } } }
+qed
+
+theorem read_digit: !p c h i n d a b. ordinary p c h ==> i + n <= c ==> d < n ==>
+  a = p + i ==> b = a + d ==> table_digit (load n h a) d = h b
+proof
+  intro; rewrite [h5]
+  apply taken_digit
+  { intro
+    have at "a + j = p + (i + j)" { arith }
+    rewrite [at]; apply typed_at "p" "c" >> { assumption | arith } }
+  { assumption }
+qed
+
+theorem xor_digit: !a b d. d < 8 ==>
+  ((table_digit (BXOR a b) d = 0) = (table_digit a d = table_digit b d))
+proof
+  intro
+  have part "MOD (DIV (BXOR a b) (pow2 (8 * d))) 256 = differ (DIV a (pow2 (8 * d))) (DIV b (pow2 (8 * d)))"
+  { apply differ_part "a" "b" "8 * d" "DIFF 56 (8 * d)"; diffs; arith }
+  note low differ_low "DIV a (pow2 (8 * d))" "DIV b (pow2 (8 * d))"
+  unfold [table_digit_def]; rewrite [part,low]; apply differ_zero >> arith
+qed
+
+theorem trailing_empty: aone 1 4 (MOD (aone 1 0 0) 18446744073709551616) = 64
+proof
+  have rev "arev 64 2 0 0 = 0"
+  { note v mirror_zeros "64" "0" "0"; have a "64 + 0 = 64" { arith }; have b "pow2 64 * 0 = 0" { arith }
+    unfold_at v [a,b,arev_def]; assumption }
+  have len "alen 64 0 = 0" { apply length_of { arith } { rewrite [pow2_zero]; arith } { intro; arith } }
+  simp [aone_def,aclz_def,abits_def,rev,len]; diffs; arith
+qed
+
+theorem differing_byte: !a b t d x y. d < 8 ==>
+  t = aone 1 4 (MOD (aone 1 0 (BXOR a b)) 18446744073709551616) ==> 8 * d <= t ==>
+  table_digit a d = x ==> table_digit b d = y ==> ((x = y) = (8 * d + 8 <= t))
+proof
+  intro
+  note bounds bxor_facts "a" "b"
+  have small "BXOR a b < 18446744073709551616" { arith }
+  have same "(table_digit (BXOR a b) d = 0) = (table_digit a d = table_digit b d)" { apply xor_digit; assumption }
+  have spot "(table_digit (BXOR a b) d = 0) = (8 * d + 8 <= t)"
+  { cases "BXOR a b = 0"
+    { have full "t = 64" { rewrite [h2,h6,trailing_empty] }
+      have empty "table_digit 0 d = 0"
+      { note pos pow2_pos "8 * d"
+        have none "DIV 0 (pow2 (8 * d)) = 0" { apply arith_div "0" "pow2 (8 * d)" "0" "0" >> arith }
+        unfold [table_digit_def]; rewrite [none]; arith }
+      rewrite [h6,empty]; split >> { intro; arith } }
+    { apply trailing_digit >> { assumption | arith } } }
+  unfold_at spot [same,h4,h5]; assumption
 qed
 
 theorem trailing_low: !z c. z < 18446744073709551616 ==> c <= 64 ==> c <= aone 1 4 (MOD (aone 1 0 z) 18446744073709551616) ==> MOD z (pow2 c) = 0

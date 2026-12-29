@@ -504,12 +504,23 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         self.inner_hold(tag);
     }
 
-    fn offered(&self) -> Vec<String> {
+    pub(super) fn offered(&self) -> Vec<String> {
         if !self.arrays {
-            return self.promised();
+            let mut facts = self.promised();
+            if !self.behavior.finish.is_empty() {
+                facts.push(self.behavior.finish.clone());
+            }
+            return facts;
         }
         if self.top {
-            return self.outer.clauses();
+            let mut facts = self.outer.clauses();
+            if !self.behavior.finish.is_empty() {
+                let names = (0..self.flow.answers)
+                    .map(|k| plain(Slot::Answer(k)))
+                    .collect::<Vec<_>>();
+                facts.push(format!("local_exit r h {} after", names.join(" ")));
+            }
+            return facts;
         }
         let claims = self.flow.ensures.iter();
         let mut out = claims
@@ -555,7 +566,8 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             let given = format!(" {TRY}").repeat(known);
             let arrive = " { simp }".repeat(count);
             let run = go("H", "r", "h");
-            format!("{open}\n  {run}{given} {{ apply arrive{first}{arrive} {{ intro; simp }} {{ simp }} {{ apply still_same; assumption }} }}\n")
+            let initial = self.start_execution();
+            format!("{open}\n  {run}{given} {{ apply arrive{first}{initial}{arrive} {{ intro; simp }} {{ simp }} {{ apply still_same; assumption }} }}\n")
         };
         let whole = self.whole();
         let turns = self.manner.turns();
@@ -605,7 +617,7 @@ qed"#
         };
         let after = format!("(veil {area} g m)");
         let promise = self.outer.published(&self.outer.clauses());
-        let ended = super::system::ended(self.flow);
+        let ended = super::system::published(self.flow);
         let (formals, names) = (ended.formals, ended.names);
         let given_names = ended.given;
         let (lead, tables) = (self.lead(), self.addresses());
@@ -693,7 +705,7 @@ qed"#
         let after = format!("(veil {area} g m)");
         let second = match count {
             1 => String::new(),
-            _ => "  split { rewrite [second_def]; assumption }\n".into(),
+            _ => "  split { rewrite [second_def]; conjs >> assumption }\n".into(),
         };
         let open = match count {
             1 => "expected_def, promises_def",

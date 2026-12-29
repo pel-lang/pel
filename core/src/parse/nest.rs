@@ -210,7 +210,11 @@ impl Parser<'_> {
                     None => f.params.get(args.len()).copied(),
                 }
             });
-            let next = match self.import.filter(|f| f.name == name && shape.is_none()) {
+            let next = match self
+                .import
+                .map(|f| f.0)
+                .filter(|f| f.name == name && shape.is_none())
+            {
                 Some(import) => self.linked_argument(name, &import.signature, args.len())?,
                 None => self.argument(shape)?,
             };
@@ -259,8 +263,8 @@ impl Parser<'_> {
 
     pub(super) fn after_call(&self) -> Option<usize> {
         let mut depth = 0;
-        for (at, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
-            match token.1 {
+        for at in self.pos + 1..self.tokens.len() {
+            match self.tokens[at].1 {
                 "(" => depth += 1,
                 ")" => depth -= 1,
                 "" => return None,

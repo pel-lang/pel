@@ -1,12 +1,19 @@
 use crate::model::{Cmp, Id, Model, Outcome, Test, Value, Width};
 
-struct Facts<'a> {
+pub(super) struct Facts<'a> {
     model: &'a Model,
     path: Vec<Test>,
 }
 
-impl Facts<'_> {
-    fn bounds(&self, x: Id) -> (u64, u64) {
+impl<'m> Facts<'m> {
+    pub(super) fn entry(model: &'m Model) -> Self {
+        Self {
+            model,
+            path: model.requires.clone(),
+        }
+    }
+
+    pub(super) fn bounds(&self, x: Id) -> (u64, u64) {
         let (mut lo, mut hi) = match self.model.value(x) {
             Value::Num(n) | Value::Variant(_, n) => (n, n),
             Value::Argument(k) if self.model.signature.scalar(k) == Some(Width::Bool) => (0, 1),
@@ -106,9 +113,5 @@ impl Facts<'_> {
 }
 
 pub(super) fn simplify(m: &Model) -> Outcome {
-    Facts {
-        model: m,
-        path: m.requires.clone(),
-    }
-    .fold(&m.effect)
+    Facts::entry(m).fold(&m.effect)
 }

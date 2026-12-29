@@ -1,0 +1,58 @@
+use system;
+use files;
+
+spec fn one(a: usize, b: usize) -> usize { if a == b { 1 } else { 0 } }
+
+spec fn count(t: &[u64], f: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { count(t, f, n - 1) + one(t[n + 7], f) }
+}
+
+spec fn count_from(t: &[u64], f: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { count_from(t, f, n - 1) + one(t[t[3] + n - 1], f) }
+}
+
+fn cells_beside_a_read(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires 8 <= t.len(), t[4] <= t.len(), area.len() <= 4096
+    ensures forall j in 0..t[4]: t[j] == old(t[j])
+{
+    let error = read_from(3, area, 0);
+    return error;
+}
+
+fn counts_beside_a_read(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires 8 <= t.len(), t[4] < 1000, t[3] == 8 + t[4], t[3] + t[4] <= t.len(), area.len() <= 4096,
+        forall f in 0..268435456: count(t, f, t[4]) + count_from(t, f, t[4]) <= 1
+    ensures forall f in 0..268435456: count(t, f, t[4]) + count_from(t, f, t[4]) <= 1
+{
+    let error = read_from(3, area, 0);
+    return error;
+}
+
+fn count_beside_a_store(t: &mut [u64], f: usize, k: usize) -> usize
+    requires 8 <= t.len(), t[4] < 1000, t[3] == 8 + t[4], t[3] + t[4] <= k, k < t.len(), count_from(t, f, t[4]) <= 1
+    ensures count_from(t, f, t[4]) <= 1
+{
+    t[k] = 7;
+    return 0;
+}
+
+fn joined_by_or(x: usize, y: usize) -> usize
+    requires x % 16 == 0, y < 16
+    ensures result == x + y
+{
+    return x | y;
+}
+
+lemma or_adds(x: usize)
+    requires x < 100
+    ensures x * 2 | 1 == x * 2 + 1
+{
+}
+
+fn odd_after(x: usize) -> usize
+    requires x < 100
+    ensures result == x * 2 + 1
+{
+    or_adds(x);
+    return x * 2 | 1;
+}

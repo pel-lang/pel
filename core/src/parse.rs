@@ -5,6 +5,7 @@ mod byte_field;
 mod changes;
 mod cleanup;
 pub(crate) mod constant;
+mod definition;
 mod definitions;
 mod ease;
 pub(crate) mod equal;
@@ -21,6 +22,7 @@ mod nest;
 mod ownership;
 pub mod place;
 mod record;
+mod resume;
 mod rules;
 mod scope;
 mod search;
@@ -34,10 +36,12 @@ mod told;
 pub(crate) mod turn;
 mod vector;
 use crate::model::{Access, Cmp, Part, Signature, Size, Unit, Width};
+pub use definition::{define, definition_example, suggest_requires, Definition, Suggested};
 use definitions::Definitions;
 use head::Count;
 pub use nest::conditional;
 use record::{Form, Record, Shape};
+pub use resume::Launch;
 pub use spec::{Body, Kind, Lemma, Spec, Step};
 use std::sync::Arc;
 pub use system::{Kernel, Pages, System, Word};
@@ -46,7 +50,7 @@ pub use table::Table;
 pub use together::{Team, COUNT, ROOM, TARGET};
 pub use vector::Lane;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     Num(u64),
     Predicate(Box<Condition>),
@@ -102,17 +106,17 @@ pub enum Op {
     Slide,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Condition(pub Expr, pub Cmp, pub Expr);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
     pub range: Option<(String, Expr, Expr)>,
     pub guards: Vec<Condition>,
     pub goal: Condition,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Guard {
     Test(usize, Condition),
     And(Box<Self>, Box<Self>),
@@ -121,7 +125,7 @@ pub enum Guard {
     Do(Vec<Line>, Box<Self>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
     Let(String, Expr, bool, Option<Width>),
     Set(String, Expr),
@@ -147,16 +151,16 @@ pub enum Stmt {
     Inline(Box<crate::flow::Inline>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line(pub usize, pub Stmt);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Enumeration {
     pub name: String,
     pub variants: Vec<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Function {
     pub line: usize,
     pub enums: Vec<Arc<Enumeration>>,
@@ -250,8 +254,18 @@ impl Guard {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Imported<'a>(&'a crate::model::Declaration);
+
+impl PartialEq for Imported<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+#[derive(Clone, PartialEq)]
 struct Parser<'a> {
-    tokens: Vec<(usize, &'a str)>,
+    tokens: resume::Tokens<'a>,
     pos: usize,
     enums: Vec<Arc<Enumeration>>,
     folds: Vec<(Fold, std::ops::Range<usize>)>,
@@ -266,7 +280,7 @@ struct Parser<'a> {
     fields: Vec<String>,
     types: Vec<(String, Shape)>,
     functions: Definitions<Form>,
-    import: Option<&'a crate::model::Declaration>,
+    import: Option<Imported<'a>>,
     protocols: ownership::Protocols,
     resources: Vec<(String, usize, ownership::Mode)>,
     ghosts: Definitions<Form>,
@@ -295,7 +309,7 @@ struct Parser<'a> {
     heads: Vec<head::Head>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reduction {
     pub rule: crate::fold::Rule,
     pub bytes: Expr,
@@ -470,6 +484,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
 #[derive(Clone, Copy)]
 enum Parse<'a> {
     Program,
+    Definition,
     Traversal(Option<&'a crate::model::Declaration>),
     Declaration,
     Interface,
@@ -504,7 +519,7 @@ pub fn plain(src: &str) -> Result<Function, String> {
         .map_err(|e| format!("line {}: {e}", p.line()))
 }
 
-pub(crate) fn declaration(src: &str) -> Result<Function, String> {
+pub fn declaration(src: &str) -> Result<Function, String> {
     declared(src, Parse::Declaration)
 }
 
@@ -520,7 +535,7 @@ fn declared(src: &str, mode: Parse) -> Result<Function, String> {
     Ok(found)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fold {
     pub name: String,
     pub fields: [String; 3],
@@ -1161,8 +1176,8 @@ impl<'a> Parser<'a> {
             return false;
         }
         let mut level = 0;
-        for (pos, (_, t)) in self.tokens.iter().enumerate().skip(self.pos) {
-            match *t {
+        for pos in self.pos..self.tokens.len() {
+            match self.tokens[pos].1 {
                 "(" => level += 1,
                 ")" => {
                     level -= 1;
@@ -1346,6 +1361,7 @@ impl<'a> Parser<'a> {
         ranges: &mut Vec<array::Counter>,
     ) -> Result<Vec<Vec<Condition>>, String> {
         let left = self.guard(0, depth)?;
+        self.noted(|head| head.operand(depth, &left));
         if self.eat("==>") {
             if let Some(found) = self.quantified(from)? {
                 if !ranges.is_empty() {
@@ -1431,14 +1447,17 @@ impl<'a> Parser<'a> {
         if [ahead(0), ahead(1), ahead(3), ahead(4)] != ["let", "mut", ":", "["] {
             return Ok(None);
         }
-        let rest = &self.tokens[self.pos + 4..];
         let mut open = 0usize;
-        let end = rest.iter().position(|t| {
+        let end = self.tokens.read_from(self.pos + 4).position(|t| {
             open += usize::from(t.1 == "[");
             open -= usize::from(t.1 == "]");
             open == 0
         });
-        if end.is_some_and(|k| rest.get(k + 1).is_some_and(|t| t.1 == "=")) {
+        if end.is_some_and(|k| {
+            self.tokens
+                .get(self.pos + 5 + k)
+                .is_some_and(|t| t.1 == "=")
+        }) {
             return Ok(None);
         }
         self.pos += 2;
@@ -1931,7 +1950,7 @@ impl<'a> Parser<'a> {
         Ok((unit, count))
     }
     fn counting(&mut self) -> Result<Option<(String, u64, u64)>, String> {
-        let words = self.tokens[self.pos..].iter().map(|t| t.1);
+        let words = self.tokens.read_from(self.pos).map(|t| t.1);
         let words = words.take_while(|&t| t != "]").collect::<Vec<_>>();
         let name = |t: &str| t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
         let constant = |t: &str| self.constants.named(t).is_some();
@@ -2052,9 +2071,20 @@ impl<'a> Parser<'a> {
     }
 
     fn function(&mut self, mode: Parse<'a>) -> Result<Function, String> {
+        self.continued(mode, None)
+    }
+
+    fn continued(
+        &mut self,
+        mode: Parse<'a>,
+        mut pass: Option<resume::Pass<'a, '_>>,
+    ) -> Result<Function, String> {
+        if let Some(pass) = &mut pass {
+            pass.begin(self);
+        }
         if let Parse::Traversal(import) = mode {
             self.searches.traversal = true;
-            self.import = import;
+            self.import = import.map(Imported);
         }
         let declaration = matches!(mode, Parse::Declaration | Parse::Interface);
         while self.token() == "fold" {
@@ -2070,11 +2100,25 @@ impl<'a> Parser<'a> {
         let mut helpers = Vec::<Function>::new();
         let mut checked = 0;
         loop {
+            if let Some(prior) = pass
+                .as_mut()
+                .and_then(|pass| pass.visit(self, start, &skipped, &mut helpers))
+            {
+                skipped = prior.skipped.clone();
+                checked = helpers.len();
+            }
             self.items(&mut skipped)?;
             let from = self.pos;
             let outside = !declaration && self.eat("system");
             self.outside = outside;
-            let (mut found, end) = self.single(declaration, outside)?;
+            if let Some(pass) = &mut pass {
+                pass.before(self, helpers.len());
+            }
+            let (mut found, end) =
+                self.single(declaration, outside, matches!(mode, Parse::Definition))?;
+            if let Some(pass) = &mut pass {
+                pass.after(self, &found, end);
+            }
             if self
                 .functions
                 .position(&found.name)
@@ -2113,6 +2157,9 @@ impl<'a> Parser<'a> {
                 self.label(&mut found, &mut helpers);
                 found.helpers = helpers;
                 self.remember(&mut found)?;
+                if let Some(pass) = &mut pass {
+                    pass.finish(self);
+                }
                 return Ok(found);
             }
             if declaration {
@@ -2213,7 +2260,12 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn single(&mut self, declaration: bool, outside: bool) -> Result<(Function, usize), String> {
+    fn single(
+        &mut self,
+        declaration: bool,
+        outside: bool,
+        ordered: bool,
+    ) -> Result<(Function, usize), String> {
         let inline = !declaration && !outside && self.eat("inline");
         let opened = self.line();
         self.expect("fn")?;
@@ -2409,6 +2461,8 @@ impl<'a> Parser<'a> {
                 "a system call has the results (usize, error) with io: a value and an error".into(),
             );
         }
+        let position = self.pos;
+        self.noted(|head| head.allowance = position - head.own.start);
         if self.eat("stack") {
             let from = self.pos;
             let n = self.fixed()?;
@@ -2438,7 +2492,9 @@ impl<'a> Parser<'a> {
                 decreases = Some((line, self.expr(0)?));
                 self.clause("decreases", from);
             } else if requires.is_empty() {
+                self.noted(|head| head.collecting = ordered);
                 requires = self.claims("requires")?;
+                self.noted(|head| head.collecting = false);
             }
         }
         let example = self.claims("example")?;

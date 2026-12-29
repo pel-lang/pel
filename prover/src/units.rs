@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
-const VERSION: &[u8] = b"pel-unit-3";
+const VERSION: &[u8] = b"pel-unit-5";
 
 type Facts = BTreeMap<String, Thm>;
 
@@ -35,6 +35,7 @@ struct Bundle {
 
 pub struct Units {
     store: Store,
+    rules: Option<(Vec<Thm>, Key)>,
     again: bool,
     names: FxMap<String, Key>,
     local: FxMap<Place, usize>,
@@ -360,6 +361,7 @@ impl Units {
     pub fn open(folder: &Path, again: bool) -> Self {
         Self {
             store: Store::open(folder, "units", room()),
+            rules: None,
             again,
             names: FxMap::default(),
             local: FxMap::default(),
@@ -389,9 +391,26 @@ impl Units {
         }
     }
 
-    pub fn key(&self, tokens: &[(Tok, usize)]) -> Key {
+    fn rules(&mut self, rules: &[Thm]) -> Key {
+        if let Some((known, key)) = &self.rules {
+            if known.len() == rules.len() && known.iter().zip(rules).all(|(a, b)| std::ptr::eq(a.step(), b.step())) {
+                return *key;
+            }
+        }
+        let data = rules.iter().flat_map(statement).collect::<Vec<_>>();
+        let key = short(&data);
+        self.rules = Some((rules.to_vec(), key));
+        key
+    }
+
+    pub fn key(&mut self, tokens: &[(Tok, usize)], rules: &[Thm]) -> Key {
         let mut out = VERSION.to_vec();
-        for (token, _) in tokens {
+        out.extend(self.rules(rules));
+        let mut previous = None;
+        for (token, line) in tokens {
+            if previous.replace(line).is_some_and(|n| n != line) {
+                out.push(b'\n');
+            }
             let (kind, text) = match token {
                 Tok::Id(text) => (b'i', text),
                 Tok::Sym(text) => (b's', text),
@@ -655,6 +674,55 @@ mod tests {
         let third = run(&folder, &["one", "two"]);
         assert_eq!(first.2, third.2);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn attempt(path: &Path, text: &str, units: bool) -> Res<usize> {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                trace::record(&path.join("proof"), Default::default())?;
+                let mut script = crate::script::Script::new()?;
+                script.load(include_str!("../theories/bool.thy"))?;
+                if units {
+                    script.units = Some(Units::open(&path.join("store"), false));
+                }
+                script.load(text)?;
+                let Some(store) = script.units else { return Ok(0) };
+                store.save();
+                Ok(store.found)
+            }).join().expect("proof worker")
+        })
+    }
+
+    #[test]
+    fn command_arguments_must_stay_on_the_same_line() {
+        let dir = std::env::temp_dir().join(format!("pel-unit-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "theorem witness: !p. ~~p <=> p proof intro; apply nnf_not_not qed";
+        let split = text.replace("apply nnf_not_not", "apply\nnnf_not_not");
+        let fresh = attempt(&dir, &split, false).unwrap_err();
+        assert!(fresh.contains("apply"), "{fresh}");
+        assert_eq!(attempt(&dir, text, true), Ok(0));
+        assert_eq!(attempt(&dir, &format!("\n{text}"), true), Ok(1));
+        assert_eq!(attempt(&dir, &split, true), Err(fresh));
+        assert_eq!(attempt(&dir, text, true), Ok(1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn taking_a_rule_out_of_the_simplifier_forces_a_new_proof() {
+        let dir = std::env::temp_dir().join(format!("pel-unit-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "define flag = T;
+theorem prior [simp]: flag proof unfold [flag_def]; taut qed
+theorem witness: flag proof simp qed";
+        let without = text.replace(" [simp]", "");
+        let fresh = attempt(&dir, &without, false).unwrap_err();
+        assert!(fresh.contains("simp"), "{fresh}");
+        assert_eq!(attempt(&dir, text, true), Ok(0));
+        assert_eq!(attempt(&dir, text, true), Ok(2));
+        assert_eq!(attempt(&dir, &without, true), Err(fresh));
+        assert_eq!(attempt(&dir, text, true), Ok(2));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

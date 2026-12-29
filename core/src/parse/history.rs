@@ -2,7 +2,7 @@ use super::{Claim, Condition, Expr, Function, Parser};
 use crate::model::{Cmp, GHOSTS, STREAMS, WORDS};
 use std::collections::BTreeSet;
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct History {
     words: Vec<String>,
     streams: Vec<String>,
