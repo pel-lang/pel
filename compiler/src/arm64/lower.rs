@@ -1,3 +1,4 @@
+mod native;
 mod transfer;
 use super::machine::*;
 use super::Support;
@@ -254,7 +255,12 @@ impl Writer<'_, '_> {
         }
     }
 
-    fn arguments(&mut self, at: (usize, usize), args: &[Actual]) -> Vec<Arg> {
+    fn arguments(
+        &mut self,
+        at: (usize, usize),
+        args: &[Actual],
+        layout: crate::tree::ForeignArgs,
+    ) -> Vec<Arg> {
         let mut result = Vec::new();
         let passes = self
             .plan
@@ -266,6 +272,9 @@ impl Writer<'_, '_> {
                 Pass::Field(i) => {
                     let val = self.actual(args[i]);
                     result.push(val[0]);
+                    if layout.pointer(i) {
+                        continue;
+                    }
                     if match args[i] {
                         Actual::Transfer(_) => true,
                         Actual::Value(v) => pair(self.g.regs[v].ty),
@@ -542,12 +551,16 @@ impl Writer<'_, '_> {
                     self.write(self.outputs[i], ty, val);
                 }
             }
+            Op::Foreign(ref args) if self.g.interface.as_ref().unwrap().abi.native().is_some() => {
+                let args = self.arguments(at, args, self.g.interface.as_ref().unwrap().args);
+                self.native(args, s.value.map(|_| d()), err);
+            }
             Op::Call(_, ref args) | Op::Foreign(ref args) => {
                 let callee = match s.op {
                     Op::Call(id, _) => self.module.graphs[id].symbol(),
                     _ => self.g.interface.as_ref().unwrap().name.as_str(),
                 };
-                let inputs = self.arguments(at, args);
+                let inputs = self.arguments(at, args, Default::default());
                 let outputs = s
                     .value
                     .map(|_| d())

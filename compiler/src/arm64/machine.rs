@@ -106,7 +106,7 @@ pub enum Expr {
 pub enum Inst {
     Set(Reg, Expr),
     Store(Address, usize, Arg),
-    Call(String, Vec<Arg>, Vec<Option<Reg>>),
+    Call(String, Vec<Arg>, Vec<Option<Reg>>, usize),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -180,14 +180,14 @@ impl Inst {
                 ptr.visit(f);
                 f(value);
             }
-            Self::Call(_, args, _) => args.iter_mut().for_each(f),
+            Self::Call(_, args, ..) => args.iter_mut().for_each(f),
         }
     }
 
     pub fn defs(&self, mut f: impl FnMut(Reg)) {
         match self {
             Self::Set(d, _) => f(*d),
-            Self::Call(_, _, results) => results.iter().flatten().copied().for_each(f),
+            Self::Call(_, _, results, _) => results.iter().flatten().copied().for_each(f),
             Self::Store(..) => {}
         }
     }
@@ -309,10 +309,16 @@ impl Body {
     }
 
     pub fn call(&mut self, name: &str, args: Vec<Arg>, results: &[Reg]) {
+        self.call_with(name, args, results, 8);
+    }
+
+    pub fn call_with(&mut self, name: &str, args: Vec<Arg>, results: &[Reg], registers: usize) {
+        let registers = registers.min(args.len());
         self.push(Inst::Call(
             name.to_owned(),
             args,
             results.iter().map(|&r| Some(r)).collect(),
+            registers,
         ));
     }
 

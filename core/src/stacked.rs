@@ -3,17 +3,18 @@ use crate::flow::data::literal;
 use crate::flow::{Unit, SPILL};
 use crate::model::{DIRECT, REGISTERS};
 use crate::narrow::{steps, Narrow, Still, ASKED};
-use crate::parse::Function;
+use crate::parse::{Function, Kernel};
 use std::fmt::Write;
 
 const FREE: Reg = DIRECT as Reg;
 pub(crate) const POSSIBLE: &str = "outer_possible";
 pub(crate) const ADMITTED: &str = "outer_admitted";
 const FRONT: &str = include_str!("stacked/front.thy");
+const EVENTS: &str = include_str!("stacked/events.thy");
 const RESULT: &str = include_str!("stacked/result.thy");
 const OPEN: &str = r#"  have open "readable_image R (p + n) rest"
-  { unfold [readable_image_def, permits_def]; intro; unfold_at h14 [readable_image_def, permits_def, grouped_size, h1]
-    have spot "R (p + (n + i))" { apply h14; arith }
+  { unfold [readable_image_def, permits_def]; intro; unfold_at READABLE [readable_image_def, permits_def, grouped_size, h1]
+    have spot "R (p + (n + i))" { apply READABLE; arith }
     have same "p + n + i = p + (n + i)" { arith }
     rewrite [same]; assumption }
 "#;
@@ -30,10 +31,7 @@ struct Load {
 
 impl Stacked {
     pub fn of(function: &Function) -> Option<Self> {
-        let count = match function.effects {
-            true => 0,
-            false => function.bare().signature.stacked(),
-        };
+        let count = function.bare().signature.stacked();
         let data = !function.tables.is_empty();
         (count > 0).then_some(Self { count, data })
     }
@@ -79,11 +77,14 @@ impl Stacked {
         }
     }
 
-    fn reference(&self, text: &str) -> String {
+    fn reference(&self, text: &str, kernel: Option<Kernel>) -> String {
         let mut out = Narrow::inner(text);
-        let asked = match Still::of(text) {
-            Some(still) => still.reference("lowered r h"),
-            None => format!(
+        let asked = match (kernel, Still::of(text)) {
+            (Some(kernel), _) => {
+                format!("define request image = {};\n", kernel.request(self.kind()))
+            }
+            (None, Some(still)) => still.reference("lowered r h"),
+            (None, None) => format!(
                 "define request image = conforms{} admitted expected image;\n",
                 self.kind()
             ),
@@ -123,16 +124,21 @@ define definition_ok = safe_steps /\\ offered;"
         out
     }
 
-    fn source(&self, text: &str) -> Result<String, String> {
+    fn source(&self, text: &str, events: bool) -> Result<String, String> {
         let kind = self.kind();
         let out = Narrow::inner(text);
         let out = out
             .replace(POSSIBLE, "possible")
             .replace(ADMITTED, "admitted");
         let calm = self.calm();
-        let (shared, pointwise, public) = match Still::told(text) {
-            Some(public) => (String::new(), String::new(), public),
-            None => {
+        let (shared, pointwise, public) = match (events, Still::told(text)) {
+            (true, _) => (
+                String::new(),
+                String::new(),
+                "theorem public_valid: offered\nproof unfold [offered_def, guaranteed_def]; intro; assumption qed\n\n".to_string(),
+            ),
+            (_, Some(public)) => (String::new(), String::new(), public),
+            (_, None) => {
                 let steps = steps(text, kind)?;
                 let pointwise = format!(
                     r#"theorem pointwise: !R W r h t. admitted_low R W r h ==> entails (expected_low r h t) (promises 16 laws_low r h t)
@@ -181,7 +187,7 @@ proof intro; simp [lowered_def, {SPILL}]; repeat {{ ifs >> {{ arith | simp }} }}
         )
     }
 
-    fn candidate(&self, text: &str) -> String {
+    fn candidate(&self, text: &str, events: bool) -> String {
         let code = self.code();
         let (kind, n) = (self.kind(), 4 * code.len());
         let front = literal(&bytes(&code));
@@ -228,14 +234,19 @@ proof intro; simp [lowered_def, {SPILL}]; repeat {{ ifs >> {{ arith | simp }} }}
         }
         let facts = facts.join(" /\\ ");
         let words = code.len();
-        let (open, last) = if self.data {
-            (OPEN, "h15")
-        } else {
-            ("", "h14")
+        let (rule, prefix, outside, readable) = match events {
+            true => (EVENTS, "conforms_io", "h15", "h16"),
+            false => (FRONT, "conforms", "h14", "h15"),
         };
-        let rule = FRONT
-            .replace("CONFORMS", &format!("conforms{kind}"))
+        let (open, last) = if self.data {
+            (OPEN, readable)
+        } else {
+            ("", outside)
+        };
+        let rule = rule
+            .replace("CONFORMS", &format!("{prefix}{kind}"))
             .replace("OPEN", open)
+            .replace("READABLE", outside)
             .replace("LAST", last);
         let still = Still::of(text);
         let exact = match &still {
@@ -328,12 +339,12 @@ qed
             ..unit
         };
         if !out.reference.is_empty() {
-            out.reference = self.reference(&out.reference);
+            out.reference = self.reference(&out.reference, out.kernel);
             out.demands = self.demands(&out.demands);
-            out.source = self.source(&out.source)?;
+            out.source = self.source(&out.source, out.kernel.is_some())?;
         }
         if !out.candidate.is_empty() {
-            out.candidate = self.candidate(&out.candidate);
+            out.candidate = self.candidate(&out.candidate, out.kernel.is_some());
             Narrow::rename(&mut out.files);
         }
         Ok(out)

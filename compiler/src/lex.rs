@@ -9,6 +9,8 @@ pub(crate) fn keyword(id: &str) -> bool {
         id,
         "fn" | "impl"
             | "extern"
+            | "unsafe"
+            | "ptr"
             | "let"
             | "const"
             | "struct"
@@ -113,7 +115,7 @@ pub fn tokens(file: &str) -> Result<Vec<Token<'_>>, String> {
                 at += 1;
             }
         } else if b"+-*/%<>=!()[]{}.,:;?&|^".contains(&c) {
-            if bytes.get(from..from + 3) == Some(b"==>") {
+            if matches!(bytes.get(from..from + 3), Some(b"==>" | b"...")) {
                 at += 2;
             } else if matches!(
                 bytes.get(from..at + 1),

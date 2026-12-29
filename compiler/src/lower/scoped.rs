@@ -19,7 +19,7 @@ fn scoped(body: &[Stmt]) -> bool {
     body.iter().any(|s| match &s.kind {
         Action::Using(..) => true,
         Action::Match(_, _, arms) => arms.iter().any(|arm| scoped(&arm.body)),
-        Action::While(_, b) | Action::For(_, _, _, b) => scoped(b),
+        Action::Block(b) | Action::While(_, b) | Action::For(_, _, _, b) => scoped(b),
         Action::Branch(_, a, b) => scoped(a) || scoped(b),
         _ => false,
     })

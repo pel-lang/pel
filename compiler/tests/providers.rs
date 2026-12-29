@@ -35,6 +35,42 @@ fn reject(text: &str, reason: &str) {
 }
 
 #[test]
+fn blocks_and_loop_exits_follow_lexical_scope() {
+    let source = "
+        fn keep[T](value: T) -> T {
+            { let tmp = value; return tmp; }
+        }
+        pub fn pick(n: usize) -> usize {
+            { let expired = 7; }
+            let mut i = 0;
+            while true {
+                while true { break; }
+                { if i == n { return keep(i); } }
+                i = i + 1;
+            }
+        }
+    ";
+    build(source).unwrap();
+    reject(
+        &source.replace("return keep(i)", "return expired"),
+        "expired",
+    );
+    reject(
+        &source.replace("return keep(i);", "break;"),
+        "missing return",
+    );
+    reject(
+        &source.replace("i = i + 1;", "continue; i = i + 1;"),
+        "unreachable",
+    );
+    reject("fn bad() -> usize { { break; } }", "outside a loop");
+    reject(
+        "fn bad() -> usize { while true { continue; } return 0; }",
+        "unreachable",
+    );
+}
+
+#[test]
 fn finalizer_can_use_just_the_resource() {
     let source = "
     seal {

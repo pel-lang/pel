@@ -1,0 +1,4 @@
+const CREATE: u32 = 64;
+const EXCLUSIVE: u32 = 128;
+const APPEND: u32 = 1024;
+const CLOEXEC: u32 = 524288;

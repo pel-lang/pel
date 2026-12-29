@@ -35,6 +35,134 @@ fn main() -> error with io {
     return 0;
 }
 """
+POSITIONAL = """use file: open_file, create_file, append_file, read_at, read_exact_at, write_at,
+    write_all_at, read_file, write_file, set_length, sync_file;
+use io: MAX_BYTES, NO_PROGRESS, TOO_LARGE, read_all, write_all;
+use process: argument;
+
+fn store(path: &[u8], bytes: &[u8]) -> error with io {
+    using f = create_file(path)?;
+    write_file(f, "x")?;
+    write_all_at(f, 2, bytes)?;
+    let end = bytes.len() + 2;
+    if write_at(f, end, "ignored")? != 7 { return 31; }
+    write_file(f, "y")?;
+    if write_at(f, end, "")? != 0 { return 32; }
+    set_length(f, end)?;
+    match try write_all_at(f, MAX_BYTES - 1, "bad") {
+        ok { return 33; }
+        error(code) { if code != TOO_LARGE { return 34; } }
+    }
+    match try set_length(f, MAX_BYTES + 1) {
+        ok { return 35; }
+        error(code) { if code != TOO_LARGE { return 36; } }
+    }
+    sync_file(f)?;
+    return 0;
+}
+
+fn load(path: &[u8], size: usize) -> error with io {
+    using f = open_file(path)?;
+    let mut data = allocate[u8](size)?;
+    read_exact_at(f, 2, data)?;
+    let mut tail = allocate[u8](2)?;
+    if read_at(f, size + 1, tail)? != 1 { return 41; }
+    if read_at(f, 4294967296, tail)? != 0 { return 42; }
+    match try read_exact_at(f, size + 1, tail) {
+        ok { return 43; }
+        error(code) { if code != NO_PROGRESS { return 44; } }
+    }
+    match try read_at(f, MAX_BYTES, tail) {
+        ok(n) { return 45; }
+        error(code) { if code != TOO_LARGE { return 46; } }
+    }
+    if read_file(f, tail)? != 2 { return 47; }
+    write_all(1, tail)?;
+    write_all(1, data)?;
+    return 0;
+}
+
+fn main() -> error with io {
+    let path = argument(0)?;
+    let bytes = read_all(0)?;
+    store(path, bytes)?;
+    load(path, bytes.len())?;
+    using f = append_file(path)?;
+    match try write_all_at(f, 0, "bad") {
+        ok { return 51; }
+        error(code) { if code != 22 { return 52; } }
+    }
+    match try set_length(f, 1) {
+        ok { return 53; }
+        error(code) { if code != 22 { return 54; } }
+    }
+    return 0;
+}
+"""
+NATIVE = """unsafe extern "C" fn getpid() -> u32 with io;
+unsafe extern "posix" fn pread(fd: u32, out: &mut [u8], offset: usize) -> (usize, error) with io;
+
+fn main() -> error with io {
+    if getpid() == 0 { return 1; }
+    let mut data = allocate[u8](8)?;
+    match try pread(2147483647, data, 0) {
+        ok(n) { return 2; }
+        error(code) { if code != 9 { return 3; } }
+    }
+    return 0;
+}
+"""
+SCOPES = """use io: write_all;
+use process: argument_count;
+
+seal {
+    affine struct Guard { id: usize, status: usize }
+    private fn finish(g: &mut Guard) -> error with io {
+        if g.id == 1 { write_all(1, "A")?; }
+        if g.id == 2 { write_all(1, "B")?; }
+        if g.id == 3 { write_all(1, "C")?; }
+        return g.status;
+    }
+    fn guard(id: usize, status: usize) -> (Guard, error) with io finally finish {
+        return (Guard { id: id, status: status }, 0);
+    }
+}
+
+fn run(mode: usize) -> error with io {
+    using outer = guard(1, 0)?;
+    {
+        let mut code = 0;
+        if mode >= 3 { code = 7; }
+        using inner = guard(2, code)?;
+        if mode == 1 { return 0; }
+        if mode == 2 || mode == 4 { fail 11; }
+    }
+    write_all(1, ".")?;
+    let mut i = 0;
+    while true {
+        {
+            using inner = guard(3, 0)?;
+            i = i + 1;
+            if i == 1 { continue; }
+            break;
+        }
+    }
+    write_all(1, "!")?;
+    return 0;
+}
+
+fn main() -> error with io {
+    let mode = argument_count();
+    match try run(mode) {
+        ok { if mode <= 1 { return 0; } }
+        error(code) {
+            if mode == 3 && code == 7 { return 0; }
+            if (mode == 2 || mode == 4) && code == 11 { return 0; }
+        }
+    }
+    return 1;
+}
+"""
 TASK = """seal {
     affine struct Task { id: usize }
     private extern fn record(id: usize, data: &[u8]) -> error with io;
@@ -126,7 +254,12 @@ class HostCalls(unittest.TestCase):
         self.assertEqual(model["status"], "open")
         self.assertEqual(model["host"]["pel.platform.o"]["sha256"],
                          sha256((parts / "pel.platform.o").read_bytes()).hexdigest())
-        self.assertEqual(model["functions"]["pel_host_os_sync"]["kind"], "host")
+        self.assertEqual(model["functions"]["open"], {"status": "open", "kind": "host", "abi": "posix",
+                                                      "calls": [], "pointer_args": [0], "variadic_from": 2})
+        for name in ("fsync", "close"):
+            self.assertEqual(model["functions"][name], {"status": "open", "kind": "host",
+                                                        "abi": "posix", "calls": []})
+        self.assertTrue({"pread", "pwrite", "ftruncate"}.isdisjoint(model["functions"]))
         name = "saved records"
         self.invoke(self.exe, name, "", status=1)
         self.invoke(self.exe, name, "new", data=b"ab\xff")
@@ -138,13 +271,71 @@ class HostCalls(unittest.TestCase):
         self.invoke(PEL, "run", self.entry, "--", "ignored", "new", status=1)
         self.assertFalse((self.root / "short").exists())
 
+    def test_nested_finalizers(self):
+        self.entry.write_text(SCOPES)
+        self.invoke(PEL, "build", self.entry, "-o", self.exe)
+        for count, expected in enumerate([b"B.CC!A", b"BA", b"BA", b"BA", b"BA"]):
+            self.assertEqual(self.invoke(self.exe, *(["arg"] * count)).stdout, expected)
+
+    def test_native_interfaces(self):
+        self.entry.write_text(NATIVE)
+        self.invoke(PEL, "build", self.entry, "-o", self.exe, "--obligations", self.report)
+        model = json.loads(self.report.read_bytes())
+        self.assertEqual(model["status"], "open")
+        for name, abi in (("getpid", "C"), ("pread", "posix")):
+            self.assertEqual(model["functions"][name],
+                             {"status": "open", "kind": "host", "calls": [], "abi": abi})
+        self.invoke(self.exe)
+
+    def test_positioned_io(self):
+        self.entry.write_text(POSITIONAL)
+        self.invoke(PEL, "build", self.entry, "-o", self.exe, "--obligations", self.report)
+        model = json.loads(self.report.read_bytes())
+        for name in ("pread", "pwrite", "ftruncate"):
+            self.assertEqual(model["functions"][name],
+                             {"status": "open", "kind": "host", "calls": [], "abi": "posix"})
+        for name, data in (("empty", b""), ("short", b"\xff"), ("multi", bytes(range(256)) * 900)):
+            self.assertEqual(self.invoke(self.exe, name, data=data).stdout, b"xy" + data)
+            self.assertEqual((self.root / name).read_bytes(), b"xy" + data)
+
+    def test_publish_new(self):
+        self.entry.write_text(r"""use file: File, write_file, publish_new;
+fn save(out:&mut File, data:&[u8]) -> error with io {
+    write_file(out, data)?;
+    if data.len() == 1 { return 42; }
+    return 0;
+}
+fn attempt(path:&[u8], data:&[u8]) -> usize with io {
+    match try publish_new[u8, fn save](path, data) {
+        ok { return 0; }
+        error(code) { return code; }
+    }
+}
+fn main() -> error with io {
+    if attempt("", "ok") != 22 { return 1; }
+    if attempt("box/", "ok") != 22 { return 2; }
+    if attempt("box/file\0extra", "ok") != 22 { return 3; }
+    if attempt("box/file", "x") != 42 { return 4; }
+    publish_new[u8, fn save]("box/file", "done\0")?;
+    if attempt("box/file", "other") == 0 { return 5; }
+    return 0;
+}
+""")
+        folder = self.root / "box"
+        folder.mkdir()
+        self.invoke(PEL, "build", self.entry, "-o", self.exe, "--obligations", self.report)
+        self.invoke(self.exe)
+        self.assertEqual(list(folder.iterdir()), [folder / "file"])
+        self.assertEqual((folder / "file").read_bytes(), b"done\0")
+        calls = json.loads(self.report.read_text())["functions"]
+        for name, args in (("mkstemp", [0]), ("link", [0, 1]), ("unlink", [0])):
+            self.assertEqual(calls[name], {"kind": "host", "abi": "posix", "status": "open",
+                                           "pointer_args": args, "calls": []})
+
     def test_wrong_platform_signature(self):
         for declaration, call in [
             ("os_arg_count(index: usize) -> usize", "let n = os_arg_count(0);"),
             ("os_argument(i: usize, out: &[u8]) -> (usize, error)", 'let n = os_argument(0, "")?;'),
-            ("os_open(path: &[u8], mode: usize) -> usize", 'let n = os_open("", 1);'),
-            ("os_close(fd: usize) -> usize", "let n = os_close(1);"),
-            ("os_sync() -> error", "os_sync()?;"),
         ]:
             self.entry.write_text(f"""extern fn {declaration} with io;
 fn main() -> error with io {{ {call} return 0; }}""")
@@ -160,7 +351,7 @@ fn main() -> error with io {
 }
 """)
         failed = self.invoke(PEL, "build", self.entry, "-o", self.exe, status=1)
-        self.assertIn(b"conflicts with a platform call", failed.stderr)
+        self.assertIn(b"conflicting linked symbol 'open'", failed.stderr)
         source = self.entry.read_text().replace("pub fn open(", "fn open(")
         self.entry.write_text(source)
         self.invoke(PEL, "build", self.entry, "-o", self.exe)

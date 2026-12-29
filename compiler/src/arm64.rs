@@ -2,7 +2,6 @@ mod allocate;
 mod cache;
 mod choose;
 mod encode;
-mod files;
 mod heap;
 mod inline;
 mod lower;
@@ -39,6 +38,7 @@ pub struct Options<'a> {
 }
 
 struct Support<'a> {
+    linux: bool,
     heap: heap::Heap<'a>,
     io: BTreeSet<&'static str>,
     disposals: BTreeSet<String>,
@@ -77,6 +77,7 @@ pub(crate) struct Encoding {
     params: Vec<Parameters>,
     called: BTreeSet<usize>,
     entry: Option<usize>,
+    live: Vec<bool>,
 }
 
 impl Encoding {
@@ -101,6 +102,7 @@ impl Encoding {
             .collect();
         Ok(Self {
             entry,
+            live: module.reachable(entry),
             params,
             called,
             selection: Selection::new(module, options.ranges),
@@ -116,7 +118,7 @@ impl Encoding {
         let shared = if range.len() == module.graphs.len() {
             0
         } else {
-            range.len()
+            self.live[range.clone()].iter().filter(|&&b| b).count()
         };
         self.group(module, options, range, generate)?
             .encode_group(options.linux, shared)
@@ -131,12 +133,15 @@ impl Encoding {
     ) -> Result<Object, String> {
         let mut image = Object::default();
         let mut support = Support {
+            linux: options.linux,
             heap: heap::Heap::new(&module.memory, options.hooks),
             io: BTreeSet::new(),
             disposals: BTreeSet::new(),
             bytes: BTreeMap::new(),
         };
-        for g in &module.graphs[range.clone()] {
+        let selected = range.clone().filter(|&i| self.live[i]);
+        for i in selected.clone() {
+            let g = &module.graphs[i];
             for s in g.blocks.iter().flat_map(|block| &block.steps) {
                 if let crate::ir::Op::Bytes(data) = &s.op {
                     let bytes = data.as_slice();
@@ -158,7 +163,7 @@ impl Encoding {
             }
         }
         let mut bodies = Vec::with_capacity(range.len());
-        for i in range.clone() {
+        for i in selected {
             let g = &module.graphs[i];
             let assume = options.assume_inputs
                 && g.sig.public
@@ -193,7 +198,14 @@ impl Encoding {
         if let Some(id) = self.entry.filter(|id| range.contains(id)) {
             emit(
                 &mut image,
-                entry(&module.graphs[id], module.host_functions().next().is_some()),
+                entry(
+                    &module.graphs[id],
+                    module
+                        .graphs
+                        .iter()
+                        .enumerate()
+                        .any(|(i, g)| self.live[i] && g.adapter().is_some()),
+                ),
                 false,
             )?;
         }

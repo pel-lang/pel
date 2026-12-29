@@ -1,0 +1,57 @@
+struct Span { start: usize, end: usize }
+struct Window[T] { span: T, valid: bool }
+struct Pair { key: Buffer[u8], value: Buffer[u8], tag: usize }
+
+fn keep[T](value: T) -> T { return value; }
+
+fn swap(span: &mut Span) -> error {
+    span = Span { start: span.end, end: span.start };
+    return 0;
+}
+
+pub fn copy_rows(left: usize, right: usize) -> error with alloc {
+    let mut span = Span { start: left, end: right };
+    let saved = span;
+    swap(span)?;
+    if span.start != right || span.end != left { return 1; }
+    let mut page = Window[Span] { span: saved, valid: true };
+    let old = keep(page);
+    page.span = Span { end: page.span.start, start: page.span.end };
+    if old.span.start != left || page.span.end != left { return 2; }
+    let mut items = allocate[Window[Span]](1)?;
+    items[0] = page;
+    page = old;
+    swap(items[0].span)?;
+    span = items[0].span;
+    if span.end != right || page.span.start != left { return 3; }
+    return 0;
+}
+
+fn fresh(row: &mut Pair, size: usize) -> error with alloc {
+    row = Pair {
+        key: allocate[u8](13)?,
+        value: allocate[u8](17)?,
+        tag: row.tag + 5 / size,
+    };
+    return 0;
+}
+
+pub fn replace_row(size: usize) -> (usize, error) with alloc {
+    let mut row = Pair { key: allocate[u8](3)?, value: allocate[u8](7)?, tag: 19 };
+    row.key[0] = 9;
+    match try fresh(row, size) {
+        ok {
+            if row.tag != 24 || row.key.len() != 13 || row.value.len() != 17 { fail 41; }
+        }
+        error(code) {
+            if row.tag != 19 || row.key.len() != 3 || row.key[0] != 9 || row.value.len() != 7 {
+                fail 42;
+            }
+            return (code, 0);
+        }
+    }
+    let next = Pair { key: allocate[u8](23)?, value: allocate[u8](29)?, tag: 32 };
+    row = move(next);
+    row.key = allocate[u8](31)?;
+    return (row.key.len() + row.value.len() + row.tag, 0);
+}

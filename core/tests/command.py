@@ -1868,6 +1868,119 @@ pub fn next(a: usize) -> usize
         self.pel("check", "plain.pel", "--out", "plain")
         self.assertIn("For a caller in C: this code takes x in x0, x1 and x2, one number each", self.pel("verify", "plain", "plain.pel"))
 
+    def test_io_uses_the_platform_entry(self):
+        if os.uname().machine not in ("arm64", "aarch64"):
+            self.skipTest("native AArch64 required")
+        arguments = ", ".join(f"p{i}: usize" for i in range(8))
+        source = f"""use files;
+use system;
+
+pub fn receive({arguments}, dst: &mut [u8]) -> usize with io
+    stack 4096
+    ensures result <= dst.len(), io.got == old(io.got) + result,
+        forall j in 0..result: dst[j] == io.input[old(io.got) + j]
+{{
+    let (n, _) = read_some(INPUT, dst);
+    return n;
+}}
+"""
+        (self.work / "receive.pel").write_text(source)
+        self.pel("build", "--library", "receive.pel")
+        header = (self.work / "receive.h").read_text()
+        self.assertIn("the 16 bytes starting there are readable", header)
+        (self.work / "caller.c").write_text(
+            '#include "receive.h"\n'
+            "int main(void) {\n"
+            "    uint8_t buf[] = {1, 2, 3, 4};\n"
+            "    uint64_t v = receive(0, 1, 2, 3, 4, 5, 6, 7, buf + 1, 2);\n"
+            "    if (v != 2) return 1;\n"
+            "    return buf[0] != 1 || buf[1] != 82 || buf[2] != 83 || buf[3] != 4;\n"
+            "}\n"
+        )
+        subprocess.run(["cc", "-O2", "-Werror", "caller.c", "receive.o", "-o", "caller"], cwd=self.work, check=True)
+        subprocess.run([self.work / "caller"], input=b"RST", check=True, timeout=10)
+        self.pel("check", "receive.pel", "--out", "proof")
+        program = self.work / "caller"
+        data = program.read_bytes()
+        body = (self.work / "proof/body.bin").read_bytes()
+        self.assertEqual(data.count(body), 1)
+        report = json.loads(self.pel("verify", "proof", "receive.pel", "--program", "caller", "--json", "--python"))
+        self.assertTrue(report["accepted"])
+        self.assertTrue(report["receipt"]["Python"])
+        self.assertEqual(report["program"]["name"], "receive")
+        self.assertEqual(report["program"]["at"], data.index(body))
+        bad = bytearray(data)
+        bad[data.index(body)] ^= 1
+        (self.work / "changed").write_bytes(bad)
+        self.assertIn("does not contain the proved code", self.pel("verify", "proof", "receive.pel", "--program", "changed", status=1))
+        (self.work / "receive.pel").write_text(source.replace("result <= dst.len()", "result < dst.len()"))
+        self.assertIn("refused", self.pel("verify", "proof", "receive.pel", "--program", "caller", status=1))
+
+    def test_io_thread_entry(self):
+        source = """fn number(i: usize) -> u64
+    ensures result == i
+{
+    return i;
+}
+
+pub fn team(args: &[u8], a: &mut [u64], spare: &mut [u8], text: &mut [u8], threads: &mut Threads) -> usize with io stack 32768
+    ensures result == 0
+{
+    let mut part: [u64; 4];
+    together i in 0..4
+        ensures part[i] == i
+    {
+        part[i] = number(i);
+    } stack 4096;
+    return part[3] - 3;
+}
+"""
+        row = functions(source)["team"]
+        self.assertEqual(row.stacked, 0)
+        self.assertIn("threads in x8 and x9", " ".join(row.places()))
+        (self.work / "team.pel").write_text(source)
+        self.pel("check", "team.pel", "--out", "proof")
+        self.assertIn("conforms_crew ", (self.work / "proof/reference.thy").read_text())
+        claim = self.pel("verify", "proof", "team.pel", "--python")
+        self.assertIn("the thread launcher", claim)
+        self.assertIn("if the function returns", claim)
+        self.assertIn("whether all threads finish", claim)
+        self.assertNotIn("never hangs", claim)
+        self.assertNotIn("always returns", claim)
+        self.assertIn("needs the thread launcher", self.pel("build", "--library", "team.pel", status=2))
+        self.assertFalse((self.work / "team.o").exists())
+        if os.uname().machine not in ("arm64", "aarch64"):
+            return
+        for flags in ([], ["--checks"]):
+            with self.subTest(flags=flags):
+                self.pel("build", "team.pel", *flags, "-o", "team")
+                subprocess.run([self.work / "team"], check=True, timeout=10)
+
+    def test_io_word_counts(self):
+        if os.uname().machine not in ("arm64", "aarch64"):
+            self.skipTest("native AArch64 required")
+        objects, headers, calls = [], [], []
+        for count in range(8, 13):
+            name = f"take{count}"
+            parameters = ", ".join(f"p{i}: usize" for i in range(count))
+            last = f"p{count - 1}"
+            source = f"pub fn {name}({parameters}) -> usize with io\n    ensures result == {last}\n{{\n    return {last};\n}}\n"
+            (self.work / f"{name}.pel").write_text(source)
+            self.pel("build", "--library", f"{name}.pel")
+            header = (self.work / f"{name}.h").read_text()
+            if count == 8:
+                self.assertNotIn("the stack pointer", header)
+            else:
+                self.assertIn(f"the {8 * (count - 8)} bytes starting there are readable", header)
+            objects.append(f"{name}.o")
+            headers.append(f'#include "{name}.h"')
+            numbers = ", ".join(str(i * 101) for i in range(count))
+            calls.append(f"    if ({name}({numbers}) != {(count - 1) * 101}) return {count};")
+        caller = [*headers, "int main(void) {", *calls, "    return 0;", "}", ""]
+        (self.work / "caller.c").write_text("\n".join(caller))
+        subprocess.run(["cc", "-O2", "-Werror", "caller.c", *objects, "-o", "caller"], cwd=self.work, check=True)
+        subprocess.run([self.work / "caller"], check=True, timeout=10)
+
     def test_a_claim_includes_incoming_stack_words(self):
         (self.work / "split.pel").write_text(
             "pub fn split(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, p: [u64; 2]) -> usize "

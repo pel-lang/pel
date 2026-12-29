@@ -177,6 +177,7 @@ pub(super) trait Visit {
                         self.truncate(base);
                     }
                 }
+                Action::Block(body) => self.block(body)?,
                 Action::Branch(test, yes, no) => {
                     self.expression(test, Context::Body)?;
                     self.block(yes)?;

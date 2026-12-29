@@ -1,0 +1,65 @@
+use file: File, open_file, publish_new, read_file, read_at, read_exact_at, write_all_at;
+use io: IO_BLOCK, MAX_BYTES, TOO_LARGE;
+
+const MAGIC: &[u8] = "IDX1";
+const HEADER: usize = 16;
+const MAX_VALUES: usize = 65536;
+
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+fn pack(path: &[u8], sources: &[Buffer[u8]]) -> error with io {
+    if sources.len() > MAX_VALUES { return TOO_LARGE; }
+    publish_new[Buffer[u8], fn write_archive](path, sources)?;
+    return 0;
+}
+
+fn write_archive(output: &mut File, sources: &[Buffer[u8]]) -> error with io {
+    let mut header = allocate[u8](HEADER)?;
+    let mut ends = allocate[u8](8 * sources.len())?;
+    let mut block = allocate[u8](IO_BLOCK)?;
+    let mut offset = HEADER;
+    for i in 0..sources.len() {
+        using input = open_file(sources[i])?;
+        while true {
+            let n = read_file(input, block)?;
+            if n == 0 { break; }
+            write_all_at(output, offset, block[..n])?;
+            offset = offset + n;
+        }
+        ends[8 * i: le u64] = offset;
+    }
+    if offset >= MAX_BYTES - ends.len() { return TOO_LARGE; }
+    write_all_at(output, offset, ends)?;
+    header[0: le u32] = MAGIC[0: le u32];
+    header[4: le u32] = sources.len();
+    header[8: le u64] = offset;
+    write_all_at(output, 0, header)?;
+    return 0;
+}
+
+fn lookup(file: &File, index: usize) -> (Span, error) with io {
+    let mut header = allocate[u8](HEADER)?;
+    read_exact_at(file, 0, header)?;
+    if header[0: le u32] != MAGIC[0: le u32] { fail 22; }
+    let count = header[4: le u32];
+    let table = header[8: le u64];
+    if count > MAX_VALUES || index >= count || table < HEADER { fail 22; }
+
+    let mut ends = allocate[u8](8 * count)?;
+    read_exact_at(file, table, ends)?;
+    if read_at(file, table + ends.len(), header[..1])? != 0 { fail 22; }
+
+    let mut span = Span { start: 0, end: 0 };
+    let mut previous = HEADER;
+    for i in 0..count {
+        let end = ends[8 * i: le u64];
+        if end < previous || end > table { fail 22; }
+        if i == index { span = Span { start: previous, end: end }; }
+        previous = end;
+    }
+    if previous != table { fail 22; }
+    return (span, 0);
+}

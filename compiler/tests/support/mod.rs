@@ -36,6 +36,9 @@ pub fn run(image: &Object, driver: &str) {
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("code.o"), object).unwrap();
     let header = r#"
+#ifdef __linux__
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <signal.h>

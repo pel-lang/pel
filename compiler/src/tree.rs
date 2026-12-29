@@ -324,6 +324,7 @@ pub enum Action {
     Do(Expr),
     Return(Vec<Expr>),
     Fail(Expr),
+    Block(Vec<Stmt>),
     Branch(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
     For(String, Expr, Expr, Vec<Stmt>),
@@ -389,10 +390,51 @@ pub struct Operation {
     pub effects: Effects,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ForeignAbi {
+    Adapter,
+    C,
+    Posix,
+}
+
+impl ForeignAbi {
+    pub fn native(self) -> Option<&'static str> {
+        match self {
+            Self::Adapter => None,
+            Self::C => Some("C"),
+            Self::Posix => Some("posix"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ForeignArgs {
+    pub pointers: u8,
+    pub variadic: Option<u8>,
+}
+
+impl ForeignArgs {
+    pub fn words(self, index: usize, ty: Type) -> usize {
+        if matches!(ty, Type::View(..)) && !self.pointer(index) {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub fn pointer(self, index: usize) -> bool {
+        index < 8 && self.pointers & (1 << index) != 0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Specification {
     Inline,
-    Host,
+    Host {
+        abi: ForeignAbi,
+        args: ForeignArgs,
+        symbol: String,
+    },
     Imported(String),
     Selected {
         text: String,

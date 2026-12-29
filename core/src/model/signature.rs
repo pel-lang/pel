@@ -383,10 +383,13 @@ impl Signature {
         });
     }
     pub fn stacked(&self) -> usize {
-        self.slots().saturating_sub(REGISTERS)
+        match self.crew() {
+            Some(_) => 0,
+            None => self.slots().saturating_sub(REGISTERS),
+        }
     }
     pub fn called(&self, program: bool) -> Result<(), String> {
-        if program {
+        if program && (self.crew().is_some() || self.slots() > DIRECT) {
             return self.exported(true);
         }
         let narrow = |s: &&Scalar| s.slot >= REGISTERS && !s.shade() && s.width != Width::Word;

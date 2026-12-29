@@ -3,7 +3,11 @@ const MAX_BYTES: usize = (1 << 63) - 1;
 const TOO_LARGE: usize = 27;
 const NO_PROGRESS: usize = 5;
 
-fn block_end(start: usize, length: usize) -> usize {
+pub fn block_end(start: usize, length: usize) -> usize
+    requires start <= length
+    ensures length - start <= IO_BLOCK ==> result == length,
+        length - start > IO_BLOCK ==> result == start + IO_BLOCK
+{
     if length - start <= IO_BLOCK { return length; }
     return start + IO_BLOCK;
 }

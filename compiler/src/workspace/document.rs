@@ -200,7 +200,11 @@ impl<'a> Scan<'a> {
         let implementation = self.eat("impl");
         let private = !implementation && seal && self.eat("private");
         let generative = !implementation && seal && self.eat("generative");
+        let native = !implementation && self.eat("unsafe");
         let host = !implementation && self.eat("extern");
+        if native && !(host && (self.eat("\"C\"") || self.eat("\"posix\""))) {
+            return Err(self.bad());
+        }
         let public = implementation || host || self.eat("pub");
         let role = if implementation || self.eat("fn") {
             Role::Function

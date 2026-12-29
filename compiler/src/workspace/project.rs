@@ -13,6 +13,7 @@ pub struct Project {
 
 #[derive(Default)]
 pub struct ProjectLoader {
+    linux: bool,
     workspace: Workspace,
     bodies: BTreeMap<String, Document>,
     reads: BTreeMap<PathBuf, Result<Vec<u8>>>,
@@ -28,6 +29,13 @@ fn exists(path: &Path) -> Result<bool> {
 }
 
 impl ProjectLoader {
+    pub fn for_target(linux: bool) -> Self {
+        Self {
+            linux,
+            ..Self::default()
+        }
+    }
+
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.reads
             .keys()
@@ -63,20 +71,34 @@ impl ProjectLoader {
     }
 
     fn source(&mut self, root: &Path, library: &Path, name: &str) -> Result<PathBuf> {
-        let file = format!("{name}.pel");
-        let local = root.join(&file);
-        let standard = library.join(&file);
-        if self.exists(&standard)? {
-            if local != standard && self.exists(&local)? {
-                return Err(format!(
-                    "module '{name}' is both a standard module and a local file, rename {}",
-                    local.display()
-                ));
+        let system = if self.linux { "linux" } else { "macos" };
+        let mut select = |dir: &Path| -> Result<Option<PathBuf>> {
+            let shared = dir.join(format!("{name}.pel"));
+            let specific = dir.join(format!("{name}.{system}.pel"));
+            match (self.exists(&shared)?, self.exists(&specific)?) {
+                (true, true) => Err(format!(
+                    "ambiguous module '{name}', found {} and {}",
+                    shared.display(),
+                    specific.display()
+                )),
+                (true, false) => Ok(Some(shared)),
+                (false, true) => Ok(Some(specific)),
+                (false, false) => Ok(None),
             }
-            Ok(standard)
-        } else {
-            Ok(local)
+        };
+        let local = select(root)?;
+        if root != library {
+            if let Some(standard) = select(library)? {
+                if let Some(local) = local {
+                    return Err(format!(
+                        "module '{name}' is both a standard module and a local file, rename {}",
+                        local.display()
+                    ));
+                }
+                return Ok(standard);
+            }
         }
+        Ok(local.unwrap_or_else(|| root.join(format!("{name}.pel"))))
     }
 
     pub fn program(
@@ -96,7 +118,7 @@ impl ProjectLoader {
         self.load(path, text, library, imports, None)
     }
 
-    fn load(
+    pub fn load(
         &mut self,
         path: &Path,
         text: String,
@@ -169,7 +191,7 @@ impl ProjectLoader {
                     None
                 };
                 if let Some(function) = implementation {
-                    let page = file.with_extension("peli");
+                    let page = file.with_file_name(format!("{name}.peli"));
                     let policy = self.text(&page)?;
                     workspace.policy(workspace.revision(), &name, &policy)?;
                     let provided = &workspace.files[&name];
@@ -254,16 +276,6 @@ impl ProjectLoader {
 }
 
 impl Project {
-    pub fn load(
-        path: &Path,
-        text: String,
-        library: &Path,
-        imports: BTreeMap<String, String>,
-        selected: Option<(&str, &str)>,
-    ) -> Result<Self> {
-        ProjectLoader::default().load(path, text, library, imports, selected)
-    }
-
     pub fn inputs(&self) -> impl Iterator<Item = (&str, &Path, &str)> {
         self.files
             .iter()

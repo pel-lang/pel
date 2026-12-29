@@ -132,3 +132,85 @@ fn high_products_require_a_nonempty_interval() {
     check("requires table.len()>=2", "x.add_high(table.len())", true);
     check(positive, "x.mul_high(table.len()).wrapping_add(1)", false);
 }
+
+#[test]
+fn shifted_arithmetic_immediates_preserve_full_word_values_and_flags() {
+    use std::fmt::Write;
+    let cases = [
+        (4095u64, true),
+        (4096, true),
+        (4097, false),
+        (65536, true),
+        (0xffefff, false),
+        (0xfff000, true),
+        (0xfff001, false),
+        (0x1000000, false),
+        (0x1_0000_1000, false),
+        (u64::MAX, false),
+    ];
+    let mut source = String::new();
+    let mut driver = String::from(
+        r#"
+typedef W (*Unary)(W);
+static int test(W n, Unary add, Unary sub, Unary less, Unary left) {
+    W values[]={0,1,n-1,n,n+1,UINT32_MAX,INT64_MAX,UINT64_C(1)<<63,UINT64_MAX-n,0-n,UINT64_MAX};
+    for (W i=0;i<sizeof(values)/sizeof(W);i++) {
+        W x=values[i];
+        if (add(x)!=x+n || sub(x)!=x-n || less(x)!=(x<n) || left(x)!=(x<n ? 0 : x-n)) return 1;
+    }
+    return 0;
+}
+int main(void) {
+"#,
+    );
+    for (n, _) in cases {
+        writeln!(
+            source,
+            r#"
+            pub fn add{n}(x:usize)->usize {{ return x.wrapping_add({n}); }}
+            pub fn sub{n}(x:usize)->usize {{ return x.wrapping_sub({n}); }}
+            pub fn less{n}(x:usize)->usize {{ if x<{n} {{ return 1; }} return 0; }}
+            pub fn left{n}(x:usize)->usize {{ if x<{n} {{ return 0; }} return x-{n}; }}
+        "#
+        )
+        .unwrap();
+        writeln!(
+            driver,
+            r#"
+            W add{n}(W), sub{n}(W), less{n}(W), left{n}(W);
+            if (test(UINT64_C({n}),add{n},sub{n},less{n},left{n})) return 1;
+        "#
+        )
+        .unwrap();
+    }
+    driver.push_str("return 0; }");
+    let image = arm64::compile(
+        &build(&source).unwrap(),
+        &arm64::Options {
+            ranges: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (n, fits) in cases {
+        for (name, op) in [
+            ("add", 0x91000000),
+            ("sub", 0xd1000000),
+            ("less", 0xf1000000),
+            ("left", 0xf1000000),
+        ] {
+            let symbol = format!("{name}{n}");
+            let f = image.functions.iter().find(|f| f.name == symbol).unwrap();
+            let first = u32::from_le_bytes(image.text[f.offset..f.offset + 4].try_into().unwrap());
+            let immediate = (first & 0xff800000 == op).then(|| {
+                let field = (first >> 10) & 4095;
+                u64::from(field) << (12 * ((first >> 22) & 1))
+            });
+            assert_eq!(immediate, fits.then_some(n), "{symbol}");
+            if fits && op == 0xf1000000 {
+                assert_eq!(first & 31 == 31, name == "less", "{symbol}");
+            }
+        }
+    }
+    support::run(&image, &driver);
+}

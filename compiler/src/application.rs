@@ -5,7 +5,7 @@ use pel_compiler::{
     arm64,
     ir::{Graph, Module, Op, WORD},
     tree::{ResultType, Type, Unit as Element},
-    workspace::{Project, Snapshot},
+    workspace::{Project, ProjectLoader, Snapshot},
 };
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -45,9 +45,9 @@ impl Host {
     }
 }
 
-fn header(module: &Module) -> Result<Host, String> {
+fn header(hosts: &[(&Graph, &str)]) -> Result<Host, String> {
     let mut text = String::from("#ifndef PEL_HOST_H\n#define PEL_HOST_H\n#include <stdint.h>\ntypedef struct { uint64_t value, error; } pel_result;\n");
-    for (g, name) in module.host_functions() {
+    for &(g, name) in hosts {
         let result = match g.sig.result {
             ResultType::Value(WORD) | ResultType::Status => "uint64_t",
             ResultType::Fallible(WORD) => "pel_result",
@@ -70,7 +70,7 @@ fn header(module: &Module) -> Result<Host, String> {
     text.push_str("#endif\n");
     Ok(Host {
         header: text,
-        platform: arm64::Platform::select(module)?,
+        platform: arm64::Platform::select(hosts)?,
     })
 }
 
@@ -116,7 +116,8 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
     let selected = contract
         .as_ref()
         .map(|(name, text)| (name.as_str(), text.as_str()));
-    let project = Project::load(&path, source, &library, imports, selected)?;
+    let project =
+        ProjectLoader::for_target(linux).load(&path, source, &library, imports, selected)?;
     save_inputs(&project, &folder)?;
     let settings = Settings { types, linux };
     let root = selected.map_or(Unit::Program, |(name, _)| {
@@ -140,8 +141,15 @@ fn target(name: &str) -> Result<bool, String> {
 fn save_inputs(project: &Project, folder: &Path) -> Result<(), String> {
     let inputs = folder.join("inputs");
     fs::create_dir(&inputs).map_err(|e| e.to_string())?;
-    for (name, _, text) in project.inputs() {
-        write(&inputs.join(format!("{name}.pel")), text)?;
+    for (name, path, text) in project.inputs() {
+        let file = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.starts_with(name) && s.ends_with(".pel"));
+        write(
+            &inputs.join(file.map_or_else(|| format!("{name}.pel"), str::to_owned)),
+            text,
+        )?;
     }
     Ok(())
 }
@@ -232,28 +240,29 @@ impl Unit<'_> {
     }
 
     fn inspect(&self, graph: &Module, listing: &mut String) -> Result<Option<Host>, String> {
-        let mut host = None;
-        match *self {
-            Unit::Program => {
-                if graph.entry("main").is_none() {
-                    return Err("expected 'fn main() -> error'".into());
-                }
-                if graph.host_functions().next().is_some() {
-                    host = Some(header(graph)?);
-                }
-            }
+        let entry = match *self {
+            Unit::Program => Some(graph.entry("main").ok_or("expected 'fn main() -> error'")?),
             Unit::Library(name, _) | Unit::Component(_, name) => {
                 if graph.find(name).is_none()
                     || graph.graphs.iter().filter(|g| g.sig.public).count() != 1
                 {
                     return Err(format!("expected one public implementation of '{name}'"));
                 }
-                if graph.host_functions().next().is_some() {
+                if graph.foreign_functions().next().is_some() {
                     return Err("cannot use a host function in a pure component".into());
                 }
+                None
             }
         };
-        for g in &graph.graphs {
+        let mut adapters = Vec::new();
+        let live = graph.reachable(entry);
+        for (g, included) in graph.graphs.iter().zip(live) {
+            if !included {
+                continue;
+            }
+            if let Some(name) = g.adapter() {
+                adapters.push((g, name));
+            }
             if g.interface.as_ref().is_some_and(|i| i.policy.is_some()) {
                 continue;
             }
@@ -262,7 +271,20 @@ impl Unit<'_> {
                 Unit::Component(module, public) if public == name => {
                     writeln!(listing, "component\t{name}\t{module}").unwrap()
                 }
-                _ if g.interface.is_some() => writeln!(listing, "host\t{name}").unwrap(),
+                _ if g.interface.is_some() => {
+                    let intf = g.interface.as_ref().unwrap();
+                    if let Some(abi) = intf.abi.native() {
+                        writeln!(
+                            listing,
+                            "host\t{name}\t{abi}\t{}\t{}",
+                            intf.args.pointers,
+                            intf.args.variadic.unwrap_or(0)
+                        )
+                        .unwrap();
+                    } else {
+                        writeln!(listing, "host\t{name}").unwrap();
+                    }
+                }
                 _ => writeln!(listing, "body\t{name}").unwrap(),
             }
             for step in g.blocks.iter().flat_map(|b| &b.steps) {
@@ -272,7 +294,9 @@ impl Unit<'_> {
                 }
             }
         }
-        Ok(host)
+        (!adapters.is_empty())
+            .then(|| header(&adapters))
+            .transpose()
     }
 }
 

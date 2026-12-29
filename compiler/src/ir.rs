@@ -191,6 +191,8 @@ pub struct Register {
 #[derive(Debug)]
 pub struct Interface {
     pub name: String,
+    pub abi: crate::tree::ForeignAbi,
+    pub args: crate::tree::ForeignArgs,
     pub policy: Option<String>,
     pub stack: Option<u64>,
 }
@@ -236,6 +238,11 @@ pub struct Module {
 }
 
 impl Graph {
+    pub fn adapter(&self) -> Option<&str> {
+        let i = self.interface.as_ref()?;
+        (i.policy.is_none() && i.abi.native().is_none()).then_some(i.name.as_str())
+    }
+
     pub fn require_plain_image(&self) -> Result<(), String> {
         if self.data != StaticData::Absent {
             return Err("static byte storage is outside the machine page model".into());
@@ -307,11 +314,35 @@ impl Graph {
 }
 
 impl Module {
-    pub fn host_functions(&self) -> impl Iterator<Item = (&Graph, &str)> {
+    pub fn reachable(&self, entry: Option<usize>) -> Vec<bool> {
+        let Some(root) = entry else {
+            return vec![true; self.graphs.len()];
+        };
+        let mut live = vec![false; self.graphs.len()];
+        let mut pending = vec![root];
+        for (i, g) in self.graphs.iter().enumerate() {
+            if g.sig.public {
+                pending.push(i);
+            }
+        }
+        while let Some(i) = pending.pop() {
+            if !live[i] {
+                live[i] = true;
+                pending.extend(self.graphs[i].calls());
+            }
+        }
+        live
+    }
+
+    pub fn foreign_functions(&self) -> impl Iterator<Item = (&Graph, &Interface)> {
         self.graphs.iter().filter_map(|g| {
             let target = g.interface.as_ref()?;
-            target.policy.is_none().then_some((g, target.name.as_str()))
+            target.policy.is_none().then_some((g, target))
         })
+    }
+
+    pub fn host_functions(&self) -> impl Iterator<Item = (&Graph, &str)> {
+        self.graphs.iter().filter_map(|g| Some((g, g.adapter()?)))
     }
 
     pub fn obligations(&self) -> String {
@@ -325,7 +356,19 @@ impl Module {
                 continue;
             };
             let Some(policy) = &i.policy else {
-                writeln!(text, "open host {} {}", i.name, g.symbol()).unwrap();
+                if let Some(abi) = i.abi.native() {
+                    writeln!(
+                        text,
+                        "open native {abi} {} {} pointers={} variadic_from={}",
+                        i.name,
+                        g.symbol(),
+                        i.args.pointers,
+                        i.args.variadic.unwrap_or(0)
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(text, "open host {} {}", i.name, g.symbol()).unwrap();
+                }
                 continue;
             };
             writeln!(text, "open binding {} {}", i.name, g.symbol()).unwrap();
