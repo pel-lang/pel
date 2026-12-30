@@ -102,7 +102,7 @@ impl Program {
                 if matches!(unit, Unit::Program) {
                     for (index, (name, exact)) in build.claims.iter().enumerate() {
                         let page = if let Some((id, label)) = locals.0.get(name) {
-                            contracts::entry(&graph.graphs[*id], label, *exact)
+                            contracts::entry(graph, *id, label, *exact)
                         } else if name.contains('.') {
                             Err(locals.missing(name))
                         } else {
@@ -112,7 +112,7 @@ impl Program {
                                 .ok_or_else(|| locals.missing(name))
                                 .and_then(|id| {
                                     let symbol = output.entries.get(name).unwrap_or(name);
-                                    contracts::entry(&graph.graphs[id], symbol, *exact)
+                                    contracts::entry(graph, id, symbol, *exact)
                                 })
                         };
                         let (suffix, text) = match page {

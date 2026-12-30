@@ -7,6 +7,7 @@ enum Line<S> {
     Abs(S, usize, usize),
     Bound(usize),
     Text(S),
+    Deferred(std::sync::Arc<crate::simp::Deferred>),
 }
 
 fn parse<'a, S: From<&'a str>>(line: &'a str) -> Res<Line<S>> {
@@ -32,6 +33,8 @@ pub(super) struct Plan {
     terms: usize,
     binders: usize,
     reserved: Option<crate::script::Reserved>,
+    proofs: bool,
+    pub(super) counter: Option<usize>,
 }
 
 impl Plan {
@@ -57,6 +60,8 @@ impl Plan {
             terms,
             binders,
             reserved: None,
+            proofs: false,
+            counter: None,
         })
     }
 
@@ -64,7 +69,7 @@ impl Plan {
         self.reserved.is_some()
     }
 
-    pub(super) fn signature(&self) -> Option<Self> {
+    pub(super) fn select(&self, reads: Option<&crate::tactic::Reads>) -> Option<Self> {
         if self.omits_facts() {
             return None;
         }
@@ -75,11 +80,15 @@ impl Plan {
             if let Line::Text(line) = row {
                 let (tag, text) = line.split_once(' ')?;
                 match tag {
-                    "fact" => {
-                        names.insert(text.split_once(' ')?.0.into());
-                        continue;
-                    }
-                    "define" | "deftype" => {
+                    "fact" | "define" | "deftype" => {
+                        if tag == "fact" {
+                            let (name, rest) = text.split_once(' ')?;
+                            let simp = rest.split_once(' ')?.0.parse::<bool>().ok()?;
+                            if !reads.is_some_and(|reads| reads.needs(name, simp)) {
+                                names.insert(Box::<str>::from(name));
+                                continue;
+                            }
+                        }
                         *ids.get_mut(text.rsplit_once(' ')?.1.parse::<usize>().ok()?)? = Some(0);
                         continue;
                     }
@@ -108,8 +117,18 @@ impl Plan {
         let mut rows = Vec::new();
         for row in &self.rows {
             if let Line::Text(line) = row {
-                match line.split_once(' ')?.0 {
-                    "define" | "deftype" => {
+                let (tag, text) = line.split_once(' ')?;
+                match tag {
+                    "fact" if names.contains(text.split_once(' ')?.0) => {
+                        let (name, rest) = text.split_once(' ')?;
+                        if rest.starts_with("true ") {
+                            if let Some(law) = reads.and_then(|r| r.delayed.get(name)) {
+                                rows.push(Line::Deferred(law.clone()));
+                            }
+                        }
+                        continue;
+                    }
+                    "fact" | "define" | "deftype" => {
                         let (command, id) = line.rsplit_once(' ')?;
                         let root = ids.get(id.parse::<usize>().ok()?)?.as_ref()?;
                         rows.push(Line::Text(format!("{command} {root}").into()));
@@ -139,7 +158,14 @@ impl Plan {
             }
         }
         let reserved = (!names.is_empty()).then(|| std::sync::Arc::new(names));
-        Some(Self { rows, terms, binders, reserved })
+        Some(Self {
+            rows,
+            terms,
+            binders,
+            reserved,
+            proofs: reads.is_some(),
+            counter: None,
+        })
     }
 
     pub(super) fn apply(&self, s: &mut Script) -> Res<()> {
@@ -157,11 +183,22 @@ impl Plan {
                     Line::Abs(name, t, n) => Line::Abs(name.as_ref(), *t, *n),
                     Line::Bound(id) => Line::Bound(*id),
                     Line::Text(t) => Line::Text(t.as_ref()),
+                    Line::Deferred(law) => Line::Deferred(law.clone()),
                 },
             )?;
         }
         if let Some(names) = &self.reserved {
-            s.reserved.push(names.clone());
+            if self.proofs {
+                s.ctx.thms.hide(names.clone());
+            } else {
+                s.reserved.push(names.clone());
+            }
+        }
+        if let Some(end) = self.counter {
+            let remaining = end
+                .checked_sub(crate::derive::counter())
+                .ok_or("changed import numbering")?;
+            crate::derive::advance(remaining);
         }
         Ok(())
     }
@@ -258,6 +295,10 @@ impl<'a> Reader<'a, '_> {
             }
             Line::Bound(id) => return nodes.bound(id),
             Line::Text(line) => line,
+            Line::Deferred(law) => {
+                s.ctx.defer(law);
+                return Ok(());
+            }
         };
         let rename = |hint: &str| fresh_name(hint).into();
         let mut words = line.split(' ');
@@ -330,7 +371,7 @@ mod tests {
     fn only_declaration_roots_and_their_shared_operands_survive() -> Res<()> {
         let text = "ta bool\nta fun 0 0\nc T 0\nfact private false 0\nb 0\nl x 1 1\nc T 0\na 2 3\ndefine yes 4\na 2 0\nfact law true 5\ndefine again 4\n";
         let full = Plan::parse(text)?;
-        let reduced = full.signature().unwrap();
+        let reduced = full.select(None).unwrap();
         assert_eq!((full.terms, reduced.terms, reduced.binders), (6, 4, 1));
         let mut s = Script::new()?;
         pel_hol::trace::prepare_imports()?;

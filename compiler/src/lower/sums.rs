@@ -218,6 +218,43 @@ impl Build<'_, '_> {
         self.names.truncate(base);
         Ok(())
     }
+    fn capture_result(&mut self, x: &Expr) -> Result<Slot> {
+        let message = "error(value, code) requires a call returning a scalar and error";
+        let Kind::Call(name, spec, args, _) = &x.kind else {
+            return Err(self.error(message));
+        };
+        let (callee, ty) = if matches!(name.as_str(), "read" | "write") {
+            (None, WORD)
+        } else {
+            let id = self
+                .instances
+                .get(name)
+                .ok_or_else(|| self.error(message))?;
+            let sig = self.instances.signature(id);
+            let ResultType::Fallible(ty) = sig.result else {
+                return Err(self.error(message));
+            };
+            if !ty.scalar() || sig.output.is_some() {
+                return Err(self.error(message));
+            }
+            (Some(id), ty)
+        };
+        let saved = self.bind("", ty, true, None)?;
+        let zero = self.raw(Op::Constant(0), ty, None);
+        self.push(Op::Bind(saved, zero), None, None);
+        if let Some(id) = callee {
+            let (value, status) = self.fallible_call(id, args)?;
+            self.push(Op::Bind(saved, value.unwrap()), None, None);
+            self.check_status(status)?;
+        } else {
+            let value = self
+                .call(name, spec, args, true)?
+                .ok_or_else(|| self.error(message))?;
+            self.push(Op::Bind(saved, value), None, None);
+        }
+        Ok(saved)
+    }
+
     fn attempt(
         &mut self,
         x: &Expr,
@@ -251,7 +288,13 @@ impl Build<'_, '_> {
             mark: base,
             reached: false,
         });
-        if let Some((name, writable)) = &ok.binding {
+        let mut partial = None;
+        if error.partial.is_some() {
+            let saved = self.capture_result(x)?;
+            let (name, writable) = ok.binding.as_ref().unwrap();
+            self.payload(saved, name, *writable, false)?;
+            partial = Some(saved);
+        } else if let Some((name, writable)) = &ok.binding {
             let dest = if name == "_" {
                 self.temporary()
             } else {
@@ -267,6 +310,9 @@ impl Build<'_, '_> {
         self.arm(ok, mark, base, exits)?;
         self.at = Some(target);
         self.line = error.line;
+        if let (Some(saved), Some((name, mutable))) = (partial, &error.partial) {
+            self.payload(saved, name, *mutable, false)?;
+        }
         let (name, mutable) = error.binding.as_ref().unwrap();
         self.payload(code, name, *mutable, false)?;
         self.arm(error, mark, base, exits)

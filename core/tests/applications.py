@@ -237,6 +237,71 @@ fn amount(value: usize) -> usize {
                 if child.poll() is None:
                     child.terminate()
 
+    def test_a_helper_edit_changes_the_linked_caller_and_its_claim(self):
+        helper = self.work / "fields.pel"
+        source = """fn get(data: &[u8], offset: usize) -> (usize, error) {
+    return (data[offset: le u16], 0);
+}
+"""
+        helper.write_text(source)
+        main = self.work / "main.pel"
+        main.write_text("""use fields: get;
+
+pub fn total(data: &[u8]) -> (usize, error) {
+    let a = get(data, 0)?;
+    let b = get(data, 2)?;
+    return (a + b, 0);
+}
+
+fn main() -> error {
+    if total("abcd")? != 50884 { return 1; }
+    return 0;
+}
+""")
+        expected = """fn total(data: &[u8]) -> (usize, error)
+    stack 0
+    ensures data.len() < 2 ==> result.0 == 0 && result.1 == 34,
+        data.len() >= 2 && data.len() < 4 ==> result.0 == 0 && result.1 == 34,
+        data.len() >= 2 && data.len() >= 4 ==> result.0 == data[0: le u16] + data[2: le u16] && result.1 == 0;
+"""
+        local = self.invoke(PEL, "define", self.work, "fields.get", "--exact-result")
+        self.assertIn(b"result.1 == 34", local.stdout)
+        self.invoke(PEL, "define", self.work, "main.main", "--exact-result", status=2)
+        command = [PEL, "check", self.work, "total", "--keep-call", "total", "--exact-result"]
+        with subprocess.Popen([*command, "--requests"], cwd=self.work,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            def ask(ticket, body, declaration):
+                before = helper.stat()
+                helper.write_text(body)
+                os.utime(helper, ns=(before.st_atime_ns, before.st_mtime_ns))
+                child.stdin.write(json.dumps({"id": ticket}).encode() + b"\n")
+                child.stdin.flush()
+                self.assertTrue(select.select([child.stdout], [], [], 90)[0])
+                reply = json.loads(child.stdout.readline())
+                self.assertEqual(reply["id"], ticket)
+                self.assertEqual(reply["inputs"][str(helper)], identity(helper)["sha256"])
+                self.assertEqual(reply["inputs"][str(main)], identity(main)["sha256"])
+                self.assertEqual(reply["program_status"], "open")
+                self.assertEqual(reply["declaration"], declaration)
+                self.assertEqual(reply["direct_branches"], 1)
+                part = reply["component"]
+                self.assertTrue(part["accepted"], part)
+                return part
+
+            try:
+                first = ask(1, source, expected)
+                changed = ask(2, source.replace("le u16", "be u16"), expected.replace("le u16", "be u16"))
+                self.assertFalse(changed["proof_reused"])
+                restored = ask(3, source, expected)
+                for field in ("Image", "Interface", "Linked"):
+                    self.assertNotEqual(first["receipt"][field], changed["receipt"][field])
+                    self.assertEqual(first["receipt"][field], restored["receipt"][field])
+                child.stdin.close()
+                self.assertEqual(child.wait(timeout=30), 0)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+
     def test_inspection_uses_the_project_claim_without_a_link_or_proof(self):
         directory = self.work / "read module"
         directory.mkdir()

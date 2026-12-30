@@ -114,7 +114,7 @@ fn main() -> error {
     stack 0
     ensures i > a.len() ==> result == 34,
         i <= a.len() && a.len() - i < 2 ==> result == 34,
-        i <= a.len() && a.len() - i >= 2 ==> result == a[i + 0] * 1 + a[i + 1] * 256;
+        i <= a.len() && a.len() - i >= 2 ==> result == a[i: le u16];
 """)
             app, objects, proof = (root / name for name in ("app", "objects", "proof"))
             subprocess.run([PEL, "build", root, "-o", app, "--objects", objects], check=True, timeout=30)
@@ -128,7 +128,10 @@ fn main() -> error {
             received = self.invoke(*replay)
             self.assertTrue(received["accepted"])
             self.assertEqual(received["receipt"]["Linked"], check["component"]["receipt"]["Linked"])
-            page.write_text(page.read_text().replace("result == 34", "result == 0", 1))
+            law = page.read_text()
+            page.write_text(law.replace("le u16", "be u16"))
+            self.assertFalse(self.invoke(*replay, status=1)["accepted"])
+            page.write_text(law.replace("result == 34", "result == 0", 1))
             self.assertFalse(self.invoke(*replay, status=1)["accepted"])
 
     def test_packet_fields_and_ordered_checks(self):

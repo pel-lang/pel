@@ -112,7 +112,9 @@ fn finalizer_can_use_just_the_resource() {
 fn accounting_and_obligations() {
     let graph = build(BASIC).unwrap();
     let run = &graph.graphs[graph.find("run").unwrap()];
-    assert!(contracts::page(run, 256).is_err());
+    let page = contracts::page(run, 256).unwrap();
+    assert!(page.contains("result.0 <= n"));
+    assert!(contracts::exact_result(run, 256).is_err());
     assert!(proposal::synthesize(run).is_err());
     assert!(graph.obligations().contains("to pel_local.refund"));
     let all = format!("{ARENA}{HEAP}{PUSH}{BREADTH}{BOUNDED}{DYNAMIC}{POOLED}");

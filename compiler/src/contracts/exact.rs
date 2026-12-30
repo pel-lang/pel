@@ -1,3 +1,5 @@
+mod bounds;
+mod calls;
 mod counted;
 mod reads;
 use reads::Cell;
@@ -10,7 +12,7 @@ use std::rc::Rc;
 
 const LIMIT: &str = "the exact result exceeds the expression or path budget";
 const UNSUPPORTED: &str =
-    "exact result needs a pure word computation, a first-match loop or a single prefix update";
+    "exact result needs read-only, loop-free word computations, a first-match loop or a prefix update";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone)]
@@ -63,6 +65,32 @@ impl Expr {
         Ok(Self::new(WORD, Node::Length(self.child())))
     }
 
+    fn truth(&self) -> Option<bool> {
+        use Binary::*;
+        match &self.term.node {
+            Node::Literal(n) if self.term.ty == Type::Bool => Some(*n != 0),
+            Node::Not(inner) => match inner.node {
+                Node::Literal(n) if inner.ty == Type::Bool => Some(n == 0),
+                _ => None,
+            },
+            Node::Binary(op, left, right) => {
+                let (Node::Literal(a), Node::Literal(b)) = (&left.node, &right.node) else {
+                    return None;
+                };
+                match op {
+                    Eq => Some(a == b),
+                    Ne => Some(a != b),
+                    Le => Some(a <= b),
+                    Lt => Some(a < b),
+                    Ge => Some(a >= b),
+                    Gt => Some(a > b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn opposite(&self) -> Self {
         use Binary::*;
         let node = match &self.term.node {
@@ -89,6 +117,7 @@ struct Output<'a> {
     contract: &'a Contract,
     clauses: Vec<String>,
     in_loop: bool,
+    checks: Option<&'a mut bounds::Coverage>,
 }
 
 #[derive(Clone)]
@@ -114,10 +143,15 @@ impl Checks<'_, '_> {
             Self::Prove(out) => path.require(out, condition),
             Self::Recover { status, failed } => {
                 let mut other = path.clone();
-                other.enter(condition.opposite())?;
+                if bounds::guaranteed(path.guard.as_ref().map(|g| &*g.term), &condition.term) {
+                    other.impossible = true;
+                } else {
+                    other.enter(condition.opposite())?;
+                    path.enter(condition)?;
+                }
                 other.values[*status] = Some(Expr::word(code));
                 failed.push(other);
-                path.enter(condition)
+                Ok(())
             }
         }
     }
@@ -133,11 +167,25 @@ fn known(guard: &Term, test: &Term) -> Option<bool> {
 }
 
 impl Path {
+    fn new(g: &Graph) -> Self {
+        Self {
+            slots: vec![None; g.places.len()],
+            values: vec![None; g.regs.len()],
+            cells: vec![None; g.regs.len()],
+            guard: None,
+            impossible: false,
+        }
+    }
+
     fn get(&self, index: usize) -> Result<Expr> {
         self.values[index].clone().ok_or(UNSUPPORTED)
     }
 
     fn enter(&mut self, test: Expr) -> Result<()> {
+        if let Some(truth) = test.truth() {
+            self.impossible |= !truth;
+            return Ok(());
+        }
         self.guard = Some(match self.guard.as_ref() {
             Some(old) => {
                 if let Some(value) = known(&old.term, &test.term) {
@@ -151,8 +199,25 @@ impl Path {
         Ok(())
     }
 
+    fn returns(&self, out: &mut Output, value: Option<Expr>, status: Option<Expr>) -> Result<()> {
+        let equation = |node, rhs| Expr::new(WORD, node).binary(Binary::Eq, &rhs, Type::Bool);
+        let result = value.map(|v| equation(Node::Result, v)).transpose()?;
+        let error = status.map(|e| equation(Node::Error, e)).transpose()?;
+        match (result, error) {
+            (Some(a), Some(b)) => match a.binary(Binary::And, &b, Type::Bool) {
+                Ok(both) => self.require(out, both),
+                Err(_) => {
+                    self.require(out, a)?;
+                    self.require(out, b)
+                }
+            },
+            (Some(x), None) | (None, Some(x)) => self.require(out, x),
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
     fn require(&self, out: &mut Output, clause: Expr) -> Result<()> {
-        if self.impossible {
+        if out.checks.is_some() || self.impossible || clause.truth() == Some(true) {
             return Ok(());
         }
         if let Some(guard) = &self.guard {
@@ -271,9 +336,40 @@ impl Path {
     }
 }
 
-pub(super) fn clauses(g: &Graph) -> Result<Vec<String>> {
+pub(crate) use bounds::Coverage;
+
+pub(crate) fn covered(g: &Graph, functions: &[Graph]) -> Coverage {
+    let mut checks = Coverage::default();
+    if !g.iterations.is_empty()
+        || g.contract.selected.is_some()
+        || g.require_plain_image().is_err()
+        || g.contract.post.is_empty()
+            && !g.blocks.iter().flat_map(|b| &b.steps).any(|s| {
+                matches!(
+                    s.op,
+                    Op::Locate(..) | Op::Read(..) | Op::Call(..) | Op::Len(..)
+                )
+            })
+    {
+        return checks;
+    }
+    if evaluate(g, functions, Some(&mut checks)).is_err() {
+        return Coverage::default();
+    }
+    checks
+}
+
+pub(super) fn clauses(g: &Graph, functions: &[Graph]) -> Result<Vec<String>> {
+    evaluate(g, functions, None)
+}
+
+fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Result<Vec<String>> {
     let sig = &g.sig;
-    if !g.word_signature() || g.iterations.len() > 1 {
+    if !g.word_signature()
+        || (functions.is_empty() || !g.iterations.is_empty()) && g.calls().next().is_some()
+        || g.iterations.len() > 1
+        || sig.result.fails() && !g.iterations.is_empty()
+    {
         return Err(UNSUPPORTED);
     }
     if g.regs.len() > 512 || g.places.len() > 128 {
@@ -288,13 +384,7 @@ pub(super) fn clauses(g: &Graph) -> Result<Vec<String>> {
     if writer.is_some() && (g.iterations.is_empty() || writers.next().is_some()) {
         return Err(UNSUPPORTED);
     }
-    let mut entry = Path {
-        slots: vec![None; g.places.len()],
-        values: vec![None; g.regs.len()],
-        cells: vec![None; g.regs.len()],
-        guard: None,
-        impossible: false,
-    };
+    let mut entry = Path::new(g);
     for (i, &ty) in sig.inputs.iter().enumerate() {
         entry.slots[i] = Some(Expr::new(ty, Node::Input(i)));
     }
@@ -302,104 +392,11 @@ pub(super) fn clauses(g: &Graph) -> Result<Vec<String>> {
         contract: &g.contract,
         clauses: Vec::new(),
         in_loop: !g.iterations.is_empty(),
+        checks,
     };
     if let [it] = g.iterations[..] {
         return counted::clauses(g, it, entry, &mut out, writer);
     }
-    let mut work = vec![(0, entry)];
-    let mut visits = 0;
-    let mut returns = 0;
-    while let Some((index, mut path)) = work.pop() {
-        visits += 1;
-        if visits > 128 || returns >= 32 {
-            return Err(LIMIT);
-        }
-        let block = &g.blocks[index];
-        let checked = match block.end {
-            End::Branch(test, yes, no) => {
-                crate::ir::checked_success(block, test).map(|s| (s, yes, no))
-            }
-            _ => None,
-        };
-        let n = block.steps.len() - if checked.is_some() { 3 } else { 0 };
-        for step in &block.steps[..n] {
-            if step.error.is_some() {
-                return Err(UNSUPPORTED);
-            }
-            path.step(g, step, &mut out)?;
-        }
-        if let Some((step, yes, no)) = checked {
-            let fail = &g.blocks[no];
-            let ty = g.regs[step.value.ok_or(UNSUPPORTED)?].ty;
-            let supported = match step.op {
-                Op::Binary(
-                    Binary::Add
-                    | Binary::Sub
-                    | Binary::Mul
-                    | Binary::Div
-                    | Binary::Mod
-                    | Binary::Shl
-                    | Binary::Shr,
-                    _,
-                    _,
-                ) => ty == WORD,
-                Op::Locate(..) | Op::Fits(_) => true,
-                _ => false,
-            };
-            let status = step.error.ok_or(UNSUPPORTED)?;
-            if !supported || g.regs[status].ty != WORD {
-                return Err(UNSUPPORTED);
-            }
-            if fail.steps.is_empty() && matches!(fail.end, End::Fail(v) if v == status) {
-                path.step(g, step, &mut out)?;
-                work.push((yes, path));
-            } else {
-                if !matches!(fail.steps.as_slice(), [Step { op: Op::Bind(_, v), error: None, value: None, .. }] if *v == status)
-                    || !matches!(fail.end, End::Jump(_))
-                {
-                    return Err(UNSUPPORTED);
-                }
-                let mut failed = Vec::new();
-                path.value(
-                    g,
-                    step,
-                    &mut Checks::Recover {
-                        status,
-                        failed: &mut failed,
-                    },
-                )?;
-                if failed.is_empty() {
-                    return Err(UNSUPPORTED);
-                }
-                path.values[status] = Some(Expr::word(0));
-                work.push((yes, path));
-                work.extend(failed.into_iter().rev().map(|p| (no, p)));
-            }
-            continue;
-        }
-        match block.end {
-            End::Jump(next) => work.push((next, path)),
-            End::Branch(test, yes, no) => {
-                let guard = path.get(test)?;
-                let mut other = path.clone();
-                other.enter(guard.opposite())?;
-                path.enter(guard)?;
-                work.push((no, other));
-                work.push((yes, path));
-            }
-            End::Return(Some(v), None) => {
-                let result = Expr::new(WORD, Node::Result);
-                path.require(
-                    &mut out,
-                    result.binary(Binary::Eq, &path.get(v)?, Type::Bool)?,
-                )?;
-                returns += 1;
-            }
-            _ => return Err(UNSUPPORTED),
-        }
-    }
-    if returns == 0 {
-        return Err(UNSUPPORTED);
-    }
+    calls::run(g, functions, entry, &mut out)?;
     Ok(out.clauses)
 }

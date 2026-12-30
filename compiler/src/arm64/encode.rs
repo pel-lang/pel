@@ -97,6 +97,9 @@ impl Emit<'_> {
     }
 
     fn number(&mut self, d: u32, n: u64) {
+        if self.search && self.state.literal == Some((d, n)) {
+            return;
+        }
         let lanes = [0, 16, 32, 48].map(|s| (n >> s) as u16);
         let ones = lanes.iter().filter(|&&v| v == u16::MAX).count();
         let zeroes = lanes.iter().filter(|&&v| v == 0).count();
@@ -113,6 +116,9 @@ impl Emit<'_> {
                 Effect::Register,
             );
             op = 0xf2800000;
+        }
+        if self.search && d != ZERO {
+            self.state.literal = Some((d, n));
         }
     }
 

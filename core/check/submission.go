@@ -16,20 +16,23 @@ import (
 const format = "pel-arm64-1"
 
 type judgment struct {
-	Format    string
-	Target    string
-	Policy    string
-	Predicate string
-	Claim     string
-	Evidence  string `json:",omitempty"`
-	Image     string `json:",omitempty"`
-	Linked    string `json:",omitempty"`
-	Symbol    string `json:",omitempty"`
-	Platform  string `json:",omitempty"`
-	Bytes     int    `json:",omitempty"`
-	Files     int
-	Steps     int
-	Accepted  bool
+	Format       string
+	Target       string
+	Policy       string
+	Predicate    string
+	Claim        string
+	Evidence     string `json:",omitempty"`
+	Image        string `json:",omitempty"`
+	Linked       string `json:",omitempty"`
+	Symbol       string `json:",omitempty"`
+	FirstSymbol  string `json:",omitempty"`
+	SecondSymbol string `json:",omitempty"`
+	Split        int    `json:",omitempty"`
+	Platform     string `json:",omitempty"`
+	Bytes        int    `json:",omitempty"`
+	Files        int
+	Steps        int
+	Accepted     bool
 }
 
 func sequenceID(role string, hashes []string) string {
@@ -139,7 +142,43 @@ func proofHash(path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+type intervalRequest struct {
+	program string
+	first   string
+	second  string
+	split   int
+}
+
+func parseInterval(fields []string) *intervalRequest {
+	first, second := fields[1], fields[2]
+	need(symbolName.MatchString(first) && symbolName.MatchString(second) && first != second, "expected distinct valid symbols")
+	split, ok := plainNum(fields[3])
+	need(ok && split > 0 && split < 1<<20 && split%4 == 0, "expected a positive aligned split in canonical decimal")
+	return &intervalRequest{fields[0], first, second, split}
+}
+
+func (i *intervalRequest) match(r *judgment, image []byte) {
+	split := i.split
+	need(split < len(image), "interval split must be inside the proved image")
+	data, err := os.ReadFile(i.program)
+	must(err)
+	platform, locations := linkedLocations(data, []exportCode{
+		{name: i.first, body: image[:split]},
+		{name: i.second, body: image[split:]},
+	}, nil, true)
+	a, b := locations[0], locations[1]
+	need(b.address >= a.address && b.address-a.address == uint64(split) &&
+		b.offset >= a.offset && b.offset-a.offset == uint64(split),
+		"linked symbols do not form the selected interval")
+	r.Linked = fmt.Sprintf("%x", sha256.Sum256(data))
+	r.Platform = platform
+	r.FirstSymbol = i.first
+	r.SecondSymbol = i.second
+	r.Split = split
+}
+
 type candidate struct {
+	interval   *intervalRequest
 	Profile    string
 	Claim      string
 	Executable string
@@ -231,7 +270,9 @@ func (a *recipient) verify(q candidate, opt []string, hits int) response {
 	if q.Linked != "" {
 		opt = []string{"--linked", q.Executable, q.Symbol}
 	}
-	if len(opt) == 3 {
+	if q.interval != nil {
+		q.interval.match(&r, image)
+	} else if len(opt) == 3 {
 		need(symbolName.MatchString(opt[2]), "invalid symbol name")
 		data, err := os.ReadFile(opt[1])
 		must(err)
@@ -332,7 +373,7 @@ func readRequest(in *bufio.Reader) ([]byte, bool) {
 }
 
 func submission(args []string) {
-	const usage = "pel-accept --identify CLAIM or [--still] --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL] or --serve CLAIM ID or --batch"
+	const usage = "pel-accept --identify CLAIM or [--still] --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL | --interval PROGRAM FIRST SECOND SPLIT] or --serve CLAIM ID or --batch"
 	if len(args) == 1 && args[0] == "--help" {
 		fmt.Println(usage)
 		return
@@ -347,15 +388,20 @@ func submission(args []string) {
 		identify := len(args) == 2 && args[0] == "--identify"
 		live := len(args) == 3 && args[0] == "--serve"
 		verify := len(args) >= 4 && args[0] == "--verify"
-		options := len(args) == 4 || len(args) == 6 && args[4] == "--image" || len(args) == 7 && args[4] == "--linked"
+		interval := len(args) == 9 && args[4] == "--interval"
+		options := interval || len(args) == 4 || len(args) == 6 && args[4] == "--image" || len(args) == 7 && args[4] == "--linked"
 		need(identify && !still || live || verify && options, usage)
+		var placement *intervalRequest
+		if interval {
+			placement = parseInterval(args[5:])
+		}
 		a, _ := selectClaim(args[1], nil)
 		a.still = still
 		if !identify {
 			need(args[2] == a.claim.Claim, "the target or policy differs from the selected claim")
 		}
 		if verify {
-			out := a.verify(candidate{Package: args[3]}, args[4:], 0)
+			out := a.verify(candidate{Package: args[3], interval: placement}, args[4:], 0)
 			must(enc.Encode(out.Result))
 			return
 		}

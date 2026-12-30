@@ -1,0 +1,17 @@
+fn entry_end(data: &[u8],pos: usize) -> (usize, error)
+    stack 0
+    ensures
+        pos > data.len() ==> result.0 == 0 && result.1 == 34,
+        pos <= data.len() && data.len()-pos < 46 ==> result.0 == 0 && result.1 == 34,
+        pos <= data.len() && data.len()-pos >= 46 && data[pos: le u32] != 33639248
+            ==> result.0 == 0 && result.1 == 22,
+        pos <= data.len() && data.len()-pos >= 46 && data[pos: le u32] == 33639248 &&
+            data[pos + 28: le u16] == 0 ==> result.0 == 0 && result.1 == 22,
+        pos <= data.len() && data.len()-pos >= 46 && data[pos: le u32] == 33639248 &&
+            data[pos + 28: le u16] != 0 &&
+            pos+46+data[pos+28: le u16]+data[pos+30: le u16]+data[pos+32: le u16] > data.len()
+            ==> result.0 == 0 && result.1 == 34,
+        pos <= data.len() && data.len()-pos >= 46 && data[pos: le u32] == 33639248 &&
+            data[pos + 28: le u16] != 0 &&
+            pos+46+data[pos+28: le u16]+data[pos+30: le u16]+data[pos+32: le u16] <= data.len()
+            ==> result.0 == pos+46+data[pos+28: le u16]+data[pos+30: le u16]+data[pos+32: le u16] && result.1 == 0;

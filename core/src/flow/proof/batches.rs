@@ -1,5 +1,6 @@
 use super::{plain, Claim, Fact, Flow, Item, Node, Reason, Region, Size, Slot, Term};
-use crate::model::Cmp;
+use crate::flow::{bytes, Logic};
+use crate::model::{Cmp, Signature};
 use std::fmt::Write;
 
 fn projection(flow: &Flow, read: Term, variable: usize) -> Option<(Term, Region, Size)> {
@@ -15,12 +16,19 @@ fn projection(flow: &Flow, read: Term, variable: usize) -> Option<(Term, Region,
     (flow.node(index) == Node::Param(variable)).then_some((memory, region, size))
 }
 
-pub(super) fn paired(flow: &Flow, first: &Claim, next: Option<&Item>) -> Option<(String, Claim)> {
-    let Item::Need(_, Reason::Assertion, second) = next? else {
+pub(super) fn paired(
+    flow: &Flow,
+    why: Reason,
+    first: &Claim,
+    next: Option<&Item>,
+) -> Option<String> {
+    let Item::Need(_, other, second) = next? else {
         return None;
     };
-    let proof = prove(flow, first, second).or_else(|| prove(flow, second, first))?;
-    Some((proof, second.clone()))
+    if !matches!(why, Reason::Assertion | Reason::Invariant) || *other != why {
+        return None;
+    }
+    prove(flow, first, second).or_else(|| prove(flow, second, first))
 }
 
 fn prove(flow: &Flow, front: &Claim, tail: &Claim) -> Option<String> {
@@ -92,8 +100,11 @@ fn prove(flow: &Flow, front: &Claim, tail: &Claim) -> Option<String> {
             "chunk_word_def",
         )
     };
-    let same =
-        matches!(flow.node(rhs), Node::Load(m, r, _, s) if (m, r, s) == (original, region, size));
+    let read_value = match flow.node(rhs) {
+        Node::Bits(_, input, _) | Node::Mod(input, _) if size == Size::Byte => input,
+        _ => rhs,
+    };
+    let same = matches!(flow.node(read_value), Node::Load(m, r, _, s) if (m, r, s) == (original, region, size));
     let mut proof = String::new();
     let load = if same {
         let access = |m: &str| {
@@ -124,7 +135,12 @@ fn prove(flow: &Flow, front: &Claim, tail: &Claim) -> Option<String> {
             0 => a.clone(),
             _ => format!("({a} + {j})"),
         };
-        writeln!(proof, "    apply {rule} \"{value}\" \"{a}\" \"{at}\" {{ arith }} {{ arith }} {{ {load} }}{limit}").ok()?;
+        let how = if same && read_value != rhs {
+            format!("have here \"{old} ({base} + {at}) = h ({base} + {at})\" {{ {load} }}; rewrite [here]")
+        } else {
+            load.into()
+        };
+        writeln!(proof, "    apply {rule} \"{value}\" \"{a}\" \"{at}\" {{ arith }} {{ arith }} {{ {how} }}{limit}").ok()?;
     }
     let params = format!("\"{read}\" \"{value}\" \"{a}\" \"{b}\" \"{old}\" \"{new}\"");
     let first = flow.announce(front, &plain);
@@ -142,4 +158,92 @@ fn prove(flow: &Flow, front: &Claim, tail: &Claim) -> Option<String> {
     )
     .ok()?;
     Some(proof)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Map {
+    logic: Logic,
+    mask: u64,
+    modulus: Option<u64>,
+}
+
+impl Map {
+    fn read(flow: &Flow, value: Term) -> Option<(Term, Option<Self>)> {
+        let (input, map) = match flow.node(value) {
+            Node::Bits(logic, input, c) => (
+                input,
+                Self {
+                    logic,
+                    mask: flow.number(c)?,
+                    modulus: None,
+                },
+            ),
+            Node::Mod(input, c) => {
+                let n = flow.number(c)?;
+                if !n.is_power_of_two() || n > 256 {
+                    return None;
+                }
+                (
+                    input,
+                    Self {
+                        logic: Logic::And,
+                        mask: n - 1,
+                        modulus: Some(n),
+                    },
+                )
+            }
+            Node::Load(..) => return Some((value, None)),
+            _ => return None,
+        };
+        Some((input, Some(map)))
+    }
+}
+
+pub(super) fn transfer(
+    flow: &Flow,
+    signature: &Signature,
+    stores: &[Term],
+    spots: &[(String, String)],
+    raw: &str,
+) -> Option<String> {
+    let mut steps = String::from("{ ");
+    let mut mapped = None;
+    let mut small = String::from("assumption | arith");
+    let mut close = "rewrite [store_def] }";
+    for (k, (&x, (_, dst))) in stores.iter().zip(spots).enumerate() {
+        let Node::Store(_, _, _, value, Size::Byte) = flow.node(x) else {
+            return None;
+        };
+        let (source, operation) = Map::read(flow, value)?;
+        let Node::Load(memory, region, offset, Size::Byte) = flow.node(source) else {
+            return None;
+        };
+        if k == 0 {
+            mapped = operation;
+            if let Some(Map {
+                logic,
+                mask,
+                modulus,
+            }) = mapped
+            {
+                let (_, op, rule) = bytes::operator(logic)?;
+                let base = super::word(region.0);
+                let len = signature.room(region);
+                let heap = flow.heap(memory, region, &plain);
+                let index = flow.show(offset, &plain);
+                write!(steps, "have mapped \"{raw} = load 8 (\\a. {op} ({heap} a) {mask}) ({base} + {index})\" {{ apply chunk_map \"{base}\" \"{len}\" \"{index}\" \"{op}\" \"{mask}\" {{ apply fan_{rule} }} {{ assumption }} {{ arith }} {{ arith }} {{ unfold [fan_def]; arith }} }}; rewrite [mapped]; ").ok()?;
+                if let Some(n) = modulus {
+                    let bits = n.trailing_zeros();
+                    write!(steps, "have cut \"!x. BAND x {mask} = MOD x {n}\" {{ intro; apply mask_low \"x\" \"{bits}\" >> simp [pow2_num] }}; ").ok()?;
+                    close = "rewrite [store_def, cut] }";
+                }
+                small = format!("apply byte_{rule} >> {{ assumption | arith }}");
+            }
+        } else if mapped != operation {
+            return None;
+        }
+        let src = flow.place(region, offset, &plain);
+        write!(steps, "apply transfer_octet \"{}\" \"{dst}\" \"{src}\" {{ arith }} {{ arith }} {{ arith }} {{ {small} }} ", stores.len() - k - 1).ok()?;
+    }
+    Some(steps + close)
 }

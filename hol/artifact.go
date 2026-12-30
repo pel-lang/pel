@@ -198,16 +198,28 @@ func imageOverlap(start, length, base, size uint64) bool {
 	return start-base < size
 }
 
-func textMatch(file []byte, code exportCode, address, base, length, offset uint64) {
+type linkedLocation struct {
+	address uint64
+	offset  uint64
+}
+
+func textMatch(file []byte, code exportCode, address, base, length, offset uint64) uint64 {
 	size := uint64(len(code.body))
 	need(length > 0 && length-1 <= ^uint64(0)-base, "invalid text address range")
 	need((code.x86 || address%4 == 0) && address >= base && length >= size && address-base <= length-size, "symbol is outside text: "+code.name)
 	need(offset <= uint64(len(file)) && length <= uint64(len(file))-offset, "invalid text extent")
 	at := offset + (address - base)
 	need(bytes.Equal(file[at:at+size], code.body), "linked bytes differ for "+code.name)
+	return at
 }
 
 func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
+	platform, _ := linkedLocations(image, arm, x86, false)
+	return platform
+}
+
+func linkedLocations(image []byte, arm, x86 []exportCode, interval bool) (string, []linkedLocation) {
+	var locations []linkedLocation
 	codes, arch := arm, "arm64"
 	if bytes.HasPrefix(image, []byte{0x7f, 'E', 'L', 'F'}) {
 		f, err := elf.NewFile(bytes.NewReader(image))
@@ -236,23 +248,24 @@ func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
 				need(elf.ST_TYPE(s.Info) == elf.STT_FUNC && s.Size == uint64(len(c.body)) && int(s.Section) < len(f.Sections), "expected an ELF function of the proved size: "+c.name)
 				sec := f.Sections[s.Section]
 				need(sec.Type == elf.SHT_PROGBITS && sec.Flags&elf.SHF_EXECINSTR != 0 && sec.Flags&elf.SHF_ALLOC != 0 && sec.Flags&elf.SHF_WRITE == 0, "expected executable ELF text")
-				textMatch(image, c, s.Value, sec.Addr, sec.Size, sec.Offset)
+				offset := textMatch(image, c, s.Value, sec.Addr, sec.Size, sec.Offset)
 				loads := 0
 				for _, p := range f.Progs {
 					if p.Type == elf.PT_LOAD && imageOverlap(s.Value, s.Size, p.Vaddr, p.Memsz) {
 						need(p.Flags&(elf.PF_X|elf.PF_W) == elf.PF_X && p.Filesz <= p.Memsz,
 							"ELF function must have one executable mapping")
 						textMatch(image, c, s.Value, p.Vaddr, p.Filesz, p.Off)
-						need(p.Off+(s.Value-p.Vaddr) == sec.Offset+(s.Value-sec.Addr), "ELF load address differs")
+						need(p.Off+(s.Value-p.Vaddr) == offset, "ELF load address differs")
 						loads++
 					}
 				}
 				need(loads == 1, "missing or ambiguous ELF load address")
+				locations = append(locations, linkedLocation{s.Value, offset})
 				hits++
 			}
 			need(hits == 1, "missing or ambiguous linked symbol "+c.name)
 		}
-		return "linux-" + arch
+		return "linux-" + arch, locations
 	}
 	f, err := macho.NewFile(bytes.NewReader(image))
 	must(err)
@@ -266,6 +279,9 @@ func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
 	var segments []*macho.Segment
 	var before, sections int
 	for _, load := range f.Loads {
+		if table, ok := load.(*macho.Symtab); ok && interval {
+			need(table == f.Symtab, "ambiguous Mach-O symbol table")
+		}
 		if s, ok := load.(*macho.Segment); ok {
 			segments = append(segments, s)
 			if s.Name == "__TEXT" {
@@ -285,17 +301,18 @@ func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
 			need(int(s.Sect) > before && int(s.Sect) <= before+int(text.Nsect) && int(s.Sect) <= len(f.Sections), "missing Mach-O function section")
 			sec := f.Sections[s.Sect-1]
 			need(sec.Seg == "__TEXT" && sec.Name == "__text", "expected Mach-O function in __text")
-			textMatch(image, c, s.Value, sec.Addr, sec.Size, uint64(sec.Offset))
+			offset := textMatch(image, c, s.Value, sec.Addr, sec.Size, uint64(sec.Offset))
 			for _, other := range segments {
 				if imageOverlap(s.Value, uint64(len(c.body)), other.Addr, other.Memsz) {
 					need(other == text, "ambiguous Mach-O load address")
 				}
 			}
 			textMatch(image, c, s.Value, text.Addr, text.Filesz, text.Offset)
-			need(text.Offset+(s.Value-text.Addr) == uint64(sec.Offset)+(s.Value-sec.Addr), "Mach-O load address differs")
+			need(text.Offset+(s.Value-text.Addr) == offset, "Mach-O load address differs")
+			locations = append(locations, linkedLocation{s.Value, offset})
 			hits++
 		}
 		need(hits == 1, "missing or ambiguous linked symbol "+c.name)
 	}
-	return "macos-" + arch
+	return "macos-" + arch, locations
 }

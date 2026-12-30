@@ -96,7 +96,7 @@ fn word_operations_keep_the_original_grouping_and_checks() {
 fn unsupported_results_can_still_be_emitted() {
     for source in [
         "pub fn f(s:&[u8])->usize requires s.len()>0 {let part = s[0..]; return part[0];}",
-        "pub fn f(x:usize)->(usize,error) {return (x+1,0);}",
+        "pub fn f(x:usize)->(usize,error) {for i in 0..x {if i==5 {fail 34;}} return (x,0);}",
         "pub fn f(n:usize)->usize {let mut s=0;for i in 0..n {s=s+i;}return s;}",
         "fn other(x:usize)->usize {return x;} pub fn f(x:usize)->usize {return other(x);}",
         "pub fn f(x:usize)->usize {let mut n=x; n=n+n; n=n+n; n=n+n; n=n+n; n=n+n; n=n+n; n=n+n; n=n+n; return n;}",

@@ -60,6 +60,10 @@ def retained_names(data):
         raise Rejected("cannot read the executable's function names") from None
 
 
+class Relocation(Rejected):
+    pass
+
+
 class MissingSymbol(Rejected):
     pass
 
@@ -76,7 +80,7 @@ def extract(data, name, executable=False, *, mirrors=False, retained=False):
         if not (0 <= start < end <= len(data)) or start % 4 or end % 4:
             raise Rejected(f"invalid extent for '{name}'")
         if any(0 <= spot < end - start for spot in marks):
-            raise Rejected(f"relocation in '{name}'")
+            raise Relocation(f"relocation in '{name}'")
         return start, data[start:end]
     except (IndexError, ValueError, struct.error, objects.Unread):
         raise Rejected(f"cannot extract '{name}'") from None

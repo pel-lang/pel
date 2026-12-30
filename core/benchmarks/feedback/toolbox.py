@@ -87,9 +87,8 @@ class Edition:
                 {bound} && data[{i}] == 0 ==> result == 1,
                 {bound} && data[{i}] != 0 ==> {i} < data.len(),
                 {bound} && data[{i}] != 0 ==> result == data[{i}]"""
-        a, b = (1, 256) if self.load == "le" else (256, 1)
         return f"""data.len() < {i + 2} ==> result == 0,
-            data.len() >= {i + 2} ==> result == data[{i} + 0] * {a} + data[{i} + 1] * {b}"""
+            data.len() >= {i + 2} ==> result == data[{i}: {self.load} u16]"""
 
     def contracts(self):
         test, opposite = (">=", "<") if self.lower else (">", "<=")

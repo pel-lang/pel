@@ -255,6 +255,41 @@ fn last_or(v: &mut Vector[usize], fallback: usize) -> (usize, error) with alloc 
 }
 ```
 
+A failed call can still make progress. For example, this function copies
+as much as the destination can hold. It returns the count on both paths.
+
+```pel
+fn copy_into(src: &[u8], dst: &mut [u8]) -> (usize, error) {
+    for i in 0..src.len() {
+        if i == dst.len() { return (i, 28); }
+        dst[i] = src[i];
+    }
+    return (src.len(), 0);
+}
+
+fn copy_prefix(src: &[u8], dst: &mut [u8]) -> (usize, error) {
+    match try copy_into(src, dst) {
+        ok(n) { return (n, 0); }
+        error(done, code) {
+            if code == 28 { return (done, 0); }
+            fail code;
+        }
+    }
+}
+```
+
+Use `error(value, code)` on a direct call returning a number or boolean
+paired with an error. The bindings follow the return order. If a checked
+argument fails before the call, the value is zero or `false` and the code
+comes from that argument. Use `error(code)` to ignore the value.
+The built-in `read` and `write` return a count of zero on failure. A
+successful short transfer reports its actual count in the `ok` arm.
+
+For automatic result proofs of fallible calls, the supported pair is
+`(usize, error)`. A function returning `(u8, error)` or `(bool, error)`
+can run and expose both values even when `pel define --exact-result`
+cannot derive a declaration.
+
 The [line filter](../examples/reverse_lines/main.pel) uses a vector, a borrowed
 byte slice and a [separate module](../examples/reverse_lines/lines.pel).
 Run these commands from the repository root.
@@ -513,6 +548,40 @@ relocations. A bounds check and its trap stay in the proof. The prover
 must show that the trap is unreachable under the stated conditions.
 The caller and the rest of the program remain open.
 
+### Checking a caller and its helper
+
+[The ELF reader](../examples/phnum) uses one function to choose a byte
+offset and another to read the field there. The linked caller contains a
+direct call. Its object file still has a relocation at that instruction.
+
+```sh
+pel build examples/phnum -o phnum
+pel define examples/phnum phnum --through count_offset
+pel check examples/phnum phnum --through count_offset --out call-proof
+```
+
+`--through` selects two adjacent public functions in the executable. It
+takes the caller's result from its body and the stack bound from its
+linked frame. You can read the proposal with `pel define` or inspect
+pending obligations with `pel goals`. Pass `--contract FILE.peli` to
+`pel check` to select your own declaration instead. For replay, use the
+declaration you reviewed, the chosen program and the same helper name.
+
+The proof covers entry at the caller. The helper can come before or after
+it. The current producer handles small straight-line and branching
+functions with a single direct call in the interval, up to 128 instructions
+in all. On each path it can follow a read from the input slice when the
+byte offset is known. This includes 16-, 32- and 64-bit fields in either
+byte order. For example, a helper can inspect a file signature and tell
+the caller how to interpret the next four bytes.
+
+If the compiler inlines the helper, use `--keep-call HELPER` on
+build, inspection and check, then check the resulting executable. A missed
+proof leaves the code runnable. Other entries and copies remain open.
+
+See [independent replay](replay.md#check-a-linked-interval) for the machine
+assumptions and how to choose the statement without the author's files.
+
 ### Checking a local function
 
 A public function takes its usual name. For a local function use
@@ -528,8 +597,9 @@ The helper requires `start <= length`. Its result is the smaller of
 `length` and the mathematical sum of `start` and `width`. The proof
 covers arithmetic on the selected path. The caller still owes the bound.
 
-Local checks support a single `usize` result and `usize` or integer
-slice parameters. Choose a non-generic function that the program uses.
+Local checks support `usize`, `error` and `(usize, error)` results with
+`usize` or integer slice parameters. Choose a non-generic helper the
+program uses. The entry function `main` is outside this interface.
 If it was inlined, rebuild and check with `--keep-call` to retain it.
 This can change performance. The source name and the local machine
 symbol can differ. Use the reported `symbol` in the recipient declaration.
@@ -539,8 +609,8 @@ symbol can differ. Use the reported `symbol` in the recipient declaration.
 Pass the project directory or its `main.pel` and a function name.
 Use the project entry even when another module defines the function.
 Pel resolves imports and generates the same declaration as `pel check`.
-Inspection builds a temporary program object. It skips linking and proof
-search.
+Inspection builds a temporary program object. Only `--through` needs
+linking. Inspection skips proof search.
 
 ```sh
 pel define examples/size_diff difference
@@ -620,12 +690,54 @@ the first `n` words is `old(dst[j]) ^ key`. Every later word retains
 its entry value. This last condition covers the whole slice when
 `n` is zero.
 
-Use `--exact-result` with small `usize` functions taking words and
-integer slices. It supports branches, checked reads and wrapping
-arithmetic. For a packed read such as `a[i: le u16]`, the equations
-use the two bytes in the requested order. If you handle a short
-read with `match try`, the equations include what the error arm
-returns. An unhandled read still needs a proof that the bytes fit.
+Use `--exact-result` with small functions taking words and integer
+slices. It handles branches, checked reads and wrapping arithmetic.
+A packed read such as `a[i: le u16]` keeps its width and byte order
+in the declaration. A short read takes the error arm of `match try`,
+propagates an error from a fallible function, or needs a proof that
+the trap cannot occur.
+
+For a function returning `(usize, error)`, the declaration calls
+the two return words `result.0` and `result.1`. In the function's
+own postconditions they are `result` and `error`. For example,
+
+```pel
+pub fn field(data: &[u8], pos: usize) -> (usize, error) {
+    return (data[pos: le u16], 0);
+}
+```
+
+If the two bytes fit, the result is the decoded word and status zero.
+Otherwise the pair is `(0, 34)`. An explicit `return (n, 34);` keeps
+`n` even on failure. A function returning just `error` has a single
+word named `result` in the declaration. The [snapshot decoder](../examples/kv/README.md#check-a-snapshot-entry)
+uses a pair to distinguish a valid offset from a malformed entry.
+
+To pass a partial result through a wrapper, use `return f(n);` when the
+two functions return the same scalar and error pair. If `f(n)` returns
+`(7, 42)`, the wrapper returns `(7, 42)` too. Writing `return (f(n)?, 0);`
+propagates the error as `(0, 42)`. A direct return also works when both
+functions return only `error`. Scope cleanup still runs on the way out.
+See [the ELF reader](../examples/phnum/main.pel) for a call that returns
+while a file is open.
+
+A read-only function can call other small, loop-free functions. Pel
+follows the body of each helper with the arguments at that call. If a
+helper requires a valid index, the caller must establish it on every
+path that reaches the call. A helper's `ensures` clause cannot stand in
+for its implementation.
+
+The [ZIP reader](../examples/zipstat/README.md) calls the same helper
+three times to read fields at different offsets. Inspect the proposed
+return values and error codes before checking the linked function.
+
+```sh
+pel define examples/zipstat entry_end --exact-result
+pel check examples/zipstat entry_end --exact-result
+```
+
+A deeply nested call or too many paths can exceed the inference budget.
+You can still run the program or supply your own declaration.
 
 For a single counted search the test must be safe at every visited
 index. When comparing `a[i]` and `b[i]` over `0..a.len()`, a precondition

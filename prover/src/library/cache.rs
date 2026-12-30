@@ -63,13 +63,20 @@ impl Prefix {
     }
 
     pub fn signature(&self) -> Option<Self> {
+        self.select(None)
+    }
+
+    pub fn select(&self, reads: Option<&crate::tactic::Reads>) -> Option<Self> {
         if self.weight() > 4 << 20 {
             return None;
         }
         let mut rows = Vec::new();
         let mut reduced = false;
         for (path, text, plan) in &self.0 {
-            let signature = plan.signature()?;
+            let mut signature = plan.select(reads)?;
+            if rows.len() + 1 == self.0.len() {
+                signature.counter = reads.map(|r| r.counter);
+            }
             reduced |= signature.omits_facts();
             rows.push((path.clone(), text.clone(), Arc::new(signature)));
         }
@@ -231,6 +238,51 @@ mod cache_tests {
         let common = prefix.common().unwrap();
         assert_eq!(common.0.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["m/base.lib", "m/arm.lib"]);
         assert_eq!(common.common().unwrap().0.len(), 2);
+    }
+
+    #[test]
+    fn selected_facts_keep_numbering_registrations_and_hidden_names() -> Res<()> {
+        let text = std::thread::spawn(|| -> Res<_> {
+            let _ = Script::new()?;
+            let truth = crate::syntax::term("T")?;
+            let pair = crate::syntax::term("!p q. ~((p /\\ ~p) = (q \\/ ~q))")?;
+            let mut w = Writer::default();
+            let t = w.term(&truth);
+            let p = w.term(&pair);
+            for name in ["used", "hidden", "arith_sample", "compute_not_f"] {
+                writeln!(w.out, "fact {name} false {t}").unwrap();
+            }
+            writeln!(w.out, "fact regular true {t}\nfact different true {p}").unwrap();
+            Ok(w.out)
+        })
+        .join()
+        .unwrap()?;
+        let name = "model.lib".to_owned();
+        let mut cache = Cache::default();
+        cache.prepare(&[(&name, text)], &mut Default::default())?;
+        let prefix = cache.prefix([name.as_str()].into_iter()).unwrap();
+        let full = prefix.clone();
+        let reads = std::thread::spawn(move || -> Res<_> {
+            let mut script = full.prepare()?;
+            let _observation = script.ctx.observe();
+            assert!(script.ctx.thms.get("used").is_some());
+            Ok(script.ctx.reads().unwrap())
+        })
+        .join()
+        .unwrap()?;
+        let plan = prefix.select(Some(&reads)).unwrap();
+        let script = plan.prepare()?;
+        assert_eq!(crate::derive::counter(), reads.counter);
+        assert_eq!(script.ctx.deferred.len(), 1);
+        let facts = &script.ctx.thms;
+        for name in ["used", "arith_sample", "compute_not_f", "regular"] {
+            assert!(facts.get(name).is_some(), "{name}");
+        }
+        assert!(facts.contains_key("hidden") && facts.contains_key("different"));
+        facts.check()?;
+        assert!(facts.get("hidden").is_none());
+        assert!(facts.check().is_err());
+        Ok(())
     }
 
     #[test]

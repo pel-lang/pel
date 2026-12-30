@@ -293,6 +293,7 @@ impl Visit for Elaborate<'_> {
                 };
                 (local, mutable)
             }
+            Binding::Partial(m) => (value, m),
             Binding::Arm(kind, case, m) => {
                 let local = match kind {
                     Subject::Attempt if case == "error" => Some(Value::new(WORD)),

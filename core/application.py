@@ -26,7 +26,13 @@ def main_source(text):
     return re.search(rb"\bfn\s+main\s*\(\s*\)", cleaned) is not None
 
 
-def symbol_issue(error, name):
+def symbol_issue(error, name, unit=None):
+    if isinstance(error, component.Relocation) and unit and "." not in name:
+        calls = set(unit.get("calls", ()))
+        if len(calls) == 1:
+            helper, = calls
+            if helper.isascii() and helper.isidentifier() and helper != name:
+                return f"{error}. For a direct call to an adjacent public helper, try --through {helper}"
     if isinstance(error, component.MissingSymbol) and "." in name:
         return f"{error}. To keep an out-of-line call, pass --keep-call {name} to both build and check"
     return str(error)
@@ -63,6 +69,8 @@ def validate_options(args):
         allowed["check"] = {"component", "json", "python", "watch", "host", "out", "seconds"}
         if symbols:
             allowed["check"].update(("exact_result", "requests"))
+            if getattr(args, "through", None) is not None:
+                allowed["check"].update(("through", "contract"))
         if args.component is not None and args.function:
             raise Usage("--component takes its function name from the declaration")
         if args.watch and (args.out or args.seconds is not None):
@@ -475,7 +483,7 @@ def generations(args, out=None, *, proposal=None):
                         counts, listing = data.split("\n", 1)
                         reused, total = map(int, counts.split())
                         units = inventory(listing)
-                        if proposal:
+                        if proposal and not getattr(args, "through", None):
                             state = Generation(process, frame, {}, reused, total, None, units)
                             yield from present(process, state, False)
                             ready = args.watch and state.confirmed

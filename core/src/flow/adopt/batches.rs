@@ -1,7 +1,43 @@
 use super::*;
 use crate::model::{Access as Mode, Signature};
 
+impl Flow {
+    pub(super) fn word_bytes(&self, x: Term) -> Option<(Term, Option<(Logic, u64)>)> {
+        let (source, operation) = match self.node(x) {
+            Node::Bits(op @ (Logic::And | Logic::Or | Logic::Xor), a, b) => {
+                let mask = self.number(b)?;
+                let byte = mask & 255;
+                if mask != byte * (u64::MAX / 255) {
+                    return None;
+                }
+                (a, Some((op, byte)))
+            }
+            _ => (x, None),
+        };
+        matches!(self.node(source), Node::Load(_, _, _, Size::Double))
+            .then_some((source, operation))
+    }
+}
+
 impl Walk<'_> {
+    pub(super) fn mapped_byte(&mut self, word: Term, lane: u64) -> Result<Term, String> {
+        let Some((source, operation)) = self.flow.word_bytes(word) else {
+            return Err(crate::OPEN.into());
+        };
+        let Node::Load(from, base, offset, _) = self.flow.node(source) else {
+            return Err(crate::OPEN.into());
+        };
+        let place = self.shifted(offset, lane.cast_signed());
+        let x = self.known_load(Node::Load(from, base, place, Size::Byte));
+        Ok(match operation {
+            Some((op, value)) => {
+                let byte = self.flow.constant(value);
+                self.flow.term(Node::Bits(op, x, byte))
+            }
+            None => x,
+        })
+    }
+
     pub(super) fn negative(&self, x: Term) -> Option<Term> {
         match self.flow.node(x) {
             Node::Bits(Logic::Minus, a, y) if self.flow.number(a) == Some(0) => Some(y),
@@ -138,7 +174,10 @@ fn latch(steps: &[Scalar], at: usize) -> Option<(usize, bool)> {
     if head >= at {
         return None;
     }
-    let mut inside = (head..at).filter_map(|j| Some((j, lands(steps, j)?)));
+    let mut inside = (head..at).filter_map(|j| {
+        let jump = lands(steps, j)?;
+        (jump.1 || steps.get(jump.0) != Some(&Scalar::Break)).then_some((j, jump))
+    });
     if !always {
         return inside.next().is_none().then_some((head, false));
     }
@@ -296,7 +335,16 @@ impl Schedule<'_> {
         let Stmt::Write(dst, at, value, part) = &write.1 else {
             return None;
         };
-        let preload = matches!(value, Expr::At(src, _, _) if src == dst);
+        let preload = match value {
+            Expr::At(src, _, _) => src == dst,
+            Expr::Binary(Op::And | Op::Or | Op::Xor, a, b) => {
+                let point =
+                    |e: &Expr| matches!(e, Expr::At(src, index, _) if src == dst && **index == *at);
+                (point(a) && matches!(**b, Expr::Num(_)))
+                    || (point(b) && matches!(**a, Expr::Num(_)))
+            }
+            _ => false,
+        };
         let mut writes = Vec::new();
         for lane in 0..width {
             let copy = if preload {
@@ -348,6 +396,20 @@ mod tests {
         );
         assert_eq!(
             latch(&[Test(1, 12), store, Jump(-8), Ret], 2),
+            Some((0, true))
+        );
+        assert_eq!(
+            latch(
+                &[
+                    Test(1, 20),
+                    Test(1, 12),
+                    store,
+                    Jump(-12),
+                    Scalar::Break,
+                    Ret
+                ],
+                3,
+            ),
             Some((0, true))
         );
         assert_eq!(latch(&[store, Test(1, 12), store, Jump(-12), Ret], 3), None);

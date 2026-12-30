@@ -302,8 +302,9 @@ fn run() -> Result<(), String> {
             .find(name)
             .ok_or_else(|| format!("unknown public symbol '{name}'"))?;
         if exact_result {
-            return emit(pel_compiler::contracts::exact_result(
-                &graph.graphs[id],
+            return emit(pel_compiler::contracts::program_page(
+                &graph,
+                id,
                 stack.ok_or("provide --stack BYTES")?,
             )?);
         }

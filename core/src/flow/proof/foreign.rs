@@ -13,6 +13,38 @@ const JUMP: &str = "{ apply wadd_small >> arith }";
 const POWER: &str = "{ simp [pow2_num] }";
 const OPEN: &str = "this form of an instruction has no proof here";
 
+pub(super) const ADDS: &str = r#"theorem step_carry_sum: !t n m a x y w d v q f R W (r:num -> num) z c p (h:num -> num) nf vf P.
+  f p = Ext (AddR 1 0 1 t d n m a) ==> aget 1 r n = x ==> aget 1 r m = y ==> ashift 1 t y a = w ==>
+  ~(d = 31) ==> MOD (asum 1 0 x w F) (alim 1) = v ==> WADD p 4 = q ==>
+  (!a b. returns f R W (Mach (UPDATE r d v) (v = 0) (18446744073709551616 <= x + w) q h a b) P) ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have carry "(alim 1 <= asum 1 0 x w F) = (18446744073709551616 <= x + w)" { simp [asum_def, alim_def, WORD_def] }
+  have one "(1 = 0) = F" { simp }
+  have turn "(0 = 1) = F" { simp }
+  have far "(d = 31) = F" { simp }
+  apply enter "Ext (AddR 1 0 1 t d n m a)" { assumption }
+  rewrite [go_def, ago_def, aadd_def, one, select_no, aput_def, far, h2, h3, h4, turn, carry, h6, h7]
+  apply h8
+qed
+theorem step_carry_small: !n x w d v q f R W (r:num -> num) z c p (h:num -> num) nf vf P.
+  f p = Ext (AddI 1 0 1 d n w) ==> agetsp 1 r n = x ==>
+  ~(d = 31) ==> MOD (asum 1 0 x w F) (alim 1) = v ==> WADD p 4 = q ==>
+  (!a b. returns f R W (Mach (UPDATE r d v) (v = 0) (18446744073709551616 <= x + w) q h a b) P) ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have carry "(alim 1 <= asum 1 0 x w F) = (18446744073709551616 <= x + w)" { simp [asum_def, alim_def, WORD_def] }
+  have one "(1 = 0) = F" { simp }
+  have turn "(0 = 1) = F" { simp }
+  have far "(d = 31) = F" { simp }
+  apply enter "Ext (AddI 1 0 1 d n w)" { assumption }
+  rewrite [go_def, ago_def, aadd_def, one, select_no, aput_def, far, h2, turn, carry, h4, h5]
+  apply h6
+qed
+"#;
+
 struct Form {
     old: bool,
     all: Vec<String>,
@@ -138,9 +170,12 @@ fn condition(test: u8, low: bool, a: &str, b: &str) -> Result<(String, bool), St
 pub(super) fn equal(name: &str, out: &str, want: &str) -> String {
     let turns =
         ["band_comm", "bor_comm", "bxor_comm", "arith_mult_comm"].map(|x| format!("apply {x}"));
-    let none = match out.starts_with("(BOR") && out.ends_with(" 0)") {
-        true => format!("{{ apply or_last; have top \"alim 1 = 18446744073709551616\" {{ simp [alim_def, WORD_def] }}; rewrite [top]; {TRY} }} | "),
-        false => String::new(),
+    let none = if out.starts_with("(BOR 0 ") {
+        format!("{{ apply or_nothing; {TRY} }} | ")
+    } else if out.starts_with("(BOR") && out.ends_with(" 0)") {
+        format!("{{ apply or_last; have top \"alim 1 = 18446744073709551616\" {{ simp [alim_def, WORD_def] }}; rewrite [top]; {TRY} }} | ")
+    } else {
+        String::new()
     };
     let ring = if crate::flow::adopt::aligned() {
         "{ apply chunk_reflect; arith } | { apply chunk_decrease >> arith } | "
@@ -541,6 +576,37 @@ impl Writer<'_> {
             }
             Scalar::Sum(wide, minus, set, d, n, second) => {
                 let (x, w, last) = (&text[0], &text[1], last.ok_or(OPEN)?);
+                if crate::flow::adopt::branches_on_carry(
+                    step,
+                    segment.code.get(i + 1).and_then(|s| s.scalar()),
+                ) {
+                    let (rule, given, mut reads) = match second {
+                        Second::Const(_) => (
+                            "step_carry_small",
+                            quoted(&[&own(n), x, w]),
+                            vec![self.based(m, true, n, x)],
+                        ),
+                        Second::Reg(r, kind, by) => {
+                            let y = &text[2];
+                            let given = form.pick(&[3, 5, 6, 7]) + &quoted(&[x, y, w]);
+                            let reads = vec![
+                                self.fetched(m, true, n, x),
+                                self.fetched(m, true, r, y),
+                                self.swung(true, (kind, by), y, plan[1])?,
+                            ];
+                            ("step_carry_sum", given, reads)
+                        }
+                        _ => return Err(OPEN.into()),
+                    };
+                    let given = given + &quoted(&[&own(d), &value]);
+                    reads.extend([far, self.summed(true, false, x, w, last, "F")]);
+                    self.apply(rule, &given, &next, &reads);
+                    self.line("intro");
+                    m.write(d, value);
+                    m.flags = Some((format!("({x} + {w})"), limit(true).to_string()));
+                    m.low = false;
+                    return Ok(());
+                }
                 if set && !minus {
                     let Second::Const(_) = second else {
                         return Err(OPEN.into());
@@ -1526,21 +1592,14 @@ impl Writer<'_> {
                     parts.push(show(value));
                 }
                 let proof = match size {
-                    3 if halves == 8 => {
-                        let mut steps = String::from("{ ");
-                        for (k, &x) in own.iter().enumerate() {
-                            let Node::Store(_, _, _, value, _) = self.flow.node(x) else {
-                                return Err(OPEN.into());
-                            };
-                            let Node::Load(_, region, offset, _) = self.flow.node(value) else {
-                                return Err(OPEN.into());
-                            };
-                            let dst = &spots[j * halves + k].1;
-                            let src = self.flow.place(region, offset, &plain);
-                            write!(steps, "apply transfer_octet \"{}\" \"{dst}\" \"{src}\" {{ arith }} {{ arith }} {{ arith }} {{ assumption | arith }} ", halves - k - 1).unwrap();
-                        }
-                        steps + "rewrite [store_def] }"
-                    }
+                    3 if halves == 8 => super::batches::transfer(
+                        self.flow,
+                        &self.law.signature,
+                        own,
+                        &spots[j * halves..][..halves],
+                        &raw,
+                    )
+                    .ok_or(OPEN)?,
                     _ if halves > 1 => {
                         let (a, b) = (&spots[j * halves].1, &spots[j * halves + 1].1);
                         let given = quoted(&[&before, a, &raw, &parts[0], &parts[1], b, &next]);

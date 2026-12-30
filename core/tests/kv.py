@@ -361,22 +361,11 @@ class Linked(unittest.TestCase):
         self.check_helper("bulk_end", declaration, "start + length + 2", "start + length + 1")
 
     def test_entry_end(self):
-        declaration = """fn entry_end(data: &[u8], pos: usize) -> usize
-    stack 0
-    ensures pos > data.len() ==> result == 0,
-        pos <= data.len() && data.len() - pos < 8 ==> result == 0,
-        pos <= data.len() && data.len() - pos >= 8 &&
-            (data[pos: le u32] > 1024 || data[pos + 4: le u32] > 131072 ||
-             data[pos: le u32] + data[pos + 4: le u32] > data.len() - pos - 8)
-            ==> result == 0,
-        pos <= data.len() && data.len() - pos >= 8 &&
-            data[pos: le u32] <= 1024 && data[pos + 4: le u32] <= 131072 &&
-            data[pos: le u32] + data[pos + 4: le u32] <= data.len() - pos - 8
-            ==> result == pos + 8 + data[pos: le u32] + data[pos + 4: le u32];
-"""
-        self.check_helper("entry_end", declaration, "result == pos + 8", "result == pos + 7")
+        declaration = (PROJECT / "entry_end.peli").read_text()
+        self.check_helper("entry_end", declaration, "result.0 == pos + 8", "result.0 == pos + 7",
+                          exact=True)
 
-    def check_helper(self, name, declaration, correct, wrong):
+    def check_helper(self, name, declaration, correct, wrong, *, exact=False):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         work = Path(directory.name)
@@ -385,7 +374,8 @@ class Linked(unittest.TestCase):
         proof = work / "proof"
         expected = work / (name + ".peli")
         expected.write_text(declaration)
-        keep = ["--keep-call", name]
+        keep = [] if exact else ["--keep-call", name]
+        result_flags = ["--exact-result"] if exact else []
         subprocess.run([PEL, "build", PROJECT, *keep, "--objects", objects, "-o", program],
                        cwd=work, check=True, timeout=90)
         path = work / "state"
@@ -399,7 +389,7 @@ class Linked(unittest.TestCase):
             self.assertEqual(result.returncode, status, (result.stdout[-600:], result.stderr[-600:]))
             return json.loads(result.stdout)
 
-        checked = report("check", PROJECT, name, *keep, "--out", proof)
+        checked = report("check", PROJECT, name, *keep, *result_flags, "--out", proof)
         self.assertEqual(checked["program_status"], "open")
         self.assertTrue(checked["component"]["accepted"])
         self.assertGreater(checked["direct_branches"], 0)
@@ -413,11 +403,15 @@ class Linked(unittest.TestCase):
         self.assertEqual(receipt["Linked"], hashlib.sha256(program.read_bytes()).hexdigest())
         self.assertEqual(receipt["Interface"], hashlib.sha256(expected.read_bytes()).hexdigest())
         self.assertEqual(verified["object"]["sha256"], hashlib.sha256(obj.read_bytes()).hexdigest())
-        self.assertIn(correct, declaration)
-        expected.write_text(declaration.replace(correct, wrong))
-        refused = report(*args, status=1)
-        self.assertFalse(refused["accepted"])
-        self.assertNotIn("receipt", refused)
+        changes = [(correct, wrong)]
+        if exact:
+            changes.append(("result.1 == 1002", "result.1 == 0"))
+        for good, bad in changes:
+            self.assertIn(good, declaration)
+            expected.write_text(declaration.replace(good, bad))
+            refused = report(*args, status=1)
+            self.assertFalse(refused["accepted"])
+            self.assertNotIn("receipt", refused)
 
 
 if __name__ == "__main__":

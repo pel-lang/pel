@@ -3,13 +3,13 @@ use crate::ir::*;
 use crate::tree::{Binary, Endian, Type, Unit};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scalar {
     Slot(Slot),
     Literal(u64),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Span {
     pub storage: Slot,
     pub offset: Option<Scalar>,
@@ -31,6 +31,7 @@ impl Span {
 pub(crate) enum Source {
     Copy(Span),
     Fill(Scalar),
+    Map(Span, Binary, Scalar),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +49,7 @@ enum Term {
     Slice(Slot, Unit),
     Cell(Span, Footprint),
     Read(Span),
+    Map(Span, Binary, Scalar),
 }
 
 impl Term {
@@ -99,7 +101,10 @@ pub(super) fn analyze(
             if result.is_some() {
                 return None;
             }
-            if matches!(s.op, Op::Locate(..) | Op::Binary(..)) {
+            if matches!(
+                s.op,
+                Op::Locate(..) | Op::Binary(Binary::Add | Binary::Mul | Binary::Shl, ..)
+            ) {
                 bounded &= s.error.is_some_and(|status| removed.contains(&status));
             }
             let term = match s.op {
@@ -111,13 +116,31 @@ pub(super) fn analyze(
                 },
                 Op::Constant(n) => Term::Scalar(Scalar::Literal(n)),
                 Op::Fits(v) => {
-                    let Term::Scalar(Scalar::Literal(n)) = *terms.get(&v)? else {
-                        return None;
+                    let ty = g.regs[s.value?].ty;
+                    let value = *terms.get(&v)?;
+                    match value {
+                        Term::Scalar(Scalar::Literal(n)) if n <= ty.maximum() => value,
+                        Term::Map(a, ..) if ty == a.unit.value_type() => value,
+                        _ => return None,
+                    }
+                }
+                Op::Binary(op @ (Binary::Band | Binary::Bor | Binary::Xor), x, y)
+                    if s.error.is_none() && g.regs[s.value?].ty == WORD =>
+                {
+                    let (a, mask) = match (*terms.get(&x)?, *terms.get(&y)?) {
+                        (Term::Read(a), Term::Scalar(mask))
+                        | (Term::Scalar(mask), Term::Read(a)) => (a, mask),
+                        _ => return None,
                     };
-                    if n > g.regs[s.value?].ty.maximum() {
+                    if a.order.is_some() || !matches!(a.unit, Unit::BYTE | Unit::HALF | Unit::INT) {
                         return None;
                     }
-                    Term::Scalar(Scalar::Literal(n))
+                    if op != Binary::Band
+                        && matches!(mask, Scalar::Literal(n) if n > a.unit.value_type().maximum())
+                    {
+                        return None;
+                    }
+                    Term::Map(a, op, mask)
                 }
                 Op::Binary(op @ (Binary::Add | Binary::Mul | Binary::Shl), x, y)
                     if g.regs[s.value?].ty == WORD =>
@@ -169,6 +192,11 @@ pub(super) fn analyze(
                             Source::Copy(a)
                         }
                         Term::Scalar(s) if output.order() == Endian::Little => Source::Fill(s),
+                        Term::Map(a, op, mask)
+                            if a.unit == output.unit && output.order.is_none() =>
+                        {
+                            Source::Map(a, op, mask)
+                        }
                         _ => return None,
                     };
                     result = Some(Transfer {
@@ -187,7 +215,7 @@ pub(super) fn analyze(
     }
     let transfer = result?;
     let mut expected = transfer.output.index_ops();
-    let copy = if let Source::Copy(span) = transfer.source {
+    let copy = if let Source::Copy(span) | Source::Map(span, ..) = transfer.source {
         expected += span.index_ops();
         1
     } else {

@@ -23,8 +23,12 @@ thread_local! {
     static VALUES: RefCell<pel_hol::term::FxMap<Term, Thm>> = RefCell::new(Default::default());
 }
 
+pub(crate) fn registered(name: &str) -> bool {
+    name.starts_with("arith_")
+}
+
 pub fn register(name: &str, th: &Thm) {
-    if name.starts_with("arith_") {
+    if registered(name) {
         if name == "arith_b0_0" {
             ENABLED.set(true);
         }

@@ -309,6 +309,7 @@ pub enum Subject {
 pub struct Arm {
     pub line: usize,
     pub name: String,
+    pub partial: Option<(String, bool)>,
     pub binding: Option<(String, bool)>,
     pub body: Vec<Stmt>,
 }

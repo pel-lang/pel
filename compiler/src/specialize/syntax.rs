@@ -9,6 +9,7 @@ pub(super) enum Binding<'a> {
     },
     Scoped,
     Index,
+    Partial(bool),
     Arm(Subject, &'a str, bool),
 }
 
@@ -170,6 +171,9 @@ pub(super) trait Visit {
                     let subject = self.expression(x, Context::Body)?;
                     for arm in arms {
                         let base = self.depth();
+                        if let Some((name, m)) = &arm.partial {
+                            self.bind(name, Binding::Partial(*m), subject.clone());
+                        }
                         if let Some((name, m)) = &arm.binding {
                             self.bind(name, Binding::Arm(*kind, &arm.name, *m), subject.clone());
                         }

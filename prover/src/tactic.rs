@@ -7,6 +7,9 @@ use pel_hol::term::{Kind, Term, Type};
 use pel_hol::thm::Thm;
 use std::collections::BTreeMap;
 
+#[path = "facts.rs"]
+mod facts;
+pub use facts::{Facts, Reads};
 #[path = "scripts.rs"]
 mod scripts;
 pub use scripts::Scripts;
@@ -902,8 +905,9 @@ struct ProofCache {
 }
 
 pub struct Context {
-    pub thms: BTreeMap<String, Thm>,
+    pub thms: Facts,
     simpset: Vec<Thm>,
+    pub(crate) deferred: Vec<(usize, std::sync::Arc<crate::simp::Deferred>)>,
     proof: std::cell::RefCell<Option<ProofCache>>,
     marks: std::cell::RefCell<sepmark::Marks>,
     pub failed: std::cell::RefCell<Vec<(Term, Vec<Term>)>>,
@@ -923,8 +927,23 @@ pub(crate) type Proof = (Thm, Option<(Vec<Step>, Thm, Term)>);
 
 impl Context {
     pub fn new() -> Res<Context> {
-        let simpset = basic_rules()?.iter().map(pel_hol::trace::seal).collect::<Res<_>>()?;
-        Ok(Context { thms: BTreeMap::new(), simpset, proof: Default::default(), marks: Default::default(), failed: Default::default(), run_defs: Default::default(), instructions: Default::default(), congruence: Default::default(), opened: Default::default(), base: Default::default() })
+        let simpset = basic_rules()?
+            .iter()
+            .map(pel_hol::trace::seal)
+            .collect::<Res<_>>()?;
+        Ok(Context {
+            thms: Facts::default(),
+            simpset,
+            deferred: vec![],
+            proof: Default::default(),
+            marks: Default::default(),
+            failed: Default::default(),
+            run_defs: Default::default(),
+            instructions: Default::default(),
+            congruence: Default::default(),
+            opened: Default::default(),
+            base: Default::default(),
+        })
     }
 
     pub fn prove(&self, t: &Term, cmds: &[Cmd]) -> Res<Thm> {
@@ -1801,7 +1820,15 @@ impl Context {
     }
 
     pub(crate) fn simp_rules(&self) -> &[Thm] {
+        if !self.deferred.is_empty() {
+            self.thms.complete();
+        }
         &self.simpset
+    }
+
+    pub(crate) fn defer(&mut self, law: std::sync::Arc<crate::simp::Deferred>) {
+        self.deferred.push((self.simpset.len(), law));
+        self.base.take();
     }
 
     pub(crate) fn add_simp(&mut self, th: Thm) {
@@ -1813,7 +1840,7 @@ impl Context {
         if let Some(base) = self.base.get() {
             return Ok(base.clone());
         }
-        let base = Simp::defaults(&self.simpset)?;
+        let base = Simp::defaults(&self.simpset, &self.deferred, &self.thms.missed)?;
         Ok(self.base.get_or_init(|| base).clone())
     }
 
@@ -5298,7 +5325,7 @@ impl Context {
 
     pub fn nnf(&self) -> Res<Simp> {
         let mut thms = vec![];
-        for (n, th) in &self.thms {
+        for (n, th) in self.thms.iter() {
             if n.starts_with("nnf_") {
                 thms.push(th.clone());
             }

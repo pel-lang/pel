@@ -363,16 +363,20 @@ impl Build<'_, '_> {
         let status = fails.then(|| self.reg(WORD, None));
         self.push(op, value, status);
         if let Some(code) = status {
-            let good = self.block();
-            let bad = self.block();
-            let zero = self.num(0);
-            let test = self.raw(Op::Binary(Binary::Eq, code, zero), Type::Bool, None);
-            self.close(End::Branch(test, good, bad));
-            self.at = Some(bad);
-            self.propagate(code)?;
-            self.at = Some(good);
+            self.check_status(code)?;
         }
         Ok(value)
+    }
+    fn check_status(&mut self, code: Value) -> Result<()> {
+        let good = self.block();
+        let bad = self.block();
+        let zero = self.num(0);
+        let test = self.raw(Op::Binary(Binary::Eq, code, zero), Type::Bool, None);
+        self.close(End::Branch(test, good, bad));
+        self.at = Some(bad);
+        self.propagate(code)?;
+        self.at = Some(good);
+        Ok(())
     }
     fn checked(&mut self, op: Op, ty: Type, from: Option<Slot>) -> Result<Value> {
         self.emit(op, Some(ty), from, true)?
@@ -719,6 +723,35 @@ impl Build<'_, '_> {
             }
         }
     }
+    fn forwarded_call(&mut self, values: &[Expr]) -> Result<Option<Exit>> {
+        let [Expr {
+            kind: Kind::Call(name, _, args, false),
+            ..
+        }] = values
+        else {
+            return Ok(None);
+        };
+        let Some(id) = self.instances.get(name) else {
+            return Ok(None);
+        };
+        let result = self.instances.signature(id).result;
+        if !result.fails() || !self.graph.sig.result.fails() {
+            return Ok(None);
+        }
+        if result != self.graph.sig.result {
+            return Err(self.error("forwarding a call requires matching fallible results"));
+        }
+        let (value, status) = self.fallible_call(id, args)?;
+        Ok(Some(Exit::Return(value, Some(status))))
+    }
+    fn fallible_call(&mut self, id: usize, args: &[Expr]) -> Result<(Option<Value>, Value)> {
+        let inputs = self.actuals(id, args, true, false)?;
+        let result = self.instances.signature(id).result;
+        let value = result.value().map(|ty| self.reg(ty, None));
+        let status = self.reg(WORD, None);
+        self.push(Op::Call(id, inputs), value, Some(status));
+        Ok((value, status))
+    }
     fn cleanup(&mut self, n: usize) {
         for i in (n..self.names.len()).rev() {
             let p = self.names[i];
@@ -1017,6 +1050,9 @@ impl Build<'_, '_> {
             }
             Action::Return(xs) if self.graph.sig.output.is_some() => self.publish(xs)?,
             Action::Return(xs) => {
+                if let Some(exit) = self.forwarded_call(xs)? {
+                    return self.leave(0, exit);
+                }
                 let pair = match (self.graph.sig.result, xs.as_slice()) {
                     (ResultType::Value(t), [x]) => {
                         let v = self.eval(x)?;

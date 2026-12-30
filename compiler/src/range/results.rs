@@ -12,9 +12,12 @@ pub(super) struct Obligations {
 }
 
 #[derive(Default)]
-pub(super) struct Results(BTreeMap<usize, Vec<Form>>);
+pub(super) struct Results {
+    returns: BTreeMap<usize, Vec<Form>>,
+    success: BTreeMap<usize, Vec<Form>>,
+}
 
-fn candidates(g: &Graph, clause: &Term, positive: bool, out: &mut Vec<Form>) {
+pub(super) fn candidates(g: &Graph, clause: &Term, positive: bool, out: &mut Vec<Form>) {
     match &clause.node {
         Node::Binary(Binary::And | Binary::Or, a, b) => {
             candidates(g, a, positive, out);
@@ -106,13 +109,16 @@ impl Results {
                 count.insert(id, n);
             }
         }
-        let mut known = Self(pending.keys().map(|&id| (id, Vec::new())).collect());
+        let mut known = Self {
+            returns: pending.keys().map(|&id| (id, Vec::new())).collect(),
+            ..Self::default()
+        };
         while let Some(id) = ready.pop_front() {
             let request = pending.remove(&id).unwrap();
             let analysis = under(&module.graphs[id], Vec::new(), &known, request);
             let result = analysis.results;
             if result.exits == 0 && !result.goals.is_empty() {
-                known.0.insert(id, result.goals);
+                known.returns.insert(id, result.goals);
             }
             for &caller in uses.get(&id).into_iter().flatten() {
                 let n = count.get_mut(&caller).unwrap();
@@ -127,14 +133,16 @@ impl Results {
 
     pub(super) fn update(&mut self, module: &Module, changed: &mut BTreeSet<usize>) {
         if !changed.iter().any(|id| {
-            self.0.contains_key(id) || Obligations::proposed(&module.graphs[*id]).is_some()
+            self.returns.contains_key(id) || Obligations::proposed(&module.graphs[*id]).is_some()
         }) {
             return;
         }
         let next = Self::collect(module);
-        if next.0 != self.0 {
+        if next.returns != self.returns {
             for (i, g) in module.graphs.iter().enumerate() {
-                if g.calls().any(|id| self.0.get(&id) != next.0.get(&id)) {
+                if g.calls()
+                    .any(|id| self.returns.get(&id) != next.returns.get(&id))
+                {
                     changed.insert(i);
                 }
             }
@@ -142,11 +150,41 @@ impl Results {
         }
     }
 
+    pub(super) fn with_success(
+        &self,
+        module: &Module,
+        coverage: &BTreeMap<usize, crate::contracts::Coverage>,
+    ) -> Self {
+        let mut success = BTreeMap::new();
+        for (&id, checks) in coverage {
+            let facts = super::exits::shared(&module.graphs[id], checks);
+            if !facts.is_empty() {
+                success.insert(id, facts);
+            }
+        }
+        Self {
+            returns: self.returns.clone(),
+            success,
+        }
+    }
+
+    pub(super) fn useful(&self, caller: &Graph) -> bool {
+        !self.success.is_empty()
+            && caller
+                .calls()
+                .any(|target| self.success.contains_key(&target))
+    }
+
     pub(super) fn apply(&self, step: &Step, state: &mut State) {
-        let (Op::Call(target, args), None) = (&step.op, step.error) else {
+        let Op::Call(target, args) = &step.op else {
             return;
         };
-        let Some(facts) = self.0.get(target) else {
+        let map = if step.error.is_some() {
+            &self.success
+        } else {
+            &self.returns
+        };
+        let Some(facts) = map.get(target) else {
             return;
         };
         if facts.is_empty() {
@@ -154,6 +192,7 @@ impl Results {
         }
         let result = match (step.value, args.last()) {
             (Some(v), _) => state.get(v),
+            (None, _) if step.error.is_some() => Form::lit(0),
             (None, Some(Actual::Out(p))) => {
                 let value = Form::argument(Atom::Returned(*p));
                 state.places.insert(*p, value.clone());

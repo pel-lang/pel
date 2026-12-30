@@ -167,17 +167,32 @@ def beside(name):
     return made
 
 
-def linked_image(result, path, symbol, image, requested):
+def interval_selection(fields):
+    path, first, second, raw = fields
+    if first == second or not all(
+        re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,254}", name)
+        for name in (first, second)
+    ):
+        raise ValueError("expected distinct valid symbols")
+    if not re.fullmatch(r"[1-9][0-9]{0,6}", raw) or int(raw) >= 1 << 20 or int(raw) % 4:
+        raise ValueError("expected a positive aligned split in canonical decimal")
+    return path, first, second, int(raw)
+
+
+def linked_image(result, path, symbol, image, requested, interval=None):
     file = Path(path).read_bytes()
     linked_hash = hashlib.sha256(file).hexdigest()
     if requested is not None and requested != linked_hash:
         raise ValueError("wrong requested executable")
     linked = beside("linked")
-    result.update(
-        Linked=linked_hash,
-        Symbol=symbol,
-        Platform=linked.check(file, symbol, image),
-    )
+    if interval:
+        second, split = interval
+        platform = linked.check_interval(file, symbol, second, split, image)
+        result.update(FirstSymbol=symbol, SecondSymbol=second, Split=split)
+    else:
+        platform = linked.check(file, symbol, image)
+        result.update(Symbol=symbol)
+    result.update(Linked=linked_hash, Platform=platform)
 
 
 def verify(k, replay, result, directory, expected, linked, item, still):
@@ -219,7 +234,8 @@ def verify(k, replay, result, directory, expected, linked, item, still):
         "the submitted image differs from the proved image",
     )
     if linked:
-        linked_image(result, *linked, image, item.get("Linked"))
+        path, symbol, *interval = linked
+        linked_image(result, path, symbol, image, item.get("Linked"), interval)
     result.update(
         Image=actual,
         Evidence=evidence,
@@ -369,16 +385,27 @@ def main():
     image = parser.add_mutually_exclusive_group()
     image.add_argument("--image", type=Path)
     image.add_argument("--linked", nargs=2, metavar=("EXECUTABLE", "SYMBOL"))
+    image.add_argument(
+        "--interval", action="append", nargs=4,
+        metavar=("PROGRAM", "FIRST", "SECOND", "SPLIT"),
+    )
     parser.add_argument("--show", action="store_true")
     parser.add_argument("--still", action="store_true", help="refuse code that moves the stack pointer or names x18")
     args = parser.parse_args()
+    if args.interval:
+        if not args.verify or len(args.interval) != 1:
+            parser.error("--interval belongs to one --verify request")
+        try:
+            args.linked = interval_selection(args.interval[0])
+        except ValueError as e:
+            parser.error(str(e))
     if args.still and (args.identify or args.request):
         parser.error("--still belongs to --verify, --serve and --batch")
     if args.profile and not args.request:
         parser.error("--profile requires --request")
     if args.verify and (not args.pin or not args.package or args.show):
         parser.error(
-            "expected --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL]"
+            "expected --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL | --interval PROGRAM FIRST SECOND SPLIT]"
         )
     if args.identify and (args.pin or args.package or args.image or args.linked):
         parser.error("expected --identify CLAIM [--show]")

@@ -9,6 +9,7 @@ mod fields;
 mod foreign;
 mod frame;
 mod glide;
+mod inherit;
 pub(super) mod library;
 mod local;
 mod manner;
@@ -1421,7 +1422,7 @@ pub(super) fn unit(
     let flat = parts.iter().any(|p| !p.code.flat.is_empty());
     if flat || calls(&out, FOREIGN) {
         let batches = if super::adopt::batched() { BATCHES } else { "" };
-        let imports = library::imports(&[FOREIGN, batches, DIGITS], [out.as_str()]);
+        let imports = library::imports(&[FOREIGN, foreign::ADDS, batches, DIGITS], [out.as_str()]);
         out.insert_str(0, &imports);
     }
     let arguments = launch.and_then(|entry| entry.arguments);
@@ -3117,6 +3118,11 @@ qed"#,
         let n = self.count;
         self.count += 1;
         writeln!(self.origins, "{n}\t{line}\t{why}\t{goal}").unwrap();
+        if !self.feedback {
+            if let Some(proof) = claim.and_then(|c| inherit::proof(self.flow, known, c)) {
+                return (n, proof);
+            }
+        }
         let hidden = claim.and_then(|claim| self.flow.hidden(known, claim));
         let text = hidden
             .as_ref()
@@ -3276,6 +3282,7 @@ qed"#,
         let mut start = Vec::new();
         self.guarded.clear();
         let mut turns = BTreeMap::<usize, [Vec<Claim>; 2]>::new();
+        let mut proved = None;
         let mut items = self.flow.blocks[k]
             .items
             .clone()
@@ -3301,18 +3308,19 @@ qed"#,
                 continue;
             };
             let text = self.flow.announce(&claim, &plain);
+            let pair = match &item {
+                Item::Need(_, why, _) if super::adopt::batched() && proved != Some(at) => {
+                    batches::paired(self.flow, *why, &claim, items.peek().map(|(_, item)| item))
+                }
+                _ => None,
+            };
             match item {
+                Item::Need(..) if proved == Some(at) => {}
+                Item::Need(..) if pair.is_some() => {
+                    start.extend(pair);
+                    proved = Some(at + 1);
+                }
                 Item::Need(line, why, _) => {
-                    if super::adopt::batched() && why == Reason::Assertion {
-                        if let Some((script, tail)) =
-                            batches::paired(self.flow, &claim, items.peek().map(|(_, item)| item))
-                        {
-                            start.push(script);
-                            facts.claims.extend([claim, tail]);
-                            items.next();
-                            continue;
-                        }
-                    }
                     let cause = self.cause(k, at, why);
                     let (n, proof) = self.check(line, cause, facts, &text, Some(&claim));
                     if let Some((p, ..)) = claim.bound.filter(|_| !claim.guards.is_empty()) {
@@ -3561,11 +3569,7 @@ qed"#,
         let x = m.read(n);
         let rules = m.rules();
         m.flags = Some((x.clone(), k.to_string()));
-        let bound = if x.starts_with("(BAND ") {
-            "{ apply band_word }"
-        } else {
-            TRY
-        };
+        let bound = Self::word_bound(&x).unwrap_or(TRY);
         self.line(format!("apply compare_small \"{k}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {bound} {{ arith }} {{ {} }}\n  intro", self.positions.address(at + 4), self.positions.travel(at, at + 4)));
     }
 
@@ -4020,11 +4024,21 @@ qed"#,
         ));
     }
 
-    fn near_end(&self, sum: &str) -> String {
-        if self.code.flat.is_empty() {
-            return TRY.to_string();
+    fn word_bound(value: &str) -> Option<&'static str> {
+        match value.strip_prefix('(')?.split_once(' ')?.0 {
+            "BAND" => Some("{ apply band_word }"),
+            "BOR" => Some("{ apply bor_word }"),
+            "BXOR" => Some("{ apply bxor_word }"),
+            _ => None,
         }
-        let mut out = format!("{{ {TRY}");
+    }
+
+    fn near_end(&self, sum: &str) -> String {
+        let mut out = match Self::word_bound(sum) {
+            Some(rule) => format!("{{ {rule} | {TRY}"),
+            None if self.code.flat.is_empty() => return TRY.to_string(),
+            None => format!("{{ {TRY}"),
+        };
         for b in self.law.signature.placed() {
             let (base, len) = (word(b.region.0), self.law.signature.room(b.region));
             if sum.contains(&base) {

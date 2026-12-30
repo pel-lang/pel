@@ -1180,16 +1180,25 @@ impl<'a> Parser<'a> {
             while !self.at("}") {
                 let line = self.here().line;
                 let name = self.name()?;
+                let mut partial = None;
                 let binding = if self.eat("(") {
                     let mutable = self.eat("mut");
-                    let id = self.name()?;
+                    let mut field = (self.name()?, mutable);
+                    if self.eat(",") {
+                        if style != Subject::Attempt || name != "error" {
+                            return Err(self.error("only a match try error arm can bind a pair"));
+                        }
+                        partial = Some(field);
+                        let mutable = self.eat("mut");
+                        field = (self.name()?, mutable);
+                    }
                     self.expect(")")?;
-                    Some((id, mutable))
+                    Some(field)
                 } else {
                     None
                 };
                 let mark = self.locals.len();
-                if let Some((id, _)) = &binding {
+                for (id, _) in partial.iter().chain(&binding) {
                     self.local(id);
                 }
                 let body = self.block()?;
@@ -1197,6 +1206,7 @@ impl<'a> Parser<'a> {
                 arms.push(Arm {
                     line,
                     name,
+                    partial,
                     binding,
                     body,
                 });

@@ -337,12 +337,29 @@ struct Access {
 }
 
 #[derive(Clone, Copy)]
-struct Flags {
-    a: Term,
-    b: Term,
-    ordered: bool,
-    signed: bool,
-    wide: bool,
+enum Flags {
+    Compare {
+        a: Term,
+        b: Term,
+        ordered: bool,
+        signed: bool,
+        wide: bool,
+    },
+    Carry(Term),
+}
+
+pub(super) fn branches_on_carry(step: Scalar, next: Option<Scalar>) -> bool {
+    matches!(
+        step,
+        Scalar::Sum(
+            true,
+            false,
+            true,
+            0..=30,
+            _,
+            Second::Const(_) | Second::Reg(..)
+        )
+    ) && matches!(next, Some(Scalar::Test(2 | 3, _)))
 }
 
 fn carries(code: &mut [Insn], steps: &mut [Scalar]) {
@@ -488,7 +505,17 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
     if !bare && !part.flow.twins.is_empty() {
         return Err("'same or apart' has no reading here for code with a loop".into());
     }
-    let mut needed = live(&steps);
+    let result_words = part
+        .flow
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.end {
+            End::Return(_, values) => Some(values.len() as Reg),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let mut needed = live(&steps, result_words);
     let mut guesses = vec![Vec::new()];
     let mut tried = 0;
     let limit = part.flow.blocks.len() + WAYS;
@@ -554,7 +581,7 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
                 steps[at] = Scalar::Sure(far);
                 starts = heads(&steps);
                 speeds = paces(steps.iter().copied());
-                needed = live(&steps);
+                needed = live(&steps, result_words);
                 guesses = vec![Vec::new()];
             }
             Err(Wrong::More(n)) => {
@@ -767,7 +794,7 @@ fn paces(steps: impl IntoIterator<Item = Scalar>) -> BTreeMap<Reg, i64> {
     all.collect()
 }
 
-fn live(steps: &[Scalar]) -> Vec<BTreeSet<Reg>> {
+fn live(steps: &[Scalar], result_words: Reg) -> Vec<BTreeSet<Reg>> {
     let mut out = vec![BTreeSet::new(); steps.len()];
     loop {
         let mut altered = false;
@@ -775,7 +802,7 @@ fn live(steps: &[Scalar]) -> Vec<BTreeSet<Reg>> {
             let step = steps[i];
             let mut now = BTreeSet::new();
             if step == Scalar::Ret {
-                now.insert(0);
+                now.extend(0..result_words);
             }
             for to in nexts(steps, i) {
                 now.extend(out[to].iter().copied());
@@ -1063,6 +1090,19 @@ impl Walk<'_> {
         self.flow.blocks[k].end = End::Branch(fact, yes, no);
         if branch {
             let all = self.taken(at, state, memory, (k, fact, yes, no), None, segment)?;
+            let mut terms = Vec::new();
+            self.flow.subterms(fact.0, &mut terms);
+            self.flow.subterms(fact.2, &mut terms);
+            for (&i, parts) in self.plan.range(at..at + segment.code.len()) {
+                if matches!(self.steps[i], Scalar::One(..)) {
+                    terms.extend(parts.iter().skip(1));
+                }
+            }
+            terms.sort_unstable();
+            terms.dedup();
+            self.read_whole(k, &terms, &[]);
+            terms.retain(|&x| matches!(self.flow.node(x), Node::Bits(Logic::Minus, ..)));
+            self.typed(k, terms);
             self.open.extend(all);
         } else {
             let to = at + usize::from(matches!(self.steps[at], Scalar::Frame(true, _)));
@@ -1509,13 +1549,23 @@ impl Walk<'_> {
                 Fact(x, if set { Cmp::Ne } else { Cmp::Eq }, zero)
             }
             Scalar::Test(cond, _) => {
-                let Flags {
-                    a,
-                    b,
-                    ordered,
-                    signed,
-                    wide,
-                } = flags()?;
+                let (a, b, ordered, signed, wide) = match flags()? {
+                    Flags::Carry(sum) => {
+                        let most = self.flow.constant(u64::MAX);
+                        return match cond {
+                            2 => Ok(Fact(most, Cmp::Lt, sum)),
+                            3 => Ok(Fact(sum, Cmp::Le, most)),
+                            _ => Err(format!("a test of condition {cond} has no reading here")),
+                        };
+                    }
+                    Flags::Compare {
+                        a,
+                        b,
+                        ordered,
+                        signed,
+                        wide,
+                    } => (a, b, ordered, signed, wide),
+                };
                 if aligned() && wide && cond < 2 {
                     if let (Some(x), Some(y)) = (self.negative(a), self.negative(b)) {
                         self.plan.insert(stop.at, vec![x, y]);
@@ -2227,7 +2277,7 @@ impl Walk<'_> {
                 plan.push(x);
                 plan.extend(&all);
                 if set {
-                    *flags = minus.then_some(Flags {
+                    *flags = minus.then_some(Flags::Compare {
                         a: x,
                         b: y,
                         ordered: true,
@@ -2268,8 +2318,10 @@ impl Walk<'_> {
                     self.low(false, rest)
                 };
                 self.distant(value);
-                if set && !minus && matches!(second, Second::Const(_)) {
-                    *flags = Some(Flags {
+                if branches_on_carry(step, self.steps.get(at + 1).copied()) {
+                    *flags = Some(Flags::Carry(self.flow.term(Node::Add(x, y))));
+                } else if set && !minus && matches!(second, Second::Const(_)) {
+                    *flags = Some(Flags::Compare {
                         a: value,
                         b: zero,
                         ordered: false,
@@ -2309,7 +2361,7 @@ impl Walk<'_> {
                     (_, _, true) => (one, zero),
                     _ => (zero, one),
                 };
-                *flags = Some(Flags {
+                *flags = Some(Flags::Compare {
                     a,
                     b,
                     ordered: way == 1 || !same || more,
@@ -2379,7 +2431,7 @@ impl Walk<'_> {
                     value
                 };
                 if kind == 3 {
-                    *flags = Some(Flags {
+                    *flags = Some(Flags::Compare {
                         a: value,
                         b: zero,
                         ordered: false,
@@ -2736,9 +2788,7 @@ impl Walk<'_> {
         let Ok((region, _)) = self.spot(spot) else {
             return false;
         };
-        values
-            .iter()
-            .all(|v| matches!(self.flow.node(*v), Node::Load(_, _, _, Size::Double)))
+        values.iter().all(|v| self.flow.word_bytes(*v).is_some())
             && self
                 .law
                 .signature
@@ -2798,13 +2848,7 @@ impl Walk<'_> {
                     let old = memory.ok_or("a store without a memory")?;
                     let value = match size {
                         Size::Double if count == 1 => own,
-                        Size::Double if bytes => {
-                            let Node::Load(source, base, offset, _) = self.flow.node(own) else {
-                                return Err(crate::OPEN.into());
-                            };
-                            let place = self.shifted(offset, k.cast_signed());
-                            self.known_load(Node::Load(source, base, place, Size::Byte))
-                        }
+                        Size::Double if bytes => self.mapped_byte(own, k)?,
                         _ => self.part(own, bits * k as u8, bits),
                     };
                     let node = self.known_store(Node::Store(old, region, index, value, part));
@@ -2981,6 +3025,18 @@ mod tests {
             .zip(input)
             .all(|(a, b)| a.encode() == b.encode()));
         *steps.last().unwrap()
+    }
+
+    #[test]
+    fn return_registers_remain_live_up_to_their_last_write() {
+        let ret = Scalar::Ret;
+        let code = [Scalar::Const(1, 17), ret];
+        assert_eq!(live(&[ret], 1), [BTreeSet::from([0])]);
+        assert_eq!(live(&[ret], 2), [BTreeSet::from([0, 1])]);
+        assert_eq!(
+            live(&code, 3),
+            [BTreeSet::from([0, 2]), BTreeSet::from([0, 1, 2])]
+        );
     }
 
     #[test]

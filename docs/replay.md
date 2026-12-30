@@ -6,8 +6,11 @@ approved, the proof package and the executable. It can work offline without
 Pel source, a compiler, a prover or a cache.
 
 Here is a complete exchange for [the line index](../examples/location).
-Both preparation steps start at the root of a [built Pel tree](install.md)
-with fresh output paths. They can happen on separate machines.
+In a [source checkout](install.md), start at the root of the built tree
+with fresh output paths. With an installed kit, work in a separate
+directory containing your copy of `examples/`. Use `pel` on your path and
+prefix script paths with the kit directory. The two preparation steps
+can happen on separate machines.
 
 ## Choose the claim
 
@@ -70,7 +73,7 @@ outside the package. The package contains only `body.bin` and numbered proofs.
 ## Check the files
 
 Use your own `pel-accept` for the checking host. You can copy it from
-`target/release/` or build it alone with Go using `sh core/check/build.sh`.
+`target/release/` or, in a source checkout, build it with Go using `sh core/check/build.sh`.
 Put it beside your `approved/` and `after.pin` and the received
 `package/` and `location`. On a stable copy of the files, run
 
@@ -109,3 +112,58 @@ use your declaration and the chosen files. This command starts
 ```sh
 bin/pel verify proof after.peli --object proof/component.o --program location
 ```
+
+## Check a linked interval
+
+[The ELF reader](../examples/phnum) calls `count_offset` from `phnum`.
+The proof covers the bytes of both functions and states what happens
+on entry to `phnum`. With a full kit, choose your own declaration and
+executable. Check the example's proof with both readers.
+
+```sh
+bin/pel verify phnum-proof examples/phnum/phnum.peli --through count_offset --program phnum --python
+```
+
+This builds a local policy from the chosen declaration and caller
+position. It requires one direct call instruction from the caller to
+the helper. An individual execution can skip the call. The command
+ignores the sender's copies of the declaration, policy and executable.
+As above, review the translation or include the local preparation tools
+in the trust boundary.
+
+### Prepare an interval claim for offline use
+
+Choose two adjacent symbols in your unstripped executable in increasing
+address order. Record their distance in bytes. For example, if
+`count_offset` comes first and `phnum` starts 144 bytes later, the caller
+offset is 144. If `phnum` comes first its offset is zero. Check the layout
+again after rebuilding.
+
+For the first layout, prepare a local statement and inspect it.
+
+```sh
+python3 -IB core/offer.py claim examples/phnum/phnum.peli approved-call --interval-entry 144
+python3 -IB core/check/submission.py --identify approved-call --show > call.json
+python3 -IB -m json.tool call.json
+```
+
+Review the requirements, results, stack allowance and initial program
+counter in `direct` and `guarded`. The `retained` predicate requires viable
+inputs, a return under the model and a stack bound under its disturbance
+assumptions. These require aligned, loaded code that cannot be written,
+a return address outside it, word-sized registers, a valid slice with
+the declared permissions and a suitable stack.
+
+Keep the approved directory and save the `Claim` identifier from
+`call.json` in `call.pin`. Transfer the sender's `phnum-proof/submission`
+and the program separately. On the offline machine, run
+
+```sh
+read -r pin < call.pin
+./pel-accept --verify approved-call "$pin" submission --interval phnum count_offset phnum 144
+```
+
+Require acceptance, your claim, the expected image and executable
+digests, and the exact physical layout in `FirstSymbol`, `SecondSymbol`
+and `Split`. Only your chosen predicate specifies the initial program
+counter. Calling the helper on its own requires a separate claim.

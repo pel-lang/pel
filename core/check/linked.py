@@ -52,7 +52,7 @@ def position(file, address, length, section):
     return offset + address - base
 
 
-def elf(file, wanted, length):
+def elf_location(file, wanted, length):
     header = read(file, 0, "16sHHIQQQIHHHHHH")
     magic, kind, cpu, version, _, ph, sh, _, size, ps, pn, ss, sn, _ = header
     require(
@@ -105,10 +105,10 @@ def elf(file, wanted, length):
         location == position(file, addr, length, (base, size, start)),
         "ELF load address differs",
     )
-    return location
+    return addr, location
 
 
-def macho(file, wanted, length):
+def macho_location(file, wanted, length):
     magic, cpu, _, kind, count, size, _, _ = read(file, 0, "8I")
     require(
         (magic, cpu, kind) == (0xFEEDFACF, 0x100000C, 2),
@@ -174,21 +174,48 @@ def macho(file, wanted, length):
     require(
         location == position(file, addr, length, text), "Mach-O load address differs"
     )
-    return location
+    return addr, location
 
 
-def check(file, symbol, image):
+def elf(file, wanted, length):
+    return elf_location(file, wanted, length)[1]
+
+
+def macho(file, wanted, length):
+    return macho_location(file, wanted, length)[1]
+
+
+def locate(file, symbol, image):
     require(
         re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,254}", symbol), "invalid symbol name"
     )
     wanted = symbol.encode("ascii")
     if file.startswith(b"\x7fELF"):
-        location = elf(file, wanted, len(image))
+        address, location = elf_location(file, wanted, len(image))
         platform = "linux-arm64"
     else:
-        location = macho(file, wanted, len(image))
+        address, location = macho_location(file, wanted, len(image))
         platform = "macos-arm64"
     require(file.startswith(image, location), "linked bytes differ for " + symbol)
+    return platform, address, location
+
+
+def check(file, symbol, image):
+    return locate(file, symbol, image)[0]
+
+
+def check_interval(file, first, second, split, image):
+    require(first != second, "expected distinct symbols")
+    require(
+        0 < split < len(image) and split % 4 == 0,
+        "interval split must be aligned and inside the proved image",
+    )
+    platform, start, where = locate(file, first, image[:split])
+    _, address, offset = locate(file, second, image[split:])
+    require(
+        address == start + split and offset == where + split,
+        "linked symbols do not form the selected interval",
+    )
     return platform
 
 
