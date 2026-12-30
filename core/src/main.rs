@@ -10,6 +10,7 @@ use std::{env, fs, io::Write, path::Path, process::ExitCode};
 mod images;
 mod launch;
 mod obligations;
+mod projections;
 
 #[path = "../../prover/src/pool.rs"]
 mod pool;
@@ -296,12 +297,30 @@ fn focus(name: &str, action: &str) -> std::io::Result<()> {
     }
 }
 
-fn run(mapped: &mut bool) -> Result<(), String> {
+fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
     let mut argv = env::args().collect::<Vec<_>>();
+    let classify = argv.get(1).is_some_and(|a| a == "--report-open");
+    if classify {
+        argv.remove(1);
+    }
+    if argv.get(1).is_some_and(|a| a == "fixed-start") {
+        let rooms = argv[2..]
+            .iter()
+            .map(|n| n.parse::<u32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "invalid size for a fixed byte room")?;
+        let bytes = pel_core::flow::LinuxEntry::startup(&rooms)?;
+        return std::io::stdout()
+            .write_all(&bytes)
+            .map_err(|e| e.to_string());
+    }
     if matches!(argv.as_slice(), [_, action] if action == "definitions") {
         return images::definitions().map_err(|e| e.to_string());
     }
     if let [_, action, name] = argv.as_slice() {
+        if action == "projections" {
+            return projections::serve(name).map_err(|e| e.to_string());
+        }
         if action == "launch" {
             return launch::run(name, None).map_err(|e| e.to_string());
         }
@@ -449,14 +468,21 @@ fn run(mapped: &mut bool) -> Result<(), String> {
         }
     }
     if let [_, action, source, out, image] = argv.as_slice() {
+        if action == "placed-inputs" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let image = fs::read(image).map_err(|e| e.to_string())?;
+            let inputs = pel_core::flow::placed_inputs(&source, image)?;
+            return save(Path::new(out), &[("inputs.bin", &inputs)]);
+        }
         if action == "placed-execution" {
             POOL.start(pel_core::flow::workers())?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
             let image = fs::read(image).map_err(|e| e.to_string())?;
-            let unit = pel_core::flow::placed(&source, image)?;
+            let unit = pel_core::flow::placed(&source, image).inspect_err(|_| *open = classify)?;
             let out = Path::new(out);
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
             outline(&unit, out)?;
+            *open = classify && unit.candidate.is_empty();
             certificate(&unit, out, mapped)?;
             return picture(&unit, &source, out);
         }
@@ -491,7 +517,7 @@ fn run(mapped: &mut bool) -> Result<(), String> {
                 "process-rules" => {
                     pel_core::flow::process(&source, launch.ok_or("missing process entry")?)?
                 }
-                _ => pel_core::behavior(&source)?,
+                _ => pel_core::behavior(&source).inspect_err(|_| *open = classify)?,
             };
             return save(
                 out,
@@ -520,9 +546,12 @@ fn run(mapped: &mut bool) -> Result<(), String> {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
             let out = Path::new(out);
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
-            return match pel_core::route(&source, goal)? {
+            let classify = classify && goal == Goal::Execution;
+            let route = pel_core::route(&source, goal).inspect_err(|_| *open = classify)?;
+            return match route {
                 pel_core::Route::Graph(unit) => {
                     outline(&unit, out)?;
+                    *open = classify && unit.candidate.is_empty();
                     certificate(&unit, out, mapped)?;
                     picture(&unit, &source, out)
                 }
@@ -660,6 +689,11 @@ fn run(mapped: &mut bool) -> Result<(), String> {
     if let [_, action, source, out, used @ ..] = argv.as_slice() {
         if action == "entries" {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            if used.is_empty() {
+                let members = obligations::members(&source)?;
+                save(Path::new(out), &[("members.tsv", members.as_bytes())])?;
+                return Ok(());
+            }
             let entries = pel_core::parse::module::Entries::new(&source, &[])?;
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
             for (i, name) in used.iter().enumerate() {
@@ -901,7 +935,8 @@ fn run(mapped: &mut bool) -> Result<(), String> {
         _ => (goal, callers),
     };
     if callers.is_empty() && (compile || action == "reference") {
-        if let pel_core::Route::Graph(unit) = pel_core::route(&src, goal)? {
+        let route = pel_core::route(&src, goal).inspect_err(|_| *open = classify && compile)?;
+        if let pel_core::Route::Graph(unit) = route {
             if tested {
                 let files = [("checks.txt", &unit.checks), ("left.txt", &unit.left)];
                 save(out, &files.map(|(name, text)| (name, text.as_bytes())))?;
@@ -922,12 +957,14 @@ fn run(mapped: &mut bool) -> Result<(), String> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         let stack = texts.iter().map(String::as_str).collect::<Vec<_>>();
-        let program = pel_core::module::Program::parse(&src, &stack)?;
+        let program =
+            pel_core::module::Program::parse(&src, &stack).inspect_err(|_| *open = classify)?;
         let code = if action == "compile-scalar" {
-            program.scalar()?
+            program.scalar()
         } else {
-            program.compile()?
-        };
+            program.compile()
+        }
+        .inspect_err(|_| *open = classify)?;
         return instructions(&code, out).map(|_| ());
     }
     let m = pel_core::reference(&src)?;
@@ -949,7 +986,8 @@ fn run(mapped: &mut bool) -> Result<(), String> {
 fn main() -> ExitCode {
     pel_digest::parent::follow();
     let mut mapped = false;
-    match run(&mut mapped) {
+    let mut open = false;
+    match run(&mut mapped, &mut open) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let texts = env::args()
@@ -983,7 +1021,11 @@ fn main() -> ExitCode {
                     told
                 }
             );
-            ExitCode::FAILURE
+            if open && !heap::gave() {
+                ExitCode::from(3)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

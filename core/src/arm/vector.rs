@@ -183,6 +183,7 @@ const TRIOS: [Trio; 19] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vector {
+    Product(bool, Size, Reg, Reg, Reg),
     Three(Trio, Size, Reg, Reg, Reg),
     By(Trio, Reg, Reg, Reg, u8),
     Table(u8, Reg, Reg, Reg),
@@ -283,7 +284,11 @@ impl Vector {
             let right = (1..=bits).map(move |k| Right(size, d, n, k));
             let takes = (0..16 / size.bytes() as u8).map(move |i| Take(size, reg(0), n, i));
             let spread = Spread(size, d, reg(5));
-            left.chain(right).chain(takes).chain([spread])
+            let largest = (size != Size::Double).then_some(Largest(size, d, n));
+            left.chain(right)
+                .chain(takes)
+                .chain([spread])
+                .chain(largest)
         });
         let found = threes.chain(turns).find(|op| op.encode() == word)?;
         let same = super::table::meaning(word).is_some_and(|x| x.text() == found.term());
@@ -295,9 +300,9 @@ impl Vector {
         use Vector::*;
         match self {
             Three(op, _, d, n, m) if op.tied() => vec![d, n, m],
-            Three(_, _, _, n, m) => vec![n, m],
+            Three(_, _, _, n, m) | Product(_, _, _, n, m) => vec![n, m],
             Spread(_, _, n) | Take(_, _, n, _) => vec![n],
-            Left(_, _, n, _) | Right(_, _, n, _) => vec![n],
+            Left(_, _, n, _) | Right(_, _, n, _) | Largest(_, _, n) => vec![n],
             _ => Vec::new(),
         }
     }
@@ -313,7 +318,7 @@ impl Vector {
     pub fn written(self) -> Option<Reg> {
         use Vector::*;
         match self {
-            Three(_, _, d, ..) | By(_, d, ..) | Table(_, d, ..) => Some(d),
+            Product(_, _, d, ..) | Three(_, _, d, ..) | By(_, d, ..) | Table(_, d, ..) => Some(d),
             Spread(_, d, _) | Take(_, d, ..) | Set(d, _) => Some(d),
             Sum(_, d, _)
             | SumSigned(_, d, _)
@@ -333,6 +338,13 @@ impl Vector {
         let lane = |size: Size, i: u8| (2 * u32::from(i) + 1) << (16 + size as u32);
         let bits = |size: Size| 8 * size.bytes() as u32;
         match self {
+            Product(high, size, d, n, m) => {
+                0x2e20c000
+                    | u32::from(high) << 30
+                    | (size as u32) << 22
+                    | v(m) << 16
+                    | two(v(d), v(n))
+            }
             Three(op, size, d, n, m) => op.base(size) | v(m) << 16 | two(v(d), v(n)),
             By(op, d, n, m, i) => {
                 let form = match op {
@@ -370,6 +382,14 @@ impl Vector {
         let bits = |size: Size| 8 * size.bytes() as u8;
         let wide = |text: String| format!("Wide ({text})");
         match self {
+            Product(high, size, d, n, m) => wide(format!(
+                "Wlong {} 1 12 {} {} {} {}",
+                u8::from(high),
+                size as u8,
+                v(d),
+                v(n),
+                v(m)
+            )),
             Three(op, size, d, n, m) => op.term(size, [v(d), v(n), v(m)]),
             By(op, d, n, m, i) => {
                 let form = match op {
@@ -466,6 +486,17 @@ mod tests {
                 };
                 let made = Vector::Three(op, size, v(d), v(n), v(m));
                 let text = format!("{name} v{d}.{all}, v{n}.{all}, v{m}.{all}");
+                out.push((made.encode(), text));
+            }
+        }
+        for (size, low, wide) in [
+            (Size::Byte, "8b", "8h"),
+            (Size::Half, "4h", "4s"),
+            (Size::Word, "2s", "2d"),
+        ] {
+            for (high, name, src) in [(false, "umull", low), (true, "umull2", shape(size).0)] {
+                let made = Vector::Product(high, size, v(d), v(n), v(m));
+                let text = format!("{name} v{d}.{wide}, v{n}.{src}, v{m}.{src}");
                 out.push((made.encode(), text));
             }
         }

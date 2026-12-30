@@ -1,4 +1,4 @@
-use super::{argument, inventory, save_inputs, target, write, Unit};
+use super::{argument, inventory, save_inputs, save_object, target, write, Unit};
 use pel_compiler::{
     arm64::{Cache, Emitted},
     contracts,
@@ -18,9 +18,11 @@ struct State {
 
 struct Build {
     linux: bool,
+    without_search: bool,
+    keep_calls: Vec<String>,
     folder: PathBuf,
     imports: Vec<String>,
-    claims: Vec<String>,
+    claims: Vec<(String, bool)>,
     hosts: Vec<PathBuf>,
 }
 
@@ -67,22 +69,6 @@ impl Program {
             let host = unit.inspect(graph, listing)?;
             if let Some(build) = &self.build {
                 let part = unit.folder(&build.folder, request)?;
-                if matches!(unit, Unit::Program) {
-                    for (index, name) in build.claims.iter().enumerate() {
-                        let page = graph
-                            .find(name)
-                            .filter(|&id| graph.graphs[id].interface.is_none())
-                            .ok_or_else(|| {
-                                format!("no public function '{name}' in the program object")
-                            })
-                            .and_then(|id| contracts::page(&graph.graphs[id], 0));
-                        let (suffix, text) = match page {
-                            Ok(text) => ("peli", text),
-                            Err(error) => ("error", error),
-                        };
-                        write(&part.join(format!("claim-{index}.{suffix}")), text)?;
-                    }
-                }
                 if let Some(host) = host {
                     host.save(&project, graph, &part, build.linux)?;
                     for (i, path) in build.hosts.iter().enumerate() {
@@ -97,13 +83,38 @@ impl Program {
                         output
                     }
                     _ => {
-                        let output = state.code.emit(graph, &unit.options(build.linux))?;
+                        let options = unit.options(build.linux, &build.keep_calls);
+                        let output = if build.without_search {
+                            state.code.emit_without_search(graph, &options)?
+                        } else {
+                            state.code.emit(graph, &options)?
+                        };
                         reused += output.reused;
                         &state.emitted.insert((request.clone(), output)).1
                     }
                 };
+                if matches!(unit, Unit::Program) {
+                    for (index, (name, exact)) in build.claims.iter().enumerate() {
+                        let page = graph
+                            .find(name)
+                            .filter(|&id| graph.graphs[id].interface.is_none())
+                            .ok_or_else(|| {
+                                format!("no public function '{name}' in the program object")
+                            })
+                            .and_then(|id| {
+                                let selected = &graph.graphs[id];
+                                let symbol = output.entries.get(name).unwrap_or(name);
+                                contracts::entry(selected, symbol, *exact)
+                            });
+                        let (suffix, text) = match page {
+                            Ok(text) => ("peli", text),
+                            Err(error) => ("error", error),
+                        };
+                        write(&part.join(format!("claim-{index}.{suffix}")), text)?;
+                    }
+                }
                 total += output.total;
-                write(&part.join("unit.o"), &output.object)?;
+                save_object(&part, unit, graph, listing, output)?;
             }
             Ok(())
         })?;
@@ -124,6 +135,18 @@ impl Program {
         let mut pending = true;
         for byte in io::stdin().lock().bytes() {
             let request = byte?;
+            if request == b'%' {
+                let mut loaded = Vec::new();
+                for (path, data) in inputs.loaded() {
+                    loaded.extend_from_slice(path.as_os_str().as_encoded_bytes());
+                    loaded.push(0);
+                    loaded.extend_from_slice(&pel_digest::sha256(data));
+                }
+                writeln!(out, "inputs {}", loaded.len())?;
+                out.write_all(&loaded)?;
+                out.flush()?;
+                continue;
+            }
             if request == b'@' {
                 let mut paths = Vec::new();
                 for path in inputs.paths() {
@@ -167,6 +190,8 @@ pub(crate) fn watch(
     let mut build = if executable {
         Some(Build {
             linux: target(&argument(&mut args)?)?,
+            without_search: false,
+            keep_calls: Vec::new(),
             folder: PathBuf::from(argument(&mut args)?),
             hosts: Vec::new(),
             imports: Vec::new(),
@@ -177,9 +202,21 @@ pub(crate) fn watch(
     };
     let mut links = BTreeMap::new();
     while let Some(name) = args.next() {
+        if name == "--without-search" {
+            let job = build
+                .as_mut()
+                .ok_or("--without-search needs an executable build")?;
+            job.without_search = true;
+            continue;
+        }
         if let Some(job) = &mut build {
-            if name == "--claim" {
-                job.claims.push(argument(&mut args)?);
+            if name == "--keep-call" {
+                job.keep_calls.push(argument(&mut args)?);
+                continue;
+            }
+            if matches!(name.as_str(), "--claim" | "--claim-result") {
+                job.claims
+                    .push((argument(&mut args)?, name == "--claim-result"));
                 continue;
             }
             if name == "--host" {

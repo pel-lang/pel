@@ -760,17 +760,14 @@ qed"#,
     }
 
     pub(super) fn image_holds(&mut self) {
-        let length = self.data.length_proof();
         if !self.data.blocks.is_empty() {
             return;
         }
-        let n = self.code.size;
+        let claim = self.data.image_claim(self.code.size);
         writeln!(
             self.out,
             r#"
-theorem exact_image: request body
-proof
-  have len "extent body = {n}" {{ {length} }}
+{claim}
   unfold [request_def, conforms_def]; rewrite [len]; intro
   apply from_returns
   {{ assumption }}

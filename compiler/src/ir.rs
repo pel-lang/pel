@@ -6,6 +6,62 @@ pub type Slot = usize;
 pub type Label = usize;
 pub const WORD: Type = Type::Number(Unit::WORD);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Comparison {
+    Eq,
+    Ne,
+    Lo,
+    Hs,
+    Hi,
+    Ls,
+}
+
+impl Comparison {
+    pub(crate) fn from_binary(op: Binary) -> Option<Self> {
+        Some(match op {
+            Binary::Eq => Self::Eq,
+            Binary::Ne => Self::Ne,
+            Binary::Lt => Self::Lo,
+            Binary::Le => Self::Ls,
+            Binary::Gt => Self::Hi,
+            Binary::Ge => Self::Hs,
+            _ => return None,
+        })
+    }
+
+    pub fn invert(self) -> Self {
+        match self {
+            Self::Eq => Self::Ne,
+            Self::Ne => Self::Eq,
+            Self::Lo => Self::Hs,
+            Self::Hs => Self::Lo,
+            Self::Hi => Self::Ls,
+            Self::Ls => Self::Hi,
+        }
+    }
+
+    pub fn swap(self) -> Self {
+        match self {
+            Self::Eq | Self::Ne => self,
+            Self::Lo => Self::Hi,
+            Self::Hs => Self::Ls,
+            Self::Hi => Self::Lo,
+            Self::Ls => Self::Hs,
+        }
+    }
+
+    pub fn test(self, a: u64, b: u64) -> bool {
+        match self {
+            Self::Eq => a == b,
+            Self::Ne => a != b,
+            Self::Lo => a < b,
+            Self::Hs => a >= b,
+            Self::Hi => a > b,
+            Self::Ls => a <= b,
+        }
+    }
+}
+
 impl Unit {
     pub fn width(self) -> usize {
         match self {
@@ -134,6 +190,7 @@ pub enum Op {
     Project(Slot),
     Install(Slot, Slot),
     Bind(Slot, Value),
+    LocalArray(Slot, usize),
     New(Slot),
     Vacant(Slot),
     Adopt(Slot),
@@ -143,6 +200,7 @@ pub enum Op {
     Release(Slot),
     Len(Value),
     Part(Value, Value, Value),
+    LeView(Value),
     Locate(Value, Value, Footprint),
     Read(Value, Lane),
     Write(Value, Lane, Value),
@@ -175,6 +233,20 @@ pub enum End {
     Fail(Value),
 }
 
+pub(crate) fn checked_success(b: &Block, test: Value) -> Option<&Step> {
+    let [.., checked, zero, eq] = b.steps.as_slice() else {
+        return None;
+    };
+    let Op::Binary(Binary::Eq, a, b) = eq.op else {
+        return None;
+    };
+    (checked.error == Some(a)
+        && matches!(zero.op, Op::Constant(0))
+        && zero.value == Some(b)
+        && eq.value == Some(test))
+    .then_some(checked)
+}
+
 #[derive(Debug)]
 pub struct Block {
     pub steps: Vec<Step>,
@@ -186,6 +258,7 @@ pub struct Block {
 pub struct Register {
     pub ty: Type,
     pub from: Option<Slot>,
+    pub(crate) assignment_base: bool,
 }
 
 #[derive(Debug)]
@@ -214,10 +287,21 @@ pub(crate) struct Iteration {
     pub high: Value,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InputCheck {
+    pub clause: usize,
+    pub iteration: Iteration,
+    pub exit: Label,
+}
+
 #[derive(Debug)]
 pub struct Graph {
+    pub(crate) input_checks: std::collections::BTreeMap<Label, InputCheck>,
     pub(crate) iterations: Vec<Iteration>,
     pub(crate) data: StaticData,
+    pub(crate) local_bytes: usize,
+    pub(crate) uses_local_array: bool,
+    pub(crate) uses_le_view: bool,
     pub interface: Option<Interface>,
     pub sig: Signature,
     pub file_line: usize,
@@ -229,7 +313,6 @@ pub struct Graph {
     pub(crate) obligations: crate::regions::Obligations,
     pub(crate) captures: crate::regions::Captures,
     pub contract: crate::contracts::Contract,
-    pub alternatives: Vec<(usize, String)>,
 }
 
 #[derive(Debug)]
@@ -245,6 +328,12 @@ impl Graph {
     }
 
     pub fn require_plain_image(&self) -> Result<(), String> {
+        if self.uses_le_view {
+            return Err("le_view is outside the machine page model".into());
+        }
+        if self.uses_local_array {
+            return Err("local arrays are outside the machine page model".into());
+        }
         if self.data != StaticData::Absent {
             return Err("static byte storage is outside the machine page model".into());
         }
@@ -278,6 +367,10 @@ impl Graph {
 
     pub fn symbol(&self) -> &str {
         &self.sig.symbol
+    }
+
+    pub(crate) fn body_symbol(&self) -> String {
+        format!("pel_body_{}", self.symbol())
     }
 
     pub fn info(&self) -> String {

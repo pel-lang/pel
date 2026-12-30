@@ -563,10 +563,10 @@ fn main() -> error {
         self.pel("check", self.page, "--object", self.obj, "--out", other, status=1)
         self.assertFalse(other.exists())
 
-    def test_choice_against_an_external_contract(self):
+    def test_body_against_an_external_contract(self):
         header = "fn space(used: usize, size: usize) -> usize stack 0 requires used <= size "
         self.page.write_text(header + "ensures used + result == size;")
-        self.source.write_text("impl space { choose; }")
+        self.source.write_text("impl space { return size - used; }")
         self.build()
         self.source.unlink()
         self.pel("check", self.page, "--object", self.obj, "--out", self.proof)

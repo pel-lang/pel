@@ -1,0 +1,6 @@
+fn first_difference(a: &[u8], b: &[u8]) -> usize
+    stack 0
+    requires a.len() == b.len()
+    ensures result <= a.len(),
+        result < a.len() ==> a[result] != b[result],
+        forall j in 0..result: a[j] == b[j];

@@ -30,12 +30,18 @@ struct Spot {
 }
 
 impl Site {
+    fn remember(self, sites: &mut Vec<Self>) {
+        sites.retain(|&site| site != self);
+        sites.insert(0, self);
+        sites.truncate(SITES);
+    }
+
     fn locate(self, src: &str, canonical: &str) -> Option<Spot> {
         let raw = src.split('\n').nth(self.line)?;
         let line = canonical.split('\n').nth(self.line)?;
         let words = scan(line).ok()?;
         let word = words.get(self.token)?.1;
-        if !scalar(word, word) {
+        if !replayable(word, word) {
             return None;
         }
         if raw != line {
@@ -57,6 +63,8 @@ pub(super) struct Local {
     source: Option<String>,
     renamed: Option<String>,
     sites: Vec<Site>,
+    comparison_misses: Vec<Site>,
+    replayed: bool,
     slots: Vec<Spot>,
     rounds: Vec<Round>,
     pub(super) program: Option<Function>,
@@ -64,9 +72,16 @@ pub(super) struct Local {
     expansion: usize,
 }
 
-fn scalar(left: &str, right: &str) -> bool {
+fn comparison(s: &str) -> bool {
+    matches!(s, "==" | "!=" | "<" | "<=" | ">" | ">=")
+}
+
+fn replayable(left: &str, right: &str) -> bool {
     let both = |s: &str| left.starts_with(s) && right.starts_with(s);
-    both("b\"") || both("b'") || literal::number(left).is_some() && literal::number(right).is_some()
+    both("b\"")
+        || both("b'")
+        || literal::number(left).is_some() && literal::number(right).is_some()
+        || comparison(left) && comparison(right)
 }
 
 enum Edit<'a> {
@@ -115,7 +130,7 @@ fn change<'a>(old: &str, new: &'a str) -> Option<Edit<'a>> {
             return None;
         }
         if x != y {
-            if found.is_some() || !scalar(x, y) {
+            if found.is_some() || !replayable(x, y) {
                 return None;
             }
             found = Some(Edit::Value(
@@ -133,6 +148,16 @@ fn change<'a>(old: &str, new: &'a str) -> Option<Edit<'a>> {
 }
 
 impl Local {
+    fn track_comparison(&mut self, site: Site) -> bool {
+        let admit = self.comparison_misses.is_empty() || self.comparison_misses.contains(&site);
+        site.remember(&mut self.comparison_misses);
+        if !admit && !self.replayed {
+            self.sites.clear();
+        }
+        self.replayed = false;
+        admit
+    }
+
     pub(super) fn update(&mut self, src: &str) -> bool {
         let Some(old) = self.source.as_ref() else {
             return false;
@@ -142,16 +167,20 @@ impl Local {
         }
         let Some(edit) = change(old, src) else {
             self.sites.clear();
+            self.comparison_misses.clear();
+            self.replayed = false;
             return false;
         };
         if !self.plain || src.len() + self.expansion > SOURCE {
             return false;
         }
         if let Edit::Value(site, token) = edit {
-            self.sites.retain(|s| *s != site);
-            self.sites.insert(0, site);
-            self.sites.truncate(SITES);
-            let Some(slot) = self.slots.iter().position(|s| s.site == site) else {
+            let slot = self.slots.iter().position(|s| s.site == site);
+            if slot.is_none() && comparison(token) && !self.track_comparison(site) {
+                return false;
+            }
+            site.remember(&mut self.sites);
+            let Some(slot) = slot else {
                 return false;
             };
             let Some(new) = self.renew(slot, token) else {
@@ -175,6 +204,7 @@ impl Local {
                 }
             }
             self.slots[slot].value = token.to_owned();
+            self.replayed = true;
         }
         if self.renamed.is_none() {
             self.renamed = self.source.take();
@@ -229,6 +259,7 @@ impl Local {
         }
         self.rounds.push(Round {
             starts: self.slots.iter().map(|slot| slot.start).collect(),
+            strings: self.slots.iter().any(|slot| slot.value.starts_with("b\"")),
             active: None,
             ready: Vec::new(),
             pool: Pool::default(),
@@ -402,6 +433,7 @@ impl Helper {
 
 pub(super) struct Round {
     starts: Vec<usize>,
+    pub(super) strings: bool,
     active: Option<Input>,
     ready: Vec<Helper>,
     pool: Pool,
@@ -534,5 +566,33 @@ impl Round {
         }
         self.ready
             .retain(|h| !h.sites.is_empty() || self.pool.affected(h.before.index));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Launch;
+    use super::SITES;
+
+    #[test]
+    fn infrequent_comparisons_do_not_fill_the_replay_slots() {
+        let mut session = Launch::default();
+        let mut signs = ["<"; SITES + 1];
+        for n in 0..=2 * signs.len() {
+            if n > 0 {
+                let index = (n - 1) % signs.len();
+                signs[index] = if n <= signs.len() { ">" } else { "<" };
+            }
+            let mut source = String::from("fn run(x: usize) -> usize {\n");
+            for (i, op) in signs.iter().enumerate() {
+                source.push_str(&format!("    if x {op} {i} {{ return {i}; }}\n"));
+            }
+            source.push_str("    return x;\n}");
+            let program = session.program(&source).unwrap();
+            assert!(program == crate::parse::parse(&source).unwrap());
+            let local = &session.chosen.local;
+            assert_eq!(local.slots.len(), usize::from(n == 1));
+            assert!(local.comparison_misses.len() <= SITES);
+        }
     }
 }

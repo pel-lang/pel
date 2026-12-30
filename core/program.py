@@ -90,7 +90,7 @@ LONG = "the arguments do not lie in order\\n"
 
 
 STUBS = {
-    "macos": """spawn:
+    "macos": """pel.threads.spawn:
     stp x29, x30, [sp, #-160]!
     stp x16, x17, [sp, #16]
     stp q8, q9, [sp, #32]
@@ -123,7 +123,7 @@ STUBS = {
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
-finish:
+pel.threads.finish:
     stp x29, x30, [sp, #-160]!
     stp x16, x17, [sp, #16]
     stp q8, q9, [sp, #32]
@@ -141,7 +141,7 @@ finish:
     ldp x29, x30, [sp], #160
     ret
 """,
-    "linux": """spawn:
+    "linux": """pel.threads.spawn:
     mov x9, x0
     mov x10, x1
     mov x11, x2
@@ -162,7 +162,7 @@ finish:
     mov x0, #0
     mov x8, #93
     svc #0
-finish:
+pel.threads.finish:
     add x9, x0, #64
 1:  ldar w2, [x9]
     cbz w2, 2f
@@ -179,8 +179,8 @@ STUBS["hosted"] = STUBS["macos"].replace("_pthread", "pthread")
 ENTRY = """    .p2align 4
     nop
     nop
-    b spawn
-    b finish
+    b pel.threads.spawn
+    b pel.threads.finish
 8:
 """
 
@@ -313,23 +313,34 @@ def split_ranges(ranges):
     return {name for start, size, name in ranges if following[start] < start + size}
 
 
-def code_ranges(body, symbols, system, rooms, spans=()):
-    symbols = tuple(symbols)
-    if not symbols:
-        return []
+FUNCTION_LABEL = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,254}")
+
+
+def reserved_labels(system, rooms):
     names = {"_mh_execute_header"} if system == "macos" else {"_start"}
     if system != "linux":
         names.add("main")
         if any(room[3] for room in rooms):
-            names.update(("spawn", "finish", "pthread_create", "pthread_join"))
+            names.update(("pthread_create", "pthread_join"))
+    return names
+
+
+def code_ranges(body, symbols, system, rooms, spans=()):
+    symbols = tuple(symbols)
+    if not symbols:
+        return []
+    reserved = reserved_labels(system, rooms)
+    names = set()
     ranges = []
     for row in symbols:
         try:
             name, offset, size = row
         except (TypeError, ValueError):
             raise ValueError("a function symbol needs a name, byte offset and size") from None
-        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,254}", name):
+        if not isinstance(name, str) or not FUNCTION_LABEL.fullmatch(name):
             raise ValueError(f"invalid function name {name!r}")
+        if name in reserved:
+            raise ValueError(f"the {system} startup reserves function name '{name}'")
         if name in names:
             raise ValueError(f"function name '{name}' is already used")
         if type(offset) is not int or type(size) is not int or offset < 0 or size <= 0 or offset % 4 or size % 4:
@@ -377,12 +388,23 @@ def fixed_size(n):
     return n
 
 
-def linux(body, rooms, folder, *, symbols=(), startup=prefix, fixed_entry=None, spans=()):
+def linux(body, rooms, folder, *, symbols=(), startup=prefix, fixed_entry=None, spans=(), fixed_start=False):
     fixed = fixed_entry is not None
-    if fixed:
+    if fixed_start:
+        if not fixed or any(room[2:] != (1, False) for room in rooms) or len(rooms) > 3:
+            raise ValueError("the Linux argument entry takes up to three mutable byte rooms")
+        n = fixed_size(sum(room[1] for room in rooms) or 1)
+        prefix_code = subprocess.check_output([TOOL, "fixed-start", *(str(room[1]) for room in rooms)])
+        boot, decoder = prefix_code[:24], prefix_code[24:]
+        retained = code_ranges(body, symbols, "linux", rooms, spans)
+        body = decoder + body
+        symbols = [(fixed_entry, 0, len(body))]
+        symbols.extend((name, start + len(decoder), size) for start, size, name in retained)
+        spans = {*spans, fixed_entry}
+    elif fixed:
         symbols = tuple(symbols) or [(fixed_entry, 0, len(body))]
     ranges = code_ranges(body, symbols, "linux", rooms, spans)
-    if fixed:
+    if fixed and not fixed_start:
         if len(rooms) != 1 or rooms[0][2:] != (1, False):
             raise ValueError("expected a single mutable byte room")
         n = fixed_size(rooms[0][1])
@@ -393,6 +415,7 @@ def linux(body, rooms, folder, *, symbols=(), startup=prefix, fixed_entry=None, 
             0xF2A00001 | (n >> 16) << 5,
             0x94000003, 0xD2800BC8, 0xD4000001,
         )
+    if fixed:
         if len(body) < 4 or CODE + HEAD + len(boot) + len(body) > FIXED_ADDRESS:
             raise ValueError("the executable needs code that fits below the fixed room")
     else:
@@ -422,9 +445,8 @@ def instructions(data):
     return text + "".join(f".byte {b:#x}\n" for b in data[end:])
 
 
-def hosted(body, rooms, folder, out, system, *more, local_name=False, symbols=(), spans=()):
+def hosted(body, rooms, folder, out, system, *more, local_name=False, symbols=(), spans=(), direct=False):
     ranges = code_ranges(body, symbols, system, rooms, spans)
-    parts = [start(system, rooms)]
     labels = {}
     shared = split_ranges(ranges) if spans and system == "macos" else ()
     for offset, size, name in ranges:
@@ -437,15 +459,34 @@ def hosted(body, rooms, folder, out, system, *more, local_name=False, symbols=()
             end_label = f".size {name}, {size}\n"
         labels.setdefault(offset, []).append(start_label)
         labels.setdefault(end, []).append(end_label)
-    at = 0
-    for pos, lines in sorted(labels.items()):
-        parts.append(instructions(body[at:pos]))
-        parts.extend(lines)
-        at = pos
-    parts.append(instructions(body[at:]))
-    text = "".join(parts)
-    made = assemble(text, folder, system)
+
+    def assembly(binary=None):
+        parts = [start(system, rooms)]
+        at = 0
+        for pos, lines in [*sorted(labels.items()), (len(body), ())]:
+            if pos > at:
+                if binary:
+                    parts.append(f'.incbin "{binary}", {at}, {pos - at}\n')
+                else:
+                    parts.append(instructions(body[at:pos]))
+            parts.extend(lines)
+            at = pos
+        return "".join(parts)
+
     cwd, name = (out.parent, out.name) if local_name else (None, out)
+    if direct and system == "macos" and not more:
+        with tempfile.NamedTemporaryFile(dir=folder) as image:
+            path = str(Path(image.name).absolute())
+            if re.fullmatch(r"[\w./ +-]+", path, re.ASCII):
+                image.write(body)
+                image.flush()
+                text = assembly(path)
+            else:
+                text = assembly()
+            command = ["cc", "-pthread", "-x", "assembler", "-", "-o", name]
+            subprocess.run(command, check=True, cwd=cwd, input=text.encode())
+        return
+    made = assemble(assembly(), folder, system)
     subprocess.run(["cc", "-pthread", made, *more, "-o", name], check=True, cwd=cwd)
 
 
@@ -584,6 +625,8 @@ def regions(text, isolate):
     for line in text.splitlines():
         name, offset, length = line.split("\t")
         symbols.append((name, int(offset), int(length)))
+    if tuple(isolate) == ("@*",):
+        return symbols
     names = (name[1:].removesuffix("+") if name.startswith("@") else name for name in isolate)
     if sorted(s[0] for s in symbols) != sorted(names):
         raise ValueError("the selected functions are missing from the executable")
@@ -702,18 +745,25 @@ class Builder:
         body, facts, symbols, reused, total = self.compile(chosen)
         link(
             body, sizes, folder, out, self.system, local_name, symbols, self.startup,
-            fixed_entry=self.function if fixed else None, isolate=self.isolate,
+            fixed_entry=self.function if fixed else None, isolate=self.isolate, direct=True,
         )
         self.observe()
         return facts, reused, total
 
 
-def link(body, sizes, folder, out, system, local_name, symbols, startup=prefix, *, fixed_entry=None, isolate=()):
+def link(body, sizes, folder, out, system, local_name, symbols, startup=prefix, *, fixed_entry=None, isolate=(), fixed_start=False, direct=False):
     spans = {n[1:-1] for n in isolate if n.startswith("@") and n.endswith("+")}
+    if tuple(isolate) == ("@*",):
+        reserved = reserved_labels(system, sizes)
+        symbols = [row for row in symbols if FUNCTION_LABEL.fullmatch(row[0]) and row[0] not in reserved]
+        spans = {name for name, _, _ in symbols}
     if system == "macos":
-        hosted(body, sizes, folder, out, "macos", local_name=local_name, symbols=symbols, spans=spans)
+        hosted(body, sizes, folder, out, "macos", local_name=local_name, symbols=symbols, spans=spans, direct=direct)
     else:
-        image = linux(body, sizes, folder, symbols=symbols, startup=startup, fixed_entry=fixed_entry, spans=spans)
+        image = linux(
+            body, sizes, folder, symbols=symbols, startup=startup,
+            fixed_entry=fixed_entry, spans=spans, fixed_start=fixed_start,
+        )
         Path(out).write_bytes(image)
         Path(out).chmod(0o755)
 
@@ -734,7 +784,7 @@ def show_facts(text):
         print("nothing was changed")
 
 
-def build(source, function, system, out, rooms, checks=None, grow=False, say=None, without="", facts=False, report=None, isolate=()):
+def build(source, function, system, out, rooms, checks=None, grow=False, say=None, without="", facts=False, report=None, isolate=(), fixed_start=False):
     if checks and system != SYSTEM:
         raise ValueError("tests at run time need the system of this machine")
     switches.check(TOOL.parent)
@@ -742,6 +792,10 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
         source = report.paths[0]
     text = Path(source).read_text()
     names, fixed = room_parameters(text, function, rooms, system)
+    if fixed_start and (fixed or system != "linux" or any(not n.startswith("@") for n in isolate) or checks or report):
+        raise ValueError("--fixed-start needs a Linux command line entry without isolated functions or runtime checks")
+    if fixed_start and (len(names) > 3 or any((width, crew) != (1, False) for _, width, crew in names)):
+        raise ValueError("--fixed-start accepts up to three mutable byte rooms after &[u8]")
     if fixed and checks:
         raise ValueError("runtime checks need a program with a command line")
     used = used_files(Path(source), system) if report is None else report.paths[1:]
@@ -775,15 +829,20 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
             command = [TOOL, f"compile-{checks}", folder / "chosen.pel", folder, "--system", system]
             subprocess.run(command, check=True)
         else:
+            labeled = None
             if isolate:
                 command = [TOOL, *left_out(without, ""), "compile-isolated", folder / "chosen.pel", folder, system, *isolate]
                 result = subprocess.run(command, capture_output=True, text=True)
                 if result.returncode:
                     raise ValueError(result.stderr.strip() or "could not isolate the requested functions")
                 symbols = regions((folder / "symbols.tsv").read_text(), isolate)
-                image = f"image {digest((folder / 'body.bin').read_bytes())}, no proof checked"
-            else:
+                labeled = (folder / "body.bin").read_bytes()
+            if labeled is None or fixed_start:
                 image = compiled(TOOL, folder / "chosen.pel", folder, without, system)
+                if labeled is not None and labeled != (folder / "body.bin").read_bytes():
+                    raise ValueError("helper labels would change the ordinary program image")
+            else:
+                image = f"image {digest(labeled)}, no proof checked"
             if say:
                 say(image)
             if facts:
@@ -798,7 +857,11 @@ def build(source, function, system, out, rooms, checks=None, grow=False, say=Non
             own = "macos" if system == "macos" else "hosted"
             hosted(body, sizes, folder, out, own, ROOT / "core/checks.c", local_name=local_name)
         else:
-            link(body, sizes, folder, out, system, local_name, symbols, fixed_entry=function if fixed else None, isolate=isolate)
+            link(
+                body, sizes, folder, out, system, local_name, symbols,
+                fixed_entry=function if fixed or fixed_start else None,
+                isolate=isolate, fixed_start=fixed_start,
+            )
     return found
 
 

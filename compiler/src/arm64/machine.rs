@@ -27,49 +27,7 @@ pub enum Alu {
     Lsr,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Cc {
-    Eq,
-    Ne,
-    Lo,
-    Hs,
-    Hi,
-    Ls,
-}
-
-impl Cc {
-    pub fn invert(self) -> Self {
-        match self {
-            Self::Eq => Self::Ne,
-            Self::Ne => Self::Eq,
-            Self::Lo => Self::Hs,
-            Self::Hs => Self::Lo,
-            Self::Hi => Self::Ls,
-            Self::Ls => Self::Hi,
-        }
-    }
-
-    pub fn swap(self) -> Self {
-        match self {
-            Self::Eq | Self::Ne => self,
-            Self::Lo => Self::Hi,
-            Self::Hs => Self::Ls,
-            Self::Hi => Self::Lo,
-            Self::Ls => Self::Hs,
-        }
-    }
-
-    pub fn test(self, a: u64, b: u64) -> bool {
-        match self {
-            Self::Eq => a == b,
-            Self::Ne => a != b,
-            Self::Lo => a < b,
-            Self::Hs => a >= b,
-            Self::Hi => a > b,
-            Self::Ls => a <= b,
-        }
-    }
-}
+pub(crate) use crate::ir::Comparison as Cc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Test(pub Cc, pub Arg, pub Arg);
@@ -90,7 +48,37 @@ pub enum Alternative {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Probe {
+    pub cc: Cc,
+    pub masked: bool,
+    pub a: Arg,
+    pub b: Arg,
+    pub scalar: bool,
+    pub width: usize,
+}
+
+impl Probe {
+    pub const BYTES: usize = 64;
+    pub const MASK_BYTES: usize = 16;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Expr {
+    Probe(Probe),
+    Bitmap {
+        base: Arg,
+        key: Arg,
+        weights: Arg,
+        cc: Cc,
+        wide: bool,
+    },
+    Tally {
+        base: Arg,
+        key: Arg,
+        cc: Cc,
+        wide: bool,
+    },
+    Trailing(Arg),
     Copy(Arg),
     Static(usize),
     Math(Alu, Arg, Arg),
@@ -135,8 +123,10 @@ pub struct Body {
     pub name: String,
     pub public: bool,
     pub params: Vec<Option<Reg>>,
+    pub input_bits: [u8; 8],
     pub blocks: Vec<Block>,
     pub frame: usize,
+    pub local_arrays: bool,
     pub registers: usize,
     pub at: Label,
 }
@@ -157,7 +147,22 @@ impl Expr {
     pub fn visit(&mut self, f: &mut impl FnMut(&mut Arg)) {
         match self {
             Self::Static(_) => {}
-            Self::Copy(a) | Self::Reverse(a, _) => f(a),
+            Self::Probe(probe) => {
+                f(&mut probe.a);
+                f(&mut probe.b);
+            }
+            Self::Bitmap {
+                base, key, weights, ..
+            } => {
+                f(base);
+                f(key);
+                f(weights);
+            }
+            Self::Tally { base, key, .. } => {
+                f(base);
+                f(key);
+            }
+            Self::Copy(a) | Self::Reverse(a, _) | Self::Trailing(a) => f(a),
             Self::Math(_, a, b) | Self::Flag(Test(_, a, b), _) => {
                 f(a);
                 f(b);
@@ -228,8 +233,10 @@ impl Body {
             name: name.into(),
             public,
             params: vec![],
+            input_bits: [64; 8],
             blocks: vec![Block::default()],
             frame: 0,
+            local_arrays: false,
             registers: 0,
             at: 0,
         }
@@ -245,6 +252,20 @@ impl Body {
         let r = self.reg();
         self.params.push(Some(r));
         Var(r)
+    }
+
+    pub fn parameter(&mut self, bytes: usize) -> Arg {
+        let slot = self.params.len();
+        let raw = self.argument();
+        if self.public && bytes < 8 {
+            let bits = bytes * 8;
+            if let Some(width) = self.input_bits.get_mut(slot) {
+                *width = bits as u8;
+            } else {
+                return self.math(Alu::And, raw, Num((1 << bits) - 1));
+            }
+        }
+        raw
     }
 
     pub fn space(&mut self, bytes: usize) -> Arg {

@@ -16,7 +16,7 @@ impl Work {
         let program = self.0.join("input.pel");
         fs::write(&program, source).unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pel-core"));
-        cmd.env_remove("PEL_SCALE");
+        cmd.env_remove("PEL_SCALE").env_remove("PEL_LANE_SCALE");
         if let Some(enabled) = scale {
             cmd.env("PEL_SCALE", enabled);
         }

@@ -249,6 +249,10 @@ impl Bytes {
         &self.data[self.range.clone()]
     }
 
+    pub(crate) fn offset(&self) -> usize {
+        self.range.start
+    }
+
     pub(crate) fn part(&self, lo: usize, hi: usize) -> Option<Self> {
         self.as_slice().get(lo..hi)?;
         Some(Self {
@@ -323,7 +327,6 @@ pub enum Action {
     Put(Expr, Expr),
     Do(Expr),
     Return(Vec<Expr>),
-    Choose,
     Fail(Expr),
     Block(Vec<Stmt>),
     Branch(Expr, Vec<Stmt>, Vec<Stmt>),

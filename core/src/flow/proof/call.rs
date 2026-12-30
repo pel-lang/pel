@@ -1117,12 +1117,12 @@ impl Writer<'_> {
                 "apply notes_lift; apply follow \"{done} q {before}\" {{ assumption }}"
             ));
         } else if self.behavior.events {
-            let pause = self
+            let (source, pause) = self
                 .behavior
                 .pause
                 .get(&k)
                 .ok_or("a call needs a source request rule")?;
-            let watch = format!("waiting_{tag} q {before} log");
+            let watch = format!("waiting_{source} q {before} log");
             let pay = super::events::payment(self.behavior.prefixes);
             let law = super::system::kernel(self.callees)?
                 .ok_or("a call needs a system")?

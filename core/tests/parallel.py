@@ -26,6 +26,7 @@ import execution_budget
 import execution_calls
 import execution_event_calls
 import execution_events
+import execution_loans
 import execution_local
 import execution_process
 import execution_replay
@@ -35,14 +36,20 @@ import execution_tree
 import execution_words
 import header_names
 import host_calls
+import layout_replay
 from paused import checked
 import program_symbols
+import projected_entries
 import read_claims
+import read_result
+import retained
 import shared
+import squeeze
 import stack_planning
 import submission
 import verification
 import wc_bytes
+import without_search
 import switches
 import verify
 
@@ -57,6 +64,7 @@ SUITES = {
     "execution_calls": (execution_calls, execution_calls.ExecutionCalls),
     "execution_event_calls": (execution_event_calls, execution_event_calls.EventCalls),
     "execution_events": (execution_events, execution_events.ExecutionEvents),
+    "execution_loans": (execution_loans, execution_loans.ExecutionLoans),
     "execution_local": (execution_local, execution_local.LocalCalls),
     "execution_process": (execution_process, execution_process.ProgramEntry),
     "execution_replay": (execution_replay, execution_replay.ExecutionReplay),
@@ -64,8 +72,14 @@ SUITES = {
     "execution_stack": (execution_stack, execution_stack.ExecutionStack),
     "execution_tree": (execution_tree, execution_tree.OrdinaryTree),
     "execution_words": (execution_words, execution_words.ExecutionWords),
+    "layout_replay": (layout_replay, layout_replay.LayoutReplay),
+    "projected_entries": (projected_entries, projected_entries.ProjectedEntries),
     "program_symbols": (program_symbols, program_symbols.ProgramSymbols),
+    "read_result": (read_result, read_result.ReadResult),
+    "squeeze": (squeeze, squeeze.Squeeze),
+    "without_search": (without_search, without_search.WithoutSearch),
     "read_claims": (read_claims, read_claims.ReadClaims),
+    "retained": (retained, retained.Retained),
     "header_names": (header_names, header_names.HeaderNames),
     "host_calls": (host_calls, host_calls.HostCalls),
     "verification": (verification, verification.Verification),

@@ -1,6 +1,8 @@
+mod interval;
 use crate::model::{Access, Cmp, Part, Width};
 use crate::parse::turn::visit;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Kind, Lemma, Line, Stmt};
+pub(super) use interval::intervals;
 use std::collections::BTreeSet;
 
 const SITES: usize = 4;

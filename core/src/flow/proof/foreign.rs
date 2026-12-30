@@ -74,6 +74,11 @@ struct Tested {
     direct: bool,
 }
 
+fn unsigned() -> String {
+    let logic = "{ assumption | arith | { split >> arith } | { intro; arith } | simp }";
+    format!("{{ {{ rewrite [unsigned_flags]; {logic} }} | {{ simp [aholds_def, or_both, xor_both]; {logic} }} }}")
+}
+
 impl Tested {
     fn apply(&self, takes: bool, to: &str, go: &str) -> String {
         let choose = if takes { "take_yes" } else { "take_no" };
@@ -86,8 +91,7 @@ impl Tested {
             }
             BranchRule::Flags(rule) => {
                 let value = if takes { "T" } else { "F" };
-                let logic = "{ assumption | arith | { split >> arith } | { intro; arith } | simp }";
-                let fallback = format!("{{ simp [aholds_def, or_both, xor_both]; {logic} }}");
+                let fallback = unsigned();
                 let read = if read.is_empty() { &fallback } else { read };
                 let call = format!(
                     "{rule}{given} \"{value}\" \"{jump}\" \"{to}\" {{ assumption }} {read}"
@@ -155,7 +159,7 @@ fn settled(raw: &str, out: &str, rule: &str, want: &str) -> String {
     match left == right {
         true => format!("{{ {raw}; assumption }}"),
         false => format!(
-            "{{ {raw}; {}; {{ {{ rewrite [raw, same] }} | {{ rewrite [raw]; {{ only; arith }} }} }} }}",
+            "{{ {raw}; {}; {{ {{ rewrite [raw, same] }} | {{ rewrite [raw]; {{ assumption | {{ only; arith }} }} }} }} }}",
             equal("same", out, want)
         ),
     }
@@ -1522,6 +1526,21 @@ impl Writer<'_> {
                     parts.push(show(value));
                 }
                 let proof = match size {
+                    3 if halves == 8 => {
+                        let mut steps = String::from("{ ");
+                        for (k, &x) in own.iter().enumerate() {
+                            let Node::Store(_, _, _, value, _) = self.flow.node(x) else {
+                                return Err(OPEN.into());
+                            };
+                            let Node::Load(_, region, offset, _) = self.flow.node(value) else {
+                                return Err(OPEN.into());
+                            };
+                            let dst = &spots[j * halves + k].1;
+                            let src = self.flow.place(region, offset, &plain);
+                            write!(steps, "apply transfer_octet \"{}\" \"{dst}\" \"{src}\" {{ arith }} {{ arith }} {{ arith }} {{ assumption | arith }} ", halves - k - 1).unwrap();
+                        }
+                        steps + "rewrite [store_def] }"
+                    }
                     _ if halves > 1 => {
                         let (a, b) = (&spots[j * halves].1, &spots[j * halves + 1].1);
                         let given = quoted(&[&before, a, &raw, &parts[0], &parts[1], b, &next]);
@@ -1762,7 +1781,7 @@ impl Writer<'_> {
 
     fn holding(&self, m: &Simulation, test: u8, holds: bool) -> Result<String, String> {
         if !SIGNED.contains(&test) {
-            return Ok("{ simp [aholds_def, or_both, xor_both]; { assumption | arith | { split >> arith } | { intro; arith } } }".into());
+            return Ok(unsigned());
         }
         let (a, b) = m.flags.clone().ok_or("missing compare")?;
         let own = if holds { "signed_true" } else { "signed_false" };
@@ -1926,12 +1945,25 @@ impl Writer<'_> {
     }
 
     pub(super) fn strays(&self, m: &Simulation, op: Insn) -> bool {
+        if self.code.flat.is_empty() {
+            return false;
+        }
         let base = match op {
-            Insn::Load(_, n, _, crate::model::Size::Byte)
-            | Insn::Store(_, n, _, crate::model::Size::Byte) => n,
+            Insn::Store(_, _, _, crate::model::Size::Double) if crate::flow::adopt::batched() => {
+                return true
+            }
+            Insn::Load(_, n, ..)
+            | Insn::Store(_, n, ..)
+            | Insn::Take(_, n, ..)
+            | Insn::Give(_, n, ..)
+            | Insn::Fetch(_, n, ..)
+            | Insn::Place(_, n, ..) => n,
+            Insn::LoadTwo(_, _, n, _) | Insn::StoreTwo(_, _, n, _) if !m.spots.contains_key(&n) => {
+                n
+            }
             _ => return false,
         };
-        !self.code.flat.is_empty() && self.region(&m.read(base)).is_err()
+        self.region(&m.read(base)).is_err()
     }
 
     pub(super) fn decides(&self, k: usize, op: Insn) -> bool {

@@ -1,17 +1,22 @@
 mod allocate;
 mod cache;
-mod choose;
+mod columns;
+mod conditions;
 mod encode;
 mod heap;
 mod inline;
 mod lower;
 mod machine;
+mod partition;
 mod platform;
 mod process;
 mod promote;
+mod region;
 mod runtime;
+mod select;
 mod simplify;
 mod ssa;
+mod synthesis;
 mod thread;
 
 pub use crate::calling::Abi;
@@ -30,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub struct Options<'a> {
     pub entry: Option<&'a str>,
+    pub keep_calls: &'a [String],
     pub linux: bool,
     pub assume_inputs: bool,
     pub hooks: bool,
@@ -38,11 +44,18 @@ pub struct Options<'a> {
 }
 
 struct Support<'a> {
+    keep_calls: &'a [String],
+    expanded: BTreeSet<String>,
+    entries: BTreeMap<String, String>,
     linux: bool,
     heap: heap::Heap<'a>,
     io: BTreeSet<&'static str>,
     disposals: BTreeSet<String>,
-    bytes: BTreeMap<&'a [u8], usize>,
+    bytes: BTreeMap<(usize, &'a [u8]), usize>,
+}
+
+fn literal(bytes: &crate::tree::Bytes) -> (usize, &[u8]) {
+    (bytes.offset() % 8, bytes.as_slice())
 }
 
 fn entry(target: &Graph, host: bool) -> Body {
@@ -57,56 +70,85 @@ fn entry(target: &Graph, host: bool) -> Body {
     b
 }
 
+fn attempt<T>(
+    enabled: bool,
+    mut build: impl FnMut(bool) -> Result<T, String>,
+) -> Result<T, String> {
+    if enabled {
+        if let Ok(result) = build(true) {
+            return Ok(result);
+        }
+    }
+    build(false)
+}
+
 pub fn emit(module: &Module, options: &Options<'_>) -> Result<Vec<u8>, String> {
-    compile(module, options)?.encode(options.linux)
+    Encoding::new(module, options)?.render(module, options, 0..module.graphs.len())
+}
+
+struct Assembly {
+    image: Object,
+    inlined: BTreeSet<String>,
+    entries: BTreeMap<String, String>,
+}
+
+impl Assembly {
+    fn encode(self, linux: bool, reused: usize) -> Result<Emitted, String> {
+        let mut direct = BTreeMap::new();
+        for target in &self.image.relocations {
+            if target.kind == crate::object::Kind::Branch26 {
+                *direct.entry(target.name.clone()).or_default() += 1;
+            }
+        }
+        Ok(Emitted {
+            object: self.image.encode(linux)?,
+            direct,
+            total: self.image.functions.len(),
+            reused,
+            inlined: self.inlined,
+            entries: self.entries,
+        })
+    }
+}
+
+pub fn program(
+    module: &Module,
+    options: &Options<'_>,
+    without_search: bool,
+) -> Result<Emitted, String> {
+    let plan = Encoding::new(module, options)?;
+    attempt(options.ranges && !without_search, |search| {
+        plan.group(module, options, 0..module.graphs.len(), search, generate)?
+            .encode(options.linux, 0)
+    })
 }
 
 pub fn compile(module: &Module, options: &Options<'_>) -> Result<Object, String> {
-    Encoding::new(module, options)?.group(module, options, 0..module.graphs.len(), generate)
+    Encoding::new(module, options)?.finish(module, options, 0..module.graphs.len(), Ok)
 }
 
-pub(crate) fn pick(
-    proposals: Vec<(crate::tree::Stmt, String)>,
-    mut lower: impl FnMut(crate::tree::Stmt) -> Result<Graph, String>,
-) -> Result<Graph, String> {
-    let mut unit = Module {
-        graphs: Vec::new(),
-        memory: crate::storage::Memory::new(&[])?,
-    };
-    let options = Options {
-        ranges: true,
-        ..Options::default()
-    };
-    let mut best = None;
-    let mut alternatives = Vec::new();
-    let mut seen = BTreeSet::new();
-    for (proposal, text) in proposals {
-        let g = lower(proposal)?;
-        if g.calls().next().is_some() {
-            return Err("a generated choice must be self-contained".into());
-        }
-        unit.graphs.push(g);
-        let native = compile(&unit, &options)?;
-        let candidate = unit.graphs.pop().unwrap();
-        let bytes = native.text.len();
-        if seen.insert(native.text) {
-            alternatives.push((bytes, text));
-            if best.as_ref().is_none_or(|(n, _)| bytes < *n) {
-                best = Some((bytes, candidate));
-            }
-        }
-    }
-    let (_, mut selected) = best.ok_or("no implementation satisfies the supported bounds")?;
-    alternatives.sort_by_key(|(bytes, _)| *bytes);
-    selected.alternatives = alternatives;
-    Ok(selected)
+pub fn compile_without_search(module: &Module, options: &Options<'_>) -> Result<Object, String> {
+    Ok(Encoding::new(module, options)?
+        .group(module, options, 0..module.graphs.len(), false, generate)?
+        .image)
 }
 
-fn generate(image: &mut Object, mut body: Body, optimize: bool) -> Result<(), String> {
-    if optimize {
-        ssa::run(&mut body);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pipeline {
+    Native,
+    Ordinary,
+    Search,
+}
+
+fn generate(image: &mut Object, mut body: Body, pipeline: Pipeline) -> Result<(), String> {
+    if pipeline != Pipeline::Native {
+        ssa::run(&mut body, pipeline == Pipeline::Search);
     }
-    encode::function(image, body)
+    if pipeline == Pipeline::Search {
+        encode::search(image, body)
+    } else {
+        encode::function(image, body)
+    }
 }
 
 pub(crate) struct Encoding {
@@ -131,6 +173,19 @@ impl Encoding {
         } else {
             None
         };
+        for name in options.keep_calls {
+            if options.entry != Some("main")
+                || name == "main"
+                || !module
+                    .graphs
+                    .iter()
+                    .any(|g| g.sig.public && g.interface.is_none() && g.symbol() == name)
+            {
+                return Err(format!(
+                    "--keep-call needs a public function in this program, got '{name}'"
+                ));
+            }
+        }
         let called = module.graphs.iter().flat_map(Graph::calls).collect();
         let params = module
             .graphs
@@ -157,8 +212,24 @@ impl Encoding {
         } else {
             self.live[range.clone()].iter().filter(|&&b| b).count()
         };
-        self.group(module, options, range, generate)?
-            .encode_group(options.linux, shared)
+        self.finish(module, options, range, |image| {
+            image.encode_group(options.linux, shared)
+        })
+    }
+
+    fn finish<T>(
+        &self,
+        module: &Module,
+        options: &Options<'_>,
+        range: std::ops::Range<usize>,
+        mut output: impl FnMut(Object) -> Result<T, String>,
+    ) -> Result<T, String> {
+        attempt(options.ranges, |search| {
+            output(
+                self.group(module, options, range.clone(), search, generate)?
+                    .image,
+            )
+        })
     }
 
     fn group(
@@ -166,23 +237,37 @@ impl Encoding {
         module: &Module,
         options: &Options<'_>,
         range: std::ops::Range<usize>,
-        mut emit: impl FnMut(&mut Object, Body, bool) -> Result<(), String>,
-    ) -> Result<Object, String> {
+        search: bool,
+        mut emit: impl FnMut(&mut Object, Body, Pipeline) -> Result<(), String>,
+    ) -> Result<Assembly, String> {
         let mut image = Object::default();
         let mut support = Support {
+            keep_calls: options.keep_calls,
+            expanded: BTreeSet::new(),
+            entries: if search && range.len() == module.graphs.len() {
+                conditions::entries(module, &self.live, options)
+            } else {
+                BTreeMap::new()
+            },
             linux: options.linux,
             heap: heap::Heap::new(&module.memory, options.hooks),
             io: BTreeSet::new(),
             disposals: BTreeSet::new(),
             bytes: BTreeMap::new(),
         };
+        if search && options.entry == Some("main") && range.len() == module.graphs.len() {
+            support.heap.columns = columns::Columns::choose(module, &self.live);
+        }
         let selected = range.clone().filter(|&i| self.live[i]);
         for i in selected.clone() {
             let g = &module.graphs[i];
             for s in g.blocks.iter().flat_map(|block| &block.steps) {
                 if let crate::ir::Op::Bytes(data) = &s.op {
-                    let bytes = data.as_slice();
-                    support.bytes.entry(bytes).or_insert_with(|| {
+                    let (offset, bytes) = literal(data);
+                    support.bytes.entry((offset, bytes)).or_insert_with(|| {
+                        let here = image.data.len();
+                        let pad = (offset + 8 - here % 8) % 8;
+                        image.data.resize(here + pad, 0);
                         let id = image.constants.len();
                         image.constants.push(Symbol {
                             name: format!("pel.bytes.{id}"),
@@ -200,22 +285,33 @@ impl Encoding {
             }
         }
         let ids = selected.clone().collect::<Vec<_>>();
+        let assumes_inputs = |i: usize| {
+            let g = &module.graphs[i];
+            options.assume_inputs
+                && g.sig.public
+                && !self.called.contains(&i)
+                && options.entry != Some(g.symbol())
+        };
         let mut bodies = Vec::with_capacity(range.len());
         for i in selected {
             let g = &module.graphs[i];
-            let assume = options.assume_inputs
-                && g.sig.public
-                && !self.called.contains(&i)
-                && options.entry != Some(g.symbol());
-            let mut body = lower::function(
+            let assume = assumes_inputs(i);
+            let (mut body, start) = lower::function(
                 module,
                 i,
                 &self.params,
                 &self.selection.bodies[i],
                 &mut support,
-                options.abi,
-                assume,
+                lower::Mode {
+                    abi: options.abi,
+                    assume,
+                    search,
+                    inherited: BTreeSet::new(),
+                },
             )?;
+            if let Some(entry) = start.filter(|_| search && !assume) {
+                synthesis::improve(g, &mut body, entry);
+            }
             promote::run(&mut body);
             bodies.push(body);
         }
@@ -223,32 +319,81 @@ impl Encoding {
         let root = self.entry.map(|id| module.graphs[id].symbol());
         let specialize = |caller: usize, at, callee: usize| {
             let id = ids[callee];
-            let Some(contextual) = self.selection.specialized(module, ids[caller], at, id) else {
-                return Ok(None);
+            let contextual = self.selection.specialized(module, ids[caller], at, id);
+            let inherited = if search && !assumes_inputs(ids[caller]) {
+                crate::range::inputs::reusable(
+                    &module.graphs[ids[caller]],
+                    at,
+                    &module.graphs[id],
+                    id,
+                )
+            } else {
+                BTreeSet::new()
             };
-            let mut body = lower::function(
+            if contextual.is_none() && inherited.is_empty() {
+                return Ok(None);
+            }
+            let (mut body, _) = lower::function(
                 module,
                 id,
                 &self.params,
-                &contextual,
+                contextual.as_ref().unwrap_or(&self.selection.bodies[id]),
                 &mut support,
-                options.abi,
-                false,
+                lower::Mode {
+                    abi: options.abi,
+                    assume: false,
+                    search,
+                    inherited,
+                },
             )?;
             promote::run(&mut body);
             Ok(Some(body))
         };
-        for body in inline::run(bodies, shared, root, specialize)? {
-            emit(&mut image, body, true)?;
+        let pipeline = if search {
+            Pipeline::Search
+        } else {
+            Pipeline::Ordinary
+        };
+        let project = (search && !shared && options.entry == Some("main")).then_some(&mut image);
+        let mut inlined = BTreeSet::new();
+        for body in inline::run(
+            bodies,
+            shared,
+            root,
+            project,
+            options.keep_calls,
+            &mut inlined,
+            specialize,
+        )? {
+            emit(&mut image, body, pipeline)?;
+        }
+        for (name, worker) in support.entries.clone() {
+            let id = module.find(&name).unwrap();
+            let (mut body, _) = lower::function(
+                module,
+                id,
+                &self.params,
+                &self.selection.bodies[id],
+                &mut support,
+                lower::Mode {
+                    abi: options.abi,
+                    assume: false,
+                    search,
+                    inherited: module.graphs[id].input_checks.keys().copied().collect(),
+                },
+            )?;
+            body.name = worker;
+            promote::run(&mut body);
+            emit(&mut image, body, pipeline)?;
         }
         for name in support.io {
-            emit(&mut image, runtime::io(name, options), false)?;
+            emit(&mut image, runtime::io(name, options), Pipeline::Native)?;
         }
         for target in support.disposals {
-            emit(&mut image, runtime::dispose(&target), false)?;
+            emit(&mut image, runtime::dispose(&target), Pipeline::Native)?;
         }
         for f in support.heap.finish() {
-            emit(&mut image, f, false)?;
+            emit(&mut image, f, Pipeline::Native)?;
         }
         if let Some(id) = self.entry.filter(|id| range.contains(id)) {
             emit(
@@ -261,10 +406,28 @@ impl Encoding {
                         .enumerate()
                         .any(|(i, g)| self.live[i] && g.adapter().is_some()),
                 ),
-                false,
+                Pipeline::Native,
             )?;
         }
-        Ok(image)
+        inlined.extend(support.expanded);
+        for name in options.keep_calls {
+            let target = support.entries.get(name).unwrap_or(name);
+            if inlined.contains(name)
+                || !image
+                    .relocations
+                    .iter()
+                    .any(|r| r.kind == crate::object::Kind::Branch26 && r.name == *target)
+            {
+                return Err(format!(
+                    "--keep-call needs a direct branch to '{name}' in this program"
+                ));
+            }
+        }
+        Ok(Assembly {
+            image,
+            inlined,
+            entries: support.entries,
+        })
     }
 }
 
@@ -272,6 +435,34 @@ impl Encoding {
 mod tests {
     use super::machine::*;
     use crate::object::Object;
+
+    #[test]
+    fn failed_object_output_retries_the_ordinary_group() {
+        let module = crate::build(
+            "pub fn reached(x:usize,y:usize)->usize requires x<=y {return x+(y-x);}
+             pub fn other(x:usize)->usize {return x;}",
+        )
+        .unwrap();
+        let options = super::Options {
+            ranges: true,
+            ..Default::default()
+        };
+        let plain = super::compile_without_search(&module, &options).unwrap();
+        let mut sizes = Vec::new();
+        let result = super::Encoding::new(&module, &options)
+            .unwrap()
+            .finish(&module, &options, 0..module.graphs.len(), |mut image| {
+                sizes.push(image.text.len());
+                if sizes.len() == 1 {
+                    image.functions[0].size = 0;
+                }
+                image.encode(options.linux)
+            })
+            .unwrap();
+        assert_eq!(sizes.len(), 2);
+        assert!(sizes[0] < sizes[1]);
+        assert_eq!(result, plain.encode(options.linux).unwrap());
+    }
 
     #[test]
     fn untouched_inputs_and_folded_checks_need_no_stack() {

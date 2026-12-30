@@ -1,0 +1,50 @@
+use system;
+use files;
+use streams;
+
+enum Line { Start, Text, AfterBlank }
+
+fn squeeze_lines(file: borrow InputFile, room: &mut [u8]) -> error with io
+    requires room.len() > 0
+{
+    let mut line = Line::Start;
+    loop {
+        let n = read_some(file.number, room)?;
+        if n == 0 { return 0; }
+        let mut out = 0;
+        for i in 0..n
+            invariant out <= i
+        {
+            let c = room[i];
+            if c != b'\n' {
+                line = Line::Text;
+            } else if line == Line::AfterBlank {
+                continue;
+            } else if line == Line::Start {
+                line = Line::AfterBlank;
+            } else {
+                line = Line::Start;
+            }
+            room[out] = c;
+            out += 1;
+        }
+        write_all(OUTPUT, room[..out])?;
+    }
+}
+
+fn squeeze_file(path: &[u8], room: &mut [u8]) -> error with io
+    requires path.len() > 0, path[path.len() - 1] == 0, room.len() > 0
+{
+    let file = input_file(path)?;
+    defer close_input(file)?;
+    return squeeze_lines(file, room);
+}
+
+pub fn squeeze(args: &[u8], room: &mut [u8]) -> usize with io
+    requires room.len() > 0
+{
+    let (from, end) = argument(args, 1);
+    if from == end || end >= args.len() || end + 1 != args.len() { return 2; }
+    if squeeze_file(args[from..], room) != 0 { return 1; }
+    return 0;
+}

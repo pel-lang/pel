@@ -1,4 +1,4 @@
-use super::super::{Simulation, Writer, TRY};
+use super::super::{Simulation, Writer, CLOSE, TRY};
 use super::{place, plain, quoted, Node, Term, JUMP, OPEN};
 use crate::arm::scalar::{At, Group};
 use crate::arm::{Double, Reg, Single, Trio, Vector, SLOT};
@@ -370,7 +370,7 @@ impl Writer<'_> {
         let form = form.skip(1).collect::<Vec<_>>();
         let (name, own) = form.split_first().ok_or(OPEN)?;
         let (base, read) = (m.read(n), self.looked(m));
-        let sum = "{ { apply wadd_small >> arith } | { simp [wsign_def, wtop_def, pow2_num, WORD_def]; unfold [WADD_def, WORD_def]; arith } }";
+        let sum = format!("{{ {{ apply wadd_small >> {{ {CLOSE} }} }} | {{ simp [wsign_def, wtop_def, pow2_num, WORD_def]; unfold [WADD_def, WORD_def]; arith }} }}");
         let power = "{ simp [pow2_num] }";
         let from = match (*name, own.first()) {
             ("Ws" | "Wsnear" | "Wsfar", _) => &own[1..],
@@ -472,7 +472,7 @@ impl Writer<'_> {
         self.line(format!("have lane{at} \"{value} < {limit}\" {{ apply lane_limit; simp [pow2_num] }}\n  have word{at} \"{value} < WORD\" {{ unfold [WORD_def]; arith }}"));
     }
 
-    pub(super) fn single(
+    pub(in crate::flow::proof) fn single(
         &mut self,
         m: &mut Simulation,
         at: usize,

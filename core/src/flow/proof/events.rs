@@ -27,9 +27,24 @@ pub(super) fn payment(prefixes: bool) -> &'static str {
     }
 }
 
-pub(super) fn proofs() -> &'static str {
-    let at = EVENTS.find("define notes ").unwrap();
-    &EVENTS[at..]
+fn definitions(tabled: bool) -> &'static str {
+    let next = if tabled {
+        "define notes "
+    } else {
+        "define conforms_events_data "
+    };
+    EVENTS.split_once(next).unwrap().0
+}
+
+pub(super) fn proofs(tabled: bool) -> &'static str {
+    let all = &EVENTS[definitions(true).len()..];
+    if tabled {
+        all
+    } else {
+        all.split_once("\ntheorem implements_events_data:")
+            .unwrap()
+            .0
+    }
 }
 
 pub(super) fn select(
@@ -37,70 +52,73 @@ pub(super) fn select(
     emitted: Option<&[Part]>,
     launch: Option<LinuxEntry>,
     prefixes: bool,
-) -> Result<(Behavior, Vec<behavior::Execution>), String> {
+) -> Result<(Behavior, Vec<behavior::Execution>, Vec<usize>), String> {
     let mut root = parse::observed(src, prefixes)?;
     crate::flow::prefix::expand(&mut root);
     if root.system.is_some() || !root.effects || root.helpers.is_empty() {
         return Err("choose a function that calls system declarations".into());
     }
-    for part in root.helpers.iter().chain([&root]) {
+    let all = root.helpers.iter().chain([&root]);
+    let tabled = all.clone().any(|part| !part.tables.is_empty());
+    if launch.is_some() && tabled {
+        return Err("a process proof needs an entry without embedded tables".into());
+    }
+    for (index, part) in all.enumerate() {
         let sig = &part.signature;
+        let internal = index < root.helpers.len() && part.system.is_none();
+        if internal && sig.stacked() != 0 {
+            sig.validate()?;
+        }
         if part.decreases.is_some()
             || part.team.is_some()
             || !part.pages.is_empty()
             || !part.locals.is_empty()
-            || !part.tables.is_empty()
             || sig.cleared
             || sig.crew().is_some()
             || sig.stack.is_some()
             || !sig.words.is_empty()
-            || sig.stacked() != 0
+            || (!internal && sig.stacked() != 0)
             || !sig.returned.is_empty()
             || !sig.beside.all.is_empty()
             || sig
                 .buffers
                 .iter()
-                .any(|b| b.ghost || b.shade() || b.stream())
+                .any(|b| b.shade() || (b.ghost && !b.table()))
             || sig
                 .scalars
                 .iter()
-                .any(|v| v.shade() || v.width.narrow().is_some())
+                .any(|v| v.shade() || (!internal && v.width.narrow().is_some()))
         {
             return Err(
-                "event rules need direct arguments and no private stack, tables or ghost state"
-                    .into(),
+                "event rules need direct arguments and no private stack or ghost state".into(),
             );
         }
     }
     let count = root.helpers.len() + 1;
-    if emitted.is_some_and(|parts| parts.len() != count) {
-        return Err("an event proof needs the helper calls in the ordinary code".into());
-    }
+    let mut remaining = emitted.unwrap_or_default().iter().peekable();
     let mut calls = Vec::new();
     let mut spent = Vec::new();
     let mut family = behavior::EventPaths::default();
     let mut paths = Vec::with_capacity(count);
     let mut rules = String::new();
-    let mut final_body = None;
     for (index, part) in root.helpers.iter().chain([&root]).enumerate() {
-        let actual = emitted.map(|parts| &parts[index]);
+        let private = index < root.helpers.len();
+        let actual = remaining.next_if(|p| p.law.name == part.name);
         if actual.is_some_and(|p| {
-            p.law.name != part.name
-                || p.system.is_some() != part.system.is_some()
-                || p.acts() != part.effects
-        }) {
+            p.system.is_some() != part.system.is_some() || p.acts() != part.effects
+        }) || emitted.is_some() && actual.is_none() && (part.effects || !private)
+        {
             return Err("an event proof needs matching calls and helper effects".into());
         }
         if let Some(sys) = &part.system {
             if part.results().len() != 2 {
                 return Err("expected a value and an error from a system call".into());
             }
-            calls.push((index + 1, build::contract(part, true)?, declare(part)?, sys));
-            family.system(part);
+            calls.push((index + 1, declare(part)?, sys));
+            family.system(part, build::contract(part, true)?);
             spent.push(prefixes);
             paths.push(behavior::Execution::default());
         } else {
-            let private = index < root.helpers.len();
             let body = build::unoptimized_calls(part, &root.helpers[..index], private, &spent)?;
             spent.push(prefixes && body.graph.passes(body.graph.order[0], None));
             if !prefixes
@@ -116,29 +134,33 @@ pub(super) fn select(
                 );
             }
             let fused = actual.map(|p| super::fused(&p.code)).unwrap_or_default();
-            let mut path = family.member(part, &body, private, actual.map(|p| &p.flow), &fused)?;
+            let mut path = family.member(part, body, private, actual.map(|p| &p.flow), &fused)?;
             rules.push_str(&std::mem::take(&mut path.rules));
-            paths.push(path);
-            if !private {
-                final_body = Some(body);
+            if emitted.is_none() || actual.is_some() {
+                paths.push(path);
             }
         }
     }
-    let body = final_body.ok_or("missing event caller")?;
+    if remaining.next().is_some() {
+        return Err("an event proof needs matching calls and helper effects".into());
+    }
     let kernel = calls
         .first()
         .ok_or("choose a function that calls system declarations")?
-        .3
+        .2
         .kernel;
-    if calls.iter().any(|(_, _, _, s)| s.kernel != kernel) {
+    if calls.iter().any(|(_, _, s)| s.kernel != kernel) {
         return Err("a program uses one kernel".into());
     }
-    let law = declare(&root)?;
+    let mut law = declare(&root)?;
+    if tabled {
+        law = behavior::literals::public(&root, &law)?;
+    }
     let mut before = law.library.definitions.clone();
-    before.push_str(&EVENTS[..EVENTS.len() - proofs().len()]);
+    before.push_str(definitions(tabled));
     let parts = calls
         .iter()
-        .map(|(tag, flow, law, sys)| (*tag, flow, law, *sys));
+        .map(|(tag, law, sys)| (*tag, family.graph(tag - 1), law, *sys));
     before.push_str(&system::protocol(parts));
     for (tag, ..) in &calls {
         writeln!(
@@ -153,10 +175,11 @@ define emitted{tag} (log:journal) (sent:num -> num) (h:num -> num) v e m later =
     before.push_str(&rules);
     let admitted = law.admitted();
     let promise = law.published(&law.clauses());
-    let ended = system::published(&body.graph);
+    let graph = family.graph(root.helpers.len());
+    let ended = system::published(graph);
     let extra = ended.formals;
     let mut names = HashMap::from([("after".to_string(), "m".to_string())]);
-    for k in body.graph.replies() {
+    for k in graph.replies() {
         names.insert(super::plain(super::Slot::Answer(k)), super::answer(k));
     }
     let values = names.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
@@ -164,16 +187,23 @@ define emitted{tag} (log:journal) (sent:num -> num) (h:num -> num) v e m later =
     let expected = ended.expected;
     let law = kernel.answer();
     let pay = payment(prefixes);
+    let kind = if tabled { "_data" } else { "" };
     let claim = format!(
-        "conforms_events {pay} waiting {} legal reply {law} admitted expected image",
+        "conforms_events{kind} {pay} waiting {} legal reply {law} admitted expected image",
         kernel.ring()
     );
+    let request = format!(
+        "(!R W. responds legal reply {law} R W /\\ funded {pay} reply {law} R W) ==> {claim}"
+    );
+    let request = match launch.and_then(|e| e.arguments) {
+        Some(args) => args.request(&request),
+        None => format!("define request image = {request};\n"),
+    };
     let reference = format!(
         r#"{before}define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {admitted};
 define agreed (r:num -> num) (h:num -> num) (answer:num) {extra}(after:num -> num) = {promise};
 define expected (r:num -> num) (h:num -> num) (log:journal) t = {expected} /\ {returned};
-define request image = (!R W. responds legal reply {law} R W /\ funded {pay} reply {law} R W) ==> {claim};
-"#
+{request}"#
     );
     let meaning = ended.meaning;
     let guarantee = match launch {
@@ -196,16 +226,22 @@ define definition_ok = safe_steps /\ offered;
             demands,
         },
         paths,
+        family.retained,
     ))
 }
 
-pub(super) fn ready(kernel: Kernel, parts: &[Part], pay: &str) -> String {
+pub(super) fn ready(
+    kernel: Kernel,
+    parts: &[Part],
+    number: impl Fn(usize) -> usize,
+    pay: &str,
+) -> String {
     let law = kernel.answer();
     let definitions = parts
         .iter()
         .enumerate()
         .filter(|(_, p)| p.system.is_some())
-        .map(|(i, _)| format!("asked{}_def", i + 1))
+        .map(|(i, _)| format!("asked{}_def", number(i)))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
@@ -294,6 +330,7 @@ impl Writer<'_> {
     pub(super) fn event_contract(
         &mut self,
         tag: usize,
+        source: usize,
         formals: &str,
         names: &str,
         ends: &[String],
@@ -312,13 +349,13 @@ impl Writer<'_> {
                 " (prior:journal)",
                 "",
                 "",
-                format!(" /\\ emitted{tag} prior r h {names} m log"),
+                format!(" /\\ emitted{source} prior r h {names} m log"),
             )
         };
         writeln!(self.out,r#"
-define need{tag} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {} /\ r 30 < WORD;
+define need{tag}{} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {} /\ r 30 < WORD;
 define give{tag} (r:num -> num) (h:num -> num) {formals}(after:num -> num){history} = {};
 define done{tag}{prefix} (r:num -> num) (h:num -> num) (log:journal) s = ?{names} m. settles s (\u. {}) m (r 30) /\ give{tag} r h {names} m{trail}{post};"#,
-            self.law.entry(),self.offered().join(" /\\ "),ends.join(" /\\ ")).unwrap();
+            self.spots(),self.law.entry(),self.offered().join(" /\\ "),ends.join(" /\\ ")).unwrap();
     }
 }

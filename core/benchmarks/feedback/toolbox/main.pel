@@ -1,0 +1,32 @@
+use process: argument_count, argument;
+use fields: run_field, run_mask;
+use location: run_location;
+use records: run_records;
+use size_diff: run_size_diff;
+use indexed_file: run_indexed_file;
+use cat: run_cat;
+use deframe: run_deframe;
+use reverse_lines: run_reverse_lines;
+use tail_bytes: run_tail_bytes;
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() { if a[i] != b[i] { return false; } }
+    return true;
+}
+
+fn main() -> error with io {
+    if argument_count() == 0 { return 22; }
+    let command = argument(0)?;
+    if same(command, "mask") { run_mask()?; return 0; }
+    if same(command, "field") { run_field()?; return 0; }
+    if same(command, "location") { run_location()?; return 0; }
+    if same(command, "records") { run_records()?; return 0; }
+    if same(command, "size_diff") { run_size_diff()?; return 0; }
+    if same(command, "indexed_file") { run_indexed_file()?; return 0; }
+    if same(command, "cat") { run_cat()?; return 0; }
+    if same(command, "deframe") { run_deframe()?; return 0; }
+    if same(command, "reverse_lines") { run_reverse_lines()?; return 0; }
+    if same(command, "tail_bytes") { run_tail_bytes()?; return 0; }
+    return 22;
+}

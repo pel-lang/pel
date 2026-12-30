@@ -1,0 +1,111 @@
+# Check a linked function on another machine
+
+`pel-accept` reads a proof and the executable as data. It never runs the
+program. The checking machine needs just this tool, a statement you have
+approved, the proof package and the executable. It can work offline without
+Pel source, a compiler, a prover or a cache.
+
+Here is a complete exchange for [the line index](../examples/location).
+Both preparation steps start at the root of a [built Pel tree](install.md)
+with fresh output paths. They can happen on separate machines.
+
+## Choose the claim
+
+As the recipient, choose the contract. Given sorted line starts,
+`after` should return the first index whose start exceeds `pos`, or the
+length if none does. Equal starts are allowed.
+
+This exchange checks the public entry. To check the entry used by a
+build with `--keep-call after`, choose `pel_body_after` in the declaration
+and in both readers' `--linked` arguments. Pass `--keep-call after` to
+`pel check` as well. The premise about sorted starts applies to both
+entries.
+
+```sh
+cat > after.peli <<'END'
+fn after(starts: &[u64], pos: usize) -> usize
+  stack 0
+  requires forall k in 1..starts.len(): starts[k - 1] <= starts[k]
+  ensures result <= starts.len(),
+          result < starts.len() ==> starts[result] > pos,
+          forall j in 0..result: starts[j] <= pos;
+END
+python3 -IB core/offer.py claim after.peli approved
+python3 -IB core/check/submission.py --identify approved --show > statement.json
+python3 -IB -m json.tool statement.json
+```
+
+This one-time preparation uses `pel-core` and `pel-prover` to translate
+your declaration and the local machine model into the files in `approved/`.
+It needs no implementation. Review the target and the translated definitions,
+including the input conditions (`asked`) and result (`wanted`). If you rely
+on the translation, include those tools in your [trust boundary](../core/README.md#trust-boundary).
+
+Identification reports `Accepted: false` because no implementation has
+been checked yet. Once you approve the statement, save its `Claim` identifier.
+
+```sh
+python3 -IB -c 'import json
+print(json.load(open("statement.json"))["Claim"])' > after.pin
+```
+
+Keep `approved/` and `after.pin` under your control. A sender who chooses
+both can choose what the proof means. The pin identifies the statement,
+so you can reuse it across builds. Choose the symbol separately.
+
+## Send the proof and program
+
+The author builds the example and exports the proof in the
+[portable format](../core/check/format.md).
+
+```sh
+bin/pel check examples/location after --exact-result --out proof
+python3 -IB core/offer.py pack proof package --compact
+cp proof/program location
+```
+
+Send `package/` and the unstripped executable `location`. Keep the executable
+outside the package. The package contains only `body.bin` and numbered proofs.
+
+## Check the files
+
+Use your own `pel-accept` for the checking host. You can copy it from
+`target/release/` or build it alone with Go using `sh core/check/build.sh`.
+Put it beside your `approved/` and `after.pin` and the received
+`package/` and `location`. On a stable copy of the files, run
+
+```sh
+read -r pin < after.pin
+./pel-accept --still --verify approved "$pin" package --linked location after
+```
+
+Require a successful exit and `Accepted` set to `true`. Check that `Claim`
+matches your pin, `Symbol` is `after` and `Linked` is the SHA-256 of the
+executable you intend to use. `Image` and `Bytes` identify the proved bytes
+at that symbol. ELF requires the exact function size. On Mach-O the proof
+covers that many bytes starting at the symbol. `--still` also checks for
+stack pointer changes and uses of register x18.
+
+A caller can change while this proof still passes. Its executable digest
+will change. **Only `after` is covered.** The caller must supply sorted
+starts. The index validator, batch processing and file handling remain open.
+
+For a [second independent reader](../core/check/README.md), copy
+`hol/check.py`, `core/check/submission.py`, `core/check/linked.py` and
+`core/check/still.py` from your trusted tree, preserving their paths.
+Use Python 3.10 or later with its standard library.
+
+```sh
+python3 -IB core/check/submission.py --still --verify approved "$pin" package --linked location after
+```
+
+### Also check an object file
+
+To check the complete symbol in a specific object, ask for the original
+`proof/` directory too. In your [full Pel tree](programming.md#checking-a-linked-function),
+use your declaration and the chosen files. This command starts
+`pel-prover` to prepare the local model and statement.
+
+```sh
+bin/pel verify proof after.peli --object proof/component.o --program location
+```

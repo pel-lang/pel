@@ -24,6 +24,104 @@ fn resolve(mut value: Arg, aliases: &[Option<Arg>]) -> Arg {
     value
 }
 
+fn postorder(users: &[Vec<usize>]) -> Vec<usize> {
+    let mut seen = vec![false; users.len()];
+    let mut order = Vec::with_capacity(users.len());
+    let mut stack = Vec::new();
+    for root in 0..users.len() {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        stack.push((root, users[root].iter()));
+        while let Some((i, edges)) = stack.last_mut() {
+            if let Some(&j) = edges.next() {
+                if !seen[j] {
+                    seen[j] = true;
+                    stack.push((j, users[j].iter()));
+                }
+            } else {
+                order.push(*i);
+                stack.pop();
+            }
+        }
+    }
+    order
+}
+
+fn collapse_cycles(
+    phis: &[Phi],
+    preds: &[Vec<Label>],
+    outputs: &[BTreeMap<Reg, Arg>],
+    aliases: &mut [Option<Arg>],
+) {
+    let pending = phis
+        .iter()
+        .filter(|p| aliases[p.reg].is_none())
+        .collect::<Vec<_>>();
+    let n = pending.len();
+    if n < 2 {
+        return;
+    }
+    let mut index = vec![n; aliases.len()];
+    for (i, p) in pending.iter().enumerate() {
+        index[p.reg] = i;
+    }
+    let node = |v| match v {
+        Var(r) if index[r] < n => Some(index[r]),
+        _ => None,
+    };
+    let inputs = |i: usize| {
+        let p = pending[i];
+        preds[p.block]
+            .iter()
+            .map(move |&from| outputs[from][&p.original])
+    };
+    let mut users = vec![Vec::new(); n];
+    for i in 0..n {
+        for arg in inputs(i) {
+            if let Some(j) = node(resolve(arg, aliases)) {
+                users[j].push(i);
+            }
+        }
+    }
+    let mut component = vec![n; n];
+    let mut members = Vec::new();
+    for root in postorder(&users).into_iter().rev() {
+        if component[root] != n {
+            continue;
+        }
+        members.clear();
+        members.push(root);
+        component[root] = root;
+        let mut source = None;
+        let mut same = true;
+        let mut next = 0;
+        while next < members.len() {
+            let i = members[next];
+            next += 1;
+            for arg in inputs(i) {
+                let value = resolve(arg, aliases);
+                if let Some(j) = node(value) {
+                    if component[j] == n {
+                        component[j] = root;
+                        members.push(j);
+                    }
+                    if component[j] == root {
+                        continue;
+                    }
+                }
+                same &= source.replace(value).is_none_or(|prior| prior == value);
+            }
+        }
+        if let Some(value) = source.filter(|_| same) {
+            for &i in &members {
+                aliases[pending[i].reg] = Some(value);
+            }
+        }
+    }
+}
+
 type Edge = (Label, Label);
 fn insert(body: &mut Body, changes: BTreeMap<Edge, Vec<Inst>>) {
     for ((i, j), mut ops) in changes {
@@ -47,7 +145,7 @@ fn insert(body: &mut Body, changes: BTreeMap<Edge, Vec<Inst>>) {
     }
 }
 
-pub fn run(body: &mut Body) {
+pub fn run(body: &mut Body, search: bool) {
     let order = body.order();
     let mut preds = vec![Vec::new(); body.blocks.len()];
     for &i in &order {
@@ -151,6 +249,9 @@ pub fn run(body: &mut Body) {
             break;
         }
     }
+    if search {
+        collapse_cycles(&phis, &preds, &outputs, &mut aliases);
+    }
     let mut rename = |a: &mut Arg| *a = resolve(*a, &aliases);
     for &i in &order {
         let b = &mut body.blocks[i];
@@ -186,4 +287,32 @@ pub fn run(body: &mut Body) {
         *ops = prefix;
     }
     insert(body, moves);
+}
+
+#[test]
+fn a_large_cycle_needs_one_external_definition() {
+    let n = 4096;
+    let phis = (0..n)
+        .map(|reg| Phi {
+            block: 2,
+            original: reg,
+            reg,
+        })
+        .collect::<Vec<_>>();
+    let preds = [vec![], vec![], vec![0, 1]];
+    let back = (0..n)
+        .map(|i| (i, Var((i + 1) % n)))
+        .collect::<BTreeMap<_, _>>();
+    let mut edges = [back.clone(), back];
+    let solve = |edges: &[BTreeMap<Reg, Arg>]| {
+        let mut aliases = vec![None; n];
+        collapse_cycles(&phis, &preds, edges, &mut aliases);
+        aliases
+    };
+    assert!(solve(&edges).iter().all(Option::is_none));
+    edges[0].insert(0, Num(42));
+    edges[0].insert(n / 2, Num(42));
+    assert!(solve(&edges).iter().all(|&v| v == Some(Num(42))));
+    edges[0].insert(n / 2, Num(41));
+    assert!(solve(&edges).iter().all(Option::is_none));
 }

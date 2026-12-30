@@ -1,0 +1,60 @@
+fn decode[T](data:&[u8])->(&[T],error) {
+    return (le_view[T](data)?,0);
+}
+
+pub fn observe(data:&[u8], start:usize, end:usize)->(usize,error) {
+    let words = decode[u32](data[start..end])?;
+    return (inspect_words(words),0);
+}
+
+pub fn sample(data:&[u8], width:usize, i:usize)->(usize,error) {
+    if width == 1 { return (le_view[u8](data)?[i],0); }
+    if width == 2 { return (le_view[u16](data)?[i],0); }
+    if width == 4 { return (le_view[u32](data)?[i],0); }
+    return (le_view[u64](data)?[i],0);
+}
+
+pub fn recover(data:&[u8])->usize {
+    match try le_view[u16](data) {
+        ok(words) { return words.len(); }
+        error(code) { return 1000 + code; }
+    }
+}
+
+pub fn change(data:&mut[u8], start:usize, end:usize)->error {
+    data[0] = 99;
+    let words = le_view[u32](data[start..end])?;
+    let n = words.len();
+    data[1] = n;
+    return 0;
+}
+
+pub fn local(value:usize)->(usize,error) {
+    let mut data = local_array[u8](24);
+    data[8: le u64] = value;
+    let words = decode[usize](data[8..16])?;
+    data[7] = 1;
+    return (words[0],0);
+}
+
+pub fn owned(value:usize)->(usize,error) with alloc {
+    let mut data = allocate[u8](8)?;
+    data[0: le u64] = value;
+    let words = le_view[usize](data)?;
+    return (words[0],0);
+}
+
+const POOL: &[u8] = "!abcdefgh?";
+const OFFSET: &[u8] = POOL[1..9];
+const TWO: &[u8] = "!?abcdefgh"[1..][1..];
+const ALIGNED: &[u8] = "12345678abcdefgh"[8..];
+
+pub fn literal(i:usize)->(usize,error) {
+    if i == 0 { return ("odd".len(),0); }
+    if i == 1 { return (le_view[u64]("abcdefgh")?[0],0); }
+    if i == 2 { return (le_view[u64](OFFSET)?[0],0); }
+    if i == 3 { return (le_view[u64](POOL[1..9])?[0],0); }
+    if i == 4 { return (le_view[u16](TWO)?[0],0); }
+    if i == 5 { return (le_view[u32](TWO)?[0],0); }
+    return (le_view[u64](ALIGNED)?[0],0);
+}

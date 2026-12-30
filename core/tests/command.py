@@ -759,13 +759,13 @@ pub fn outside(n: usize) -> usize { return pages(n); }
                 _, err = run.communicate(timeout=10)
             self.assertNotIn(b"Traceback", err)
 
-    def test_background_checks_require_isolated_functions(self):
+    def test_background_checks_require_watched_programs(self):
         source = self.work / "entry.pel"
         source.write_text("pub fn app(args: &[u8]) -> usize with io stack 64 { return 0; }\n")
         paired = ("--watch", "--prove", "--isolate", "f")
         for args in [
-            ("--prove",), ("--watch", "--prove"), ("--watch", "--json"),
-            ("--prove", "--isolate", "f"), ("--watch", "--prove", "--locate", "f"),
+            ("--prove",), ("--watch", "--prove", "--library"), ("--watch", "--json"),
+            ("--prove", "--isolate", "f"), ("--prove", "--locate", "f"),
             (*paired, "--isolate", "f"), (*paired, "--without", "vectors"),
             (*paired, "--json", "--facts"), (*paired, "--library")
         ]:
@@ -1649,6 +1649,42 @@ pub fn caller(x: usize) -> usize
                 with self.subTest(name=name):
                     self.assertNotEqual(done.returncode, 0)
                     self.assertIn("unknown setting PEL_UNKNOWN", done.stderr)
+
+    def test_version_follows_the_built_tools(self):
+        tools = self.work / "installed tools"
+        tools.mkdir()
+        self.assertIn("tools missing", switches.version(tools))
+        for name in switches.BINARIES:
+            (tools / name).write_bytes(name.encode())
+        self.assertIn("metadata unavailable", switches.version(tools))
+        source = self.work / "archive"
+        source.mkdir()
+        (source / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3-dev"\n')
+        (self.work / ".git").mkdir()
+        with mock.patch.object(switches, "ROOT", source), mock.patch.dict(os.environ, PEL_COMMIT=""):
+            with mock.patch.object(subprocess, "run", side_effect=AssertionError):
+                switches.record_toolchain(tools)
+        original = switches.version(tools)
+        self.assertRegex(original, r"^pel 1\.2\.3-dev \(build [0-9a-f]{16}\)$")
+        tools = tools.rename(self.work / "relocated")
+        self.assertEqual(switches.version(tools), original)
+        for name in switches.BINARIES:
+            with self.subTest(name=name):
+                (tools / name).write_bytes(b"different")
+                self.assertIn("tools changed", switches.version(tools))
+                (tools / name).write_bytes(name.encode())
+        with mock.patch.dict(os.environ, PEL_COMMIT="12345678+"):
+            switches.record_toolchain(tools)
+        current = switches.version(tools)
+        self.assertIn("commit 12345678+", current)
+        self.assertIn(original.split("build ")[1][:16], current)
+        manifest = tools / "toolchain.json"
+        metadata = json.loads(manifest.read_bytes())
+        for field, value in (("version", "\n"), ("tools", []), ("revision", None)):
+            manifest.write_text(json.dumps(metadata | {field: value}))
+            self.assertNotIn("build " + original.split("build ")[1][:16], switches.version(tools))
+        manifest.write_text("{")
+        self.assertIn("metadata unavailable", switches.version(tools))
 
     def test_every_proof_names_its_switches(self):
         (self.work / "pair.pel").write_text(PAIR)

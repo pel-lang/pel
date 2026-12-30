@@ -281,11 +281,6 @@ pub(crate) fn single(
     Ok((f, parser.uses))
 }
 
-pub(crate) fn declaration(text: &str) -> Checked<(Function, Expr)> {
-    let (f, frame) = interface(text)?;
-    Ok((f, frame.ok_or("missing changes clause")?))
-}
-
 pub(crate) fn interface(text: &str) -> Checked<(Function, Option<Expr>)> {
     let mut p = Parser::new(tokens(text)?, vec![]);
     p.receiver = true;
@@ -1223,10 +1218,7 @@ impl<'a> Parser<'a> {
             self.locals.truncate(mark);
             Action::For(id, lo, hi, body)
         } else {
-            let action = if self.at("choose") && self.ts[self.i + 1].text == ";" {
-                self.i += 1;
-                Action::Choose
-            } else if self.eat("return") {
+            let action = if self.eat("return") {
                 let result = if self.eat("(") {
                     let first = self.expr(0)?;
                     if self.eat(",") {
@@ -1391,7 +1383,16 @@ impl<'a> Parser<'a> {
             if self.eat("(") {
                 if !matches!(
                     text,
-                    "old" | "take" | "move" | "allocate" | "resize" | "drop" | "read" | "write"
+                    "old"
+                        | "take"
+                        | "move"
+                        | "allocate"
+                        | "local_array"
+                        | "le_view"
+                        | "resize"
+                        | "drop"
+                        | "read"
+                        | "write"
                 ) {
                     self.reference(Token { line, text });
                 }

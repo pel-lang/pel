@@ -7,17 +7,17 @@ use pel_core::parse::Launch;
 use std::cell::OnceCell;
 use std::io::{self, BufRead, Read, Write};
 
-fn read<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
+pub fn read<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
     let mut data = [0; N];
     input.read_exact(&mut data)?;
     Ok(data)
 }
 
-fn count(input: &mut impl Read) -> io::Result<u32> {
+pub fn count(input: &mut impl Read) -> io::Result<u32> {
     read(input).map(u32::from_be_bytes)
 }
 
-fn counted(output: &mut impl Write, text: &str) -> io::Result<()> {
+pub fn counted(output: &mut impl Write, text: &str) -> io::Result<()> {
     let n = u32::try_from(text.len()).map_err(io::Error::other)?;
     output.write_all(&n.to_be_bytes())?;
     output.write_all(text.as_bytes())
@@ -37,13 +37,13 @@ fn diagnostic(source: &str, error: String) -> String {
 }
 
 #[derive(PartialEq)]
-struct Snapshot {
-    source: String,
-    files: Vec<String>,
+pub struct Snapshot {
+    pub source: String,
+    pub files: Vec<String>,
 }
 
 impl Snapshot {
-    fn read(input: &mut impl Read) -> io::Result<Result<Self, String>> {
+    pub fn read(input: &mut impl Read) -> io::Result<Result<Self, String>> {
         let imports = count(input)?;
         let mut text = || -> io::Result<_> {
             let n = u64::from(count(input)?);
@@ -122,7 +122,7 @@ impl Selected {
     }
 }
 
-fn refused(output: &mut impl Write, error: &str) -> io::Result<()> {
+pub fn refused(output: &mut impl Write, error: &str) -> io::Result<()> {
     output.write_all(&[1])?;
     counted(output, error)
 }

@@ -278,3 +278,32 @@ fn paired_word_writes_use_the_scalar_loop_for_full_groups_and_the_tail() {
         assert_ne!(selected, behavior(&source.replace(a, b)).unwrap().reference);
     }
 }
+
+#[test]
+fn packed_store_helpers_have_distinct_span_lemmas() {
+    let src = r"fn fill(a: &mut [u64], value: usize) -> usize {
+    for i in 0..a.len() { a[i] = value; }
+    return a.len();
+}
+fn clear(a: &mut [u64]) -> usize {
+    for i in 0..a.len() { a[i] = 0; }
+    return a.len();
+}
+fn initialize(left: &mut [u64], right: &mut [u64], value: usize) -> usize {
+    let n = fill(left, value);
+    let m = clear(right);
+    return n.wrapping_add(m);
+}";
+    let proof = compile(src, Goal::Execution).unwrap().candidate;
+    for stem in ["span_path", "prefix_store"] {
+        let mut names = std::collections::BTreeSet::new();
+        for line in proof.lines().filter_map(|l| l.strip_prefix("theorem ")) {
+            if line.starts_with(stem) {
+                let (name, _) = line.split_once(':').unwrap();
+                assert!(names.insert(name), "duplicate {name}");
+                assert!(proof.contains(&format!("apply {name} ")));
+            }
+        }
+        assert_eq!(names.len(), 2);
+    }
+}

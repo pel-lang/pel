@@ -53,6 +53,13 @@ def _index(data, executable, mirrors, retained):
     return index
 
 
+def retained_names(data):
+    try:
+        return _index(data, True, False, True).keys()
+    except (IndexError, ValueError, struct.error, objects.Unread):
+        raise Rejected("cannot read the executable's function names") from None
+
+
 class MissingSymbol(Rejected):
     pass
 

@@ -2591,7 +2591,9 @@ For a function that makes system calls, [`--events`](../core/author/events.md)
 checks the order, arguments, allowed replies, memory changes and result.
 `--program` binds the named function to its position in an executable.
 To include the Linux launcher, use [`--process`](../core/author/events.md#linux-program-entry)
-on an entry with one fixed byte room. Both modes require a return for
+on an entry with one fixed byte room, or build with
+[`--fixed-start`](../core/author/events.md#reading-the-initial-command-line)
+for a command line and up to three fixed byte rooms. Both modes require a return for
 every allowed sequence of replies. For a stream of unbounded length,
 add [`--prefixes`](../core/author/events.md#streams-with-no-fixed-end)
 to both commands. This checks progress to the next request or return

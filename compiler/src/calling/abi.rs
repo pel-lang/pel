@@ -149,6 +149,7 @@ impl Plan {
                     | Op::Len(..)
                     | Op::Read(..)
                     | Op::Part(..)
+                    | Op::LeView(_)
                     | Op::Locate(..)
                     | Op::Fits(..)
                     | Op::Not(..)

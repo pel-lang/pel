@@ -18,6 +18,7 @@ impl Settings {
     fn options(self, symbol: &str) -> arm64::Options<'_> {
         arm64::Options {
             entry: self.executable.then_some(symbol),
+            keep_calls: &[],
             assume_inputs: self.assume_inputs,
             hooks: self.hooks,
             linux: self.linux,

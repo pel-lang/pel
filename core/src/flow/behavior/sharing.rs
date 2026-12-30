@@ -95,11 +95,13 @@ impl<'a> Terms<'a> {
             at = emitted.blocks[k].above;
         }
         let rules = rules.join(", ");
-        let basic = "{ assumption | simp | arith }";
+        let solve = "simp | arith | { diffs; arith }";
         let check = if rules.is_empty() {
-            basic.to_owned()
+            format!("{{ assumption | {solve} }}")
         } else {
-            format!("{{ assumption | {{ unfold [{rules}]; {basic} }} | simp | arith }}")
+            format!(
+                "{{ assumption | {{ unfold [{rules}]; {{ assumption | {solve} }} }} | {solve} }}"
+            )
         };
         let checks = if prefix.is_empty() {
             format!(" >> {check}")
@@ -110,7 +112,8 @@ impl<'a> Terms<'a> {
         if rules.is_empty() {
             return step;
         }
-        format!("{facts}have source_step \"{result}\" {{ {step} }}; unfold_at source_step [{rules}]; {{ assumption | {{ unfold [{rules}]; assumption }} }}")
+        let forwarded = if facts.is_empty() { "" } else { " | close" };
+        format!("{facts}have source_step \"{result}\" {{ {step} }}; unfold_at source_step [{rules}]; {{ assumption | {{ unfold [{rules}]; assumption }}{forwarded} }}")
     }
 }
 

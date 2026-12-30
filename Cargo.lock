@@ -4,11 +4,14 @@ version = 4
 
 [[package]]
 name = "pel-compiler"
-version = "0.1.1"
+version = "0.2.0-dev"
+dependencies = [
+ "pel-digest",
+]
 
 [[package]]
 name = "pel-core"
-version = "0.1.1"
+version = "0.2.0-dev"
 dependencies = [
  "pel-digest",
  "pel-logic",
@@ -16,19 +19,19 @@ dependencies = [
 
 [[package]]
 name = "pel-digest"
-version = "0.1.1"
+version = "0.2.0-dev"
 
 [[package]]
 name = "pel-hol"
-version = "0.1.1"
+version = "0.2.0-dev"
 
 [[package]]
 name = "pel-logic"
-version = "0.1.1"
+version = "0.2.0-dev"
 
 [[package]]
 name = "pel-prover"
-version = "0.1.1"
+version = "0.2.0-dev"
 dependencies = [
  "pel-digest",
  "pel-hol",

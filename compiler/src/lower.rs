@@ -26,16 +26,16 @@ pub(crate) fn make(source: &crate::specialize::Concrete) -> Result<(Module, Inst
     for (id, f) in source.functions.iter().enumerate() {
         graphs.push(emit(&source.records, &memory, &instances, id, f)?);
     }
-    static_dependencies(&mut graphs);
+    storage_dependencies(&mut graphs)?;
     Ok((Module { graphs, memory }, instances))
 }
 
-fn static_dependencies(graphs: &mut [Graph]) {
+fn storage_dependencies(graphs: &mut [Graph]) -> Result<()> {
     let mut pending = (0..graphs.len())
-        .filter(|&i| graphs[i].data != StaticData::Absent)
+        .filter(|&i| graphs[i].data != StaticData::Absent || graphs[i].uses_le_view)
         .collect::<Vec<_>>();
-    if pending.is_empty() {
-        return;
+    if pending.is_empty() && graphs.iter().all(|g| g.local_bytes == 0) {
+        return Ok(());
     }
     let mut callers = vec![Vec::new(); graphs.len()];
     for (id, graph) in graphs.iter().enumerate() {
@@ -45,12 +45,41 @@ fn static_dependencies(graphs: &mut [Graph]) {
     }
     while let Some(callee) = pending.pop() {
         for &caller in &callers[callee] {
-            if graphs[caller].data == StaticData::Absent {
+            let data = graphs[callee].data != StaticData::Absent
+                && graphs[caller].data == StaticData::Absent;
+            let view = graphs[callee].uses_le_view && !graphs[caller].uses_le_view;
+            if data {
                 graphs[caller].data = StaticData::Callee;
+            }
+            if view {
+                graphs[caller].uses_le_view = true;
+            }
+            if data || view {
                 pending.push(caller);
             }
         }
     }
+    let mut visited = vec![None; graphs.len()];
+    for root in 0..graphs.len() {
+        if graphs[root].local_bytes == 0 {
+            continue;
+        }
+        graphs[root].uses_local_array = true;
+        pending.extend(&callers[root]);
+        while let Some(i) = pending.pop() {
+            if i == root {
+                return Err(format!(
+                    "line {}: local_array is not supported in recursive functions",
+                    graphs[i].file_line
+                ));
+            }
+            if visited[i].replace(root) != Some(root) {
+                graphs[i].uses_local_array = true;
+                pending.extend(&callers[i]);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn rebuild(
@@ -67,7 +96,19 @@ pub(crate) fn rebuild(
         Ok(graph) => graph,
         Err(error) => return Some(Err(error)),
     };
-    match (graph.data, module.graphs[id].data) {
+    let old = &module.graphs[id];
+    let direct = old.uses_le_view
+        && old
+            .blocks
+            .iter()
+            .flat_map(|b| &b.steps)
+            .any(|s| matches!(s.op, Op::LeView(_)));
+    if graph.local_bytes != old.local_bytes || graph.uses_le_view != direct {
+        return None;
+    }
+    graph.uses_local_array = old.uses_local_array;
+    graph.uses_le_view = old.uses_le_view;
+    match (graph.data, old.data) {
         (StaticData::Local(_), StaticData::Local(_)) => {}
         (StaticData::Local(_), _) | (_, StaticData::Local(_)) => return None,
         (_, before) => graph.data = before,
@@ -108,7 +149,11 @@ fn emit(
     }
     let graph = Graph {
         iterations: Vec::new(),
+        input_checks: BTreeMap::new(),
         data: StaticData::Absent,
+        local_bytes: 0,
+        uses_local_array: false,
+        uses_le_view: false,
         interface: match &f.specification {
             Specification::Imported(text) => Some(Interface {
                 name: f.name.clone(),
@@ -136,20 +181,7 @@ fn emit(
         obligations: Default::default(),
         captures: Default::default(),
         contract: crate::contracts::validate(f, &decl, records)?,
-        alternatives: Vec::new(),
     };
-    if let [Stmt {
-        kind: Action::Choose,
-        line,
-    }] = f.body.as_slice()
-    {
-        let candidates = crate::range::choices(&graph, *line)?;
-        return crate::arm64::pick(candidates, |body| {
-            let mut candidate = f.clone();
-            candidate.body = vec![body];
-            emit(records, memory, instances, id, &candidate)
-        });
-    }
     let mut build = Build {
         graph,
         seal: f.seal,
@@ -189,10 +221,27 @@ fn emit(
         }
     }
     build.stage_result(&f.body)?;
-    for guard in &f.requires {
+    for (clause, guard) in f.requires.iter().enumerate() {
         build.line = guard.line;
-        let pred = build.truth(guard)?;
-        build.emit(Op::Guard(pred), None, None, false)?;
+        if let Kind::Forall(name, lo, hi, test) = &guard.kind {
+            let at = build.at.unwrap();
+            let region = build.block();
+            build.close(End::Jump(region));
+            build.at = Some(region);
+            let iteration = build.counted(name, lo, hi, Counted::Check(test))?;
+            let exit = build.at.unwrap();
+            build.graph.input_checks.insert(
+                at,
+                InputCheck {
+                    clause,
+                    iteration,
+                    exit,
+                },
+            );
+        } else {
+            let pred = build.truth(guard)?;
+            build.push(Op::Guard(pred), None, None);
+        }
     }
     let entry = build.at.unwrap();
     build.graph.body = (entry, build.graph.blocks[entry].steps.len());
@@ -219,6 +268,11 @@ struct Loop {
     next: Label,
     exit: Option<Label>,
     scope: usize,
+}
+
+enum Counted<'a> {
+    Body(&'a [Stmt]),
+    Check(&'a Expr),
 }
 
 struct Build<'a, 'b> {
@@ -271,7 +325,11 @@ impl Build<'_, '_> {
     }
     fn reg(&mut self, ty: Type, from: Option<Slot>) -> Value {
         let id = self.graph.regs.len();
-        self.graph.regs.push(Register { ty, from });
+        self.graph.regs.push(Register {
+            ty,
+            from,
+            assignment_base: false,
+        });
         id
     }
     fn push(&mut self, op: Op, value: Option<Value>, error: Option<Value>) {
@@ -479,7 +537,9 @@ impl Build<'_, '_> {
                 Ok(self.raw(Op::Bytes(bytes.clone()), ty, Some(root)))
             }
             Kind::Number(n, unit, _) => Ok(self.raw(Op::Constant(*n), Type::Number(*unit), None)),
-            Kind::Forall(..) => Err(self.error("quantifiers are only available in postconditions")),
+            Kind::Forall(..) => {
+                Err(self.error("use forall in ensures or as a complete requires clause"))
+            }
             Kind::Truth(b) => Ok(self.raw(Op::Constant(u64::from(*b)), Type::Bool, None)),
             Kind::Name(_) | Kind::Field(..) => {
                 let p = self.operand(x)?;
@@ -557,10 +617,28 @@ impl Build<'_, '_> {
                 }
                 Ok(self.load(p))
             }
-            Kind::Call(n, _, args, q) => self
-                .call(n, args, *q)?
+            Kind::Call(n, spec, args, q) => self
+                .call(n, spec, args, *q)?
                 .ok_or_else(|| self.error("expected a result")),
         }
+    }
+    fn le_view(&mut self, types: &[Type], args: &[Expr]) -> Result<Value> {
+        let ([Type::Number(unit)], [source]) = (types, args) else {
+            return Err(self.error("le_view needs one unsigned integer type and one byte slice"));
+        };
+        if !unit.integer() {
+            return Err(self.error("le_view needs an unsigned integer type"));
+        }
+        let (v, element, _) = self.slice(source)?;
+        if element != Unit::BYTE {
+            return Err(self.error("le_view needs a byte slice"));
+        }
+        self.graph.uses_le_view = true;
+        self.checked(
+            Op::LeView(v),
+            Type::View(*unit, false),
+            self.graph.regs[v].from,
+        )
     }
     fn buffer(&mut self, e: &Expr) -> Result<(Slot, Unit)> {
         let p = self.buffer_place(e)?;
@@ -571,11 +649,22 @@ impl Build<'_, '_> {
             _ => Err(self.error(format!("'{}' needs to own a mutable buffer", b.name))),
         }
     }
-    fn call(&mut self, name: &str, args: &[Expr], q: bool) -> Result<Option<Value>> {
+    fn call(
+        &mut self,
+        name: &str,
+        spec: &Arguments,
+        args: &[Expr],
+        q: bool,
+    ) -> Result<Option<Value>> {
         if q && !self.can_propagate() {
             return Err(self.error("propagating an error needs a fallible result"));
         }
         match (name, args, q) {
+            ("le_view", _, true) => self.le_view(&spec.types, args).map(Some),
+            ("le_view", _, false) => {
+                Err(self.error("use le_view with ? in a fallible function or with match try"))
+            }
+            ("local_array", _, _) => Err(self.error("local_array needs a direct let mut binding")),
             ("move", [x], false) => {
                 let p = self.place(x)?;
                 if !self.graph.places[p].ty.scalar() {
@@ -638,6 +727,66 @@ impl Build<'_, '_> {
             }
         }
     }
+    fn counted(
+        &mut self,
+        name: &str,
+        start: &Expr,
+        end: &Expr,
+        work: Counted<'_>,
+    ) -> Result<Iteration> {
+        let before = self.names.len();
+        let lo = self.word(start)?;
+        let hi = self.word(end)?;
+        self.trim(before);
+        let i = self.bind(name, WORD, false, None)?;
+        self.push(Op::Bind(i, lo), None, None);
+        let head = self.block();
+        let entry = self.block();
+        let next = self.block();
+        let exit = self.block();
+        let iteration = Iteration {
+            enter: self.at.unwrap(),
+            first: entry,
+            next,
+            cursor: i,
+            low: lo,
+            high: hi,
+        };
+        self.close(End::Jump(head));
+        self.at = Some(head);
+        let cursor = self.load(i);
+        let cond = self.raw(Op::Binary(Binary::Lt, cursor, hi), Type::Bool, None);
+        self.close(End::Branch(cond, entry, exit));
+        self.at = Some(entry);
+        self.loops.push(Loop {
+            next,
+            exit: Some(exit),
+            scope: self.names.len(),
+        });
+        match work {
+            Counted::Body(stmts) => {
+                self.graph.iterations.push(iteration);
+                self.scope(stmts)?;
+            }
+            Counted::Check(test) => {
+                let pred = self.condition(test)?;
+                self.push(Op::Guard(pred), None, None);
+            }
+        }
+        self.loops.pop();
+        if self.at.is_some() {
+            self.close(End::Jump(next));
+        }
+        self.at = Some(next);
+        let one = self.num(1);
+        let inc = self.raw(Op::Binary(Binary::Add, cursor, one), WORD, None);
+        self.push(Op::Bind(i, inc), None, None);
+        self.close(End::Jump(head));
+        self.at = Some(exit);
+        self.names.truncate(before);
+        Ok(iteration)
+    }
+
     fn scope(&mut self, stmts: &[Stmt]) -> Result<()> {
         let start = self.names.len();
         let registered = self.guards.len();
@@ -680,6 +829,12 @@ impl Build<'_, '_> {
         }
         Ok(())
     }
+    fn binding_name(&self, name: &str) -> Result<()> {
+        if self.lookup_name(name).is_some() || matches!(name, "result" | "error") {
+            return Err(self.error(format!("duplicate or reserved binding '{name}'")));
+        }
+        Ok(())
+    }
     fn initialize(
         &mut self,
         name: &str,
@@ -687,6 +842,7 @@ impl Build<'_, '_> {
         annotation: Option<Type>,
         x: &Expr,
     ) -> Result<()> {
+        self.binding_name(name)?;
         if let Some(access) = self.indexed(x)? {
             return self.read_element(&access, name, mutable, annotation, false);
         }
@@ -761,9 +917,52 @@ impl Build<'_, '_> {
         Ok(())
     }
 
+    fn local_array(
+        &mut self,
+        name: &str,
+        mutable: bool,
+        annotation: Option<Type>,
+        types: &[Type],
+        args: &[Expr],
+        propagate: bool,
+    ) -> Result<()> {
+        const LIMIT: usize = 2048;
+        if !self.loops.is_empty() {
+            return Err(self.error("declare local_array outside the loop"));
+        }
+        if !mutable || propagate {
+            return Err(self.error("local_array needs let mut without error propagation"));
+        }
+        let [Type::Number(unit)] = types else {
+            return Err(self.error("local_array needs an unsigned integer element type"));
+        };
+        let [Expr {
+            kind: Kind::Number(count, _, _),
+            ..
+        }] = args
+        else {
+            return Err(self
+                .error("local_array length must be a positive integer literal or named constant"));
+        };
+        let ty = Type::View(*unit, true);
+        if annotation.is_some_and(|t| t != ty) {
+            return Err(self.error("local_array provides a mutable slice of its element type"));
+        }
+        if *count == 0 {
+            return Err(self.error("local_array length must be positive"));
+        }
+        if *count > ((LIMIT - self.graph.local_bytes) / unit.width()) as u64 {
+            return Err(self.error(format!("local arrays exceed {LIMIT} bytes per function")));
+        }
+        let count = *count as usize;
+        self.graph.local_bytes += (count * unit.width()).next_multiple_of(8);
+        let p = self.bind(name, ty, true, None)?;
+        self.push(Op::LocalArray(p, count), None, None);
+        Ok(())
+    }
+
     fn stmt(&mut self, action: &Action) -> Result<()> {
         match action {
-            Action::Choose => return Err(self.error("choose must be the entire function body")),
             Action::Match(kind, subject, arms) => self.matching(*kind, subject, arms)?,
             Action::Using(name, acquisition) => self.acquire(name, acquisition)?,
             Action::Let {
@@ -772,7 +971,22 @@ impl Build<'_, '_> {
                 annotation,
                 init,
                 ..
-            } => self.declaration(name, *mutable, *annotation, init)?,
+            } => {
+                if let Kind::Call(f, spec, args, q) = &init.kind {
+                    if f == "local_array" {
+                        self.binding_name(name)?;
+                        return self.local_array(
+                            name,
+                            *mutable,
+                            *annotation,
+                            &spec.types,
+                            args,
+                            *q,
+                        );
+                    }
+                }
+                self.declaration(name, *mutable, *annotation, init)?;
+            }
             Action::Put(place, x) => {
                 if let Some(access) = self.indexed(place)? {
                     return self.write_element(&access, x);
@@ -784,10 +998,10 @@ impl Build<'_, '_> {
                 self.assign(p, x)?;
             }
             Action::Do(x) => {
-                let Kind::Call(name, _, args, q) = &x.kind else {
+                let Kind::Call(name, spec, args, q) = &x.kind else {
                     return Err(self.error("expected a call"));
                 };
-                if self.call(name, args, *q)?.is_some() {
+                if self.call(name, spec, args, *q)?.is_some() {
                     return Err(self.error("unused result"));
                 }
             }
@@ -866,47 +1080,7 @@ impl Build<'_, '_> {
                 self.at = self.loops.pop().unwrap().exit;
             }
             Action::For(name, start, end, body) => {
-                let before = self.names.len();
-                let lo = self.word(start)?;
-                let hi = self.word(end)?;
-                self.trim(before);
-                let i = self.bind(name, WORD, false, None)?;
-                self.push(Op::Bind(i, lo), None, None);
-                let head = self.block();
-                let entry = self.block();
-                let next = self.block();
-                let exit = self.block();
-                self.graph.iterations.push(Iteration {
-                    enter: self.at.unwrap(),
-                    first: entry,
-                    next,
-                    cursor: i,
-                    low: lo,
-                    high: hi,
-                });
-                self.close(End::Jump(head));
-                self.at = Some(head);
-                let cursor = self.load(i);
-                let cond = self.raw(Op::Binary(Binary::Lt, cursor, hi), Type::Bool, None);
-                self.close(End::Branch(cond, entry, exit));
-                self.at = Some(entry);
-                self.loops.push(Loop {
-                    next,
-                    exit: Some(exit),
-                    scope: self.names.len(),
-                });
-                self.scope(body)?;
-                self.loops.pop();
-                if self.at.is_some() {
-                    self.close(End::Jump(next));
-                }
-                self.at = Some(next);
-                let one = self.num(1);
-                let inc = self.raw(Op::Binary(Binary::Add, cursor, one), WORD, None);
-                self.push(Op::Bind(i, inc), None, None);
-                self.close(End::Jump(head));
-                self.at = Some(exit);
-                self.names.truncate(before);
+                self.counted(name, start, end, Counted::Body(body))?;
             }
             Action::Break | Action::Continue => {
                 let block = *self

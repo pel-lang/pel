@@ -108,15 +108,30 @@ fn positions(data: &[u8], marker: u8) -> (Vector[usize], error) with alloc {
 - `Buffer[T]` owns its storage. `allocate[T](n)?` returns zero-initialized elements.
   `resize(buffer, n)?` preserves the common prefix. An allocation failure leaves
   the old buffer intact. `move(value)` transfers a named owner.
+- `let mut bins = local_array[usize](256);` creates a zeroed exclusive slice
+  in the current function without calling the allocator. Use an unsigned
+  integer type and a positive literal or named constant as the length.
+  Declare it outside loops and recursive functions. You may lend it to a
+  helper. A view into it cannot leave the function. The
+  [local storage limits](../compiler/README.md#local-arrays) apply to each
+  activation.
 - `&[T]` is a shared view and `&mut [T]` an exclusive one. Pass a buffer directly
   or lend a subrange such as `input[2..]`. A call can return a view of its input.
   Use the view for the last time before resizing or moving the owner.
+  A temporary view also keeps its loan while later arguments and indices
+  are evaluated. Finish overlapping writes before taking the view.
 - `with alloc` permits allocation and release. `with io` also permits I/O.
   A function without either effect can still modify exclusive inputs.
 - `u8`, `u16`, `u32`, `u64` and `usize` are unsigned. Arithmetic uses 64-bit words.
   Out-of-range narrowing and indexing fail with status 34. Overflow fails with 75.
   In an infallible function a failed check traps. `data[i: le u16]` reads two
   little-endian bytes at byte offset `i`. Use `be` for big-endian.
+- `let words = le_view[u32](data[8..])?;` borrows little-endian integers
+  directly from a byte slice. The result is a read-only `&[u32]`. No data is
+  copied. The start address and byte count must be multiples of four unless
+  the slice is empty. Invalid layouts return status 22. Use `match try` to
+  handle that error locally. Other [unsigned widths](../compiler/README.md#little-endian-views)
+  follow the same rule. For unaligned data, use a byte field instead.
 - Use `x.wrapping_add(y)`, `x.wrapping_sub(y)` or `x.wrapping_mul(y)` for the low
   64 bits. `x.add_high(y)` returns the carry bit and `x.mul_high(y)` returns the
   upper 64 bits of a full product. These operations also work in constants and
@@ -194,6 +209,19 @@ Its deterministic hash can give linear lookup time for adversarial inputs.
 copyable values and a strict ordering function. A call such as
 `stable_sort[Row, u8, fn earlier](data, rows)?` keeps ties in their input order.
 Allocation failure leaves the rows untouched.
+
+For a numeric order, supply a pure function of type `fn(&[C], T) -> usize`.
+For example, `stable_sort_by_key[Row, u8, fn change](data, rows, true)?`
+orders rows by decreasing key. Pass `false` for increasing order. Ties stay
+in their original order in either direction. The key must be valid for
+every row and may be evaluated several times.
+
+For two or more rows the key sort allocates one scratch slice of the same
+length before writing to the rows. The 256 `usize` offsets use 2 KiB of local
+stack space. To provide both workspaces and avoid allocating, call
+`stable_sort_by_key_with[Row, u8, fn change](data, rows, true, scratch, offsets)?`.
+If either slice is too short this returns status 28 and changes nothing.
+Both key sorts return immediately for zero or one row.
 
 [Integer conversion](../lib/digits.pel) works in bases 2 through 36.
 `parse_uint(text, base)?` reads ASCII digits in either case. It rejects signs,
@@ -298,48 +326,70 @@ There is no crash durability guarantee.
 The [streaming reader](../examples/cat/main.pel) copies files one block
 at a time. The [indexed archive](../examples/indexed_file/) uses positional
 I/O to stream a single value from a larger file.
+The [key-value store](../examples/store/README.md) appends updates and
+deletions to a log. Try reopening it, then check the linked functions
+that measure records and compare keys.
 An OS error can occur after a partial read or write. Propagating the error
 does not undo earlier effects.
 
-## Choosing an implementation
+## What a contract permits
 
-Sometimes a caller only needs a result within a range. To place a block
-of `count` bytes in a gap, any offset that leaves the block inside the
-gap will do.
+The implementation determines the program’s behavior. A contract can
+give the compiler more ways to preserve that behavior at lower cost.
 
 ```pel
 pub fn place(start: usize, count: usize, end: usize) -> usize
     requires start <= end, count <= end - start
     ensures start <= result, result + count <= end
 {
-    choose;
+    return end - count;
 }
 ```
 
-The compiler can return `start` or compute `end - count`. It picks a
-body at compile time. The choice can change on a rebuild. If callers
-depend on a particular offset, specify it or write the body explicitly.
-An ordinary `return` still determines the value even when the contract
-permits other answers.
+This function places a block at the right end of a gap.
+The contract permits other positions, including `start`.
+Calling `place(2, 3, 9)` still returns `6`.
 
-A relation can also have just one answer. With `requires used <= size`
-and `ensures used + result == size`, the compiler can derive
-`return size - used;`.
+A precondition becomes useful once it has been checked or established
+by the caller. A postcondition can suggest a faster computation. The
+compiler must justify that choice from the implementation and the facts
+that hold where it runs. An optimization must preserve the exact result,
+observable writes and I/O, and when and how the program fails. If search
+finds nothing, the original implementation is still available.
 
-`choose;` must be the entire body of a pure function returning `usize`.
-Inputs can be words or read-only slices of primitive elements. Use
-comparisons of words, lengths and constants with addition, subtraction
-and multiplication by constants. As in other postconditions, `a - b`
-means zero when `a < b`. Arithmetic in the generated body still has to
-fit in a word. Conditions can use `&&`, `||` and
-`==>`. The search is bounded. If it fails, you can supply an ordinary
-body under the same contract.
+A machine proof of the contract above establishes that the block fits.
+To require the rightmost position in that proof, add
+`result == end - count` to `ensures` or
+[check the result of the body](#checking-the-result-of-the-body).
 
-For a program, `pel check --types --json` lists distinct candidates in
-`functions.place.choices`, with the selected body first. The size in
-`standalone_bytes` includes the function's entry checks. Inlining can
-change the cost. To check the result on the actual machine code, use
-`pel check DIR place` as described below.
+### Searching ordered data
+
+The [line index](../examples/location/main.pel) finds the line that contains
+a byte offset. Its helper scans for the first line start beyond the offset.
+
+```pel
+pub fn after(starts: &[usize], pos: usize) -> usize
+    requires forall k in 1..starts.len(): starts[k - 1] <= starts[k]
+{
+    for i in 0..starts.len() {
+        if starts[i] > pos { return i; }
+    }
+    return starts.len();
+}
+```
+
+With starts `[0, 6, 6, 11]`, an offset of `6` gives `3`. Even if
+the postcondition said only `result <= starts.len()`, returning `2`
+would still change the program. The ordering lets the compiler discard
+part of the search interval at each step.
+
+Checking order takes a full pass. The caller validates the index once
+and rejects bad data before processing requests. The compiler can
+reuse that check while the starts stay unchanged. A caller that makes
+no such check pays for the check at entry to the helper.
+
+Build a second copy with `pel build examples/location --without-search -o ordinary`
+to compare both implementations on the [same files](../examples/location/README.md).
 
 ## Checking a linked function
 
@@ -361,11 +411,31 @@ prints the proposed machine contract and checks the complete symbol in the
 object and executable. Use `--watch` to repeat on each edit. A JSON response
 includes the proposed `declaration` and the selected `symbol`.
 
+When the compiler expands a public function inside a caller, the report
+shows `inlined: true`. This includes specialized searches at the call site.
+Checking the exported function leaves these copies open. The
+`direct_branches` count describes references to the function in the
+program object. A zero can also mean that a call was eliminated.
+
+To keep calls to a particular function while optimizing the program,
+give `--keep-call NAME` to both `pel build` and `pel check`. Repeat it
+for each public function you want to keep. Pel requires a direct branch
+to the selected entry in the object. Try the [store](../examples/store/README.md)
+for a complete example. The caller still has to satisfy the preconditions.
+
+When every call has already checked a range of immutable inputs, Pel
+can give those calls a separate entry that skips the repeated check.
+The public entry keeps its check. Use the exact symbol shown by
+`pel define`, `pel goals` or `pel check` when you review the declaration.
+The JSON field `symbol` names the machine entry and `direct_branches`
+counts references to it. Editing a caller can change which symbol you
+need to check.
+
 To keep the proof, use a new directory.
 
 ```sh
 work=$(mktemp -d)
-pel check examples/size_diff difference --out "$work/proof"
+pel check examples/size_diff difference --keep-call difference --out "$work/proof"
 cat "$work/proof/contract.peli"
 ```
 
@@ -395,6 +465,162 @@ The default claim requires a fixed stack pointer and a symbol with no
 relocations. A bounds check and its trap stay in the proof. The prover
 must show that the trap is unreachable under the stated conditions.
 The caller and the rest of the program remain open.
+
+### Inspecting a claim before checking it
+
+Pass the project directory or its `main.pel` and a public function name.
+Use the project entry even when another module defines the function.
+Pel resolves imports and generates the same declaration as `pel check`.
+Inspection builds a temporary program object. It skips linking and proof
+search.
+
+```sh
+pel define examples/size_diff difference
+pel define examples/records delimiter --exact-result
+pel goals examples/records delimiter --exact-result
+```
+
+`pel define` writes the proposed `.peli` declaration to standard output.
+The reminder that no proof was checked goes to standard error. By default
+the declaration uses the written postconditions. Use `--exact-result` to
+include the result derived from the body or to inspect a function without
+written postconditions.
+
+`pel goals` lists caller assumptions, pending postconditions and the
+machine and linkage obligations. It exits with status 1 while they are
+open. Use `--watch` to refresh the report after edits to the project
+or its imports. Both inspection commands support `--json`,
+`--keep-call` and `--without-search`. The JSON includes the input hashes, the proposed
+declaration and `verified: false`. A relocation in the function can block
+the object check even when the declaration is available. Pel reports
+this separately. An unavailable proposal exits with status 2. To attempt
+the proof, run the suggested `pel check` command.
+
+A standalone `.pel` file without `fn main()` retains the standalone
+definition and advisory goal search. An adjacent project does not change
+which source those commands inspect.
+
+### Checking the result of the body
+
+A weaker contract can be useful to callers. To also check which value
+the body returns, pass `--exact-result`.
+
+```sh
+pel check examples/tail_bytes contiguous --exact-result
+```
+
+Pel follows the branches in the original function and adds a result
+equation for each return. It keeps the written contract and adds the
+conditions needed to evaluate the arithmetic, even for an unused value.
+You can omit `ensures`. For `place` above, the new declaration requires
+`result == end - count` as well as the bounds on the block.
+
+For a first-match loop, the declaration must say both what the result
+points to and which elements the loop passed over. Try the two file tools
+from the repository root.
+
+```sh
+pel check examples/location after --exact-result
+pel check examples/location after --exact-result --keep-call after
+pel check examples/records delimiter --exact-result
+```
+
+The first command checks the exported `after`. The second checks
+`pel_body_after`, the entry called after the index was validated.
+Both declarations require ordered starts. If the result is in bounds,
+the start at that position exceeds `pos`. Every earlier start is at most
+`pos`. The caller and the handling of unsorted inputs remain open.
+
+The [record reader](../examples/records/main.pel) begins each search at
+an offset. Its proof excludes a newline only from that offset up to the
+result. If the offset is already past the end, the result is the length
+of the block.
+
+A counted loop can also write one element on each iteration.
+
+```pel
+pub fn flip(dst: &mut [u64], key: usize, n: usize) -> usize
+    requires n <= dst.len()
+{
+    for i in 0..n { dst[i] = dst[i] ^ key; }
+    return n;
+}
+```
+
+Here the declaration says that the result is `n` and that each of
+the first `n` words is `old(dst[j]) ^ key`. Every later word retains
+its entry value. This last condition covers the whole slice when
+`n` is zero.
+
+Use `--exact-result` with small `usize` functions taking words and
+integer slices. It supports branches, checked reads and wrapping
+arithmetic. For a packed read such as `a[i: le u16]`, the equations
+use the two bytes in the requested order. If you handle a short
+read with `match try`, the equations include what the error arm
+returns. An unhandled read still needs a proof that the bytes fit.
+
+For a single counted search the test must be safe at every visited
+index. When comparing `a[i]` and `b[i]` over `0..a.len()`, a precondition
+such as `a.len() <= b.len()` also covers the read from `b`. A nonzero
+start limits the prefix to the indices actually visited.
+A prefix update writes from index zero and returns the loop bound.
+It can read at the current index or at a fixed distance ahead of it.
+For example, a stream reader can move a partial record to the front
+of its buffer before reading more data.
+
+```pel
+pub fn compact(bytes: &mut [u8], start: usize, count: usize) -> usize
+    requires start <= bytes.len(), count <= bytes.len() - start
+{
+    for i in 0..count { bytes[i] = bytes[start + i]; }
+    return count;
+}
+```
+
+The ranges may overlap. Each read sees the entry value because the
+loop has only written indices below `i`. The proposed declaration says
+that each `bytes[j]` below `count` equals `old(bytes[start + j])` and
+that every later byte is unchanged. Supply bounds for every slice the
+loop visits. Calls, subslices and early exits from an update remain
+outside this inference rule.
+
+Review the proposed equations just as you would a handwritten declaration.
+Independent replay checks the machine code
+against those equations. The translation from source remains outside
+the proof. You can build and run a program even if this check fails.
+
+### Asking for a result after a save
+
+An editor can keep a compiler, prover and verifier open and decide when to
+check a file. Run this from the source directory.
+
+```sh
+printf '%s\n' '{"id":1}' '{"id":2}' | pel check examples/location after --exact-result --requests
+```
+
+Send one JSON object per line on standard input. The only field is `id`, a
+string or integer. Each line asks for the current files on disk. Close
+the stream to stop. To have Pel notice edits on its own, use `--watch`.
+
+Each reply echoes the ID and includes the usual linked check result for
+one or more named public functions. Use `component.accepted` on each
+function. A successful check leaves the rest of the program open.
+An invalid request returns `id: null` and an error.
+
+- `inputs` maps the paths the compiler read to SHA-256 digests of the
+  bytes it used. A failed load can leave this list incomplete. Before
+  showing a result, compare the ID and digests with the saved revision.
+  Edits that have not reached disk are invisible to Pel.
+- `unchanged` means the compiler found the same input bytes and module
+  choices as on the preceding request. The response can repeat a failure.
+- A new successful build includes `build.reused` and `build.total` for
+  compiled functions. `proof_reused` and `receipt_reused` on an accepted
+  component describe separate work. A caller edit can change the program
+  while leaving the function proof usable.
+
+Restart the process after updating the toolchain. To export a proof,
+use a separate check with `--out`. The request loop does not support
+`--host` C sources with dependencies outside the project.
 
 ### Several functions in one build
 
@@ -465,6 +691,8 @@ Compact proof directories depend on the checked definitions in the local
 toolchain. If you exported a directory before the shared foundation
 changed, regenerate it with `pel check` and the matching tools. Keep the
 recipient's own declarations when you verify it again.
+To [check a linked function on another machine](replay.md) without
+a compiler or prover, export the proof as a portable package.
 
 With `--json`, the `components` array gives one result per declaration
 in command order. A refusal has no receipt and makes the command fail.

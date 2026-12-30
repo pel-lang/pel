@@ -1,4 +1,6 @@
+import contextlib
 import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -36,7 +38,25 @@ def meaning(theories=THEORIES):
     return rows
 
 
+def cache_pins():
+    program = verify.ROOT / "target/release/pel-prover"
+    worker = verify.Worker(program, "--worker", "--preload", str(len(verify.MODEL)))
+    with contextlib.closing(worker), verify.workplace() as store:
+        prover = verify.Prover(worker, store)
+        proofs, pins = [], {}
+        for name, texts in verify.theory_files(THEORIES, verify.MODEL):
+            proof, hit = prover.build(name, proofs, texts)
+            if hit:
+                raise RuntimeError(f"expected a fresh proof of {name}")
+            pins[name] = {".lib": verify.stamp(proof.library), ".holproof": proof.sha, "key": proof.key}
+            proofs.append(proof)
+        return pins
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--accept"]:
-        sys.exit("usage: python3 core/tests/model.py --accept   (after a review of what changed)")
-    ACCEPTED.write_text("\n".join(meaning()) + "\n")
+    if sys.argv[1:] == ["--cache-pins"]:
+        print(json.dumps(cache_pins(), indent=2, sort_keys=True))
+    elif sys.argv[1:] == ["--accept"]:
+        ACCEPTED.write_text("\n".join(meaning()) + "\n")
+    else:
+        sys.exit("usage: python3 core/tests/model.py --cache-pins | --accept")

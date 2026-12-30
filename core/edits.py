@@ -5,12 +5,16 @@ import os
 import tempfile
 import threading
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import contract
 import definitions
 import program
+from author.execution import RetainedExecution
+from author.projection import Projection
+from author.watch import Dependencies
 from contract import Unsaid
 from verify import ROOT, Rejected, Session, Sources, Worker, child, digest, public, settings
 
@@ -102,6 +106,8 @@ class Translator:
 
 
 class Checks:
+    scope = "definitions"
+
     def __init__(self, binaries, entry, names, output, current, structured):
         self.binaries = binaries
         self.entry = entry
@@ -142,7 +148,12 @@ class Checks:
             self.serial += 1
             key = identity(files) if isinstance(files, Sources) else None
             self.latest = job = Revision(self.serial, files, key)
+            if not self.names:
+                job.bodies = ()
             self.condition.notify_all()
+
+        if not self.names:
+            return None
 
         def offer(parts):
             with self.condition:
@@ -189,7 +200,9 @@ class Checks:
     def report(self, job, **fields):
         if not self.installed(job):
             return
-        result = job.event("definitions", scope="definitions", executable=digest(job.image), **fields)
+        fields.pop("program_status", None)
+        fields.update(scope=self.scope, executable=digest(job.image))
+        result = job.event(self.scope, **fields)
         try:
             if self.current() != job.files or self.output.read_bytes() != job.image:
                 return
@@ -257,3 +270,58 @@ class Checks:
             reports.append(report)
         session.observe()
         self.report(job, accepted=all(r["accepted"] for r in reports), definitions=reports)
+
+
+class RetainedChecks(Checks):
+    scope = "retained"
+
+    def __init__(self, binaries, entry, names, output, current, structured):
+        super().__init__(binaries, entry, names, output, current, structured)
+        self.inputs = Dependencies(binaries, None)
+        self.args = SimpleNamespace(
+            command="check", retained=entry, entry=entry, execution="execution", isolate=(),
+            infer_stack=False, watch=True, program=output, out=None,
+        )
+
+    def run(self):
+        job = None
+        while (job := self.pending(job)) is not None:
+            try:
+                revision = self.inputs.revision()
+                with tempfile.TemporaryDirectory() as folder, RetainedExecution(
+                    self.binaries, ROOT / "prover/theories", revisions=True,
+                    read_theory=self.inputs.confirm(revision),
+                ) as session:
+                    self.session = session
+                    self.inputs.confirm_compiler(session.compiler.binary)
+                    self.translator = Projection(session, self.entry)
+                    root, targets = Path(folder), {}
+                    while job is not None:
+                        if self.inputs.revision() != revision:
+                            raise Rejected("the checker inputs changed, restart this build")
+                        self.evaluate(job, session, targets, root, revision)
+                        job = self.pending(job)
+            except Exception as error:
+                if job is not None:
+                    self.report(job, accepted=False, reason=f"proof worker stopped: {error}")
+            finally:
+                self.session = None
+
+    def evaluate(self, job, session, targets, root, revision):
+        try:
+            members = definitions.inventory(session, self.entry, job.files, service=self.translator)
+            if not self.installed(job):
+                return
+            result = definitions.group(
+                session, self.args, targets, (job.files, None, job.image),
+                root, None, partial(definitions.program_bodies, service=self.translator),
+                members, lambda: self.latest is job,
+            )
+            if result is None:
+                return
+            if self.inputs.revision() != revision:
+                raise Rejected("the checker inputs changed during the proof")
+        except (Rejected, Unsaid, OSError) as error:
+            self.report(job, accepted=False, reason=str(error))
+            return
+        self.report(job, **result)

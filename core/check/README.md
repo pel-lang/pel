@@ -157,6 +157,37 @@ contract, `pack` selects the contract by default. Use `pack --reference`
 to select the source of a single function. For a chain of calls, submit
 the complete image against its outer declaration.
 
+## Code between functions
+
+A retained caller may reach a helper across unrelated instructions.
+For direct execution claims, the producer can prove the same behavior
+for every byte string that fits each intervening gap. The caller and
+helper instructions stay fixed. In particular, changing a branch
+displacement changes a fixed instruction.
+
+For example, a one-gap proof can define
+
+```text
+define layouts (claim:bytes -> bool) =
+  !gap. extent gap = 64 ==> claim (join caller (join gap (join helper End)));
+```
+
+The candidate must define `layouts` and prove `layouts request`.
+The delivery theorem `delivered_layout` must prove `layouts guaranteed`
+for that same definition.
+Both readers check the closed length and concatenation equations from
+the selected model. They require one positive, word-aligned length per
+quantified byte string. Each variable occurs once in the image, in order,
+with named literal fragments on both sides. The readers compare all fixed
+fragments, their offsets and the full size with the submitted bytes.
+This instantiates the theorem for the concrete image named by the receipt.
+Checking a linked image also requires the current executable and symbol.
+
+This rule belongs to the direct execution readers `pel-receive` and
+`core/check/replay.py`. Process proofs, client policies, composed callers
+and numbered submission packages keep their existing formats. The proof
+says nothing about starting execution inside a gap.
+
 ## Specifying an operation directly
 
 The [statement writer](../author/statement.py) defines a

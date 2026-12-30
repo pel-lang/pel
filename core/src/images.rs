@@ -58,7 +58,7 @@ fn run(session: &mut Session) -> io::Result<()> {
     Ok(())
 }
 
-fn source(input: &mut impl Read) -> io::Result<Result<String, String>> {
+pub fn source(input: &mut impl Read) -> io::Result<Result<String, String>> {
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
     let n = u32::from_be_bytes(size);

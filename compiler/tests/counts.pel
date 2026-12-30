@@ -1,0 +1,74 @@
+pub fn decode_fresh(src: &[u8], skip: usize) -> (usize, error) with alloc {
+    let mut values = allocate[u32]((src.len() - skip) / 4)?;
+    for i in 0..values.len() { values[i] = src[skip + 4 * i: le u32]; }
+    let mut sum = 0;
+    for i in 0..values.len() { sum = sum.wrapping_add(values[i]); }
+    return (sum, 0);
+}
+
+pub fn decode_into(src: &[u8], skip: usize, out: &mut [u32]) -> error {
+    for i in 0..(src.len() - skip) / 4 { out[i] = src[skip + 4 * i: le u32]; }
+    return 0;
+}
+
+pub fn encode_into(src: &[usize], skip: usize, out: &mut [u8]) -> error {
+    for i in 0..(out.len() - skip) / 3 { out[skip + 3 * i: be u16] = src[i]; }
+    return 0;
+}
+
+pub fn off_by_one(src: &[u8]) -> error with alloc {
+    let mut values = allocate[u32](src.len() / 4)?;
+    for i in 0..values.len() { values[i] = src[1 + 4 * i: le u32]; }
+    return 0;
+}
+
+fn tail(src: &[u8], start: usize) -> (&[u8], error) {
+    return (src[start..], 0);
+}
+
+pub fn local_view(src: &[u8], start: usize) -> (usize, error) {
+    let data = tail(src, start)?;
+    let mut sum = 0;
+    for i in 0..data.len() / 3 {
+        sum = sum.wrapping_add(data[3 * i]);
+        sum = sum.wrapping_add(data[3 * i + 1: be u16]);
+    }
+    return (sum, 0);
+}
+
+pub fn changed(n: usize, m: usize) -> (usize, error) with alloc {
+    let mut data = allocate[u8](n)?;
+    let count = data.len() / 4;
+    resize(data, m)?;
+    let mut sum = 0;
+    for i in 0..count { sum = sum.wrapping_add(data[4*i: le u32]); }
+    return (sum, 0);
+}
+
+pub fn dynamic(src: &[u8], width: usize) -> (usize, error) {
+    let mut sum = 0;
+    for i in 0..src.len() / width {
+        sum = sum.wrapping_add(src[4 * i: le u32]);
+    }
+    return (sum, 0);
+}
+
+pub fn moved_offset(src: &[u8], skip: usize) -> (usize, error) {
+    let mut off = 0;
+    let mut sum = 0;
+    for i in 0..src.len() / 4 {
+        sum = sum.wrapping_add(src[off + i * 4: le u32]);
+        off = skip;
+    }
+    return (sum, 0);
+}
+
+pub fn declared(src: &[u8]) -> (usize, error) {
+    let count = src[0: le u64];
+    if 8 + 3 * count != src.len() { fail 22; }
+    let mut sum = 0;
+    for i in 0..count {
+        sum = sum.wrapping_add(src[8 + i * 3 + 1: be u16]);
+    }
+    return (sum, 0);
+}

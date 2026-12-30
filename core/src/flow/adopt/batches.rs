@@ -100,7 +100,7 @@ fn count(signature: &Signature, steps: impl Iterator<Item = Scalar>) -> Option<u
         };
     }
     let turns = bytes / stride;
-    (bytes.is_multiple_of(stride) && (2..=TURNS).contains(&turns)).then_some(turns)
+    (bytes.is_multiple_of(stride) && (1..=TURNS).contains(&turns)).then_some(turns)
 }
 
 pub(super) fn rates(
@@ -124,12 +124,39 @@ pub(super) fn rates(
 pub(super) struct Schedule<'a> {
     pub(super) shape: usize,
     width: u64,
+    tail_at_head: bool,
     line: usize,
     var: &'a str,
     high: &'a Expr,
     invariant: &'a Line,
     write: &'a Line,
     exit: &'a Line,
+}
+
+fn latch(steps: &[Scalar], at: usize) -> Option<(usize, bool)> {
+    let (head, always) = lands(steps, at)?;
+    if head >= at {
+        return None;
+    }
+    let mut inside = (head..at).filter_map(|j| Some((j, lands(steps, j)?)));
+    if !always {
+        return inside.next().is_none().then_some((head, false));
+    }
+    let (test, (exit, false)) = inside.next()? else {
+        return None;
+    };
+    if (head..=at).contains(&exit) || inside.next().is_some() {
+        return None;
+    }
+    let writes = |part: &[Scalar]| {
+        part.iter()
+            .any(|s| matches!(s, Scalar::Memory(_, 0, ..) | Scalar::Pair(_, false, ..)))
+    };
+    match (writes(&steps[head..test]), writes(&steps[test + 1..at])) {
+        (true, false) => Some((head, false)),
+        (false, true) => Some((head, true)),
+        _ => None,
+    }
 }
 
 pub(super) fn schedule(function: &Function) -> Option<Schedule<'_>> {
@@ -151,18 +178,15 @@ pub(super) fn schedule(function: &Function) -> Option<Schedule<'_>> {
     };
     let steps = words
         .iter()
-        .map(|word| Insn::read(u32::from_le_bytes(*word))?.scalar())
+        .map(|word| decoded(u32::from_le_bytes(*word)).map(|(_, step)| step))
         .collect::<Option<Vec<_>>>()?;
-    let (head, width) = (0..steps.len()).find_map(|i| {
-        let (start, always) = lands(&steps, i)?;
-        if always || start >= i || (start..i).any(|j| lands(&steps, j).is_some()) {
-            return None;
-        }
-        Some((
-            start,
-            count(&function.signature, steps[start..i].iter().copied())?,
-        ))
-    })?;
+    let mut loops = (0..steps.len()).filter_map(|i| {
+        let (head, top) = latch(&steps, i)?;
+        let width = count(&function.signature, steps[head..i].iter().copied())?;
+        Some((head, width, top))
+    });
+    let (head, width, _) = loops.clone().find(|&(_, width, top)| width > 1 && !top)?;
+    let tail_at_head = loops.any(|(_, width, top)| width == 1 && top);
     let rounded = width.is_power_of_two() && steps[..head].iter().any(|step| {
         matches!(step, Scalar::Logic(true, 0, false, _, _, Second::Const(mask)) if mask.wrapping_neg() == width)
     });
@@ -170,6 +194,7 @@ pub(super) fn schedule(function: &Function) -> Option<Schedule<'_>> {
     Some(Schedule {
         shape,
         width,
+        tail_at_head,
         line: *line,
         var,
         high,
@@ -213,6 +238,7 @@ impl Schedule<'_> {
         let Self {
             shape,
             width,
+            tail_at_head,
             line,
             var,
             high,
@@ -226,8 +252,17 @@ impl Schedule<'_> {
         let k = Expr::Num(width);
         let step = increment(line, var);
         let tail = Condition(i.clone(), Cmp::Lt, high.clone());
-        let body = vec![invariant.clone(), write.clone(), step.clone()];
-        let rest = foot(line, tail.clone(), tail, body, None);
+        let mut body = vec![invariant.clone(), write.clone(), step.clone()];
+        let rest = if tail_at_head {
+            let Stmt::Invariant(all) = &mut body[0].1 else {
+                return None;
+            };
+            let bound = Condition(i.clone(), Cmp::Le, high.clone());
+            all.push((line, plainly(&bound)));
+            Stmt::While(Pace::Test(tail), body)
+        } else {
+            foot(line, tail.clone(), tail, body, None)
+        };
         let finish = [Line(line, rest), exit.clone()];
         let mut out = Vec::new();
         let mut yes = Vec::new();
@@ -258,9 +293,33 @@ impl Schedule<'_> {
             let past = Expr::Minus(high.clone().into(), Expr::Num(width - 1).into());
             Condition(i, Cmp::Lt, past)
         };
-        for _ in 0..width {
-            body.extend([write.clone(), step.clone()]);
+        let Stmt::Write(dst, at, value, part) = &write.1 else {
+            return None;
+        };
+        let preload = matches!(value, Expr::At(src, _, _) if src == dst);
+        let mut writes = Vec::new();
+        for lane in 0..width {
+            let copy = if preload {
+                let name = format!("#load{lane}");
+                let mut read = value.clone();
+                if lane > 0 {
+                    crate::parse::turn::visit(&mut read, &mut |e| {
+                        if matches!(e, Expr::Name(n) if n == var) {
+                            *e = Expr::Plus(e.clone().into(), Expr::Num(lane).into());
+                        }
+                    });
+                }
+                body.push(Line(line, Stmt::Let(name.clone(), read, false, None)));
+                Line(
+                    line,
+                    Stmt::Write(dst.clone(), at.clone(), Expr::Name(name), *part),
+                )
+            } else {
+                write.clone()
+            };
+            writes.extend([copy, step.clone()]);
         }
+        body.extend(writes);
         if shape == ALIGNED {
             body.push(increment(line, "#groups"));
         }
@@ -271,5 +330,27 @@ impl Schedule<'_> {
         let first = Condition(k, Cmp::Le, high.clone());
         out.push(Line(line, Stmt::If(Guard::Test(line, first), yes, no)));
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branches_straddle_the_transfer_even_with_a_trailing_register_copy() {
+        use Scalar::{Jump, Logic, Pair, Ret, Test};
+        let store = Pair(2, false, [0, 1], 2, At::Near(0, 0));
+        let copy = Logic(true, 1, false, 4, 31, Second::Reg(1, 0, 0));
+        assert_eq!(
+            latch(&[store, Test(1, 12), copy, Jump(-12), Ret], 3),
+            Some((0, false))
+        );
+        assert_eq!(
+            latch(&[Test(1, 12), store, Jump(-8), Ret], 2),
+            Some((0, true))
+        );
+        assert_eq!(latch(&[store, Test(1, 12), store, Jump(-12), Ret], 3), None);
+        assert_eq!(latch(&[Test(1, 12), copy, Jump(-8), Ret], 2), None);
     }
 }

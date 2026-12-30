@@ -71,6 +71,7 @@ pub(super) struct Known {
 mod digits;
 mod joined;
 pub(super) mod lane;
+mod modular;
 mod sum;
 mod zip;
 
@@ -1225,6 +1226,10 @@ impl<'a> Solver<'a> {
                 self.line(ARITH);
                 return true;
             }
+            if let Some(proof) = modular::proof(self.flow, &s.facts, goal) {
+                self.line(&proof);
+                return true;
+            }
             if splits > 0 && !s.nested {
                 if let Some(guard) = self.piecewise(&s, goal) {
                     return self.split(&s, guard, goal, splits);
@@ -1253,6 +1258,11 @@ impl<'a> Solver<'a> {
             }
             if progress {
                 continue;
+            }
+            if splits > 0 {
+                if let Some((name, paths)) = atoms.iter().find_map(|&x| self.clear_bit(&mut s, x)) {
+                    return self.divide(&s, &name, &paths, goal, splits - 1);
+                }
             }
             let laned = self.flow.laned();
             let test = |flow: &Flow, x: Term| laned && matches!(flow.node(x), Node::Decide(..));
@@ -3159,6 +3169,67 @@ impl<'a> Solver<'a> {
         );
         self.learn(s, Fact(x, Cmp::Eq, sum), &proof);
         true
+    }
+
+    fn clear_bit(&mut self, s: &mut State, x: Term) -> Option<(String, Vec<Path>)> {
+        let Node::Bits(Logic::And, a, m) = self.flow.node(x) else {
+            return None;
+        };
+        let mask = self.flow.number(m).filter(|&n| (!n).is_power_of_two())?;
+        let bit = !mask;
+        let size = bit.checked_mul(2)?;
+        let max = self.flow.constant(u64::MAX);
+        if s.reduced.contains(&(x, u64::MAX)) || !self.flow.entails(&s.facts, Fact(a, Cmp::Le, max))
+        {
+            return None;
+        }
+        s.reduced.insert((x, u64::MAX));
+        let step = self.flow.constant(bit);
+        let block = self.flow.constant(size);
+        let q = self.flow.term(Node::Div(a, block));
+        if let Some(last) = self.highest(s, a) {
+            let start = self.flow.constant(last & !(size - 1));
+            if self.flow.entails(&s.facts, Fact(start, Cmp::Le, a)) {
+                let known = self.flow.constant(last / size);
+                let [word, lo] = [a, start].map(|t| self.flow.show(t, &plain));
+                let proof = format!("apply arith_div \"{word}\" \"{size}\" \"{}\" \"DIFF {word} {lo}\" >> {{ diffs; arith }}", last / size);
+                self.learn(s, Fact(q, Cmp::Eq, known), &proof);
+            }
+        }
+        let from = self.flow.term(Node::Mul(q, block));
+        let mid = self.flow.term(Node::Add(from, step));
+        let end = self.flow.term(Node::Add(from, block));
+        let back = self.flow.term(Node::Add(x, step));
+        let paths = [(from, mid, x), (mid, end, back)]
+            .into_iter()
+            .map(|(lo, hi, value)| Path {
+                facts: vec![
+                    Fact(lo, Cmp::Le, a),
+                    Fact(a, Cmp::Lt, hi),
+                    Fact(value, Cmp::Eq, a),
+                ],
+                ..Path::default()
+            })
+            .collect::<Vec<_>>();
+        let name = self.fresh("path");
+        let text = choice(self.flow, &paths, &plain);
+        let mut cuts = Vec::new();
+        self.flow.fields(a, mask, true, &mut cuts);
+        let pieces = cuts.join("; ");
+        let limit = u64::MAX / size + 1;
+        let [word, q, start, middle] = [a, q, from, mid].map(|t| self.flow.show(t, &plain));
+        self.line(&format!(
+            r#"have {name} "{text}" {{
+                {pieces};
+                have positive "0 < {size}" {{ simp }};
+                note bounds quotient_bounds "{word}" "{size}";
+                have high "MOD {q} {limit} = {q}" {{ apply arith_mod "{q}" "{limit}" "0" "{q}" >> arith }};
+                cases "{word} < {middle}"
+                {{ left; have low "MOD {word} {bit} = DIFF {word} {start}" {{ apply arith_mod "{word}" "{bit}" "2 * {q}" >> {{ diffs; arith }} }}; conjs >> {{ diffs; arith }} }}
+                {{ right; have low "MOD {word} {bit} = DIFF {word} {middle}" {{ apply arith_mod "{word}" "{bit}" "2 * {q} + 1" >> {{ diffs; arith }} }}; conjs >> {{ diffs; arith }} }}
+            }}"#
+        ));
+        Some((name, paths))
     }
 
     fn one_bit(&mut self, s: &mut State, x: Term) -> bool {

@@ -1,6 +1,11 @@
+mod checked;
+mod flags;
+mod probe;
+mod stream;
 use super::allocate::{Frame, Home};
 use super::machine::*;
 use crate::object::{Kind, Object, Relocation, Symbol};
+use flags::{Difference, Effect, State};
 
 const SP: u32 = 31;
 const ZERO: u32 = 31;
@@ -11,6 +16,33 @@ pub(super) fn arithmetic_immediate(arg: Arg) -> Option<u32> {
         Num(n) if n < 1 << 24 && n.is_multiple_of(4096) => Some(1 << 22 | ((n >> 12) as u32) << 10),
         _ => None,
     }
+}
+
+fn logical_immediate(d: u32, op: Alu, a: Arg, b: Arg) -> Option<(Arg, u32)> {
+    let base = match op {
+        Alu::And => 0x92000000,
+        Alu::Or => 0xb2000000,
+        Alu::Xor => 0xd2000000,
+        _ => return None,
+    };
+    let (input, value) = match (a, b) {
+        (x, Num(n)) | (Num(n), x) if d != SP => (x, n),
+        _ => return None,
+    };
+    let starts = value & !value.rotate_left(1);
+    let repeats = starts.count_ones();
+    if !repeats.is_power_of_two() {
+        return None;
+    }
+    let width = 64 / repeats;
+    if value.rotate_right(width) != value {
+        return None;
+    }
+    let ones = value.count_ones() / repeats;
+    let turn = (64 - starts.trailing_zeros()) & (width - 1);
+    let prefix = if width == 64 { 0 } else { 64 - 2 * width };
+    let fields = u32::from(width == 64) << 22 | turn << 16 | (prefix + ones - 1) << 10;
+    Some((input, base | fields | d))
 }
 
 fn bits(cond: Cc) -> u32 {
@@ -36,10 +68,13 @@ struct Emit<'a> {
     image: &'a mut Object,
     frame: Frame,
     jumps: Vec<(usize, Label, bool)>,
+    state: State,
+    search: bool,
 }
 
 impl Emit<'_> {
-    fn put(&mut self, word: u32) {
+    fn put(&mut self, word: u32, effect: Effect) {
+        self.state.observe(word, effect);
         self.image.text.extend(word.to_le_bytes());
     }
 
@@ -49,12 +84,15 @@ impl Emit<'_> {
             name: name.into(),
             kind,
         });
-        self.put(word);
+        match kind {
+            Kind::Branch26 => self.put(word, Effect::Boundary),
+            Kind::Page21 | Kind::PageOff12 => self.put(word, Effect::Register),
+        }
     }
 
     fn mov(&mut self, d: u32, a: u32) {
         if d != a {
-            self.put(0xaa0003e0 | a << 16 | d);
+            self.put(0xaa0003e0 | a << 16 | d, Effect::Register);
         }
     }
 
@@ -70,7 +108,10 @@ impl Emit<'_> {
                 continue;
             }
             let imm = if op == 0x92800000 { !value } else { value };
-            self.put(op | (i as u32) << 21 | u32::from(imm) << 5 | d);
+            self.put(
+                op | (i as u32) << 21 | u32::from(imm) << 5 | d,
+                Effect::Register,
+            );
             op = 0xf2800000;
         }
     }
@@ -79,7 +120,7 @@ impl Emit<'_> {
         if offset > 0xff_ffff {
             let op = if subtract { 0xcb206000 } else { 0x8b206000 };
             self.number(16, offset as u64);
-            self.put(op | 16 << 16 | base << 5 | d);
+            self.put(op | 16 << 16 | base << 5 | d, Effect::Register);
             return;
         }
         let mut n = offset;
@@ -87,24 +128,33 @@ impl Emit<'_> {
         let op = if subtract { 0xd1000000 } else { 0x91000000 };
         while n >= 4096 {
             let count = (n >> 12).min(4095);
-            self.put(op | 1 << 22 | (count as u32) << 10 | a << 5 | d);
+            self.put(
+                op | 1 << 22 | (count as u32) << 10 | a << 5 | d,
+                Effect::Register,
+            );
             a = d;
             n -= count << 12;
         }
         if n != 0 || a != d {
-            self.put(op | (n as u32) << 10 | a << 5 | d);
+            self.put(op | (n as u32) << 10 | a << 5 | d, Effect::Register);
         }
     }
 
     fn memory(&mut self, load: bool, width: usize, r: u32, base: u32, offset: usize) {
         let fields = width.trailing_zeros() << 30 | u32::from(load) << 22 | r;
         if offset.is_multiple_of(width) && offset / width < 4096 {
-            self.put(0x39000000 | fields | base << 5 | ((offset / width) as u32) << 10);
+            self.put(
+                0x39000000 | fields | base << 5 | ((offset / width) as u32) << 10,
+                Effect::Memory,
+            );
         } else if offset < 256 {
-            self.put(0x38000000 | fields | base << 5 | (offset as u32) << 12);
+            self.put(
+                0x38000000 | fields | base << 5 | (offset as u32) << 12,
+                Effect::Memory,
+            );
         } else {
             self.adjust(16, base, offset, false);
-            self.put(0x39000000 | fields | 16 << 5);
+            self.put(0x39000000 | fields | 16 << 5, Effect::Memory);
         }
     }
 
@@ -134,6 +184,7 @@ impl Emit<'_> {
                     | b << 10
                     | base << 5
                     | a,
+                Effect::Pair,
             );
             if !load && a == 29 {
                 self.adjust(29, base, offset, false);
@@ -248,6 +299,14 @@ impl Emit<'_> {
         self.transfer(&pairs);
     }
 
+    fn index_base(&mut self, base: Arg, shift: u8) -> u32 {
+        if self.search && shift <= 4 && base == Stack(0) && self.frame.outgoing == 0 {
+            SP
+        } else {
+            self.read(base, 12)
+        }
+    }
+
     fn access(&mut self, addr: Address, width: usize, r: u32, load: bool) {
         match addr {
             Offset(Stack(index), step) => {
@@ -258,7 +317,7 @@ impl Emit<'_> {
                 self.memory(load, width, r, a, step);
             }
             Index(base, index, shift) => {
-                let a = self.read(base, 12);
+                let a = self.index_base(base, shift);
                 let b = self.read(index, 13);
                 debug_assert!(shift == 0 || 1usize << shift == width);
                 let scaled = u32::from(shift != 0);
@@ -270,12 +329,18 @@ impl Emit<'_> {
                         | scaled << 12
                         | a << 5
                         | r,
+                    Effect::Memory,
                 );
             }
         }
     }
 
     fn maths(&mut self, d: u32, op: Alu, a: Arg, b: Arg) {
+        if let Some((input, word)) = logical_immediate(d, op, a, b) {
+            let x = self.read(input, 12);
+            self.put(word | x << 5, Effect::Register);
+            return;
+        }
         let x = self.read(a, 12);
         match (op, b) {
             (Alu::Add | Alu::Sub, Num(n)) if arithmetic_immediate(b).is_some() => {
@@ -283,14 +348,15 @@ impl Emit<'_> {
             }
             (Alu::Lsl, Num(n)) => {
                 let s = n as u32 & 63;
-                self.put(0xd3400000 | ((64 - s) & 63) << 16 | (63 - s) << 10 | x << 5 | d);
+                self.put(
+                    0xd3400000 | ((64 - s) & 63) << 16 | (63 - s) << 10 | x << 5 | d,
+                    Effect::Register,
+                );
             }
-            (Alu::Lsr, Num(n)) => self.put(0xd340fc00 | ((n as u32) & 63) << 16 | x << 5 | d),
-            (Alu::And, Num(n))
-                if n != 0 && n != u64::MAX && n.wrapping_add(1).is_power_of_two() =>
-            {
-                self.put(0x92400000 | (n.trailing_ones() - 1) << 10 | x << 5 | d)
-            }
+            (Alu::Lsr, Num(n)) => self.put(
+                0xd340fc00 | ((n as u32) & 63) << 16 | x << 5 | d,
+                Effect::Register,
+            ),
             _ => {
                 let y = self.read(b, 13);
                 let word = match op {
@@ -299,8 +365,8 @@ impl Emit<'_> {
                     Alu::Mul => 0x9b007c00,
                     Alu::High => 0x9bc07c00,
                     Alu::Carry => {
-                        self.put(0xab00001f | y << 16 | x << 5);
-                        self.put(0x9a9f37e0 | d);
+                        self.put(0xab00001f | y << 16 | x << 5, Effect::Flags);
+                        self.put(0x9a9f37e0 | d, Effect::Register);
                         return;
                     }
                     Alu::Div => 0x9ac00800,
@@ -310,23 +376,27 @@ impl Emit<'_> {
                     Alu::Or => 0xaa000000,
                     Alu::Xor => 0xca000000,
                 };
-                self.put(word | y << 16 | x << 5 | d);
+                self.put(word | y << 16 | x << 5 | d, Effect::Register);
             }
         }
     }
 
-    fn subtract_flags(&mut self, d: u32, a: Arg, b: Arg) {
+    fn subtract_flags(&mut self, d: u32, Test(cc, a, b): Test) -> Cc {
+        let compared = Difference(self.source(a), self.source(b));
+        if d == ZERO {
+            if let Some(saved) = self.state.reuse(compared, cc) {
+                return saved;
+            }
+        }
         let x = self.read(a, 12);
-        if let Some(field) = arithmetic_immediate(b) {
-            self.put(0xf1000000 | field | x << 5 | d);
+        let word = if let Some(field) = arithmetic_immediate(b) {
+            0xf1000000 | field
         } else {
             let y = self.read(b, 13);
-            self.put(0xeb000000 | y << 16 | x << 5 | d);
-        }
-    }
-
-    fn compare(&mut self, a: Arg, b: Arg) {
-        self.subtract_flags(ZERO, a, b);
+            0xeb000000 | y << 16
+        };
+        self.put(word | x << 5 | d, Effect::Subtract(compared));
+        cc
     }
 
     fn select(&mut self, d: u32, cc: Cc, left: Arg, right: Arg, op: Alternative) {
@@ -345,7 +415,10 @@ impl Emit<'_> {
             Alternative::Increment => 0x9a800400,
             Alternative::Negate => 0xda800400,
         };
-        self.put(word | y << 16 | bits(cc) << 12 | x << 5 | d);
+        self.put(
+            word | y << 16 | bits(cc) << 12 | x << 5 | d,
+            Effect::Register,
+        );
     }
 
     fn expr(&mut self, d: u32, op: Expr) {
@@ -361,19 +434,22 @@ impl Emit<'_> {
                 let x = self.read(a, 12);
                 let y = self.read(b, 13);
                 let z = self.read(c, 14);
-                self.put(0x9b008000 | y << 16 | z << 10 | x << 5 | d);
+                self.put(
+                    0x9b008000 | y << 16 | z << 10 | x << 5 | d,
+                    Effect::Register,
+                );
             }
-            Expr::Select(Test(cc, a, b), left, right, alternate) => {
-                self.compare(a, b);
+            Expr::Select(test, left, right, alternate) => {
+                let cc = self.subtract_flags(ZERO, test);
                 self.select(d, cc, left, right, alternate);
             }
-            Expr::Flag(Test(cc, a, b), n) => {
-                self.compare(a, b);
+            Expr::Flag(test, n) => {
+                let cc = self.subtract_flags(ZERO, test);
                 if n == 1 {
-                    self.put(0x9a9f07e0 | bits(cc.invert()) << 12 | d);
+                    self.put(0x9a9f07e0 | bits(cc.invert()) << 12 | d, Effect::Register);
                 } else {
                     self.number(14, n);
-                    self.put(0x9a9f0000 | bits(cc) << 12 | 14 << 5 | d);
+                    self.put(0x9a9f0000 | bits(cc) << 12 | 14 << 5 | d, Effect::Register);
                 }
             }
             Expr::Pointer(Offset(arg, step)) => {
@@ -381,9 +457,32 @@ impl Emit<'_> {
                 self.adjust(d, base, step, false);
             }
             Expr::Pointer(Index(base, index, shift)) => {
-                let a = self.read(base, 12);
+                let a = self.index_base(base, shift);
+                let add = if a == SP { 0x8b206000 } else { 0x8b000000 };
                 let i = self.read(index, 13);
-                self.put(0x8b000000 | i << 16 | u32::from(shift) << 10 | a << 5 | d);
+                self.put(
+                    add | i << 16 | u32::from(shift) << 10 | a << 5 | d,
+                    Effect::Register,
+                );
+            }
+            Expr::Probe(probe) => self.probe(d, probe),
+            Expr::Bitmap {
+                base,
+                key,
+                weights,
+                cc,
+                wide,
+            } => self.events(d, base, key, Some(weights), cc, wide),
+            Expr::Tally {
+                base,
+                key,
+                cc,
+                wide,
+            } => self.events(d, base, key, None, cc, wide),
+            Expr::Trailing(a) => {
+                let x = self.read(a, 12);
+                self.put(0xdac00000 | x << 5 | d, Effect::Register);
+                self.put(0xdac01000 | d << 5 | d, Effect::Register);
             }
             Expr::Load(addr, width) => self.access(addr, width, d, true),
             Expr::Reverse(a, width) => {
@@ -394,7 +493,7 @@ impl Emit<'_> {
                     8 => 0xdac00c00,
                     _ => unreachable!(),
                 };
-                self.put(word | r << 5 | d);
+                self.put(word | r << 5 | d, Effect::Register);
             }
         }
     }
@@ -456,7 +555,7 @@ impl Emit<'_> {
         let (Home::Cpu(x), Home::Cpu(d)) = (self.home(r), self.home(s)) else {
             return false;
         };
-        self.subtract_flags(x, a, b);
+        let cond = self.subtract_flags(x, Test(cond, a, b));
         self.select(d, cond, left, right, op);
         true
     }
@@ -464,7 +563,7 @@ impl Emit<'_> {
     fn sequence(&mut self, mut ops: &[Inst]) {
         while let Some((first, tail)) = ops.split_first() {
             if let Some(word) = tail.first().and_then(|next| self.adjacent(first, next)) {
-                self.put(word);
+                self.put(word, Effect::Pair);
                 ops = &tail[1..];
             } else if tail
                 .first()
@@ -505,66 +604,48 @@ impl Emit<'_> {
 
     fn jump(&mut self, to: Label, word: u32, cond: bool) {
         self.jumps.push((self.image.text.len(), to, cond));
-        self.put(word);
+        self.put(word, Effect::Branch);
     }
 
-    fn conditional(
-        &mut self,
-        test: Test,
-        to: Label,
-        flags: Option<(Arg, Arg)>,
-    ) -> Option<(Arg, Arg)> {
+    fn conditional(&mut self, test: Test, to: Label) {
         let Test(cc, a, b) = test;
-        if let Some((x, y)) = flags {
-            if (a, b) == (x, y) || (a, b) == (y, x) {
-                let cond = if a == x { cc } else { cc.swap() };
-                self.jump(to, 0x54000000 | bits(cond), true);
-                return flags;
-            }
-        }
         if b == Num(0) && matches!(cc, Cc::Eq | Cc::Ne) {
             let r = self.read(a, 12);
             self.jump(to, 0xb4000000 | u32::from(cc == Cc::Ne) << 24 | r, true);
-            None
         } else {
-            self.compare(a, b);
-            self.jump(to, 0x54000000 | bits(cc), true);
-            Some((a, b))
+            let cond = self.subtract_flags(ZERO, test);
+            self.jump(to, 0x54000000 | bits(cond), true);
         }
     }
 
-    fn exit(
-        &mut self,
-        term: &Exit,
-        next: Option<Label>,
-        flags: Option<(Arg, Arg)>,
-    ) -> Option<(Arg, Arg)> {
+    fn exit(&mut self, term: &Exit, next: Option<Label>) -> bool {
         let to = match *term {
-            Exit::Jump(to) if Some(to) == next => return flags,
+            Exit::Jump(to) if Some(to) == next => return true,
             Exit::Jump(to) => to,
             Exit::If(Test(cc, a, b), yes, no) => {
                 if Some(yes) == next {
-                    return self.conditional(Test(cc.invert(), a, b), no, flags);
+                    self.conditional(Test(cc.invert(), a, b), no);
+                    return true;
                 }
-                let compared = self.conditional(Test(cc, a, b), yes, flags);
+                self.conditional(Test(cc, a, b), yes);
                 if Some(no) == next {
-                    return compared;
+                    return true;
                 }
                 no
             }
             Exit::Trap => {
-                self.put(0xd4200000);
-                return None;
+                self.put(0xd4200000, Effect::Boundary);
+                return false;
             }
             Exit::Return(ref args) => {
                 self.outputs(args, 8);
                 self.saves(true);
-                self.put(0xd65f03c0);
-                return None;
+                self.put(0xd65f03c0, Effect::Boundary);
+                return false;
             }
         };
         self.jump(to, 0x14000000, false);
-        None
+        false
     }
 
     fn resolve(&mut self, labels: &[usize]) -> Result<(), String> {
@@ -584,18 +665,172 @@ impl Emit<'_> {
     }
 }
 
-pub fn function(image: &mut Object, mut body: Body) -> Result<(), String> {
-    super::simplify::run(&mut body);
-    super::thread::run(&mut body);
-    super::choose::run(&mut body);
+pub fn function(image: &mut Object, body: Body) -> Result<(), String> {
+    observe(image, body, |_, _, _, _| {})
+}
+
+pub(super) fn observe(
+    image: &mut Object,
+    mut body: Body,
+    mut block: impl FnMut(Label, &Exit, Option<Label>, usize),
+) -> Result<(), String> {
+    prepare(&mut body);
+    encode(image, body, None, |i, b, next, n, _| {
+        block(i, &b.end, next, n)
+    })
+}
+
+pub(super) fn prepare(body: &mut Body) {
+    super::simplify::run(body);
+    super::thread::run(body);
+    super::select::run(body);
+}
+
+fn loads(b: &Block) -> impl Iterator<Item = Reg> + '_ {
+    b.ops.iter().filter_map(|op| match op {
+        Inst::Set(
+            r,
+            Expr::Load(..) | Expr::Probe(_) | Expr::Bitmap { .. } | Expr::Tally { .. },
+        ) => Some(*r),
+        _ => None,
+    })
+}
+
+#[derive(Default)]
+struct Cost {
+    sizes: Vec<usize>,
+    reads: Vec<(Label, Reg)>,
+    stack: usize,
+}
+
+impl Cost {
+    fn measure(
+        image: &mut Object,
+        body: Body,
+        checked: &checked::Branches,
+    ) -> Result<Self, String> {
+        let mut cost = Self {
+            sizes: vec![0; body.blocks.len()],
+            ..Self::default()
+        };
+        encode(image, body, Some(checked), |i, b, _, size, stack| {
+            if cost.sizes.len() <= i {
+                cost.sizes.resize(i + 1, 0);
+            }
+            cost.sizes[i] = size;
+            cost.stack = stack;
+            cost.reads.extend(loads(b).map(|r| (i, r)));
+        })?;
+        cost.reads.sort_unstable();
+        Ok(cost)
+    }
+
+    fn accepts(&self, candidate: &Self, same_blocks: bool) -> bool {
+        candidate.stack <= self.stack
+            && candidate.reads == self.reads
+            && (!same_blocks
+                || (candidate.sizes.len() == self.sizes.len()
+                    && candidate.sizes.iter().zip(&self.sizes).all(|(a, b)| a <= b)))
+    }
+}
+
+pub(super) fn cheaper_projection(image: &mut Object, original: &Body, projected: &Body) -> bool {
+    let mut measure = |body: &Body| {
+        let mut candidate = body.clone();
+        super::ssa::run(&mut candidate, true);
+        let checked = prepare_search(&mut candidate);
+        let mut trial = Object {
+            constants: std::mem::take(&mut image.constants),
+            ..Default::default()
+        };
+        let cost = Cost::measure(&mut trial, candidate, &checked);
+        image.constants = trial.constants;
+        cost.ok().map(|cost| (trial.text.len(), cost.stack))
+    };
+    matches!((measure(original), measure(projected)),
+        (Some((bytes, frame)), Some((size, stack))) if size < bytes && stack <= frame)
+}
+
+fn prepare_search(body: &mut Body) -> checked::Branches {
+    prepare(body);
+    stream::run(body);
+    checked::sink(body)
+}
+
+pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
+    let checked = prepare_search(&mut body);
+    let linear = super::region::rewrite(&body);
+    let branches = super::partition::rewrite(linear.as_ref().unwrap_or(&body));
+    let same_blocks = branches.is_none();
+    let addresses =
+        super::region::addresses(branches.as_ref().or(linear.as_ref()).unwrap_or(&body));
+    if linear.is_none() && addresses.is_none() && branches.is_none() {
+        return encode(image, body, Some(&checked), |_, _, _, _, _| {});
+    }
+    let at = image.text.len();
+    let refs = image.relocations.len();
+    let baseline = Cost::measure(image, body, &checked)?;
+    for (candidate, same_blocks) in [(linear, true), (branches, false), (addresses, same_blocks)] {
+        let Some(proposal) = candidate else {
+            continue;
+        };
+        let mut trial = Object {
+            constants: std::mem::take(&mut image.constants),
+            ..Default::default()
+        };
+        let produced = Cost::measure(&mut trial, proposal, &checked);
+        image.constants = trial.constants;
+        if trial.text.len() >= image.text.len() - at
+            || !produced.is_ok_and(|cost| baseline.accepts(&cost, same_blocks))
+        {
+            continue;
+        }
+        image.functions.last_mut().unwrap().size = trial.text.len();
+        image.text.truncate(at);
+        image.text.extend_from_slice(&trial.text);
+        image.relocations.truncate(refs);
+        image
+            .relocations
+            .extend(trial.relocations.into_iter().map(|mut r| {
+                r.offset += at;
+                r
+            }));
+    }
+    Ok(())
+}
+
+fn encode(
+    image: &mut Object,
+    mut body: Body,
+    search: Option<&checked::Branches>,
+    mut block: impl FnMut(Label, &Block, Option<Label>, usize, usize),
+) -> Result<(), String> {
+    let pairs = search
+        .map(|_| checked::pairs(&mut body))
+        .unwrap_or_default();
     let order = body.order();
     let frame = Frame::allocate(&mut body, &order);
+    if body.local_arrays && frame.bytes > 4096 {
+        return Err(format!(
+            "local_array frame for '{}' exceeds 4096 bytes after register allocation",
+            body.name
+        ));
+    }
     let offset = image.text.len();
     let mut output = Emit {
         image,
         frame,
         jumps: Vec::new(),
+        state: State::default(),
+        search: search.is_some(),
     };
+    for (i, bits) in body.input_bits.into_iter().enumerate() {
+        if bits < 64 {
+            let r = i as u32;
+            let end = u32::from(bits) - 1;
+            output.put(0xd3400000 | end << 10 | r << 5 | r, Effect::Register);
+        }
+    }
     output.saves(false);
     output.inputs(&body.params);
     let mut labels = vec![0; body.blocks.len()];
@@ -605,15 +840,36 @@ pub fn function(image: &mut Object, mut body: Body) -> Result<(), String> {
             incoming[j] += 1;
         }
     }
-    let mut flags = None;
+    let mut fallthrough = false;
+    let mut pending = None;
     for (i, &id) in order.iter().enumerate() {
         labels[id] = output.image.text.len();
         let b = &body.blocks[id];
-        if incoming[id] != 1 || !b.ops.is_empty() {
-            flags = None;
-        }
-        output.sequence(&b.ops);
-        flags = output.exit(&b.end, order.get(i + 1).copied(), flags);
+        output
+            .state
+            .enter(fallthrough, incoming[id], b.ops.is_empty());
+        let next = order.get(i + 1).copied();
+        let fused = search.and_then(|branches| {
+            if pending.is_none() && !branches.contains(&id) && !pairs.contains(&id) {
+                return None;
+            }
+            let following = next
+                .filter(|&j| pairs.contains(&id) && incoming[j] == 1)
+                .map(|j| &body.blocks[j]);
+            output.checked_branch(b, next, following, &mut pending)
+        });
+        fallthrough = fused.unwrap_or_else(|| {
+            output.sequence(&b.ops);
+            output.exit(&b.end, next)
+        });
+        let start = if i == 0 { offset } else { labels[id] };
+        block(
+            id,
+            b,
+            next,
+            output.image.text.len() - start,
+            output.frame.bytes,
+        );
     }
     output.resolve(&labels)?;
     image.functions.push(Symbol {
@@ -624,3 +880,6 @@ pub fn function(image: &mut Object, mut body: Body) -> Result<(), String> {
     });
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

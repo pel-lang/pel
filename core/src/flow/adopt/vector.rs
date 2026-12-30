@@ -1,6 +1,6 @@
 use super::act::Act;
 use super::{Cmp, Fact, Logic, Node, State, Term, Walk};
-use crate::arm::scalar::{At, Group, Second};
+use crate::arm::scalar::{At, Group, Scalar, Second};
 use crate::arm::{Double, Reg, Single, Trio, Vector};
 use crate::model::{Region, Size};
 use std::collections::BTreeSet;
@@ -217,6 +217,77 @@ impl Walk<'_> {
         found == (false, true)
     }
 
+    pub(super) fn inverted_bits(&mut self, at: usize, value: Term) -> Term {
+        let Node::Sub(top, word) = self.flow.node(value) else {
+            return value;
+        };
+        let Node::Lane(Act::Bits, Size::Byte, [mask, ..]) = self.flow.node(word) else {
+            return value;
+        };
+        if self.flow.number(top) != Some(u64::MAX) {
+            return value;
+        }
+        let opposite = self.lane_of(Act::Equal, Size::Byte, &[mask]);
+        let packed = self.lane_of(Act::Bits, Size::Byte, &[opposite]);
+        self.step_proofs.insert(
+            at,
+            vec![(Fact(value, Cmp::Eq, packed), "apply inverse_bits".into())],
+        );
+        packed
+    }
+
+    pub(super) fn packed(
+        &mut self,
+        at: usize,
+        step: Scalar,
+        state: &mut State,
+    ) -> Result<Option<usize>, String> {
+        let (d, x, count) = match step {
+            Scalar::Packed(t, n) => {
+                let Some(
+                    Scalar::Single(Single::Out(d, from))
+                    | Scalar::Lanes(Vector::Take(Size::Double, d, from, 0)),
+                ) = self.steps.get(at + 1).copied()
+                else {
+                    return Ok(None);
+                };
+                if from != t || d == 31 {
+                    return Ok(None);
+                }
+                let mask = self.held(state, n, at)?;
+                let Node::Lane(_, size, _) = self.flow.node(mask) else {
+                    return Ok(None);
+                };
+                if size == Size::Quad || crate::flow::solve::lane::masked(self.flow, mask).is_none()
+                {
+                    return Ok(None);
+                }
+                let word = self.lane_of(Act::Bits, size, &[mask]);
+                state.remove(&t);
+                (d, word, 2)
+            }
+            Scalar::One(true, 0, d, n) if d < 31 && n < 31 => {
+                let bits = self.held(state, n, at)?;
+                let Node::Lane(Act::Bits, size, [mask, ..]) = self.flow.node(bits) else {
+                    return Ok(None);
+                };
+                let rest = [
+                    Scalar::One(true, 4, d, d),
+                    Scalar::Field(true, 2, d, d, 2 + size as u8, 63),
+                ];
+                if self.steps.get(at + 1..at + 3) != Some(&rest) {
+                    return Ok(None);
+                }
+                let first = self.lane_of(Act::First, size, &[mask]);
+                (d, first, 3)
+            }
+            _ => return Ok(None),
+        };
+        self.made.insert(at, x);
+        state.insert(d, x);
+        Ok(Some(count))
+    }
+
     fn grain(&self, x: Term) -> Option<Size> {
         match self.flow.node(x) {
             Node::Lane(_, size, _) => Some(size),
@@ -427,6 +498,11 @@ impl Walk<'_> {
                     self.part(x, 0, bits)
                 };
                 self.lane_of(Act::Spread, size, &[x])
+            }
+            Vector::Largest(size, _, n) => {
+                let x = get(n)?;
+                let low = self.lane_of(Act::Largest, size, &[x]);
+                self.lane_of(Act::Join, Size::Double, &[low])
             }
             Vector::Take(size, _, n, i) => {
                 let x = get(n)?;

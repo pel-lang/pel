@@ -1,0 +1,27 @@
+{
+  "arm": {
+    ".holproof": "3e1425ded1cc052c22d65d757f07e8662bc978d623531c7c7f8423c6612dc818",
+    ".lib": "e7bda00f9a7dc6bbeb1d8a3d7a1f6fab1b8e7bc27d882a8a7a6565baa9c32493",
+    "key": "d29e1b349ea8cae210b6070f6f54f25cbf8ebae209e89a188383402ac5ec9963"
+  },
+  "base": {
+    ".holproof": "216b4b2d89cfcb11c7c72551af539928eccf78c394c84e1f8a527eaa444363dc",
+    ".lib": "303dc5e4a4fa516e72f993baa8a329d3c1b90b225e8e6214edc77cfcddc8a02c",
+    "key": "eb19d96ef0ed15ece57dbc58886b94bfffaee9a1cb0e78f15a0efe6543d68dfa"
+  },
+  "bridge": {
+    ".holproof": "c67fdac3914eca802532afc57d379549993ee69f589760b9de20e8834dcec64c",
+    ".lib": "c26000c51339f64320dcaec0c6d34b6cd6c30154cbe2ad414d262f152218b5b2",
+    "key": "e2c70cbf1faf8fc87acbb2f8af789dc54266f3dda25c3aa2feeddcdf2e866406"
+  },
+  "decoding": {
+    ".holproof": "5725fbbc2a62b119378d7169330a4e07fdedffffc3c77c3270b7280d7e4d0676",
+    ".lib": "56d58192b81e3c8afb70b461ac4c8d4a9d0ae4ad700f6b183944b4ae7eef8d02",
+    "key": "5d4c61a0289e02e357f83c9baf54b91f3433870894ecebd840158b5afbc5de79"
+  },
+  "machine": {
+    ".holproof": "51a2b09c66bdfad5199be35499bafb687ab0bd635606def2bf4503939b7800b8",
+    ".lib": "36d8f9e0c65a5c30991064001e74f57439a45538232d3a11dd2974829ad64d69",
+    "key": "f285f15ebeb651be1ee9e33d07531e238b92606a59b80197372aa2338fe47ec0"
+  }
+}

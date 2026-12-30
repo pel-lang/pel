@@ -1,5 +1,5 @@
 use super::{place, touched, Simulation, Writer, TRY};
-use crate::arm::{Insn, Reg, Trio, Vector, SLOT};
+use crate::arm::{Double, Insn, Reg, Single, Trio, Vector, SLOT};
 use crate::contract::address;
 use crate::flow::act::Act;
 use crate::flow::solve::lane::masked;
@@ -10,6 +10,10 @@ use std::fmt::Write;
 pub(super) fn drawn(op: Option<&Insn>) -> Option<Reg> {
     match op {
         Some(&Insn::Vector(Vector::Take(Size::Double, d, _, 0))) => Some(d),
+        Some(op @ Insn::Plain(_)) => match op.scalar()? {
+            crate::arm::scalar::Scalar::Single(Single::Out(d, _)) => Some(d),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -73,6 +77,13 @@ impl Writer<'_> {
             (Vector::Reach(d, n, r), Some(x)) => self.reached(m, i, at, x, (d, n, Ok(r))),
             (Vector::Write(d, n, off), Some(x)) => self.placed(m, i, at, x, (d, n, Err(off))),
             (Vector::Put(d, n, r), Some(x)) => self.placed(m, i, at, x, (d, n, Ok(r))),
+            (Vector::Product(high, size, d, n, r), Some(x)) => self.single(
+                m,
+                at,
+                x,
+                &op.term(),
+                Single::Long(Double::Product, size, high, [d, n, r]),
+            ),
             (Vector::Three(op, size, d, n, r), Some(x)) => {
                 self.three(m, at, x, (op, size), [d, n, r])
             }
@@ -85,6 +96,7 @@ impl Writer<'_> {
             (Vector::Right(size, d, n, k), Some(x)) => {
                 self.shifted(m, at, x, (size, k, false), [d, n])
             }
+            (Vector::Largest(size, d, n), Some(x)) => self.largest(m, at, x, size, [d, n]),
             (Vector::Take(size, d, n, k), Some(x)) => self.taken(m, at, x, (size, k), [d, n]),
             (Vector::Three(Trio::Or, Size::Byte, d, n, r), None) if n == r => {
                 self.doubled(m, at, d, n)
@@ -303,7 +315,7 @@ impl Writer<'_> {
 
     pub(super) fn joins(&self, m: &Simulation, i: usize) -> bool {
         let made = m.made.get(&i).map(|&x| self.flow.node(x));
-        matches!(made, Some(Node::Lane(Act::Join, ..)))
+        matches!(made, Some(Node::Lane(Act::Join, _, [low,..])) if !matches!(self.flow.node(low),Node::Lane(Act::Largest,..)))
     }
 
     pub(super) fn joined(
@@ -361,6 +373,28 @@ impl Writer<'_> {
         self.line(format!("apply step_total \"{s}\" \"{k}\" \"{limit}\" \"{}\" \"{d}\" \"{}\" \"{v}\" \"{}\" \"{}\" {{ assumption }} {{ assumption }} {step} {step} {{ simp [pow2_num] }} {{ simp [pow2_num] }} {{ arith }} {read} {{ note near sum_most_{s} \"{v}\"; arith }} {{ unfold [WORD_def]; arith }} {{ arith }}", t - SLOT, n - SLOT, place(at + 4), place(at + 8)));
         m.write(t, format!("(dget u {})", t - SLOT));
         m.write(d, self.flow.show(x, &plain));
+        Ok(())
+    }
+
+    fn largest(
+        &mut self,
+        m: &mut Simulation,
+        at: usize,
+        x: Term,
+        size: Size,
+        [d, n]: [Reg; 2],
+    ) -> Result<(), String> {
+        let Node::Lane(Act::Join, Size::Double, [low, ..]) = self.flow.node(x) else {
+            return Err(crate::VECTORS.into());
+        };
+        let Node::Lane(Act::Largest, _, [v, ..]) = self.flow.node(low) else {
+            return Err(crate::VECTORS.into());
+        };
+        let [a, value] = [v, x].map(|x| self.flow.show(x, &plain));
+        let (s, k, read, next) = (size as u8, size.bytes(), self.lookup(m), place(at + 4));
+        let [t, n] = [d, n].map(|r| r - SLOT);
+        self.line(format!("apply step_largest \"{s}\" \"{k}\" \"{t}\" \"{n}\" \"{a}\" \"{next}\" {{ assumption }} {{ apply wadd_small >> arith }} {{ simp [pow2_num] }} {{ arith }} {read}"));
+        m.write(d, format!("(vall {value})"));
         Ok(())
     }
 
@@ -531,8 +565,11 @@ impl Writer<'_> {
         let next = |j: usize| place(at + 4 * j);
         let step = "{ apply wadd_small >> arith }";
         let read = self.lookup(m);
-        self.line(format!("apply step_bits \"{s}\" \"{k}\" \"{}\" \"{}\" \"{d}\" \"{}\" \"{v}\" \"{}\" \"{}\" {{ assumption }} {{ assumption }} {step} {step} {read} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ {whole} }} {{ arith }}", 16 / k, t - SLOT, n - SLOT, next(1), next(2)));
+        self.line(format!("apply step_bits \"{s}\" \"{k}\" \"{}\" \"{}\" \"{d}\" \"{}\" \"{v}\" \"{}\" \"{}\" {{ assumption }} {{ {{ left; assumption }} | {{ right; assumption }} }} {step} {step} {read} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ {whole} }} {{ arith }}", 16 / k, t - SLOT, n - SLOT, next(1), next(2)));
         m.write(t, format!("(dget u {})", t - SLOT));
+        self.line(format!(
+            "have packed{at} \"lane_bits {s} {v} 0 0 < WORD\" {{ apply packed_predicate_word }}"
+        ));
         m.write(d, format!("(lane_bits {s} {v} 0 0)"));
         match act {
             Act::First => self.placed_first(m, x, at + 8, [d, d]).map(|()| i + 5),

@@ -143,6 +143,7 @@ fn choose(src: &str, function: &parse::Function, goal: Goal) -> Result<Route, St
             }
             Route::Graph(_) => {}
         }
+        goal.launch(&mut unit);
         return Ok(Route::Graph(Box::new(unit)));
     }
     if matches!(goal, Goal::Checked | Goal::Needed)

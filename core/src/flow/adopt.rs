@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 mod batches;
+mod cycles;
+mod guards;
+mod interval;
 mod sure;
 mod vector;
 mod versions;
@@ -301,6 +304,7 @@ struct Walk<'a> {
     paces: &'a BTreeMap<Reg, i64>,
     live: &'a [BTreeSet<Reg>],
     heads: BTreeSet<usize>,
+    scans: BTreeMap<usize, cycles::Scan>,
     raws: &'a BTreeMap<Term, (Term, u64)>,
     at: BTreeMap<usize, usize>,
     segments: BTreeMap<usize, Segment>,
@@ -374,27 +378,27 @@ pub(super) fn leaf(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
     read(part, bytes, true, true)
 }
 
+fn decoded(word: u32) -> Option<(Insn, Scalar)> {
+    if word & 0xffe0_001f == 0xd420_0000 {
+        return Some((Insn::Word(word), Scalar::Break));
+    }
+    let op = Insn::read(word)?;
+    Some((op, op.scalar()?))
+}
+
 fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), String> {
     let words = bytes
         .chunks(4)
         .map(|w| w.try_into().map(u32::from_le_bytes));
-    let mut code = words
-        .enumerate()
-        .map(|(i, word)| {
-            let word = word.map_err(|_| "the code does not end with a whole word".to_string())?;
-            if word & 0xffe0_001f == 0xd420_0000 {
-                return Ok(Insn::Word(word));
-            }
-            let op = Insn::read(word).filter(|op| op.scalar().is_some());
-            op.ok_or_else(|| format!("the word {word:08x} at byte {} {}", 4 * i, kind(word)))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let steps = code.iter().map(|op| match op {
-        Insn::Word(_) => Some(Scalar::Break),
-        _ => op.scalar(),
-    });
-    let steps = steps.collect::<Option<Vec<_>>>();
-    let mut steps = steps.ok_or("a word has no reading here".to_string())?;
+    let mut code = Vec::with_capacity(words.len());
+    let mut steps = Vec::with_capacity(words.len());
+    for (i, word) in words.enumerate() {
+        let word = word.map_err(|_| "the code does not end with a whole word".to_string())?;
+        let (op, step) = decoded(word)
+            .ok_or_else(|| format!("the word {word:08x} at byte {} {}", 4 * i, kind(word)))?;
+        code.push(op);
+        steps.push(step);
+    }
     carries(&mut code, &mut steps);
     let far = |s: &Scalar| matches!(s, Scalar::Place(..));
     if let Some(i) = steps.iter().position(far) {
@@ -502,6 +506,7 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
             paces: &speeds,
             live: &needed,
             heads: starts.clone(),
+            scans: BTreeMap::new(),
             raws: &raws,
             at: BTreeMap::new(),
             segments: BTreeMap::new(),
@@ -792,6 +797,7 @@ fn live(steps: &[Scalar]) -> Vec<BTreeSet<Reg>> {
 
 impl Walk<'_> {
     fn whole(&mut self, start: State, guess: &[usize]) -> Result<(), Wrong> {
+        self.scans = self.scans();
         let mut left = guess.iter().copied();
         self.open.push((self.flow.order[0], 0, start));
         while let Some((k, at, state)) = self.open.pop() {
@@ -1003,13 +1009,21 @@ impl Walk<'_> {
     ) -> Result<bool, Wrong> {
         let memory = self.flow.blocks[k].memory;
         self.split = self.pair();
+        let cuts = self.scans.keys().copied().collect::<BTreeSet<_>>();
+        let begins = self.flow.repeats(k);
         let made = match self.split {
             Some(_) => Err(Wrong::Not("two slices may be the same".into())),
-            None => self.run(at, state.clone(), memory, |_, _| false),
+            None => self.run(at, state.clone(), memory, |i, _| {
+                (i != at || !begins) && cuts.contains(&i)
+            }),
         };
         let (fact, branch) = match (made, self.split.take()) {
             (Err(_), Some(fact)) => (fact, false),
             (Err(e), None) => return Err(e),
+            (Ok(stop), _) if (stop.at != at || !begins) && cuts.contains(&stop.at) => {
+                segment.code = self.code[at..stop.at].to_vec();
+                return self.loop_edge(k, stop.at, stop.state).map(|()| true);
+            }
             (Ok(stop), _) => match self.steps[stop.at] {
                 Scalar::Ret => return Ok(false),
                 step => {
@@ -1068,6 +1082,10 @@ impl Walk<'_> {
         self.turns += 1;
         if self.turns > HOPS {
             return Err(Wrong::Not("the code repeats itself".into()));
+        }
+        if self.scans.contains_key(&to) {
+            segment.code = self.code[at..=stop.at].to_vec();
+            return self.loop_edge(k, to, stop.state);
         }
         let own = self.flow.fork(Some(k), None, k);
         self.flow.blocks[own].line = self.flow.blocks[k].line;
@@ -2084,6 +2102,10 @@ impl Walk<'_> {
                 at = target(at, far);
                 continue;
             }
+            if let Some(consumed) = self.packed(at, step, &mut state)? {
+                at += consumed;
+                continue;
+            }
             self.act(at, step, &mut state, &mut memory, &mut flags)?;
             at += 1;
         }
@@ -2125,7 +2147,7 @@ impl Walk<'_> {
         if holds {
             self.step_proofs.insert(stop.at, pairs);
         }
-        holds
+        holds || self.proves_guard(stop.at, guard)
     }
 
     fn act(
@@ -2348,6 +2370,11 @@ impl Walk<'_> {
                         self.paired(node, x, y)
                     }
                 };
+                let value = if wide && kind == 1 && not && x == zero {
+                    self.inverted_bits(at, value)
+                } else {
+                    value
+                };
                 if kind == 3 {
                     *flags = Some(Flags {
                         a: value,
@@ -2569,7 +2596,10 @@ impl Walk<'_> {
                         (self.flow.term(Node::Add(from, all[0])), None)
                     }
                 };
-                if let (true, Size::Double) = (self.halved(spot), size) {
+                if size == Size::Double
+                    && (self.halved(spot)
+                        || kind == 0 && batched() && self.copies_bytes(spot, &[get(self, t)?]))
+                {
                     let access = Access {
                         spot,
                         size,
@@ -2699,6 +2729,20 @@ impl Walk<'_> {
         Ok(())
     }
 
+    fn copies_bytes(&mut self, spot: Term, values: &[Term]) -> bool {
+        let Ok((region, _)) = self.spot(spot) else {
+            return false;
+        };
+        values
+            .iter()
+            .all(|v| matches!(self.flow.node(*v), Node::Load(_, _, _, Size::Double)))
+            && self
+                .law
+                .signature
+                .placed()
+                .any(|b| b.region == region && b.unit.record.is_none() && b.unit.stride == 1)
+    }
+
     fn halved(&mut self, spot: Term) -> bool {
         let Ok((region, _)) = self.spot(spot) else {
             return false;
@@ -2723,7 +2767,18 @@ impl Walk<'_> {
             given,
         } = access;
         let halved = size == Size::Double && self.halved(spot);
-        let (part, count) = if halved { (Size::Word, 2) } else { (size, 1) };
+        let bytes = size == Size::Double
+            && batched()
+            && given
+                .as_ref()
+                .is_some_and(|items| self.copies_bytes(spot, items));
+        let (part, count) = if halved {
+            (Size::Word, 2)
+        } else if bytes {
+            (Size::Byte, 8)
+        } else {
+            (size, 1)
+        };
         let (width, bits) = (part.bytes(), 8 * part.bytes() as u8);
         if given.is_none() && regs.contains(&31) {
             return Err("a load into no register has no reading here".into());
@@ -2740,6 +2795,13 @@ impl Walk<'_> {
                     let old = memory.ok_or("a store without a memory")?;
                     let value = match size {
                         Size::Double if count == 1 => own,
+                        Size::Double if bytes => {
+                            let Node::Load(source, base, offset, _) = self.flow.node(own) else {
+                                return Err(crate::OPEN.into());
+                            };
+                            let place = self.shifted(offset, k.cast_signed());
+                            self.known_load(Node::Load(source, base, place, Size::Byte))
+                        }
                         _ => self.part(own, bits * k as u8, bits),
                     };
                     let node = self.known_store(Node::Store(old, region, index, value, part));

@@ -1,12 +1,14 @@
 use process: argument, argument_count;
 use file: open_file, contents;
 use io: write_all;
-use vector: Vector, vector, items, items_mut, extend;
-use digits: format_uint;
 use table: Table, Row, table;
 use macho: read_macho;
 use elf: read_elf;
-use ordering: stable_sort;
+use ordering: stable_sort_by_key;
+
+const ZERO: u8 = "0"[0];
+const TAB: u8 = "\t"[0];
+const NEWLINE: u8 = "\n"[0];
 
 fn load(index: usize, t: &mut Table, second: bool) -> (Buffer[u8], error) with io {
     let path = argument(index)?;
@@ -28,33 +30,62 @@ pub fn difference(a: usize, b: usize) -> usize
     return b - a;
 }
 
-fn larger_change(data: &[u8], a: Row, b: Row) -> bool {
-    return difference(a.before, a.after) > difference(b.before, b.after);
+fn change(data: &[u8], row: Row) -> usize {
+    return difference(row.before, row.after);
 }
 
-fn number(output: &mut Vector[u8], buffer: &mut [u8], value: usize) -> error with alloc {
-    let n = format_uint(buffer, value, 10)?;
-    extend(output, buffer[..n])?;
-    extend(output, "\t")?;
-    return 0;
+fn width(value: usize) -> usize {
+    let mut n = value;
+    let mut count = 1;
+    while n >= 10 {
+        n = n / 10;
+        count = count + 1;
+    }
+    return count;
+}
+
+fn number(output: &mut [u8], start: usize, value: usize) -> (usize, error) {
+    let end = start + width(value);
+    let mut pos = end;
+    let mut n = value;
+    while pos > start {
+        pos = pos - 1;
+        output[pos] = ZERO + n % 10;
+        n = n / 10;
+    }
+    output[end] = TAB;
+    return (end + 1, 0);
+}
+
+fn copy(output: &mut [u8], start: usize, data: &[u8]) -> (usize, error) {
+    let end = start + data.len();
+    let mut dest = output[start..end];
+    for i in 0..data.len() { dest[i] = data[i]; }
+    return (end, 0);
 }
 
 fn report(rows: &[Row], before: &[u8], after: &[u8]) -> error with io {
-    let mut digits = allocate[u8](20)?;
-    let mut output = vector[u8]()?;
-    extend(output, "before\tafter\tname\n")?;
+    let heading = "before\tafter\tname\n";
+    let mut bytes = heading.len();
     for i in 0..rows.len() {
         let row = rows[i];
-        number(output, digits, row.before)?;
-        number(output, digits, row.after)?;
-        if row.added {
-            extend(output, after[row.start..row.end])?;
-        } else {
-            extend(output, before[row.start..row.end])?;
-        }
-        extend(output, "\n")?;
+        bytes = bytes + width(row.before) + width(row.after) + (row.end - row.start) + 3;
     }
-    write_all(1, items(output))?;
+    let mut output = allocate[u8](bytes)?;
+    let mut at = copy(output, 0, heading)?;
+    for i in 0..rows.len() {
+        let row = rows[i];
+        at = number(output, at, row.before)?;
+        at = number(output, at, row.after)?;
+        if row.added {
+            at = copy(output, at, after[row.start..row.end])?;
+        } else {
+            at = copy(output, at, before[row.start..row.end])?;
+        }
+        output[at] = NEWLINE;
+        at = at + 1;
+    }
+    write_all(1, output)?;
     return 0;
 }
 
@@ -65,8 +96,10 @@ fn main() -> error with io {
     }
     let mut t = table()?;
     let before = load(0, t, false)?;
+    t.before = move(before);
     let after = load(1, t, true)?;
-    stable_sort[Row, u8, fn larger_change]("", items_mut(t.rows))?;
-    report(items(t.rows), before, after)?;
+    resize(t.slots, 0)?;
+    stable_sort_by_key[Row, u8, fn change]("", t.rows[..t.count], true)?;
+    report(t.rows[..t.count], t.before, after)?;
     return 0;
 }

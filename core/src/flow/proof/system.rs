@@ -233,8 +233,15 @@ fn kept(part: &Part) -> String {
     format!("{{ apply wiped_kept; intro_as \"q\"; take \"mine\"; {{ {{ {arms} }} | {{ cases mine >> {{ {arms} }} }} }} }}")
 }
 
-pub(super) fn answers(parts: &[Part], kernel: Kernel, first: usize) -> (String, String) {
-    let all = calls(parts).collect::<Vec<_>>();
+pub(super) fn answers(
+    parts: &[Part],
+    number: impl Fn(usize) -> usize,
+    kernel: Kernel,
+    first: usize,
+) -> (String, String) {
+    let all = calls(parts)
+        .map(|(slot, part, sys)| (number(slot - 1), part, sys))
+        .collect::<Vec<_>>();
     let mut out = String::new();
     let mut origins = String::new();
     let mut turns = String::new();
@@ -460,14 +467,20 @@ qed
 }
 
 impl Writer<'_> {
-    pub(super) fn stub(&mut self, tag: usize, system: &System, total: usize) -> Result<(), String> {
+    pub(super) fn stub(
+        &mut self,
+        tag: usize,
+        source: usize,
+        system: &System,
+        total: usize,
+    ) -> Result<(), String> {
         let log_type = self.journal_type();
         let log = self.journal();
         let recorded = self.behavior.events;
         let acting = if recorded {
             let pay = super::events::payment(self.behavior.prefixes);
             format!(
-                "notes {pay} (waiting_{tag} u h log) legal reply {} Y f R W log",
+                "notes {pay} (waiting_{source} u h log) legal reply {} Y f R W log",
                 system.kernel.answer()
             )
         } else {
@@ -483,7 +496,7 @@ impl Writer<'_> {
         let (at, n) = (base + 4 * trap, self.code.own);
         let position = self.callees.iter().filter(|p| p.system.is_some()).count();
         let also = also(self.flow, "w");
-        self.out.push_str(&picked(tag, position, &also));
+        self.out.push_str(&picked(source, position, &also));
         let cover = match self.tall {
             true => self.cover()?,
             false => Cover::default(),
@@ -539,8 +552,8 @@ proof
         };
         let tracked = if recorded {
             format!(
-                r#"  have recorded "emitted{tag} log u h v e m (Replied log k h v e m)"
-  {{ unfold [emitted{tag}_def]; exists "k"; conjs >> {{ assumption | simp }} }}
+                r#"  have recorded "emitted{source} log u h v e m (Replied log k h v e m)"
+  {{ unfold [emitted{source}_def]; exists "k"; conjs >> {{ assumption | simp }} }}
 "#
             )
         } else {
@@ -615,7 +628,7 @@ proof
             )
             .unwrap();
         }
-        let gave = format!("  unfold_at gave [gives{tag}_def]\n");
+        let gave = format!("  unfold_at gave [gives{source}_def]\n");
         let (seen, link, back, last) = match self.tall {
             true => (
                 gave + &cover.after,
@@ -632,7 +645,7 @@ proof
             ),
         };
         let pause = if recorded {
-            format!("  {{ unfold [waiting_{tag}_def, asked{tag}_def]; conjs >> {read} }}\n")
+            format!("  {{ unfold [waiting_{source}_def, asked{source}_def]; conjs >> {read} }}\n")
         } else {
             String::new()
         };
@@ -644,12 +657,12 @@ proof
         write!(self.out, "  apply leave
   apply acts_ring {{ assumption }}
   {{ unfold [legal_def]; {turn}exists \"u\"; split
-    {{ unfold [asked{tag}_def]; conjs >> {read} }}
-    {{ unfold [needs{tag}_def]; conjs >> assumption }} }}
+    {{ unfold [asked{source}_def]; conjs >> {read} }}
+    {{ unfold [needs{source}_def]; conjs >> assumption }} }}
 {pause}  intro
-{paid}  have asked \"asked{tag} u k\" {{ unfold [asked{tag}_def]; conjs >> {known} }}
-  have fits \"needs{tag} R W u {view}\" {{ unfold [needs{tag}_def]; conjs >> assumption }}
-  have gave \"gives{tag} u {view} v e {also}m\" {{ apply picked{tag} \"R\" \"W\" \"k\" \"w\" >> assumption }}
+{paid}  have asked \"asked{source} u k\" {{ unfold [asked{source}_def]; conjs >> {known} }}
+  have fits \"needs{source} R W u {view}\" {{ unfold [needs{source}_def]; conjs >> assumption }}
+  have gave \"gives{source} u {view} v e {also}m\" {{ apply picked{source} \"R\" \"W\" \"k\" \"w\" >> assumption }}
 {tracked}  have told \"{law} {request} v e w d\" {{ assumption }}
   have here \"{} + 4 = {}\" {{ arith }}
 {}  rewrite [here]

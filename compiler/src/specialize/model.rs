@@ -180,21 +180,25 @@ impl Elaborate<'_> {
             Context::Cleanup => return Err(format!("unknown finalizer '{name}'")),
             _ => {}
         }
-        let allocation =
-            if name == "allocate" && spec.types.len() == 1 && spec.operations.is_empty() {
-                Some(self.read(spec.types[0]))
-            } else if !spec.is_empty() {
-                return Err(format!("unknown type application '{name}'"));
-            } else {
-                None
-            };
+        let element = if matches!(name, "allocate" | "local_array" | "le_view")
+            && spec.types.len() == 1
+            && spec.operations.is_empty()
+        {
+            Some(self.read(spec.types[0]))
+        } else if !spec.is_empty() {
+            return Err(format!("unknown type application '{name}'"));
+        } else {
+            None
+        };
         let output = match (name, inputs) {
-            ("allocate", [_]) => allocation.clone().map(|x| x.wrap(Shell::Buffer)),
+            ("allocate", [_]) => element.clone().map(|x| x.wrap(Shell::Buffer)),
+            ("local_array", [_]) => element.clone().map(|x| x.wrap(Shell::View(true))),
+            ("le_view", [_]) => element.clone().map(|x| x.wrap(Shell::View(false))),
             ("move" | "take", [ty]) => ty.clone(),
             ("read" | "write", _) => Some(WORD),
             _ => None,
         };
-        Ok((Use::Builtin(name.into(), allocation), output))
+        Ok((Use::Builtin(name.into(), element), output))
     }
 }
 

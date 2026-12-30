@@ -1671,9 +1671,9 @@ pub fn mixed(p: &mut [u8], t: usize, x: usize, y: usize) -> usize
         lead = "_" if system == "macos" else ""
         stubs = program.STUBS[system]
         for own, name in (("spawn", "real_spawn"), ("finish", "real_finish")):
-            stubs = stubs.replace(f"{own}:", f".globl {lead}{name}\n{lead}{name}:")
-        entry = program.ENTRY.replace("b spawn", f"b {lead}start_part")
-        entry = entry.replace("b finish", f"b {lead}end_part")
+            stubs = stubs.replace(f"pel.threads.{own}:", f".globl {lead}{name}\n{lead}{name}:")
+        entry = program.ENTRY.replace("b pel.threads.spawn", f"b {lead}start_part")
+        entry = entry.replace("b pel.threads.finish", f"b {lead}end_part")
         text = [".text\n", stubs]
         for name in ("sum_four", "mix_parts", "dive_parts", "gather", "spans", "taps", "jumps", "halves", "names"):
             source = self.session.choose((CORE / "tests/crew.pel").read_bytes(), name)
@@ -12650,6 +12650,45 @@ fn one(s: &[u8]) -> usize
                 with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
                     self.session.check(head % (width, step, part - 1, mask, value))
 
+    def test_preimages_of_a_word_with_one_cleared_bit(self):
+        pair = b"""fn pick(x: usize) -> usize
+    ensures x == 17 ==> result == 7, x == 25 ==> result == 7,
+        x != 17 && x != 25 ==> result == 5"""
+        equality = "9280010d 8a0d0000 f100441f d28000ec d28000ad 9a8d0180 d65f03c0"
+        ranges = b"""fn classify(b: &[u8], i: usize) -> usize
+    ensures i >= b.len() ==> result == 0,
+        i < b.len() && b[i] < 2 ==> result == 0,
+        i < b.len() && b[i] >= 2 && b[i] <= 9 ==> result == 1,
+        i < b.len() && b[i] > 9 && b[i] < 18 ==> result == 0,
+        i < b.len() && b[i] >= 18 && b[i] <= 25 ==> result == 1,
+        i < b.len() && b[i] > 25 ==> result == 0"""
+        interval = "eb01005f 54000063 d2800000 d65f03c0 38626800 9280020d"
+        interval += " 8a0d0000 d1000800 f1001c1f 9a9f87e0 d65f03c0"
+        immediate = interval.replace("9280020d 8a0d0000", "927bf800")
+        choose = b" { if x == 17 || x == 25 { return 7; } return 5; }"
+        classify = b""" {
+    if i >= b.len() { return 0; }
+    let x = b[i];
+    if x >= 2 && x <= 9 || x >= 18 && x <= 25 { return 1; }
+    return 0;
+}"""
+        for law, body, words, changes in (
+            (pair, choose, equality, ((0, 0x9280008D), (2, 0xF1004C1F))),
+            (ranges, classify, interval, ((5, 0x9280010D), (8, 0xF100201F))),
+            (ranges, classify, immediate, ((5, 0x927AF800), (7, 0xF100201F))),
+        ):
+            page = law + b";"
+            source = law + body
+            image = forms.image(words)
+            out = self.work / digest(law + image)
+            with self.subTest(law=law, words=words):
+                self.session.check(source, image, output=out, interface=page, compact=True)
+                self.assertTrue(self.session.receive(None, out, interface=page)["OK"])
+            for index, op in changes:
+                changed = forms.image(forms.changed(words, index, op))
+                with self.subTest(op=hex(op)), self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                    self.session.check(source, changed, interface=page)
+
     def foreign(self, source, name, right, wrong, same):
         source = self.session.choose(source, name, ())
         code = [int(word, 16) for word in right.split()]
@@ -19422,6 +19461,24 @@ int main(void) {
         with self.assertRaises(Rejected):
             self.session.receive(src, out)
 
+    def test_model_cache_identity(self):
+        inputs = verify.theory_files(ROOT / "prover/theories", verify.MODEL)
+        names = [(name, [verify.digest(text) for text in texts]) for name, texts in inputs]
+        pins = verify.expected_model(names)
+        self.assertEqual(tuple(pins), tuple(verify.MODEL))
+        self.assertIsNone(verify.expected_model(names[1:]))
+        before = names[0]
+        names[0] = before[0], [verify.digest(b"changed")]
+        self.assertIsNone(verify.expected_model(names))
+        names[0] = before
+        with mock.patch.object(verify, "HERE", self.work):
+            path = self.work / "proof/model.json"
+            path.parent.mkdir()
+            self.assertIsNone(verify.expected_model(names))
+            for bad in ("{", "[]", "{}", json.dumps({before[0]: {"key": pins[before[0]]["key"]}})):
+                path.write_text(bad)
+                self.assertIsNone(verify.expected_model(names))
+
     def test_stored_model_publication(self):
         program = self.work / "pel-prover"
         program.write_bytes(b"worker")
@@ -19438,6 +19495,8 @@ int main(void) {
             self.assertTrue(finish.wait(10))
             return proof, False
 
+        pins = {"arm": {"key": proof.key, ".lib": verify.stamp(proof.library), ".holproof": proof.sha}}
+
         def start(build=None):
             prover = mock.Mock(store=self.work)
             prover.worker.program = program
@@ -19447,7 +19506,11 @@ int main(void) {
             self.assertEqual(result.sha, proof.sha)
             return prover.build.called
 
-        with mock.patch.dict(os.environ, PEL_MODEL="1"), ThreadPoolExecutor(1) as pool:
+        with (
+            mock.patch.dict(os.environ, PEL_MODEL="1"),
+            mock.patch.object(verify, "expected_model", return_value=pins),
+            ThreadPoolExecutor(1) as pool,
+        ):
             delayed = pool.submit(start, slow)
             try:
                 self.assertTrue(reached.wait(10))
@@ -19461,6 +19524,15 @@ int main(void) {
             finally:
                 finish.set()
             with mock.patch.object(os, "utime", side_effect=PermissionError):
+                self.assertFalse(start())
+            (snapshot,) = verify.borrow(mock.Mock(store=self.work), place, pins)
+            for original in (snapshot.path, snapshot.library):
+                stored = place / original.name
+                before = original.read_bytes()
+                self.assertFalse(stored.samefile(original))
+                stored.write_bytes(b"changed")
+                self.assertEqual(original.read_bytes(), before)
+                self.assertTrue(start())
                 self.assertFalse(start())
             index.unlink()
             rename = Path.rename
@@ -19526,9 +19598,10 @@ int main(void) {
         (forged,) = places() - {honest}
         shutil.rmtree(tools / "model" / honest)
         (tools / "model" / forged).rename(tools / "model" / honest)
-        self.assertEqual(run(), other)
         with self.assertRaisesRegex(RuntimeError, "decoding differs"):
             run(PEL_MODEL="0")
+        self.assertEqual(run(), right)
+        self.assertEqual(run(PEL_MODEL="0"), right)
 
         shutil.rmtree(tools / "model")
         self.assertEqual(run(), right)

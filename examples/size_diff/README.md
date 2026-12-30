@@ -11,8 +11,9 @@ pel run examples/size_diff -- "$work/cat/pel.program.o" "$work/reverse/pel.progr
 ```
 
 Each row gives the old size, new size and symbol name. The largest absolute
-changes come first. A missing symbol contributes zero bytes. Repeated names
-are summed. Inlined functions count toward their callers.
+changes come first. Ties keep the order in which the readers first encounter
+each name, starting with the old object. A missing symbol contributes zero
+bytes. Repeated names are summed. Inlined functions count toward their callers.
 
 The readers handle the thin AArch64 Mach-O and little-endian ELF64 relocatable
 objects Pel emits. ELF supplies function sizes. For Mach-O, the next higher
@@ -24,6 +25,15 @@ Run `pel check examples/size_diff difference` to check the absolute difference
 of two sizes in the linked code. See [the declaration and independent replay](../../docs/programming.md#checking-a-linked-function).
 This checks the arithmetic used for ordering. The parsers, sorting and I/O remain open.
 
-The tool reads both files before writing to standard output. Its size report
-describes the objects before linking. It makes no claim about execution time
-or the correctness of a function.
+The tool keeps both input files in memory. Rows refer to names by their
+offsets in these files. The index uses one slot per row of capacity and
+checks the full name on a hash match. Many names in a single bucket can
+make a lookup linear.
+
+The tool releases the index before sorting. For two or more distinct names
+the stable key sort needs one scratch row per name and 2 KiB of stack space
+for its offsets. The tool sizes and assembles the entire report in memory
+before the first write to standard output.
+
+The report describes the objects before linking. It makes no claim about
+execution time or the correctness of a function.

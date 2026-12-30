@@ -1,6 +1,6 @@
 use super::checked_success;
 use crate::ir::*;
-use crate::tree::{Binary, Type, Unit};
+use crate::tree::{Binary, Endian, Type, Unit};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug)]
@@ -14,6 +14,17 @@ pub(crate) struct Span {
     pub storage: Slot,
     pub offset: Option<Scalar>,
     pub unit: Unit,
+    pub order: Option<Endian>,
+}
+
+impl Span {
+    fn index_ops(self) -> usize {
+        usize::from(self.offset.is_some()) + usize::from(self.order.is_some())
+    }
+
+    fn order(self) -> Endian {
+        self.order.unwrap_or(Endian::Little)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -27,27 +38,51 @@ pub(crate) struct Transfer {
     pub iteration: Iteration,
     pub output: Span,
     pub source: Source,
+    pub bounded: bool,
 }
 
 #[derive(Clone, Copy)]
 enum Term {
     Scalar(Scalar),
-    Index(Option<Scalar>),
+    Index(usize, Option<Scalar>),
     Slice(Slot, Unit),
-    Cell(Span, bool),
+    Cell(Span, Footprint),
     Read(Span),
 }
 
-fn direct(lane: Lane, span: Span) -> bool {
-    lane.unit == span.unit && lane.offset == 0 && lane.order.is_none()
+impl Term {
+    fn access(self, lane: Lane, write: bool) -> Option<Span> {
+        let Self::Cell(span, region) = self else {
+            return None;
+        };
+        if region.write != write || lane.offset != 0 {
+            return None;
+        }
+        if region.extent == 1 {
+            return (lane.order.is_none() && lane.unit == span.unit).then_some(span);
+        }
+        if span.unit != Unit::BYTE || !lane.unit.integer() || lane.unit.width() != region.extent {
+            return None;
+        }
+        Some(Span {
+            unit: lane.unit,
+            order: Some(lane.order?),
+            ..span
+        })
+    }
 }
 
-pub(super) fn analyze(g: &Graph, iteration: Iteration) -> Option<Transfer> {
+pub(super) fn analyze(
+    g: &Graph,
+    iteration: Iteration,
+    removed: &BTreeSet<Value>,
+) -> Option<Transfer> {
+    let mut bounded = true;
     let mut terms = BTreeMap::new();
     let mut at = iteration.first;
     let mut visited = BTreeSet::new();
     let mut result = None;
-    let (mut adds, mut cells, mut reads) = (0, 0, 0);
+    let (mut index_ops, mut cells, mut reads) = (0, 0, 0);
     while at != iteration.next {
         if !visited.insert(at) {
             return None;
@@ -64,8 +99,11 @@ pub(super) fn analyze(g: &Graph, iteration: Iteration) -> Option<Transfer> {
             if result.is_some() {
                 return None;
             }
+            if matches!(s.op, Op::Locate(..) | Op::Binary(..)) {
+                bounded &= s.error.is_some_and(|status| removed.contains(&status));
+            }
             let term = match s.op {
-                Op::Load(p) if p == iteration.cursor => Term::Index(None),
+                Op::Load(p) if p == iteration.cursor => Term::Index(1, None),
                 Op::Load(p) if g.places[p].address.is_none() => match g.view(p) {
                     Type::Number(_) => Term::Scalar(Scalar::Slot(p)),
                     Type::View(u, _) if u.value_type().number() => Term::Slice(p, u),
@@ -81,58 +119,63 @@ pub(super) fn analyze(g: &Graph, iteration: Iteration) -> Option<Transfer> {
                     }
                     Term::Scalar(Scalar::Literal(n))
                 }
-                Op::Binary(Binary::Add, x, y) => {
-                    let shift = match (*terms.get(&x)?, *terms.get(&y)?) {
-                        (Term::Index(None), Term::Scalar(z))
-                        | (Term::Scalar(z), Term::Index(None)) => z,
+                Op::Binary(op @ (Binary::Add | Binary::Mul | Binary::Shl), x, y)
+                    if g.regs[s.value?].ty == WORD =>
+                {
+                    let (scale, arg) = match (*terms.get(&x)?, *terms.get(&y)?) {
+                        (Term::Index(k, None), Term::Scalar(z)) => (k, z),
+                        (Term::Scalar(z), Term::Index(k, None)) if op != Binary::Shl => (k, z),
                         _ => return None,
                     };
-                    adds += 1;
-                    Term::Index(Some(shift))
+                    index_ops += 1;
+                    match (op, scale, arg) {
+                        (Binary::Add, _, _) => Term::Index(scale, Some(arg)),
+                        (Binary::Mul, 1, Scalar::Literal(n @ (2 | 4 | 8))) => {
+                            Term::Index(n as usize, None)
+                        }
+                        (Binary::Shl, 1, Scalar::Literal(n @ 1..=3)) => Term::Index(1 << n, None),
+                        _ => return None,
+                    }
                 }
-                Op::Locate(v, i, region) if region.extent == 1 => {
+                Op::Locate(v, i, region) => {
                     let Term::Slice(storage, unit) = *terms.get(&v)? else {
                         return None;
                     };
-                    let Term::Index(offset) = *terms.get(&i)? else {
+                    let Term::Index(scale, offset) = *terms.get(&i)? else {
                         return None;
                     };
+                    if scale != region.extent {
+                        return None;
+                    }
                     cells += 1;
                     Term::Cell(
                         Span {
                             storage,
                             unit,
                             offset,
+                            order: None,
                         },
-                        region.write,
+                        region,
                     )
                 }
                 Op::Read(place, lane) => {
-                    let Term::Cell(span, false) = *terms.get(&place)? else {
-                        return None;
-                    };
-                    if !direct(lane, span) {
-                        return None;
-                    }
                     reads += 1;
-                    Term::Read(span)
+                    Term::Read(terms.get(&place)?.access(lane, false)?)
                 }
                 Op::Write(place, lane, v) => {
-                    let Term::Cell(output, true) = *terms.get(&place)? else {
-                        return None;
-                    };
-                    if !direct(lane, output) {
-                        return None;
-                    }
+                    let output = terms.get(&place)?.access(lane, true)?;
                     let source = match *terms.get(&v)? {
-                        Term::Read(a) if a.unit == output.unit => Source::Copy(a),
-                        Term::Scalar(s) => Source::Fill(s),
+                        Term::Read(a) if a.unit == output.unit && a.order() == output.order() => {
+                            Source::Copy(a)
+                        }
+                        Term::Scalar(s) if output.order() == Endian::Little => Source::Fill(s),
                         _ => return None,
                     };
                     result = Some(Transfer {
                         iteration,
                         source,
                         output,
+                        bounded,
                     });
                     continue;
                 }
@@ -143,19 +186,49 @@ pub(super) fn analyze(g: &Graph, iteration: Iteration) -> Option<Transfer> {
         at = next;
     }
     let transfer = result?;
-    let mut shifted = usize::from(transfer.output.offset.is_some());
+    let mut expected = transfer.output.index_ops();
     let copy = if let Source::Copy(span) = transfer.source {
-        shifted += usize::from(span.offset.is_some());
+        expected += span.index_ops();
         1
     } else {
         0
     };
-    (adds == shifted && cells == 1 + copy && reads == copy).then_some(transfer)
+    (index_ops == expected && cells == 1 + copy && reads == copy).then_some(transfer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batching_skips_only_bounds_already_discharged_for_the_scalar_loop() {
+        for (pre, expected) in [
+            ("", false),
+            ("requires start <= a.len()", false),
+            ("requires n <= a.len()", false),
+            ("requires start <= a.len(), n <= a.len()-start", true),
+        ] {
+            let m=crate::build(&format!("pub fn f(a:&mut [u8],start:usize,n:usize)->usize {pre} {{ for i in 0..n {{ a[i]=a[start+i]; }} return n; }}")).unwrap();
+            let g = &m.graphs[0];
+            let plan = super::super::plan(g);
+            let it = g.iterations[0];
+            let t = plan.transfers.get(&it.enter).unwrap();
+            assert_eq!(t.bounded, expected, "{pre}");
+            let mut removed = plan.removable();
+            for step in g.blocks.iter().flat_map(|b| &b.steps) {
+                if !matches!(step.op, Op::Locate(..) | Op::Binary(Binary::Add, ..)) {
+                    continue;
+                }
+                if let Some(status) = step.error {
+                    if removed.remove(&status) {
+                        assert!(!analyze(g, it, &removed).unwrap().bounded);
+                        removed.insert(status);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_uniform_element_transfers_are_candidates() {
         for (action, yes) in [
@@ -171,7 +244,11 @@ mod tests {
         ] {
             let m=crate::build(&format!("pub fn f(a:&mut [u8],x:&[u8],n:usize)->error {{ for i in 0..n {{ {action} }} return 0; }}")).unwrap();
             let g = &m.graphs[0];
-            assert_eq!(analyze(g, g.iterations[0]).is_some(), yes, "{action}");
+            assert_eq!(
+                analyze(g, g.iterations[0], &BTreeSet::new()).is_some(),
+                yes,
+                "{action}"
+            );
         }
     }
 }

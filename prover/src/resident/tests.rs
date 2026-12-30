@@ -82,6 +82,57 @@ theorem witness: figure proof apply previous qed";
 }
 
 #[test]
+fn interleaved_edits_restore_the_matching_proof_and_recheck_changed_bindings() {
+    let dir = std::env::temp_dir().join(format!("pel-interleaved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut shelf = Shelf::default();
+    let first = "define figure = T;
+theorem anchor: !q. q ==> q proof intro; assumption qed
+theorem witness: figure proof unfold [figure_def]; taut qed";
+    let other = "theorem unrelated: T proof taut qed
+theorem witness: T proof apply unrelated qed";
+    run(&mut shelf, &dir, first, true).unwrap();
+    let saved = shelf.prior.items["witness"].clone();
+    run(&mut shelf, &dir, other, true).unwrap();
+    for bad in [
+        first.replace("figure = T", "figure = F"),
+        first.replace("unfold [figure_def]", "apply missing"),
+        first.replace("witness: figure", "witness: F"),
+    ] {
+        let fresh = run(&mut shelf, &dir, &bad, false).unwrap_err();
+        assert_eq!(run(&mut shelf, &dir, &bad, true), Err(fresh));
+    }
+    let extended = format!("{first}\ntheorem more: T proof taut qed");
+    assert_eq!(
+        run(&mut shelf, &dir, &extended, true),
+        run(&mut shelf, &dir, &extended, false)
+    );
+    assert!(Arc::ptr_eq(&saved, &shelf.prior.items["witness"]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn old_proofs_share_one_bounded_history() {
+    let dir = std::env::temp_dir().join(format!("pel-history-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut shelf = Shelf::default();
+    for n in 0..MAX_BOOKS + 2 {
+        let text = format!(
+            "theorem step{n}: T proof taut qed\ntheorem witness: T proof apply step{n} qed"
+        );
+        run(&mut shelf, &dir, &text, true).unwrap();
+    }
+    assert_eq!(shelf.history.len(), MAX_BOOKS - 1);
+    assert!(shelf.history.iter().all(|b| !b.items.contains_key("step0")));
+    shelf.remember(Book {
+        bytes: MAX_BYTES,
+        ..Book::default()
+    });
+    assert!(shelf.history.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn edited_users_of_an_open_fact_with_unused_premises_keep_complete_proofs() {
     let dir = std::env::temp_dir().join(format!("pel-open-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -138,6 +189,8 @@ fn a_replaced_import_changes_the_simplifier_even_when_its_claims_stay_the_same()
         Ok(proof.clone())
     );
     assert!(Arc::ptr_eq(&saved, &shelf.prior.items["witness"]));
+    let unrelated = "theorem other: T proof taut qed\ntheorem witness: T proof apply other qed";
+    in_context(&mut shelf, &dir, unrelated, true, Some(&first)).unwrap();
     let fresh = in_context(&mut shelf, &dir, text, false, Some(&changed)).unwrap_err();
     assert_eq!(
         in_context(&mut shelf, &dir, text, true, Some(&changed)),
@@ -147,5 +200,6 @@ fn a_replaced_import_changes_the_simplifier_even_when_its_claims_stay_the_same()
         in_context(&mut shelf, &dir, text, true, Some(&first)),
         Ok(proof)
     );
+    assert!(Arc::ptr_eq(&saved, &shelf.prior.items["witness"]));
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -157,6 +157,7 @@ impl Names<'_> {
             }
             Op::Drop(p)
             | Op::New(p)
+            | Op::LocalArray(p, _)
             | Op::Release(p)
             | Op::Resize(p, _)
             | Op::Project(p)

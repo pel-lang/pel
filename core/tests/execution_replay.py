@@ -205,7 +205,7 @@ class ExecutionReplay(unittest.TestCase):
     return left.len();
 }
 """
-        with patch.dict("os.environ", PEL_SCALE="1"), Execution(
+        with patch.dict("os.environ", PEL_SCALE="1", PEL_LANE_SCALE="0"), Execution(
             BIN, ROOT / "prover/theories", CHECKER, group=True, cache=None
         ) as session:
             def build(src):
@@ -227,6 +227,43 @@ class ExecutionReplay(unittest.TestCase):
                     session.receive(changed, proof, image=image)
                 with self.assertRaisesRegex(Rejected, "cannot prove"):
                     session.check(changed, image)
+
+    def test_lane_division_widens_before_adding_and_keeps_the_scalar_tail(self):
+        source = b"""fn rotate(dst: &mut [u8], offsets: &[u16], start: usize) -> usize
+    requires offsets.len() <= dst.len(), start < 7
+    ensures result == offsets.len(),
+        forall j in 0..result: dst[j] == (offsets[j] + start) % 7,
+        forall j in result..dst.len(): dst[j] == old(dst[j])
+{
+    for i in 0..offsets.len() {
+        dst[i] = (offsets[i] + start) % 7;
+    }
+    return offsets.len();
+}
+"""
+        with patch.dict("os.environ", PEL_SCALE="0", PEL_LANE_SCALE="1"), Execution(
+            BIN, ROOT / "prover/theories", CHECKER, group=True, cache=None
+        ) as session:
+            def build(src, *flags):
+                return session.compiler.render(("body.bin", "body.txt"), *flags, "compile", src, OUTPUT)
+
+            image, instructions = build(source)
+            self.assertIn(b"Wlong 0 1 12 2 ", instructions)
+            self.assertIn(b"Wlong 1 1 12 2 ", instructions)
+            self.assertIn(b"Udiv", instructions)
+            for kind in ("vectors", "range", "order", "readable", "writable"):
+                scalar, steps = build(source, "--without", kind)
+                self.assertNotEqual(scalar, image)
+                self.assertNotIn(b"Wlong ", steps)
+            proof = self.work / "rotate"
+            self.assertTrue(session.check(source, image, proof)["Python"])
+            with self.assertRaisesRegex(Rejected, "submitted bytes differ"):
+                session.receive(source, proof, image=scalar)
+            bad = source.replace(b"offsets[i] + start", b"((offsets[i] + start) & 65535)")
+            with self.assertRaisesRegex(Rejected, "does not prove this contract"):
+                session.receive(bad, proof, image=image)
+            with self.assertRaises(Rejected):
+                session.check(bad, build(bad)[0])
 
     def test_worker_pins_roles_and_clears_failed_replays(self):
         with Execution(BIN, ROOT / "prover/theories", CHECKER, group=True, cache=None) as session:

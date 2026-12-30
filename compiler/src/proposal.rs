@@ -1,4 +1,4 @@
-use crate::contracts::{page_type, same, Contract, Frame, Node, Term};
+use crate::contracts::{forward_offset, page_type, same, Contract, Frame, Node, Term};
 use crate::ir::{Graph, WORD};
 use crate::tree::{Binary, Effects, ResultType, Type};
 
@@ -39,46 +39,73 @@ fn stable(t: &Term, allow_bound: bool) -> bool {
     }
 }
 
-fn map<'a>(g: &'a Contract, dest: usize, frame: Option<&Frame>) -> Result<(&'a Term, &'a Term)> {
+fn read_before_write(t: &mut Term, dest: usize) -> bool {
+    match &mut t.node {
+        Node::Old(value)
+            if cell(value, dest)
+                || matches!(&value.node, Node::Index(a, i) if input(a, dest) && forward_offset(i).is_some()) =>
+        {
+            *t = value.as_ref().clone();
+            true
+        }
+        Node::Binary(_, a, b) => read_before_write(a, dest) && read_before_write(b, dest),
+        _ => stable(t, true),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Relation<'a> {
+    Changes(&'a Frame),
+    Inferred,
+    Stated,
+}
+
+fn map<'a>(
+    g: &'a Contract,
+    dest: usize,
+    relation: Relation<'_>,
+) -> Result<(&'a Term, &'a Term, Term)> {
     let post = &g.post;
-    if post.len() != if frame.is_some() { 2 } else { 3 } {
+    if matches!(relation, Relation::Changes(_)) && post.len() != 2
+        || matches!(relation, Relation::Inferred) && post.len() != 3
+    {
         return Err("expected the result, every output element and the untouched suffix".into());
     }
     let result = |t: &Term| matches!(t.node, Node::Result);
-    let limit = post
+    for limit in post
         .iter()
-        .find_map(|t| equation(t, result))
+        .filter_map(|t| equation(t, result))
         .filter(|t| stable(t, false))
-        .ok_or("missing a stable result extent")?;
-    let mut body = None;
-    let mut suffix = frame.is_some_and(|x| x.place == dest && same(&x.hi, limit));
-    for clause in post {
-        if equation(clause, result).is_some() {
-            continue;
+    {
+        let mut body = None;
+        let mut suffix =
+            matches!(relation, Relation::Changes(x) if x.place == dest && same(&x.hi, limit));
+        for clause in post {
+            let Node::Forall(_, lo, hi, test) = &clause.node else {
+                continue;
+            };
+            let Some(rhs) = equation(test, |v| cell(v, dest)) else {
+                continue;
+            };
+            if matches!(lo.node, Node::Literal(0)) && same(hi, limit) {
+                let mut step = rhs.clone();
+                if stable(rhs, true)
+                    || matches!(relation, Relation::Stated) && read_before_write(&mut step, dest)
+                {
+                    body = Some((rhs, step));
+                }
+            } else if same(lo, limit)
+                && matches!(&hi.node, Node::Length(a) if input(a, dest))
+                && matches!(&rhs.node, Node::Old(a) if cell(a, dest))
+            {
+                suffix = true;
+            }
         }
-        let Node::Forall(_, lo, hi, relation) = &clause.node else {
-            return Err("expected a quantified mapping or preservation".into());
-        };
-        let rhs =
-            equation(relation, |v| cell(v, dest)).ok_or("expected the indexed destination")?;
-        if matches!(lo.node, Node::Literal(0)) && same(hi, limit) && stable(rhs, true) {
-            body = Some(rhs);
-        } else if same(lo, limit)
-            && matches!(&hi.node, Node::Length(a) if input(a, dest))
-            && matches!(&rhs.node, Node::Old(a) if cell(a, dest))
-        {
-            suffix = true;
-        } else {
-            return Err(format!(
-                "line {}: unsupported mapping or frame",
-                clause.line
-            ));
+        if let (true, Some((value, step))) = (suffix, body) {
+            return Ok((limit, value, step));
         }
     }
-    if !suffix {
-        return Err("missing suffix preservation".into());
-    }
-    Ok((limit, body.ok_or("missing element relation")?))
+    Err("missing result extent, element relation or suffix preservation".into())
 }
 
 pub fn synthesize(g: &Graph) -> Result<String> {
@@ -91,13 +118,15 @@ pub fn synthesize(g: &Graph) -> Result<String> {
         g.symbol(),
         &g.sig.inputs,
         &g.contract,
-        claim.and_then(|c| c.frame.as_ref()),
+        claim
+            .and_then(|c| c.frame.as_ref())
+            .map_or(Relation::Inferred, Relation::Changes),
         claim.and_then(|c| c.stack),
     )
 }
 
 pub fn from_policy(text: &str) -> Result<String> {
-    let (f, change) = crate::parse::declaration(text)?;
+    let (f, change) = crate::parse::interface(text)?;
     if f.effects != Effects::Pure || f.result != ResultType::Value(WORD) {
         return Err("expected a pure declaration returning usize".into());
     }
@@ -105,15 +134,26 @@ pub fn from_policy(text: &str) -> Result<String> {
     for ty in &inputs {
         page_type(*ty)?;
     }
-    let (contract, frame) = crate::contracts::declaration(&f, &change)?;
-    emit(&f.name, &inputs, &contract, Some(&frame), f.stack)
+    if let Some(change) = change {
+        let (contract, frame) = crate::contracts::declaration(&f, &change)?;
+        emit(
+            &f.name,
+            &inputs,
+            &contract,
+            Relation::Changes(&frame),
+            f.stack,
+        )
+    } else {
+        let contract = crate::contracts::policy(&f, &inputs)?;
+        emit(&f.name, &inputs, &contract, Relation::Stated, f.stack)
+    }
 }
 
 fn emit(
     symbol: &str,
     inputs: &[Type],
     g: &Contract,
-    frame: Option<&Frame>,
+    relation: Relation<'_>,
     stack: Option<u64>,
 ) -> Result<String> {
     let args = inputs
@@ -129,7 +169,7 @@ fn emit(
     let [dest] = writers[..] else {
         return Err("expected exactly one writable slice".into());
     };
-    let (extent, value) = map(g, dest, frame)?;
+    let (extent, value, step) = map(g, dest, relation)?;
     let fresh = |prefix: &str| {
         let mut name = prefix.to_owned();
         while g.names.contains(&name) || symbol == name {
@@ -141,7 +181,7 @@ fn emit(
     let j = fresh("j");
     let out = &g.names[dest];
     let n = extent.display(g);
-    let at_i = value.at(g, &i);
+    let at_i = step.at(g, &i);
     let at_j = value.at(g, &j);
     let mut header = format!("pub fn {symbol}({}) -> usize", args.join(", "));
     if let Some(n) = stack {
@@ -157,11 +197,25 @@ fn emit(
                 .join(", "),
         );
     }
-    Ok(format!(
-        "{header}
+    if matches!(relation, Relation::Stated) {
+        header.push_str("\n    ensures ");
+        header.push_str(
+            &g.post
+                .iter()
+                .map(|t| t.display(g))
+                .collect::<Vec<_>>()
+                .join(",\n        "),
+        );
+    } else {
+        header.push_str(&format!(
+            "
     changes {out}[0..{n}]
     ensures result == {n},
-        forall {i} in 0..{n}: {out}[{i}] == {at_i}
+        forall {i} in 0..{n}: {out}[{i}] == {at_i}"
+        ));
+    }
+    Ok(format!(
+        "{header}
 {{
     for {i} in 0..{n}
         invariant forall {j} in 0..{i}: {out}[{j}] == {at_j},

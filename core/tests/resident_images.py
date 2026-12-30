@@ -123,6 +123,36 @@ class ResidentImages(unittest.TestCase):
                 self.compare(process, SOURCE, target)
                 self.compare(process, b"fn tiny(x: usize) -> usize { return x; }", target)
 
+    def test_callee_changes_and_retained_callers(self):
+        source = b"""fn leaf(out: &mut [u8], x: usize) -> usize { out[0] = 1; return x; }
+fn through(out: &mut [u8], x: usize) -> usize { let n = leaf(out, x); return n + 3; }
+fn other(x: usize) -> usize { return x + 13; }
+fn top(out: &mut [u8], x: usize) -> usize { let v = through(out, x); return v * 2; }
+fn run(out: &mut [u8], x: usize) -> usize stack 4096 { let y = top(out, x); return other(y); }
+"""
+        for args in (("macos", ()), ("linux", ("@*",))):
+            with self.subTest(args=args), images(*args) as process:
+                self.assertEqual(self.compare(process, source, *args), (5, 5))
+                for store, count in (
+                    (b"out[0] = 5;", 2),
+                    (b"out[0] = x as u8;", 4),
+                    (b"out[0] = 3;", 4),
+                    (b"out[0] = 3; out[1] = 4;", 2),
+                    (b"out[0] = 1;", 2),
+                ):
+                    edited = source.replace(b"out[0] = 1;", store)
+                    self.assertEqual(self.compare(process, edited, *args), (count, 5))
+                twice = source.replace(b"return n + 3;", b"return leaf(out, n) + 3;")
+                self.compare(process, twice, *args)
+                self.compare(process, twice.replace(b"out[0] = 1;", b"out[0] = x as u8;"), *args)
+                unknown = source.replace(b"return x;", b"return missing;")
+                with self.assertRaises(ValueError) as cold:
+                    fresh(unknown, *args)
+                with self.assertRaises(ValueError) as warm:
+                    compile_image(process, unknown)
+                self.assertEqual(str(warm.exception), str(cold.exception))
+                self.compare(process, source, *args)
+
     def test_observed_helpers(self):
         sample = b"""fn room(count: usize) -> error with io {
     let mut items: [u16] = pages(count)?;
@@ -333,7 +363,7 @@ fn read(k: usize) -> usize stack 128 requires k < 4 { return choose(k); }
                     if word == b"ABZABC":
                         self.assertEqual(stats, (3, total))
                     if word == b"BCD":
-                        self.assertEqual(stats, (3 if inline else 2, total))
+                        self.assertEqual(stats, (2, total))
                     if word == b"ABZABB":
                         self.assertEqual(stats, (6, total))
                     if word == b"ABZABCD":
@@ -405,16 +435,16 @@ fn read(k: usize) -> usize stack 128 requires k < 4 { return choose(k); }
     def test_small_tables_and_inline_comparisons(self):
         small = TEXTS.replace(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" * 3, b"ABXYZ")
         comparison = TEXTS.replace(b"text[i] == 65", b'text.starts_with(b"ABA")')
-        for source, changed in (
-            (small, small.replace(b"ABZABA", b"ABZABX")),
-            (small, TEXTS),
-            (comparison, comparison.replace(b'with(b"ABA")', b'with(b"ABC")')),
+        for source, changed, rebuilt in (
+            (small, small.replace(b"ABZABA", b"ABZABX"), 6),
+            (small, TEXTS, 6),
+            (comparison, comparison.replace(b'with(b"ABA")', b'with(b"ABC")'), 2),
         ):
             with images() as process:
                 self.assertNotEqual(fresh(source), fresh(changed))
                 self.assertEqual(self.compare(process, source), (7, 7))
-                self.assertEqual(self.compare(process, changed), (6, 7))
-                self.assertEqual(self.compare(process, source), (6, 7))
+                self.assertEqual(self.compare(process, changed), (rebuilt, 7))
+                self.assertEqual(self.compare(process, source), (rebuilt, 7))
 
     def test_user_table_named_like_strings(self):
         values = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" * 3

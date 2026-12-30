@@ -23,6 +23,8 @@ pub(crate) fn reserved(name: &str) -> bool {
                 | "move"
                 | "take"
                 | "allocate"
+                | "local_array"
+                | "le_view"
                 | "resize"
                 | "read"
                 | "write"

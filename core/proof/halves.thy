@@ -146,17 +146,6 @@ proof
   unfold_at go [e, octet_word, high, low]; assumption
 qed
 
-theorem apart_room: !a m b n. separate a m b n ==> 0 < m ==> a + m <= WORD ==> b + n <= WORD ==> n <= WSUB a b
-proof
-  intro; unfold_at h1 [separate_def]; unfold [WSUB_def]; unfold_at h3 [WORD_def]; unfold_at h4 [WORD_def]; unfold [WORD_def]
-  have whole "18446744073709551616 = b + DIFF 18446744073709551616 b" { diffs; arith }
-  cases h1
-  { arith }
-  { arith }
-  { arith }
-  { have over "MOD (a + DIFF 18446744073709551616 b) 18446744073709551616 = DIFF a b" { apply arith_mod "a + DIFF 18446744073709551616 b" "18446744073709551616" "1" "DIFF a b" >> { diffs; arith } }; rewrite [over]; diffs; arith }
-qed
-
 theorem lane_and_turn: !s a b c. lane_and s a b c = lane_and s b a c
 proof intro; unfold [lane_and_def, lane_two_def]; have turn "!i. BAND (vlane (pow2 s) a i) (vlane (pow2 s) b i) = BAND (vlane (pow2 s) b i) (vlane (pow2 s) a i)" { intro; apply band_comm }; rewrite [turn] qed
 
@@ -1623,3 +1612,114 @@ proof intro; simp [aholds_def]; intro; arith qed
 
 theorem within_no: !x w nf vf. w < x ==> aholds 9 (x = w) (w <= x) nf vf = F
 proof intro; have l "w <= x" { arith }; have n "~(x = w)" { intro; arith }; simp [aholds_def, l, n] qed
+
+theorem or_contains: !n a b. a < pow2 n ==> a <= bitw or_bit n a b
+proof
+  apply num_induct
+  { intro; unfold_at h1 [pow2_zero]; arith }
+  { intro; unfold_at h2 [pow2_suc]
+    have two "0 < 2" { arith }
+    note da div_mod "a" "2"; note db div_mod "b" "2"
+    have past "DIV a 2 <= bitw or_bit n (DIV a 2) (DIV b 2)" { apply h1; arith }
+    have low "MOD a 2 <= or_bit (MOD a 2) (MOD b 2)"
+    { have c "MOD a 2 = 0 \/ MOD a 2 = 1" { arith }; have d "MOD b 2 = 0 \/ MOD b 2 = 1" { arith }; cases c >> { cases d >> simp [or_bit_def] } }
+    rewrite [bitw_suc]; arith }
+qed
+
+define clear_bytes v = !i. i < 16 ==> vbyte v i = 0;
+
+theorem clear_left: !a b. clear_bytes (lane_or 0 a b 0) ==> clear_bytes a
+proof
+  unfold [clear_bytes_def]; intro
+  have c "vbyte (lane_or 0 a b 0) i = 0" { apply h1; assumption }
+  have o "vbyte (lane_or 0 a b 0) i = BOR (vbyte a i) (vbyte b i)" { apply look_or; assumption }
+  have l "vbyte a i <= BOR (vbyte a i) (vbyte b i)" { unfold [BOR_def]; apply or_contains; rewrite [pow2_64]; note z vbyte_small "a" "i"; arith }
+  arith
+qed
+
+theorem clear_right: !a b. clear_bytes (lane_or 0 a b 0) ==> clear_bytes b
+proof
+  unfold [clear_bytes_def]; intro
+  have c "vbyte (lane_or 0 a b 0) i = 0" { apply h1; assumption }
+  have o "vbyte (lane_or 0 a b 0) i = BOR (vbyte a i) (vbyte b i)" { apply look_or; assumption }
+  note swap bor_comm "vbyte a i" "vbyte b i"
+  have l "vbyte b i <= BOR (vbyte b i) (vbyte a i)" { unfold [BOR_def]; apply or_contains; rewrite [pow2_64]; note z vbyte_small "b" "i"; arith }
+  arith
+qed
+
+theorem clear_lane: !s k v i. pow2 s = k ==> k * i + k <= 16 ==> clear_bytes v ==> lane_at s v i 0 = 0
+proof
+  intro
+  have same "lane_at s v i 0 = lane_at s 0 i 0"
+  { unfold [lane_at_def, vlane_def]; rewrite [h1]; apply load_same; intro; rewrite [zero_byte]; unfold_at h3 [clear_bytes_def]; apply h3; arith }
+  rewrite [same, lane_none]
+qed
+
+define byte_max x y = wthree 1 12 8 0 x y;
+
+theorem max_parts: !x y. x < 256 ==> y < 256 ==> byte_max x y < 256 /\ x <= byte_max x y /\ y <= byte_max x y
+proof
+  intro; unfold [byte_max_def, wthree_def, wless_def]
+  cases "x < y" >> { simp [h3]; arith }
+qed
+
+theorem max_four: !(f:num -> num). (!i. i < 4 ==> f i < 256) ==> wfour byte_max f < 256 /\ (!i. i < 4 ==> f i <= wfour byte_max f)
+proof
+  intro; unfold [wfour_def]
+  have a "byte_max (f 0) (f 1) < 256 /\ f 0 <= byte_max (f 0) (f 1) /\ f 1 <= byte_max (f 0) (f 1)" { apply max_parts >> { apply h1; arith } }
+  have b "byte_max (f 2) (f 3) < 256 /\ f 2 <= byte_max (f 2) (f 3) /\ f 3 <= byte_max (f 2) (f 3)" { apply max_parts >> { apply h1; arith } }
+  cases a; cases b
+  have c "byte_max (byte_max (f 0) (f 1)) (byte_max (f 2) (f 3)) < 256 /\ (byte_max (f 0) (f 1)) <= byte_max (byte_max (f 0) (f 1)) (byte_max (f 2) (f 3)) /\ (byte_max (f 2) (f 3)) <= byte_max (byte_max (f 0) (f 1)) (byte_max (f 2) (f 3))" { apply max_parts >> arith }; cases c
+  split
+  { arith }
+  { intro; have which "i = 0 \/ i = 1 \/ i = 2 \/ i = 3" { arith }
+    cases which >> { rewrite [h12]; arith } }
+qed
+
+define max_part (f:num -> num) i = wfour byte_max (\j. f (4 * i + j));
+
+theorem max_all: !(f:num -> num). (!i. i < 16 ==> f i < 256) ==> wfour byte_max (max_part f) < 256 /\ (!i. i < 16 ==> f i <= wfour byte_max (max_part f))
+proof
+  intro
+  have part "!i. i < 4 ==> max_part f i < 256 /\ (!j. j < 4 ==> f (4 * i + j) <= max_part f i)"
+  { intro; unfold [max_part_def]; apply max_four "\j. f (4 * i + j)"; intro; apply h1; arith }
+  have all "wfour byte_max (max_part f) < 256 /\ (!i. i < 4 ==> max_part f i <= wfour byte_max (max_part f))"
+  { apply max_four; intro; have one "max_part f i < 256 /\ (!j. j < 4 ==> f (4 * i + j) <= max_part f i)" { apply part; assumption }; cases one; assumption }
+  cases all; split { assumption }
+  { intro; have four "0 < 4" { arith }; note by div_mod "i" "4"
+    have one "max_part f (DIV i 4) < 256 /\ (!j. j < 4 ==> f (4 * DIV i 4 + j) <= max_part f (DIV i 4))" { apply part; arith }
+    cases one
+    have high "max_part f (DIV i 4) <= wfour byte_max (max_part f)" { apply h3; arith }
+    have low "f (4 * DIV i 4 + MOD i 4) <= max_part f (DIV i 4)" { apply h6; arith }
+    have same "4 * DIV i 4 + MOD i 4 = i" { arith }; unfold_at low [same]; arith }
+qed
+
+theorem max_wall: !(f:num -> num). wall 1 (wthree 1 12 8 0) f = wfour byte_max (max_part f)
+proof
+  intro; unfold [wall_def, wfour_def, max_part_def, byte_max_def]; simp []
+qed
+
+theorem max_clear: !v. lane_at 0 (lane_join 3 (lane_largest 0 v 0 0) 0 0) 0 0 = 0 ==> clear_bytes v
+proof
+  intro
+  have same "lane_largest 0 v 0 0 = wfour byte_max (max_part (vbyte v))"
+  { have first "!i. vlane 1 v i = vbyte v i" { intro; have here "1 * i = i" { arith }; unfold [vlane_def]; rewrite [here, load_one] }
+    have all "wall 1 (wthree 1 12 8 0) (vlane 1 v) = wall 1 (wthree 1 12 8 0) (vbyte v)" { apply wall_same { arith } { intro; apply first } }
+    unfold [lane_largest_def]; have eight "8 * 1 = 8" { arith }; rewrite [pow2_zero, eight, all, max_wall] }
+  have small "wfour byte_max (max_part (vbyte v)) < 256 /\ (!i. i < 16 ==> vbyte v i <= wfour byte_max (max_part (vbyte v)))" { apply max_all; intro; apply vbyte_small }
+  cases small
+  have low "!a. a < 256 ==> lane_at 0 (lane_join 3 a 0 0) 0 0 = a"
+  { intro
+    have pick "lane_at 0 (lane_join 3 a 0 0) 0 0 = lane_at 0 a 0 0" { apply join_low "0" "3" "1" { simp [pow2_num] } { arith } }
+    rewrite [pick, look_byte]; unfold [vbyte_def]; rewrite [octet_pow]; simp [pow2_num]; arith }
+  have z "lane_at 0 (lane_join 3 (lane_largest 0 v 0 0) 0 0) 0 0 = lane_largest 0 v 0 0" { apply low; arith }
+  unfold [clear_bytes_def]; intro; have one "vbyte v i <= wfour byte_max (max_part (vbyte v))" { apply h3; assumption }; arith
+qed
+
+theorem clear_or: !s k c a b. pow2 s = k ==> k = 1 \/ k = 2 \/ k = 4 \/ k = 8 ==> k * c = 16 ==> clear_bytes (lane_or s a b 0) ==> clear_bytes (lane_or 0 a b 0)
+proof
+  unfold [clear_bytes_def]; intro
+  have o "lane_at 0 (lane_or s a b 0) i 0 = lane_at 0 (lane_or 0 a b 0) i 0" { apply other_or "0" "s" "1" "k" "16" "c" >> { assumption | arith | simp [pow2_num] } }
+  have c "vbyte (lane_or s a b 0) i = 0" { apply h4; assumption }
+  unfold_at o [look_byte]; arith
+qed

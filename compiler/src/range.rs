@@ -1,13 +1,18 @@
 mod affine;
-mod choice;
+pub(crate) mod batch;
 mod context;
-pub(crate) use choice::choices;
+mod counts;
 mod division;
 pub(crate) use division::{Origin, Quotient, Residue};
 mod flow;
+pub(crate) mod inputs;
 mod order;
+mod overwrite;
 mod relation;
 mod results;
+pub(crate) mod scan;
+pub(crate) mod sequence;
+pub(crate) mod synthesis;
 use results::{Obligations, Results};
 pub(crate) mod transfer;
 use self::affine::{derive, Atom, Form, Witness};
@@ -67,18 +72,15 @@ impl Plan {
     }
     pub fn report(&self, g: &Graph) -> String {
         let mut out = String::new();
+        let safe = self.removable();
         writeln!(
             &mut out,
             "{} {} of {} checks",
             g.symbol(),
-            self.removable().len(),
+            safe.len(),
             self.decisions.len()
         )
         .unwrap();
-        for (i, (bytes, body)) in g.alternatives.iter().enumerate() {
-            let label = if i == 0 { "selected" } else { "alternative" };
-            writeln!(&mut out, "  {label} ({bytes} bytes): {body}").unwrap();
-        }
         for (k, t) in &self.transfers {
             let action = match t.source {
                 transfer::Source::Copy(_) => "copy",
@@ -93,6 +95,9 @@ impl Plan {
         }
         for &id in &self.fresh {
             writeln!(&mut out, "  fresh storage at status {id}").unwrap();
+        }
+        for id in overwrite::select(g, &self.fresh, &safe) {
+            writeln!(&mut out, "  complete overwrite after status {id}").unwrap();
         }
         for d in &self.decisions {
             writeln!(
@@ -245,6 +250,9 @@ impl State {
                     .or_insert_with(|| Form::argument(Atom::Value(v())))
                     .clone();
                 self.put(v(), term);
+            }
+            Op::LocalArray(p, count) => {
+                self.places.insert(*p, Form::lit(*count as i128));
             }
             Op::Bind(p, r) => {
                 self.places.insert(*p, self.get(*r));
@@ -417,10 +425,10 @@ impl State {
                 if let Some(max) = self.get(a).minus(&value) {
                     self.bound(max);
                 }
-                if op == Binary::Mod {
-                    if let Some(max) = self.get(b).greater(&value) {
-                        self.bound(max);
-                    }
+                if op == Binary::Div {
+                    self.quotient_limit(a, b, &value);
+                } else if let Some(max) = self.get(b).greater(&value) {
+                    self.bound(max);
                 }
             }
             self.bound(value);
@@ -436,20 +444,6 @@ fn outgoing(end: End) -> Vec<Label> {
     }
 }
 
-fn checked_success(b: &Block, test: Value) -> Option<&Step> {
-    let [.., checked, zero, eq] = b.steps.as_slice() else {
-        return None;
-    };
-    let Op::Binary(Binary::Eq, a, b) = eq.op else {
-        return None;
-    };
-    (checked.error == Some(a)
-        && matches!(zero.op, Op::Constant(0))
-        && zero.value == Some(b)
-        && eq.value == Some(test))
-    .then_some(checked)
-}
-
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Phase {
     Preconditions,
@@ -463,11 +457,6 @@ pub fn plan(g: &Graph) -> Plan {
 fn under(g: &Graph, facts: Vec<Form>, known: &Results, results: Obligations) -> Plan {
     let mut plan = Plan {
         results,
-        transfers: g
-            .iterations
-            .iter()
-            .filter_map(|&it| Some((it.enter, transfer::analyze(g, it)?)))
-            .collect(),
         ..Plan::default()
     };
     let mut predecessors = vec![0; g.blocks.len()];
@@ -501,6 +490,14 @@ fn under(g: &Graph, facts: Vec<Form>, known: &Results, results: Obligations) -> 
         known,
         &mut plan,
     );
+    if !g.iterations.is_empty() {
+        let removed = plan.removable();
+        plan.transfers = g
+            .iterations
+            .iter()
+            .filter_map(|&it| Some((it.enter, transfer::analyze(g, it, &removed)?)))
+            .collect();
+    }
     plan
 }
 
@@ -517,17 +514,22 @@ fn visit(
         Phase::Preconditions => (0, 0),
         Phase::Body => g.body,
     };
-    let mut queue = vec![(start.0, seed.clone())];
+    let counts: BTreeMap<_, _> = g.iterations.iter().map(|it| (it.enter, it.high)).collect();
+    let mut queue = vec![(start.0, seed.clone(), None)];
     let mut visited = BTreeSet::new();
-    while let Some((k, mut state)) = queue.pop() {
+    while let Some((k, mut state, count)) = queue.pop() {
         if !visited.insert(k) {
             continue;
         }
         if predecessors[k] != 1 {
-            state = seed.clone();
+            let mut joined = seed.clone();
             if let Some(bounds) = &incoming[k] {
-                bounds.seed(&mut state);
+                bounds.seed(&mut joined);
             }
+            if let Some(high) = count {
+                joined.counted(g, &state, high);
+            }
+            state = joined;
         }
         if k == 0 {
             state.inputs(g);
@@ -578,15 +580,15 @@ fn visit(
                 if !(g.blocks[b].steps.is_empty() && matches!(g.blocks[b].end, End::Fail(_))) {
                     let mut no = state.clone();
                     no.refine(test, false);
-                    queue.push((b, no));
+                    queue.push((b, no, None));
                 }
                 state.refine(test, true);
                 if let Some(s) = checked_success(block, test) {
                     state.success(g, s);
                 }
-                queue.push((a, state));
+                queue.push((a, state, None));
             }
-            End::Jump(k) => queue.push((k, state)),
+            End::Jump(target) => queue.push((target, state, counts.get(&k).copied())),
             _ => {}
         }
     }

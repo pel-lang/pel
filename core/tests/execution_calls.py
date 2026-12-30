@@ -1,5 +1,7 @@
 import hashlib
 import json
+import select
+import signal
 from pathlib import Path
 import struct
 import subprocess
@@ -125,6 +127,101 @@ class ExecutionCalls(unittest.TestCase):
             self.assertIn("linked bytes differ", report["reason"])
         self.assertTrue(helper["accepted"])
 
+    def test_same_execution_in_a_different_span(self):
+        spare = ORDER[ORDER.index("fn extra"):ORDER.index("fn update")]
+        spare = spare.replace("extra", "spare").replace("= 7;", "= 9;")
+        source = ORDER.replace("fn other", spare + "fn other").replace(
+            "return a ^ b;", "let c = spare(local);\n    return a ^ b ^ c;"
+        )
+        program = self.root / "run"
+        build = ("build", self.src, "run", "--system", "linux", "--locate-all", "-o", program)
+        claim = (self.src, "update", "--execution", "--entry", "run", "--program", program, "--json")
+        self.src.write_text(source)
+        self.pel(*build)
+        original = json.loads(self.pel("check", *claim, "--out", "proof"))
+        self.assertTrue(original["receipt"]["Layout"])
+        at = original["program"]["at"]
+        before = (self.root / "proof/body.bin").read_bytes()
+        self.src.write_text(source.replace("= 7;", "= 8;").replace("= 9;", "= 6;"))
+        self.pel(*build)
+        now = bytearray(program.read_bytes())
+        after = now[at:at + len(before)]
+        changes = [pos for pos in range(0, len(before), 4) if before[pos:pos+4] != after[pos:pos+4]]
+        self.assertEqual(len(changes), 2)
+        self.assertIn("linked bytes differ", json.loads(self.pel("verify", "proof", *claim, status=1))["reason"])
+        span = self.root / "span.bin"
+        span.write_bytes(after)
+        replay = ("verify", "proof", *claim, "--image", span)
+        result = json.loads(self.pel(*replay, "--python"))
+        receipt = result["receipt"]
+        self.assertTrue(receipt["Python"] and receipt["Layout"])
+        self.assertEqual(receipt["Linked"], hashlib.sha256(now).hexdigest())
+        self.assertEqual(receipt["Image"], hashlib.sha256(after).hexdigest())
+        for role in ("Reference", "Demands", "Candidate", "Delivery"):
+            self.assertEqual(original["receipt"][role], receipt[role])
+        self.assertEqual((self.root / "proof/body.bin").read_bytes(), before)
+        words = struct.iter_unpack("<I", after)
+        calls = [(4 * i, 4 * (i + (w & 0x3ffffff))) for i, (w,) in enumerate(words) if w >> 26 == 37]
+        self.assertEqual(len(calls), 2)
+        for pos in [0, *(index for call in calls for index in call)]:
+            with self.subTest(offset=pos):
+                changed = now.copy()
+                changed[at + pos] ^= 1
+                program.write_bytes(changed)
+                span.write_bytes(changed[at:at + len(before)])
+                refused = json.loads(self.pel(*replay, status=1))
+                self.assertFalse(refused["accepted"])
+                self.assertNotIn("receipt", refused)
+
+    def test_open_execution_tracks_reachable_placement(self):
+        path = self.root / "run"
+        self.src.write_text(ORDER)
+        self.pel("build", self.src, "run", "--system", "linux", "--locate-all", "-o", path)
+        self.src.write_text(ORDER.replace(">= 2\n{\n    if which", ">= 2\n    ensures result == 512\n{\n    if which"))
+        command = [PEL, "check", self.src, "--retained", "run", "--program", path, "--json", "--watch"]
+        with subprocess.Popen(command, cwd=self.root, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            def read(data=None, file=path):
+                if data is not None:
+                    saved = self.root / "saved"
+                    saved.write_bytes(data)
+                    saved.replace(file)
+                self.assertTrue(select.select([proc.stdout], [], [], 120)[0])
+                raw = proc.stdout.readline()
+                report = json.loads(raw)
+                self.assertEqual(report["executable"], hashlib.sha256(path.read_bytes()).hexdigest())
+                return {r["symbol"]: r for r in report["definitions"]}
+
+            try:
+                first = read()
+                failed = first["update"]
+                self.assertFalse(failed["accepted"])
+                before = path.read_bytes()
+                after = bytearray(before)
+                after[first["extra"]["program"]["at"]] ^= 1
+                changed = read(after)
+                self.assertFalse(changed["extra"]["accepted"])
+                repeated = changed["update"]
+                self.assertTrue(repeated["diagnostic_reused"])
+                self.assertEqual(repeated["reason"], failed["reason"])
+                self.assertNotIn("receipt", repeated)
+                after[first["other"]["program"]["at"]] ^= 1
+                stale = read(after)["update"]
+                self.assertFalse(stale["accepted"])
+                self.assertNotIn("diagnostic_reused", stale)
+                self.assertNotEqual(stale["reason"], failed["reason"])
+                self.assertFalse(read(before)["update"]["accepted"])
+                fixed = read(ORDER.encode(), self.src)["update"]
+                self.assertTrue(fixed["accepted"])
+                self.assertEqual(fixed["receipt"]["Linked"], hashlib.sha256(before).hexdigest())
+            finally:
+                proc.send_signal(signal.SIGINT)
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    raise
+
     def test_located_calls_follow_the_executable(self):
         self.src.write_text(ORDER)
         program = self.root / "app"
@@ -153,7 +250,7 @@ class ExecutionCalls(unittest.TestCase):
         make("changed", "--locate", "update+")
         (self.root / "changed").replace(program)
         self.src.write_text(ORDER)
-        moved = json.loads(self.pel("check", *claim, "--out", "moved"))
+        moved = json.loads(self.pel("check", *claim, "--without", "haste", "--out", "moved"))
         reply = json.loads(self.pel("verify", "moved", *claim, "--python"))
         self.assertTrue(reply["receipt"]["Python"])
         self.assertEqual(first["reference"], moved["reference"])

@@ -14,7 +14,16 @@ pel build examples/packet --out packet --objects parts --obligations packet.json
 The `pel-program-obligations-v1` report identifies the entry, selected module
 files, declarations, native adapters, linked component objects, compiler and
 executable. Each function lists its direct calls before native optimization.
-A generic function can appear as several instances. The program includes
+A generic function can appear as several instances. For a public function,
+`inlined: true` records that the compiler expanded its implementation at
+one or more call sites. Later passes can simplify that code or remove it.
+A proof of the exported symbol covers only its own bytes.
+`direct_branches` counts branch relocations targeting the symbol in
+`pel.program.o` before linking. These can include calls or tail calls.
+The count excludes indirect uses and other objects. It does not establish
+that any call runs.
+
+The program includes
 functions reachable from its entry and public exports. A direct native
 call is listed under its linker name with its ABI. The optional fields
 `pointer_args` and `variadic_from` refer to parameter positions in the Pel

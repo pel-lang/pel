@@ -1,5 +1,6 @@
 use super::act::Act;
 use super::facts::Licence;
+use super::ratio;
 use super::release::Spot;
 use super::turn::{State, Summary, Test, Value, Walk, Work, Write, WAYS};
 use super::{End, Fact, Flow, Item, Logic, Node, Term};
@@ -31,6 +32,7 @@ pub(super) struct VectorLoop {
 
 #[derive(Clone, Copy)]
 enum Remainder {
+    Scalar,
     Records,
     Partial,
     Stores,
@@ -53,6 +55,7 @@ struct Search {
     sums: Vec<(usize, Rc<Value>)>,
     rounded: Vec<usize>,
     free: bool,
+    ratios: BTreeMap<u64, ratio::Plan>,
 }
 
 struct Turn<'a> {
@@ -76,6 +79,7 @@ struct Seen {
     steady: Vec<Term>,
     numbers: Vec<u64>,
     rooms: Vec<Size>,
+    divisors: BTreeSet<u64>,
 }
 
 fn trial() -> bool {
@@ -176,7 +180,9 @@ impl Test {
 
 impl Search {
     fn remainder(&self) -> Remainder {
-        if self.records() {
+        if !self.ratios.is_empty() {
+            Remainder::Scalar
+        } else if self.records() {
             Remainder::Records
         } else if self.single || !self.sums.is_empty() {
             Remainder::Partial
@@ -217,6 +223,15 @@ impl Seen {
             }
             Value::Signed(x) | Value::Round(x) => self.value(x),
             Value::Make(Work::Right, a, _, _) => self.value(a),
+            Value::Make(Work::Ratio(_), a, b, size) => {
+                let Value::Number(d) = **b else {
+                    unreachable!("a constant divisor")
+                };
+                self.divisors.insert(d);
+                self.rooms.push(*size);
+                self.value(a);
+                self.value(b);
+            }
             Value::Make(_, a, b, size) => {
                 self.rooms.push(*size);
                 self.value(a);
@@ -460,6 +475,7 @@ impl Flow {
             steady: Vec::new(),
             numbers: Vec::new(),
             rooms: Vec::new(),
+            divisors: BTreeSet::new(),
         };
         seen.test(&stop);
         writes.iter().for_each(|w| seen.value(&w.value));
@@ -476,6 +492,23 @@ impl Flow {
             }
         })?;
         let Shape { size, cell, fields } = shape;
+        let mut ratios = BTreeMap::new();
+        if !seen.divisors.is_empty() {
+            if *stop != Test::No || !sums.is_empty() || writes.len() != 1 {
+                return Err("division needs an independent write on every turn".into());
+            }
+            if !fields.is_empty() && !seen.tables.is_empty() {
+                return Err("table indices need a single byte per element".into());
+            }
+            if seen.numbers.iter().any(|&n| u128::from(n) >= size.limit()) {
+                return Err("a turn uses a number that is larger than a lane".into());
+            }
+            for &d in &seen.divisors {
+                let plan = ratio::Plan::new(size, d)
+                    .ok_or_else(|| format!("no exact lane multiplier for division by {d}"))?;
+                ratios.insert(d, plan);
+            }
+        }
         let sums = joined(sums, size);
         let same = seen.loads.iter().all(|&x| x == seen.loads[0]);
         if size == Size::Byte && writes.is_empty() && sums.is_empty() && same {
@@ -529,6 +562,7 @@ impl Flow {
             sums,
             rounded,
             free: false,
+            ratios,
         };
         self.licensed(&search, &seen)?;
         let free = search.stops() && search.sums.is_empty() && self.whole_blocks(&search, &seen);
@@ -924,6 +958,59 @@ impl Flow {
         }
     }
 
+    fn lane_ratio(&mut self, turn: &Turn, input: Term, plan: ratio::Plan, remainder: bool) -> Term {
+        let ratio::Plan {
+            size,
+            wide,
+            factor,
+            shift,
+            divisor,
+            ..
+        } = plan;
+        let zero = self.constant(0);
+        let none = self.splat(turn, zero);
+        let factor = self.constant(factor);
+        let multiplier = self.splat(turn, factor);
+        let factor = self.lane_of(turn.outer, Act::Spread, wide, [factor, zero, zero]);
+        let [low, high] = [Act::ZipLow, Act::ZipHigh].map(|zip| {
+            let x = self.lane_of(turn.block, zip, size, [input, none, zero]);
+            let y = self.lane_of(turn.block, Act::Mul, wide, [x, factor, zero]);
+            self.lane_steps.insert(
+                y,
+                ratio::Step::Product {
+                    high: zip == Act::ZipHigh,
+                    size,
+                    input,
+                    factor: multiplier,
+                },
+            );
+            if plan.lower {
+                self.lane_of(turn.block, Act::Add, wide, [factor, y, zero])
+            } else {
+                y
+            }
+        });
+        let upper = self.lane_of(turn.block, Act::Odd, size, [low, high, zero]);
+        let q = self.lane_of(turn.block, Act::Right(shift), size, [upper, zero, zero]);
+        let output = if remainder {
+            let d = self.constant(divisor);
+            let by = self.splat(turn, d);
+            let whole = self.lane_of(turn.block, Act::Mul, size, [q, by, zero]);
+            self.lane_of(turn.block, Act::Sub, size, [input, whole, zero])
+        } else {
+            q
+        };
+        self.lane_steps.insert(
+            output,
+            ratio::Step::Divide {
+                input,
+                plan,
+                remainder,
+            },
+        );
+        output
+    }
+
     fn lifted(&mut self, turn: &Turn, x: &Value) -> Term {
         let size = turn.search.size;
         let zero = self.constant(0);
@@ -941,6 +1028,13 @@ impl Flow {
             Value::Look(table, count, x) => {
                 let x = self.lifted(turn, x);
                 self.looked_up(turn, *table, *count, x)
+            }
+            Value::Make(Work::Ratio(rest), a, b, _) => {
+                let Value::Number(d) = **b else {
+                    unreachable!("a constant divisor")
+                };
+                let input = self.lifted(turn, a);
+                self.lane_ratio(turn, input, turn.search.ratios[&d], *rest)
             }
             Value::Make(Work::Right, a, k, _) => {
                 let a = self.lifted(turn, a);
@@ -1200,7 +1294,7 @@ impl Flow {
         let h = search.header;
         let least = match search.remainder() {
             Remainder::Records if search.halves() => search.turns() / 2,
-            Remainder::Records => search.turns(),
+            Remainder::Scalar | Remainder::Records => search.turns(),
             Remainder::Overlap => search.lanes(),
             Remainder::Partial | Remainder::Stores => 2.max(4 / search.size.bytes()),
         };
@@ -1338,6 +1432,7 @@ impl Flow {
         self.clean.insert(clean);
         let turn = turn.inside(tail);
         match search.remainder() {
+            Remainder::Scalar => self.settle(tail, h, enter(at)),
             Remainder::Records => self.last_records(&turn, (at, rest), &enter, &mut placed),
             Remainder::Overlap => self.last_window(&turn, at, &enter, &mut placed),
             Remainder::Stores => self.last_step(&turn, (at, rest), &enter, &mut placed),

@@ -15,6 +15,7 @@ pub(super) enum Work {
     Sub,
     Mul,
     Right,
+    Ratio(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +241,8 @@ impl Value {
                     Work::Sub => a.wrapping_sub(b),
                     Work::Mul => a.wrapping_mul(b),
                     Work::Right => a >> b,
+                    Work::Ratio(true) => a.checked_rem(b)?,
+                    Work::Ratio(false) => a.checked_div(b)?,
                 }
             }
             Self::Pick(c, a, b) => match c.read_as(size, read)? {
@@ -481,6 +484,27 @@ impl Flow {
         Some(Value::Make(Work::And, x?, mask, Size::Byte).into())
     }
 
+    fn scalar_ratio(&self, node: Node) -> Option<(Term, u64, bool)> {
+        if !crate::switch::on("PEL_LANE_SCALE") || !super::facts::Licence::Range.open() {
+            return None;
+        }
+        let (input, by, rest) = match node {
+            Node::Div(a, b) => (a, b, false),
+            Node::Sub(a, product) => {
+                let Node::Mul(q, b) = self.node(product) else {
+                    return None;
+                };
+                if self.node(q) != Node::Div(a, b) {
+                    return None;
+                }
+                (a, b, true)
+            }
+            _ => return None,
+        };
+        let d = self.number(by)?;
+        (d > 1 && !d.is_power_of_two()).then_some((input, d, rest))
+    }
+
     fn seen_as(
         &mut self,
         walk: &mut Walk,
@@ -514,6 +538,16 @@ impl Flow {
             return walk.refuse(format!("'{text}' changes from turn to turn"));
         }
         let node = self.node(x);
+        if walk.header.is_some() {
+            if let Some((a, d, remainder)) = self.scalar_ratio(node) {
+                let size = self.lane_room(block, a);
+                let within = walk.within.take();
+                let value = self.seen_as(walk, block, a, state);
+                walk.within = within;
+                let by = Value::Number(d).into();
+                return Some(Value::Make(Work::Ratio(remainder), value?, by, size).into());
+            }
+        }
         let (op, a, b) = match node {
             Node::Param(p) => match held.get(&p) {
                 Some(x) => return Some(x.clone()),

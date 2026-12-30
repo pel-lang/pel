@@ -1,7 +1,7 @@
 use super::{inline, proof, turn, Goal, Part};
 use crate::parse::{Expr, Function, Kernel, Lemma, Spec};
 use std::cell::RefMut;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
@@ -68,6 +68,7 @@ pub struct Helpers {
     mode: Option<Mode>,
     separate: super::separate::Plan,
     saved: Vec<Option<Saved>>,
+    callers: Vec<Vec<usize>>,
     reused: usize,
 }
 
@@ -200,7 +201,7 @@ impl Helpers {
                 else {
                     continue;
                 };
-                saved.recheck = edited || !numbers.preserves_order(&layout, &next);
+                saved.recheck |= edited || !numbers.preserves_order(&layout, &next);
                 if edited {
                     source.body.clone_from(&helper.body);
                 }
@@ -253,6 +254,24 @@ impl Helpers {
         (self.reused, self.saved.len())
     }
 
+    fn discard(&mut self, start: usize) {
+        for entry in &mut self.saved[start..] {
+            self.reused -= usize::from(entry.take().is_some_and(|s| !s.recheck));
+        }
+    }
+
+    fn revisit(&mut self, callee: usize) {
+        let Some(callers) = self.callers.get(callee) else {
+            return self.discard(callee + 1);
+        };
+        for &caller in callers {
+            if let Some(old) = &mut self.saved[caller] {
+                self.reused -= usize::from(!old.recheck);
+                old.recheck = true;
+            }
+        }
+    }
+
     pub(super) fn before(
         &mut self,
         index: usize,
@@ -261,10 +280,11 @@ impl Helpers {
         chains: &[BTreeSet<usize>],
         woven: &BTreeSet<usize>,
     ) {
-        let mut changed = false;
         if let Some(i) = index.checked_sub(1) {
             if let Some(saved) = self.saved[i].take_if(|s| s.recheck) {
-                changed = !saved.exposes(&parts[i], &opened[i], &chains[i], woven.contains(&i));
+                if !saved.exposes(&parts[i], &opened[i], &chains[i], woven.contains(&i)) {
+                    self.revisit(i);
+                }
             }
         }
         let prefix = self
@@ -272,10 +292,8 @@ impl Helpers {
             .get(index)
             .and_then(Option::as_ref)
             .and_then(|s| s.previous.as_ref());
-        if changed || prefix.is_some_and(|old| *old != previous(parts)) {
-            for entry in &mut self.saved[index..] {
-                self.reused -= usize::from(entry.take().is_some_and(|s| !s.recheck));
-            }
+        if prefix.is_some_and(|old| *old != previous(parts)) {
+            self.discard(index);
         }
     }
 
@@ -372,21 +390,25 @@ pub(super) fn start<'a>(
     let helpers = &function.helpers;
     reuse.saved.resize_with(helpers.len(), || None);
     reuse.reused = 0;
-    let mut valid = BTreeSet::new();
+    let compare = declarations && goal == Goal::Image;
+    reuse.callers.clear();
+    if compare {
+        reuse.callers.resize_with(helpers.len(), Vec::new);
+    }
+    let mut valid = BTreeMap::<&String, usize>::new();
     let mut calls = Vec::new();
     for (i, helper) in helpers.iter().enumerate() {
         let same = probe.separate.same(&helper.name, &reuse.separate);
-        let replacement = !same
-            && declarations
-            && goal == Goal::Image
-            && probe.separate.has_entry(&helper.name)
-            && reuse.separate.has_entry(&helper.name);
+        let replacement = compare
+            && (same
+                || probe.separate.has_entry(&helper.name)
+                    && reuse.separate.has_entry(&helper.name));
         let known = reuse.saved[i].as_mut().is_some_and(|saved| {
             if saved.part.is_none() {
                 return false;
             }
-            if same {
-                return saved.source == *helper;
+            if same && saved.source == *helper {
+                return true;
             }
             if replacement {
                 let mut previous = helper.clone();
@@ -401,11 +423,20 @@ pub(super) fn start<'a>(
         if known && compatible {
             calls.clear();
             inline::called(&helper.body, &mut calls);
-            let intact =
-                |name: &String| valid.contains(name) || (recursive && name == &helper.name);
-            if calls.iter().all(intact) {
-                valid.insert(&helper.name);
-                reuse.reused += usize::from(reuse.saved[i].as_ref().is_some_and(|s| !s.recheck));
+            let intact = calls.iter().all(|name| {
+                let Some(&callee) = valid.get(name) else {
+                    return recursive && name == &helper.name;
+                };
+                if compare {
+                    reuse.callers[callee].push(i);
+                }
+                true
+            });
+            if compare || intact {
+                let saved = reuse.saved[i].as_mut().expect("a known helper");
+                saved.recheck |= !intact;
+                valid.insert(&helper.name, i);
+                reuse.reused += usize::from(!saved.recheck);
                 continue;
             }
         }
@@ -484,9 +515,10 @@ mod tests {
         assert_eq!(run(source), (2, 3));
         helpers.borrow_mut().saved[0].as_mut().unwrap().recheck = true;
         assert_eq!(run(source), (2, 3));
-        let changes: [fn(&mut super::Part); 4] = [
+        let changes: [fn(&mut super::Part); 5] = [
             |p| p.code.depth.base += 16,
             |p| p.spent = !p.spent,
+            |p| p.code.inputs = Some(Vec::new()),
             |p| {
                 p.code.touched.insert(15);
             },
@@ -501,7 +533,7 @@ mod tests {
                 first.recheck = true;
                 change(first.part.as_mut().unwrap());
             }
-            assert_eq!(run(source), (0, 3));
+            assert_eq!(run(source), (1, 3));
         }
     }
 }

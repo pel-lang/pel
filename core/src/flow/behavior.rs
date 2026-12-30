@@ -23,7 +23,7 @@ pub(super) struct Execution {
     pub(super) local: String,
     pub(super) at: BTreeMap<usize, String>,
     pub(super) anchors: BTreeMap<usize, String>,
-    pub(super) pause: BTreeMap<usize, String>,
+    pub(super) pause: BTreeMap<usize, (usize, String)>,
     pub(super) edges: BTreeMap<(usize, usize), String>,
     pub(super) step: BTreeMap<(usize, usize), String>,
     intro: Introductions,
@@ -48,6 +48,21 @@ pub(super) fn bindings(flow: &Flow) -> BTreeMap<usize, Vec<usize>> {
             (k, ids.into_iter().collect())
         })
         .collect()
+}
+
+fn source_bindings(flow: &Flow, events: bool) -> BTreeMap<usize, Vec<usize>> {
+    let mut scopes = bindings(flow);
+    if events {
+        let hidden = flow
+            .blocks
+            .iter()
+            .filter_map(|b| b.tank())
+            .collect::<BTreeSet<_>>();
+        for ids in scopes.values_mut() {
+            ids.retain(|p| !hidden.contains(p));
+        }
+    }
+    scopes
 }
 
 fn bound(bindings: &[usize], used: BTreeSet<usize>) -> Result<(), String> {
@@ -130,7 +145,6 @@ impl Execution {
         }
         let direct = Self::direct(body, emitted, fused, family);
         if direct.is_err()
-            && !family.events
             && n < last
             && emitted.glides.is_empty()
             && emitted.vector_loops.is_empty()
@@ -277,7 +291,7 @@ impl Execution {
         Ok(paths)
     }
 
-    fn exit_block(&mut self, flow: &Flow, k: usize) -> Result<(), String> {
+    fn returned(&self, flow: &Flow, k: usize) -> Result<String, String> {
         let block = &flow.blocks[k];
         let End::Return(_, values) = &block.end else {
             return Err("expected a common exit".into());
@@ -290,7 +304,11 @@ impl Execution {
             .collect::<Vec<_>>();
         names.push(("after".into(), flow.show(left, &plain)));
         let map = names.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
-        self.at.insert(k, crate::module::rename(&map, &self.finish));
+        Ok(crate::module::rename(&map, &self.finish))
+    }
+
+    fn exit_block(&mut self, flow: &Flow, k: usize) -> Result<(), String> {
+        self.at.insert(k, self.returned(flow, k)?);
         self.step
             .insert((k, flow.blocks.len()), "assumption".into());
         Ok(())
@@ -329,17 +347,7 @@ impl Execution {
         };
         let flow = &body.graph;
         let heap = flow.heaps();
-        let mut scopes = bindings(flow);
-        if family.events {
-            let hidden = flow
-                .blocks
-                .iter()
-                .filter_map(|b| b.tank())
-                .collect::<BTreeSet<_>>();
-            for ids in scopes.values_mut() {
-                ids.retain(|p| !hidden.contains(p));
-            }
-        }
+        let scopes = source_bindings(flow, family.events);
         let tables = family.tables;
         let text = Terms::new(flow, &heap, &family.tag, tables);
         let relation = format!("follow{}", family.tag);
@@ -492,11 +500,12 @@ impl Execution {
                         .map(|t| format!("({t}) ==> "))
                         .collect::<String>();
                     let nested = format!("waiting_{callee} sent {before} log trail pending seen");
-                    pauses.push(format!("(!r h{typed} (sent:num -> num) (trail:journal) (pending:num -> num) (seen:num -> num). {conditions}{nested} ==> {waiting} r h{history} trail pending seen)"));
+                    pauses.push(format!("(!r h{}{typed} (sent:num -> num) (trail:journal) (pending:num -> num) (seen:num -> num). {conditions}{nested} ==> {waiting} r h{history} trail pending seen)", tables.typed));
                     if let Some(emitted) = emitted {
                         let apply = format!(
-                            "apply {waiting}_rule{} \"r\" \"h\"{names} \"q\"",
-                            pauses.len()
+                            "apply {waiting}_rule{} \"r\" \"h\"{}{names} \"q\"",
+                            pauses.len(),
+                            tables.names
                         );
                         let proof = text.justify(
                             emitted,
@@ -506,7 +515,7 @@ impl Execution {
                             position + 1,
                             &format!("{waiting} r h{history} trail pending seen"),
                         );
-                        out.pause.insert(k, proof);
+                        out.pause.insert(k, (callee, proof));
                     }
                 }
                 typed.push_str(&bound);

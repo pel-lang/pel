@@ -92,13 +92,39 @@ fn prove(flow: &Flow, front: &Claim, tail: &Claim) -> Option<String> {
             "chunk_word_def",
         )
     };
-    let mut proof = format!("have group \"chunk {read} {value} {a} {b} {old} {new}\"\n  {{\n");
+    let same =
+        matches!(flow.node(rhs), Node::Load(m, r, _, s) if (m, r, s) == (original, region, size));
+    let mut proof = String::new();
+    let load = if same {
+        let access = |m: &str| {
+            if size == Size::Byte {
+                format!("{m} ({base} + j)")
+            } else {
+                format!("load {} {m} ({base} + j * {})", size.bytes(), size.bytes())
+            }
+        };
+        writeln!(
+            proof,
+            "have unmoved \"!j. {a} <= j ==> j < {cap} ==> {} = {}\" {{ assumption }}",
+            access(&old),
+            access("h")
+        )
+        .ok()?;
+        "apply unmoved >> arith"
+    } else {
+        "simp"
+    };
+    writeln!(
+        proof,
+        "have group \"chunk {read} {value} {a} {b} {old} {new}\"\n  {{"
+    )
+    .ok()?;
     for j in (0..n).rev() {
         let at = match j {
             0 => a.clone(),
             _ => format!("({a} + {j})"),
         };
-        writeln!(proof, "    apply {rule} \"{value}\" \"{a}\" \"{at}\" {{ arith }} {{ arith }} {{ simp }}{limit}").ok()?;
+        writeln!(proof, "    apply {rule} \"{value}\" \"{a}\" \"{at}\" {{ arith }} {{ arith }} {{ {load} }}{limit}").ok()?;
     }
     let params = format!("\"{read}\" \"{value}\" \"{a}\" \"{b}\" \"{old}\" \"{new}\"");
     let first = flow.announce(front, &plain);

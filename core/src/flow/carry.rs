@@ -259,6 +259,9 @@ impl Flow {
     }
 
     pub(super) fn subterms(&mut self, x: Term, out: &mut Vec<Term>) {
+        if out.contains(&x) {
+            return;
+        }
         if let Node::Spec(_, list) = self.node(x) {
             for actual in self.lists[list].clone() {
                 match actual {
@@ -277,9 +280,7 @@ impl Flow {
             });
             inner.into_iter().for_each(|y| self.subterms(y, out));
         }
-        if !out.contains(&x) {
-            out.push(x);
-        }
+        out.push(x);
     }
 
     fn given(&self, k: usize, list: usize) -> String {
@@ -1624,5 +1625,45 @@ impl Flow {
             path.push(need.goal);
         }
         Some(lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substitution_preserves_shared_children_and_respects_each_binding() {
+        let mut flow = Flow::default();
+        let mut root = flow.term(Node::Param(0));
+        let other = flow.term(Node::Param(1));
+        let mut a = flow.term(Node::Arg(0));
+        let mut b = other;
+        let first = BTreeMap::from([(0, a)]);
+        let second = BTreeMap::from([(0, other), (1, a)]);
+        for _ in 0..64 {
+            root = flow.term(Node::Add(root, root));
+            a = flow.term(Node::Add(a, a));
+            b = flow.term(Node::Add(b, b));
+        }
+        assert_eq!(flow.replace(root, &first), a);
+        assert_eq!(flow.replace(root, &second), b);
+        assert_eq!(flow.replace(root, &BTreeMap::new()), root);
+    }
+
+    #[test]
+    fn shared_subexpressions_are_visited_once_in_postorder() {
+        let mut flow = Flow::default();
+        let mut x = flow.term(Node::Arg(0));
+        let mut expected = vec![x];
+        for _ in 0..64 {
+            x = flow.term(Node::Add(x, x));
+            expected.push(x);
+        }
+        let mut out = Vec::new();
+        flow.subterms(expected[7], &mut out);
+        flow.subterms(x, &mut out);
+        flow.subterms(expected[21], &mut out);
+        assert_eq!(out, expected);
     }
 }

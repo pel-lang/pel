@@ -34,6 +34,16 @@ define conforms_events pay (visible:(num -> num) -> (num -> num) -> journal -> (
     allowed R W r h ==>
     records pay (visible r h) ring ask reply answer R W NoEvents (Mach r z c p h nf vf) (effect r h);
 
+define conforms_events_data pay (visible:(num -> num) -> (num -> num) -> journal -> (num -> num) -> (num -> num) -> bool) ring ask reply answer
+    (allowed:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool)
+    (effect:(num -> num) -> (num -> num) -> journal -> mach -> bool) image =
+  !R W (r:num -> num) z c p (h:num -> num) nf vf.
+    aligned p ==> loaded image h p ==> p + extent image < WORD ==> r 30 < WORD ==>
+    untouched W p (p + extent image) ==> readable_image R p image ==>
+    (r 30 < p \/ p + extent image <= r 30) ==>
+    allowed R W r h ==>
+    records pay (visible r h) ring ask reply answer R W NoEvents (Mach r z c p h nf vf) (effect r h);
+
 define notes (pay:(num -> num) -> num -> num) (watch:journal -> (num -> num) -> (num -> num) -> bool) ask respond answer K f R W log s (P:journal -> mach -> bool) =
   !X. (!log s. P log s ==> X log s) ==>
     (!log s. returns f R W s (X log) ==> X log s) ==>
@@ -134,6 +144,21 @@ theorem implements_events: !n pay visible ring ask respond answer allowed effect
   conforms_events pay visible ring ask respond answer allowed effect image
 proof
   intro; unfold [conforms_events_def]; rewrite [h1]; intro
+  have ready "responds ask respond answer R W /\ funded pay respond answer R W" { apply h2 }
+  cases ready
+  apply notes_records "pay" "visible r h" "ring" "ask" "respond" "answer" "R" "W" "p" "p + n" "h"
+  { apply h3 >> assumption } { assumption } { intro; rewrite [memory_def] } { assumption } { assumption }
+qed
+
+theorem implements_events_data: !n pay visible ring ask respond answer allowed effect image.
+  extent image = n ==>
+  (!R W. responds ask respond answer R W /\ funded pay respond answer R W) ==>
+  (!R W r z c p h nf vf. aligned p ==> loaded image h p ==> p + n < WORD ==> r 30 < WORD ==>
+    untouched W p (p + n) ==> readable_image R p image ==> allowed R W r h ==>
+    notes pay (visible r h) ask respond answer (places ring h p (p + n)) (within p (p + n) (fetch h)) R W NoEvents (Mach r z c p h nf vf) (effect r h)) ==>
+  conforms_events_data pay visible ring ask respond answer allowed effect image
+proof
+  intro; unfold [conforms_events_data_def]; rewrite [h1]; intro
   have ready "responds ask respond answer R W /\ funded pay respond answer R W" { apply h2 }
   cases ready
   apply notes_records "pay" "visible r h" "ring" "ask" "respond" "answer" "R" "W" "p" "p + n" "h"

@@ -291,6 +291,17 @@ proof intro; have most "a < WORD" { have top "alim 1 = WORD" { unfold [alim_def]
 theorem or_last: !a. a < alim 1 ==> BOR a 0 = a
 proof intro; have most "a < WORD" { have top "alim 1 = WORD" { unfold [alim_def]; simp }; unfold_at h1 [top]; assumption }; note c bor_comm "a" "0"; rewrite [c]; apply or_nothing; assumption qed
 
+theorem apart_room: !a m b n. separate a m b n ==> 0 < m ==> a + m <= WORD ==> b + n <= WORD ==> n <= WSUB a b
+proof
+  intro; unfold_at h1 [separate_def]; unfold [WSUB_def]; unfold_at h3 [WORD_def]; unfold_at h4 [WORD_def]; unfold [WORD_def]
+  have whole "18446744073709551616 = b + DIFF 18446744073709551616 b" { diffs; arith }
+  cases h1
+  { arith }
+  { arith }
+  { arith }
+  { have over "MOD (a + DIFF 18446744073709551616 b) 18446744073709551616 = DIFF a b" { apply arith_mod "a + DIFF 18446744073709551616 b" "18446744073709551616" "1" "DIFF a b" >> { diffs; arith } }; rewrite [over]; diffs; arith }
+qed
+
 theorem parts_apart: !p n q m a k s w. separate p n q m ==> p <= a ==> a + k <= p + n ==> q <= s ==> s + w <= q + m ==> 0 < k ==> 0 < w ==>
   a + k <= s \/ s + w <= a
 proof
@@ -1562,6 +1573,19 @@ proof
   rewrite [go_def, ago_def, own, pc]; assumption
 qed
 
+theorem unsigned_flags: !x w nf vf.
+  (aholds 0 (x = w) (w <= x) nf vf <=> x = w) /\
+  (aholds 1 (x = w) (w <= x) nf vf <=> ~(x = w)) /\
+  (aholds 2 (x = w) (w <= x) nf vf <=> w <= x) /\
+  (aholds 3 (x = w) (w <= x) nf vf <=> ~(w <= x)) /\
+  (aholds 8 (x = w) (w <= x) nf vf <=> w < x) /\
+  (aholds 9 (x = w) (w <= x) nf vf <=> ~(w < x))
+proof
+  intro
+  have more "(w <= x /\ ~(x = w)) <=> w < x" { split { intro; arith } { intro; split >> arith } }
+  simp [aholds_def, more]
+qed
+
 define signed_test k u v = if k = 10 then v <= u else if k = 11 then ~(v <= u) else if k = 12 then v < u else ~(v < u);
 
 theorem turned_value: !sf v. v < alim sf ==> (v < DIV (alim sf) 2 /\ turned_up sf v = v + DIV (alim sf) 2) \/ (DIV (alim sf) 2 <= v /\ turned_up sf v + DIV (alim sf) 2 = v)
@@ -2095,3 +2119,102 @@ proof
   apply enter "Ext (Ldsr sz 0 t n m o s)" { assumption }
   simp [go_def, ago_def, amem_def, aaddr_def, awb_def, good, reflexive, select_yes, o0, o2, o3, o4, o5, o8, o9, pc]; assumption
 qed
+
+theorem residue_shift: !a k. MOD (a + 18446744073709551616 * k) 18446744073709551616 = MOD a 18446744073709551616
+proof
+  intro
+  note both arith_div_mod "a" "18446744073709551616"
+  apply arith_mod "a + 18446744073709551616 * k" "18446744073709551616" "DIV a 18446744073709551616 + k" "MOD a 18446744073709551616" >> arith
+qed
+
+theorem residue_sum: !a b. MOD (MOD a 18446744073709551616 + MOD b 18446744073709551616) 18446744073709551616 = MOD (a + b) 18446744073709551616
+proof intro; arith qed
+
+theorem residue_low: !x a. MOD x 18446744073709551616 = MOD a 18446744073709551616 ==>
+  MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD a 18446744073709551616
+proof intro; have twice "MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { apply mod_again; arith }; arith qed
+
+theorem residue_add: !a b k x y c.
+  MOD x 18446744073709551616 = MOD a 18446744073709551616 ==> MOD y 18446744073709551616 = MOD b 18446744073709551616 ==>
+  a + b = c + 18446744073709551616 * k ==> MOD (x + y) 18446744073709551616 = MOD c 18446744073709551616
+proof intro; note both residue_sum "x" "y"; unfold_at both [h1, h2, residue_sum, h3, residue_shift]; arith qed
+
+theorem residue_minus: !a b k x y c.
+  MOD x 18446744073709551616 = MOD a 18446744073709551616 ==> MOD y 18446744073709551616 = MOD b 18446744073709551616 ==>
+  a + 18446744073709551616 * k = c + b ==> y <= 18446744073709551615 ==>
+  MOD (WSUB x y) 18446744073709551616 = MOD c 18446744073709551616
+proof
+  intro
+  note both residue_sum "c" "y"
+  unfold_at both [h2, residue_sum]
+  note shift residue_shift "a" "k"
+  unfold_at shift [h3]
+  have eq "MOD x 18446744073709551616 = MOD (c + y) 18446744073709551616" { arith }
+  note low residue_sum "x" "DIFF 18446744073709551616 y"
+  unfold_at low [eq, residue_sum]
+  have cancel "MOD (c + y + DIFF 18446744073709551616 y) 18446744073709551616 = MOD c 18446744073709551616" { arith }
+  have sub "WSUB x y = MOD c 18446744073709551616" { rewrite [WSUB_def, WORD_def]; arith }
+  rewrite [sub]; apply mod_again; arith
+qed
+
+theorem residue_times: !a k x n c.
+  MOD x 18446744073709551616 = MOD a 18446744073709551616 ==> a * n = c + 18446744073709551616 * k ==>
+  MOD (x * n) 18446744073709551616 = MOD c 18446744073709551616
+proof
+  intro
+  have scale "!p. MOD (MOD p 18446744073709551616 * n) 18446744073709551616 = MOD (p * n) 18446744073709551616" { intro; apply scale_residue; arith }
+  note scaled scale "x"
+  unfold_at scaled [h1, scale, h2, residue_shift]
+  arith
+qed
+
+theorem residue_equal: !c x y.
+  MOD x 18446744073709551616 = MOD c 18446744073709551616 ==> MOD y 18446744073709551616 = MOD c 18446744073709551616 ==>
+  x <= 18446744073709551615 ==> y <= 18446744073709551615 ==> x = y
+proof
+  intro
+  have left "MOD x 18446744073709551616 = x" { apply arith_mod "x" "18446744073709551616" "0" "x" >> arith }
+  have right "MOD y 18446744073709551616 = y" { apply arith_mod "y" "18446744073709551616" "0" "y" >> arith }
+  arith
+qed
+
+theorem residue_split: !p q x n c.
+  p + q = n ==> MOD (x * p + x * q) 18446744073709551616 = MOD c 18446744073709551616 ==>
+  MOD (x * n) 18446744073709551616 = MOD c 18446744073709551616
+proof
+  intro
+  have distributed "x * n = x * p + x * q" { note sum arith_mult_add "x" "p" "q"; unfold_at sum [h1]; assumption }
+  rewrite [distributed]; assumption
+qed
+
+theorem residue_copy: !x y. x = y ==> MOD x 18446744073709551616 = MOD y 18446744073709551616
+proof intro; rewrite [h1] qed
+
+theorem residue_diff: !a b k x y c.
+  MOD x 18446744073709551616 = MOD a 18446744073709551616 ==> MOD y 18446744073709551616 = MOD b 18446744073709551616 ==>
+  a + 18446744073709551616 * k = c + b ==> y <= x ==> x <= 18446744073709551615 ==>
+  MOD (DIFF x y) 18446744073709551616 = MOD c 18446744073709551616
+proof
+  intro
+  have exact "WSUB x y = DIFF x y" { apply checked_sub { assumption } { rewrite [WORD_def]; arith } }
+  have low "MOD (WSUB x y) 18446744073709551616 = MOD c 18446744073709551616"
+  { apply residue_minus "a" "b" "k" { assumption } { assumption } { assumption } { arith } }
+  unfold_at low [exact]; assumption
+qed
+
+theorem residue_factor: !n x y c.
+  MOD y 18446744073709551616 = MOD n 18446744073709551616 ==> MOD (x * n) 18446744073709551616 = MOD c 18446744073709551616 ==>
+  MOD (x * y) 18446744073709551616 = MOD c 18446744073709551616
+proof
+  intro
+  have scale "!p. MOD (MOD p 18446744073709551616 * x) 18446744073709551616 = MOD (x * p) 18446744073709551616"
+  { intro; note swap arith_mult_comm "x" "p"; rewrite [swap]; apply scale_residue; arith }
+  note scaled scale "y"
+  unfold_at scaled [h1, scale]
+  arith
+qed
+
+theorem residue_factor_left: !n x y c.
+  MOD y 18446744073709551616 = MOD n 18446744073709551616 ==> MOD (x * n) 18446744073709551616 = MOD c 18446744073709551616 ==>
+  MOD (y * x) 18446744073709551616 = MOD c 18446744073709551616
+proof intro; note turn arith_mult_comm "y" "x"; rewrite [turn]; apply residue_factor "n" >> assumption qed

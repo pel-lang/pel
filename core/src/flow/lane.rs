@@ -1,5 +1,6 @@
 use super::act::{missing, Act};
 use super::build::{Builder, Cursor};
+use super::ratio;
 use super::spec::Tag;
 use super::{Fact, Flow, Item, Node, Region, Term};
 use crate::arm::{Trio, Vector, SLOT};
@@ -10,6 +11,7 @@ use crate::parse::{Expr, Function, Lane, Op};
 pub(super) enum Make {
     Read(Step),
     Three(Trio, Size),
+    Product(bool, Size),
     Table(u8),
     By(Trio, u8),
     Plain(Act, Size),
@@ -74,6 +76,7 @@ impl Make {
         match self {
             Self::Read(Step::Fixed(off)) => Vector::Read(d, reads[0], off),
             Self::Read(Step::Far(_)) => Vector::Reach(d, reads[0], reads[1]),
+            Self::Product(high, size) => Vector::Product(high, size, d, reads[0], reads[1]),
             Self::Three(op, size) => Vector::Three(op, size, d, reads[last - 1], reads[last]),
             Self::Table(count) => Vector::Table(count, d, reads[0], reads[last]),
             Self::By(op, i) => Vector::By(op, d, reads[last - 1], reads[last], i),
@@ -121,9 +124,22 @@ impl Flow {
             let reads = tables.iter().chain([index]).copied().collect();
             return form(reads, Make::Table(tables.len() as u8));
         }
+        if let Some(&ratio::Step::Product {
+            high,
+            size,
+            input,
+            factor,
+        }) = self.lane_steps.get(&x)
+        {
+            return form(vec![input, factor], Make::Product(high, size));
+        }
         let [a, b, _] = all;
         let product = |x: Term| match self.node(x) {
-            Node::Lane(Act::Mul, own, [a, b, _]) if own == size => Some((a, b)),
+            Node::Lane(Act::Mul, own, [a, b, _])
+                if own == size && !self.lane_steps.contains_key(&x) =>
+            {
+                Some((a, b))
+            }
             _ => None,
         };
         let single = |x: Term| match self.node(x) {

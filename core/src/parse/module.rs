@@ -3,6 +3,7 @@ mod instance;
 mod projection;
 pub(crate) use projection::Isolates;
 pub(super) use projection::Projection;
+pub use projection::Retained;
 
 use super::place::{Places, MARK};
 use super::{scan, Token};
@@ -747,14 +748,16 @@ impl<'a> Imports<'a> {
         used: &[&str],
         launch: Option<&mut super::Launch>,
     ) -> Result<String, String> {
-        let files = used
-            .iter()
+        checked(src, name, self.files(used), launch)
+    }
+
+    fn files<'b>(&'b self, used: &'b [&'b str]) -> impl Iterator<Item = Result<Text<'b>, String>> {
+        used.iter()
             .enumerate()
             .map(|(k, &source)| match self.0.get(k) {
                 Some(Ok(text)) if source == text.source => Ok(text.clone()),
                 _ => Text::read("", source),
-            });
-        checked(src, name, files, launch)
+            })
     }
 
     pub fn focus(&self, src: &str, name: &str) -> Result<String, String> {

@@ -1,0 +1,85 @@
+fn choose(a: &[u16], b: &[u16], n: usize) -> &[u16] from b
+    requires n <= a.len(), n <= b.len()
+    ensures result is b[..n]
+{
+    return b[..n];
+}
+
+pub fn length(a: &[u16], b: &[u16], n: usize) -> usize
+    requires n <= a.len(), n <= b.len()
+{
+    let part = choose(a, b, n);
+    return part.len();
+}
+
+pub fn fetch_word(a: &[u16], b: &[u16], at: usize) -> usize
+    requires a.len() > 0, at < b.len()
+{
+    let part = choose(a, b[at..], 1);
+    return part[0];
+}
+
+fn middle(s: &[u16], at: usize, n: usize) -> &[u16]
+    requires at <= s.len(), n <= s.len() - at
+    ensures result is s[at..at + n]
+{
+    let tail = s[at..];
+    return tail[..n];
+}
+
+pub fn sample(s: &[u16], at: usize, n: usize) -> usize
+    requires at <= s.len(), n <= s.len() - at
+{
+    let w = middle(s, at, n);
+    if w.len() == 0 { return 0; }
+    return w[w.len() - 1];
+}
+
+fn pieces(s: &mut [u8], first: usize, last: usize) -> (&mut [u8], &mut [u8])
+    requires first <= last, last <= s.len()
+    ensures result.0 is s[..first], result.1 is s[last..]
+{
+    return (s[..first], s[last..]);
+}
+
+pub fn stamp(s: &mut [u8], first: usize, last: usize) -> usize
+    requires first <= last, last < s.len(), first > 0
+{
+    let (mut x, mut y) = pieces(s, first, last);
+    x[first - 1] = 31;
+    y[0] = 73;
+    return y[0] + x[first - 1];
+}
+
+fn available(s: &[u8], n: usize) -> (&[u8], error) {
+    if n > s.len() { return (s[..0], 1); }
+    return (s[..n], 0);
+}
+
+fn forward(s: &[u8], n: usize) -> (&[u8], error) {
+    let v = available(s, n)?;
+    return (v, 0);
+}
+
+pub fn prefix_size(s: &[u8], n: usize) -> (usize, error) {
+    let v = forward(s, n)?;
+    return (v.len(), 0);
+}
+
+inline fn empty(s: &[u8], at: usize) -> bool {
+    return at >= s.len() || s[at] == 0;
+}
+
+fn present(s: &[u8], at: usize) -> &[u8] {
+    if empty(s, at) { return s[..0]; }
+    return s;
+}
+
+pub fn whole_size(s: &[u8], at: usize) -> usize {
+    let v = present(s, at);
+    return v.len();
+}
+
+pub fn empty_mark(s: &[u8], at: usize) -> bool {
+    return empty(s, at);
+}

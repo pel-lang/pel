@@ -35,14 +35,23 @@ def checked_symbols(args):
     return names
 
 
+def build_options(args):
+    flags = ["--without-search"] if args.without_search else []
+    for name in getattr(args, "keep_call", ()):
+        flags.extend(["--keep-call", name])
+    return flags
+
+
 def validate_options(args):
     symbols = checked_symbols(args)
     if args.function and args.function not in ("main", ["main"]) and not symbols:
         raise Usage("a program with fn main() starts at main")
-    common = {"work", "command", "file", "function", "link"}
+    common = {"work", "command", "file", "function", "link", "without_search", "keep_call"}
     allowed = {"build": {"system", "out", "obligations", "host", "objects", "watch"}, "run": {"args", "host"}, "check": {"types", "json"}}
     if args.command == "check" and (args.component is not None or symbols):
         allowed["check"] = {"component", "json", "python", "watch", "host", "out", "seconds"}
+        if symbols:
+            allowed["check"].update(("exact_result", "requests"))
         if args.component is not None and args.function:
             raise Usage("--component takes its function name from the declaration")
         if args.watch and (args.out or args.seconds is not None):
@@ -77,10 +86,13 @@ def inventory(listing):
         kind, name, *extra = row.split("\t")
         if kind == "call":
             calls.append((name, extra[0]))
-        elif kind == "choice" and name in units:
-            if len(extra) != 2 or not extra[0].isdecimal() or not extra[1]:
-                raise Usage("invalid implementation choice")
-            units[name].setdefault("choices", []).append({"standalone_bytes": int(extra[0]), "body": extra[1]})
+        elif (kind == "entry" and name in units and units[name]["kind"] == "body"
+              and extra == [f"pel_body_{name}"] and "symbol" not in units[name]):
+            units[name]["symbol"] = extra[0]
+        elif kind == "branches" and name in units and len(extra) == 1 and extra[0].isdecimal():
+            units[name]["direct_branches"] = int(extra[0])
+        elif kind == "inline" and not extra and name in units and units[name]["kind"] == "body":
+            units[name]["inlined"] = True
         elif kind in ("body", "import", "host", "component") and name not in units:
             units[name] = {"kind": kind, "status": "open", "calls": []}
             if kind == "component":
@@ -100,6 +112,8 @@ def inventory(listing):
                     units[name]["pointer_args"] = [i for i in range(8) if pointers & (1 << i)]
         else:
             raise Usage("inconsistent compiler inventory")
+    if any(unit.get("symbol") in units for unit in units.values()):
+        raise Usage("conflicting program entry")
     for name, to in calls:
         if name not in units or to not in units:
             raise Usage("unresolved call in compiler inventory")
@@ -249,7 +263,7 @@ def request(process, op):
     process.stdin.write(op)
     process.stdin.flush()
     header = process.stdout.readline().split()
-    allowed = {b"!": (b"same", b"dirty"), b"@": (b"paths",),
+    allowed = {b"!": (b"same", b"dirty"), b"@": (b"paths",), b"%": (b"inputs",),
                b"?": (b"units", b"built", b"error", b"same")}[op]
     if len(header) != 2 or header[0] not in allowed or not header[1].isdigit():
         raise Usage("the compiler stopped watching the program")
@@ -257,7 +271,7 @@ def request(process, op):
     data = process.stdout.read(size)
     if len(data) != size:
         raise Usage("incomplete reply from the compiler")
-    return kind, data if op == b"@" else data.decode()
+    return kind, data if op in (b"@", b"%") else data.decode()
 
 
 def poll(process):
@@ -337,6 +351,7 @@ class Generation:
     reused: int
     total: int
     job: subprocess.Popen | None
+    exports: dict
     confirmed: bool = False
 
     def program(self):
@@ -370,7 +385,39 @@ class Generation:
         return self.confirmed
 
 
-def generations(args, out=None):
+def loaded(process):
+    data = request(process, b"%")[1]
+    inputs = {}
+    start = 0
+    while start < len(data):
+        end = data.find(b"\0", start)
+        if end <= start or end + 33 > len(data):
+            raise Usage("invalid input list from the compiler")
+        name = os.fsdecode(data[start:end])
+        if name in inputs:
+            raise Usage("duplicate compiler input")
+        inputs[name] = data[end + 1:end + 33].hex()
+        start = end + 33
+    return inputs
+
+
+def present(process, state, requested):
+    if not requested:
+        if request(process, b"!")[0] == b"same":
+            yield state
+        return
+    files = loaded(process)
+    unchanged = False
+    while request(process, b"!")[0] == b"same":
+        info = {"inputs": files, "unchanged": unchanged}
+        if not unchanged and isinstance(state, Generation):
+            info["build"] = {"reused": state.reused, "total": state.total}
+        yield state, info
+        unchanged = True
+
+
+def generations(args, out=None, *, proposal=None):
+    requested = getattr(args, "requests", False)
     if any(p.suffix != ".c" for p in args.host):
         raise Usage("--host expects a C source file")
     links = list(link_files(args.link))
@@ -379,8 +426,10 @@ def generations(args, out=None):
     with tempfile.TemporaryDirectory() as temp:
         frame = Path(temp) / "frame"
         command = [compiler(), "watch-build", args.file, ROOT / "lib", SYSTEM, frame]
-        for name in checked_symbols(args):
-            command.extend(["--claim", name])
+        command.extend(build_options(args))
+        names = (proposal,) if proposal else checked_symbols(args)
+        for name in names:
+            command.extend(["--claim-result" if args.exact_result else "--claim", name])
         for files in links:
             command.extend(files)
         for path in args.host:
@@ -390,20 +439,25 @@ def generations(args, out=None):
             imports = {name: frame / f"import{i}.o" for i, (name, _, _) in enumerate(links)}
             ready = False
             while True:
-                if ready:
-                    print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
-                    ready = False
                 kind, data = request(process, b"?")
                 if kind == b"same":
+                    if ready and not requested:
+                        print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
+                        ready = False
                     changes.pause()
                     continue
                 try:
-                    if args.watch:
+                    if args.watch and not requested:
                         changes.follow(request(process, b"@")[1])
                     if kind == b"built":
                         counts, listing = data.split("\n", 1)
                         reused, total = map(int, counts.split())
                         units = inventory(listing)
+                        if proposal:
+                            state = Generation(process, frame, {}, reused, total, None, units)
+                            yield from present(process, state, False)
+                            ready = args.watch and state.confirmed
+                            continue
                         if out is not None:
                             output_paths([out], originals, args.file, frame)
                         objects = imports.copy()
@@ -414,10 +468,9 @@ def generations(args, out=None):
                         files = [*objects.values(), *adapter_files(frame, args.host)]
                         try:
                             with linker.launch(frame, files) as job:
-                                state = Generation(process, frame, parts, reused, total, job)
-                                if request(process, b"!")[0] == b"same":
-                                    yield state
-                                    ready = args.watch and state.confirmed
+                                state = Generation(process, frame, parts, reused, total, job, units)
+                                yield from present(process, state, requested)
+                                ready = args.watch and state.confirmed
                             continue
                         except subprocess.CalledProcessError:
                             result = "link failed"
@@ -425,9 +478,8 @@ def generations(args, out=None):
                         result = data
                     else:
                         raise Usage("unexpected build reply from the compiler")
-                    if request(process, b"!")[0] == b"same":
-                        yield result
-                        ready = args.watch
+                    yield from present(process, result, requested)
+                    ready = args.watch
                 finally:
                     if frame.exists():
                         shutil.rmtree(frame)
@@ -518,6 +570,7 @@ def application(args, source):
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         options, external, objects = links(folder, args.link)
+        options.extend(build_options(args))
         if args.command == "check":
             options.append("--types")
         units = compile_unit(folder, system, args.file, source, options)
