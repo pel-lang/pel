@@ -8,24 +8,19 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package import EXAMPLES, check, digest, package, require
+from package import EXAMPLES, check, check_links, digest, package, read_directory, require
 
 
 def links(root):
-    count = 0
-    for page in root.rglob("*.md"):
-        prose = re.sub(r"```.*?```|`[^`]*`", "", page.read_text(), flags=re.S)
-        for link in re.findall(r"\]\(([^)\n]+)\)", prose):
-            if link.startswith("https://"):
-                continue
-            path, _, anchor = link.partition("#")
-            target = (page.parent / path).resolve() if path else page
-            require(target.is_relative_to(root) and target.is_file(), f"{page}: missing {link}")
-            if anchor:
-                titles = re.findall(r"^#+ (.+)$", target.read_text(), re.M)
-                require(anchor in {s.lower().replace(" ", "-") for s in titles}, f"{page}: missing {link}")
-            count += 1
-    print(f"checked {count} local links")
+    files = read_directory(root)
+    print(f"checked {check_links(files)} local links")
+    for target in ("not-here.md", "docs/replay.md#missing-heading", "../README.md"):
+        try:
+            check_links(files | {"trial.md": f"[See more]({target})".encode()})
+        except ValueError as error:
+            require(target in str(error), f"unexpected link failure for {target}")
+        else:
+            raise ValueError(f"accepted missing link {target}")
 
 
 def help_paths(kit, run):
@@ -33,6 +28,7 @@ def help_paths(kit, run):
     require(names, "missing command list")
     for name in sorted(names):
         text = run(kit, "pel", name, "--help").decode()
+        require("copies or absolute paths" in text, f"missing input path guidance for {name}")
         examples = re.findall(r"^  pel .+", text, re.M)
         require(examples, f"no examples for {name}")
         outputs = set()

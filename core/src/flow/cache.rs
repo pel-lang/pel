@@ -133,6 +133,7 @@ const REST: &[(&str, &str)] = &[
     ),
     ("proof/frame.rs", include_str!("proof/frame.rs")),
     ("proof/glide.rs", include_str!("proof/glide.rs")),
+    ("proof/inherit.rs", include_str!("proof/inherit.rs")),
     ("proof/library.rs", include_str!("proof/library.rs")),
     ("proof/local.rs", include_str!("proof/local.rs")),
     ("proof/pattern.rs", include_str!("proof/pattern.rs")),

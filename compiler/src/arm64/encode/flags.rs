@@ -31,10 +31,12 @@ pub(super) enum Effect {
 pub(super) struct State {
     comparison: Option<Difference>,
     empty_successor: bool,
+    pub(super) literal: Option<(u32, u64)>,
 }
 
 impl State {
     pub fn enter(&mut self, fallthrough: bool, incoming: usize, empty: bool) {
+        self.literal = None;
         if !fallthrough || incoming != 1 {
             self.comparison = None;
         }
@@ -42,6 +44,9 @@ impl State {
     }
 
     fn written(&mut self, r: u32) {
+        if self.literal.is_some_and(|(d, _)| d == r) {
+            self.literal = None;
+        }
         if self.comparison.is_some_and(|c| c.reads_register(r)) {
             self.comparison = None;
         }
@@ -68,8 +73,11 @@ impl State {
                     self.written(d);
                 }
             }
-            Effect::Flags | Effect::Boundary => self.comparison = None,
-            Effect::Branch => {}
+            Effect::Flags | Effect::Boundary => {
+                self.comparison = None;
+                self.literal = None;
+            }
+            Effect::Branch => self.literal = None,
         }
     }
 

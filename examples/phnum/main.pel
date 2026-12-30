@@ -1,0 +1,56 @@
+use process: argument, argument_count;
+use file: open_file, file_size, read_exact_at;
+use digits: format_uint;
+use io: write_all;
+
+pub fn count_offset(header: &[u8]) -> (usize, error) {
+    if header.len() < 6 { fail 34; }
+    if header[5] != 1 { fail 22; }
+    if header[4] == 1 {
+        if header.len() < 52 { fail 34; }
+        return (44, 0);
+    }
+    if header[4] == 2 {
+        if header.len() < 64 { fail 34; }
+        return (56, 0);
+    }
+    fail 22;
+}
+
+pub fn phnum(header: &[u8]) -> (usize, error) {
+    let at = count_offset(header)?;
+    return (header[at: le u16], 0);
+}
+
+fn read_count(path: &[u8]) -> (usize, error) with io {
+    using file = open_file(path)?;
+    let size = file_size(file)?;
+    if size < 4 { fail 34; }
+    let mut length = 64;
+    if size < length { length = size; }
+    let mut header = local_array[u8](64);
+    read_exact_at(file, 0, header[..length])?;
+    if header[0: le u32] != 0x464c457f { fail 22; }
+    return phnum(header[..length]);
+}
+
+fn main() -> error with io {
+    if argument_count() != 1 {
+        write_all(2, "usage: phnum FILE\n")?;
+        return 22;
+    }
+    let path = argument(0)?;
+    match try read_count(path) {
+        ok(count) {
+            let mut text = local_array[u8](6);
+            let end = format_uint(text, count, 10)?;
+            text[end] = 10;
+            write_all(1, text[..end + 1])?;
+            return 0;
+        }
+        error(code) {
+            write_all(2, "phnum: unreadable or unsupported ELF header\n")?;
+            return code;
+        }
+    }
+}

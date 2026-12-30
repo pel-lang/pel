@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import posixpath
 import re
 import stat
 import subprocess
@@ -25,14 +26,16 @@ EXAMPLES = {
     "cat": "main.pel",
     "deframe": "main.pel README.md",
     "indexed_file": "main.pel archive.pel README.md",
-    "kv": "main.pel resp.pel snapshot.pel README.md",
+    "kv": "main.pel resp.pel snapshot.pel entry_end.peli README.md",
     "location": "main.pel README.md",
     "packet": "main.pel load16.peli load16.pel",
+    "phnum": "main.pel phnum.peli README.md",
     "records": "main.pel README.md",
     "reverse_lines": "main.pel lines.pel",
     "size_diff": "main.pel elf.pel macho.pel table.pel README.md",
     "store": "main.pel record_size.peli first_difference.peli README.md",
     "tail_bytes": "main.pel README.md",
+    "zipstat": "main.pel directory.pel entry_end.peli README.md",
 }
 GROUPS = {
     "lib/*.pel": """bufio byte_map digits file file_flags.linux file_flags.macos io ordering process
@@ -46,14 +49,14 @@ GROUPS = {
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
     "core/author/*.py": """arithmetic bookends capacity compose compute counts dispatch events
-        execution hol invoke joined page_call page_memory pages process projection returning
+        execution hol invoke joined packed_read page_call page_memory pages process projection retained retained_code returning
         scopes stack_moves statement transfer unmap watch""",
     "core/check/*.py": "linked native replay still submission",
-    "prover/theories/*.thy": "bool num tree arith pel borrow arm machine decoding",
+    "prover/theories/*.thy": "bool num tree arith pel borrow arm machine decoding packed",
     "core/proof/*.thy": """adapter blocks bookends bridge bytes calls capacity compare counts
-        deliver deliver_layout dispatch effects equal execution fold frames invoke lanes ledger
+        deliver deliver_layout dispatch effects equal execution fold foreign frames invoke lanes ledger
         lifetimes locations mappings masks modules page_call page_memory page_size pages
-        partition prefix reads reduction regions release_status replies reserved routing scopes
+        partition prefix reads reduction regions release_status replies reserved retained retained_access retained_stack routing scopes
         search settle signals stack_moves stages stores tables target transfer unmap wrapper writes""",
     "core/proof/calm/*.thy": "front page runs start",
     "core/proof/threads/*.thy": """grants local late alone access over over2 still steps tied
@@ -88,7 +91,7 @@ def inventory(target, version, identity):
     for name in ("SHA256SUMS", native):
         paths.add(f"core/examples/checker/proved/{system}/{name}")
     if tuple(map(int, match.groups())) >= (0, 2, 0):
-        paths.update((IDENTITY, "README.md", "docs/programming.md", "core/proof/model.json"))
+        paths.update((IDENTITY, "README.md", "docs/programming.md", "docs/replay.md", "core/proof/model.json"))
         paths.update({
             "core/examples/advance.pel", "core/examples/find_from.pel",
             "core/examples/copy_bytes.pel", "core/examples/copy_bytes/interface.peli",
@@ -189,6 +192,23 @@ def read_directory(root):
     return files
 
 
+def check_links(files):
+    pages = {name: data.decode() for name, data in files.items() if name.endswith(".md")}
+    titles = {name: {s.lower().replace(" ", "-") for s in re.findall(r"^#+ (.+)$", body, re.M)}
+              for name, body in pages.items()}
+    count = 0
+    for name, body in pages.items():
+        prose = re.sub(r"```.*?```|`[^`]*`", "", body, flags=re.S)
+        for link in re.findall(r"\]\(([^)\n]+)\)", prose):
+            if link.startswith("https://"):
+                continue
+            path, _, anchor = link.partition("#")
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), path)) if path else name
+            require(target in files and (not anchor or anchor in titles.get(target, set())), f"{name}: missing {link}")
+            count += 1
+    return count
+
+
 def check(path):
     if path.is_dir():
         files, plain = read_directory(path), None
@@ -198,6 +218,7 @@ def check(path):
     details = json.loads(saved)
     target, version = details["target"], details["version"]
     require(saved == describe(files, target, version), "files differ from MANIFEST.json")
+    check_links(files)
     name = tree(target, version)
     if plain is not None:
         files[MANIFEST] = saved
@@ -224,14 +245,18 @@ def offline(name, text):
         return text.replace("](../", "](")
     if name == "docs/distribution.md":
         return text.split("\n## Build an archive", 1)[0]
-    if name == "docs/programming.md":
+    if name in ("docs/programming.md", "docs/replay.md"):
         links = {
             "install.md": "distribution.md",
             "build-obligations.md": "../README.md#build-reports",
             "start.md#a-program-that-reads-its-input": "../README.md#build-reports",
             "../compiler/providers.md": "../README.md#scoped-resources",
             "../compiler/src/arm64/platform.rs": "distribution.md",
-            "replay.md": "../README.md#portable-replay",
+            "../core/README.md#trust-boundary": "../README.md#trust-boundary",
+            "../core/check/format.md": "../README.md#portable-replay",
+            "../core/check/README.md": "../README.md#trust-boundary",
+            "../examples/location": "../examples/location/README.md",
+            "../examples/phnum": "../examples/phnum/README.md",
             "../examples/indexed_file/": "../examples/indexed_file/README.md",
             "../examples/size_diff": "../examples/size_diff/README.md",
             "../examples/tail_bytes/": "../examples/tail_bytes/README.md",

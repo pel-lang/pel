@@ -314,11 +314,19 @@ def proposal(args, project, name, state):
     flags.extend(application.build_options(args))
     result = dict(scope="component", function=name, symbol=name, verified=False, program_status="open",
                   exact_result=args.exact_result, inputs={}, goals=[])
+    if args.through:
+        result.update(scope="linked-call", helper=args.through)
+        flags.extend(["--through", args.through])
     if isinstance(state, str):
         return result | unavailable(state)
     result["inputs"] = application.loaded(state.process)
     try:
         text, data = state.claim(0, True, name)
+        if args.through:
+            from author import retained
+            interval = retained.Interval.select(state.executable, name, args.through)
+            text = interval.propose(text)
+            result["program"] = interval.placement
         page = component.declared(text)
     except (Rejected, Unsaid) as error:
         reason = str(error)
@@ -331,11 +339,15 @@ def proposal(args, project, name, state):
     result["symbol"] = symbol
     if page.name != symbol:
         return result | unavailable("the proposed declaration names another function")
-    try:
-        at, image = component.selected(data, page)
-        result["object"] = dict(name=symbol, sha256=digest(data), at=at, bytes=len(image))
-    except Rejected as error:
-        result["object_issue"] = application.symbol_issue(error, name)
+    if args.through:
+        linkage = f"Check the linked interval from the entry of '{symbol}' through its direct call to '{args.through}'"
+    else:
+        linkage = f"Match the complete object symbol '{symbol}' to the linked function"
+        try:
+            at, image = component.selected(data, page)
+            result["object"] = dict(name=symbol, sha256=digest(data), at=at, bytes=len(image))
+        except Rejected as error:
+            result["object_issue"] = application.symbol_issue(error, name, unit)
     for key in ("inlined", "direct_branches"):
         if key in unit:
             result[key] = unit[key]
@@ -343,7 +355,7 @@ def proposal(args, project, name, state):
     needs.extend([
         ("execution", "Return without trapping and preserve memory outside the declared changes"),
         ("stack", "Keep the stack pointer fixed" if page.stack == "0" else f"Stay within {page.stack} stack bytes"),
-        ("linkage", f"Match the complete object symbol '{symbol}' to the linked function"),
+        ("linkage", linkage),
     ])
     assumptions = list(page.requires)
     if page.slices:
@@ -393,7 +405,7 @@ def project(args, root, name):
                 if args.watch:
                     continue
                 result = unavailable("inputs changed during inspection, run it again") | dict(
-                    verified=False, program_status="open", scope="component", function=name, symbol=name, inputs={})
+                    verified=False, program_status="open", scope=result["scope"], function=name, symbol=name, inputs={})
             show_project(args, result)
             if not args.watch:
                 return 0 if result["status"] == "proposed" else CODES[result["status"]]

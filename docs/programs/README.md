@@ -5,6 +5,7 @@ tested against other programs, and only some are proved, often in part.
 
 | Program | What it does | Proof |
 | --- | --- | --- |
+| [ELF header count](../../examples/phnum) | read the program header count in little-endian ELF32 and ELF64 | the caller's result through a direct call |
 | [Reading JSON](json.md) | text to a tape of values, numbers to the nearest double | the values are those of the text |
 | [Tail](tail.md) | keep the last lines of a stream in reusable blocks | pool creation and handle checks |
 | [Sort lines](sort_lines.md) | sort a file by byte value and optionally drop duplicates | none |

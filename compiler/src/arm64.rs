@@ -293,21 +293,36 @@ impl Encoding {
                 && !self.called.contains(&i)
                 && options.entry != Some(g.symbol())
         };
+        let mut coverage = BTreeMap::new();
+        if search && range.len() == module.graphs.len() {
+            for i in selected.clone().filter(|&i| !assumes_inputs(i)) {
+                coverage.insert(
+                    i,
+                    crate::contracts::covered(&module.graphs[i], &module.graphs),
+                );
+            }
+        }
+        let choices = self.selection.checked(module, &coverage);
         let mut bodies = Vec::with_capacity(range.len());
         for i in selected {
             let g = &module.graphs[i];
             let assume = assumes_inputs(i);
+            let proven = coverage
+                .get(&i)
+                .map(|f| f.removable(None))
+                .unwrap_or_default();
             let (mut body, start) = lower::function(
                 module,
                 i,
                 &self.params,
-                &self.selection.bodies[i],
+                choices.body(i),
                 &mut support,
                 lower::Mode {
                     abi: options.abi,
                     assume,
                     search,
                     inherited: BTreeSet::new(),
+                    proven,
                 },
             )?;
             if let Some(entry) = start.filter(|_| search && !assume) {
@@ -320,7 +335,7 @@ impl Encoding {
         let root = self.entry.map(|id| module.graphs[id].symbol());
         let specialize = |caller: usize, at, callee: usize| {
             let id = ids[callee];
-            let contextual = self.selection.specialized(module, ids[caller], at, id);
+            let contextual = choices.specialized(module, ids[caller], at, id);
             let inherited = if search && !assumes_inputs(ids[caller]) {
                 crate::range::inputs::reusable(
                     &module.graphs[ids[caller]],
@@ -331,20 +346,25 @@ impl Encoding {
             } else {
                 BTreeSet::new()
             };
-            if contextual.is_none() && inherited.is_empty() {
+            let proven = coverage
+                .get(&ids[caller])
+                .map(|f| f.removable(Some((at.0, at.1, id))))
+                .unwrap_or_default();
+            if contextual.is_none() && inherited.is_empty() && proven.is_empty() {
                 return Ok(None);
             }
             let (mut body, _) = lower::function(
                 module,
                 id,
                 &self.params,
-                contextual.as_ref().unwrap_or(&self.selection.bodies[id]),
+                contextual.as_ref().unwrap_or(choices.body(id)),
                 &mut support,
                 lower::Mode {
                     abi: options.abi,
                     assume: false,
                     search,
                     inherited,
+                    proven,
                 },
             )?;
             promote::run(&mut body);
@@ -374,13 +394,17 @@ impl Encoding {
                 module,
                 id,
                 &self.params,
-                &self.selection.bodies[id],
+                choices.body(id),
                 &mut support,
                 lower::Mode {
                     abi: options.abi,
                     assume: false,
                     search,
                     inherited: module.graphs[id].input_checks.keys().copied().collect(),
+                    proven: coverage
+                        .get(&id)
+                        .map(|f| f.removable(None))
+                        .unwrap_or_default(),
                 },
             )?;
             body.name = worker;

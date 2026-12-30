@@ -89,8 +89,12 @@ pub fn calls() -> u64 {
     CALLS.with(|c| c.get())
 }
 
+pub(crate) fn registered(name: &str) -> bool {
+    NAMES.contains(&name)
+}
+
 pub fn register(name: &str, th: &Thm) {
-    if NAMES.contains(&name) {
+    if registered(name) {
         GIVEN.with(|g| g.borrow_mut().push(th.clone()));
     }
 }

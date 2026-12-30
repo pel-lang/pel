@@ -136,6 +136,24 @@ impl Path {
     }
 }
 
+pub(super) fn continuation(from: &mut Block, next: &Block) {
+    let Exit::If(test, yes, no) = next.end else {
+        return;
+    };
+    if next.ops.len() > 3 || yes == no {
+        return;
+    }
+    let mut path = Path::default();
+    path.start(from, None);
+    if !next.ops.iter().all(|op| path.append(op)) {
+        return;
+    }
+    if let Some(Value::Plain(Num(flag))) = path.test(test) {
+        from.ops.extend_from_slice(&next.ops);
+        from.end = Exit::Jump(if flag != 0 { yes } else { no });
+    }
+}
+
 pub(super) fn run(body: &mut Body) {
     if body.blocks.len() < 3 {
         return;

@@ -1,6 +1,7 @@
 mod exact;
+pub(crate) use exact::{covered, Coverage};
 
-use crate::ir::{Graph, Signature, WORD};
+use crate::ir::{Graph, Module, Signature, WORD};
 use crate::tree::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -9,6 +10,7 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug)]
 pub struct Contract {
+    result: ResultType,
     pub names: Vec<String>,
     pub pre: Vec<Term>,
     pub post: Vec<Term>,
@@ -38,6 +40,7 @@ pub enum Node {
     Bound(usize),
     Length(Box<Term>),
     Index(Box<Term>, Box<Term>),
+    Packed(Box<Term>, Box<Term>, Endian, usize),
     Old(Box<Term>),
     Not(Box<Term>),
     Binary(Binary, Box<Term>, Box<Term>),
@@ -85,6 +88,7 @@ fn validate_terms(
     scope.post = true;
     let post = scope.clauses(&f.ensures)?;
     Ok(Contract {
+        result,
         names,
         pre,
         post,
@@ -390,6 +394,9 @@ pub(crate) fn same(a: &Term, b: &Term) -> bool {
         (Node::Input(i), Node::Input(j)) => i == j,
         (Node::Length(a), Node::Length(b)) => same(a, b),
         (Node::Index(v, i), Node::Index(w, j)) => same(v, w) && same(i, j),
+        (Node::Packed(a, i, order, width), Node::Packed(b, j, other, size)) => {
+            order == other && width == size && same(a, b) && same(i, j)
+        }
         (Node::Binary(op, x, y), Node::Binary(other, u, v)) => {
             op == other && same(x, u) && same(y, v)
         }
@@ -528,13 +535,23 @@ impl Term {
             Node::Literal(n) => n.to_string(),
             Node::Input(i) => g.names[*i].clone(),
             Node::Bound(i) => bindings[*i].into(),
-            Node::Error => "error".into(),
-            Node::Result => "result".into(),
+            Node::Error if matches!(g.result, ResultType::Fallible(_)) => "result.1".into(),
+            Node::Result if matches!(g.result, ResultType::Fallible(_)) => "result.0".into(),
+            Node::Result | Node::Error => "result".into(),
             Node::Index(v, i) => format!(
                 "{}[{}]",
                 v.render(g, bindings, 11),
                 i.render(g, bindings, 0)
             ),
+            Node::Packed(v, i, order, width) => {
+                let endian = if *order == Endian::Little { "le" } else { "be" };
+                format!(
+                    "{}[{}: {endian} u{}]",
+                    v.render(g, bindings, 11),
+                    i.render(g, bindings, 0),
+                    8 * width
+                )
+            }
             Node::Length(v) => format!("{}.len()", v.render(g, bindings, 11)),
             Node::Not(v) => format!("!{}", v.render(g, bindings, 10)),
             Node::Old(v) => format!("old({})", v.render(g, bindings, 0)),
@@ -609,27 +626,39 @@ fn write_clauses(decl: &mut String, kind: &str, terms: impl Iterator<Item = Stri
 }
 
 pub fn page(g: &Graph, stack: u64) -> Result<String> {
-    render_page(g, g.symbol(), stack, false)
+    render_page(g, g.symbol(), stack, false, &[])
 }
 
 pub fn exact_result(g: &Graph, stack: u64) -> Result<String> {
-    render_page(g, g.symbol(), stack, true)
+    render_page(g, g.symbol(), stack, true, &[])
 }
 
-pub fn entry(g: &Graph, symbol: &str, exact: bool) -> Result<String> {
+pub fn program_page(m: &Module, id: usize, stack: u64) -> Result<String> {
+    let g = m.graphs.get(id).ok_or("unknown function")?;
+    render_page(g, g.symbol(), stack, true, &m.graphs)
+}
+
+pub fn entry(m: &Module, id: usize, symbol: &str, exact: bool) -> Result<String> {
+    let g = m.graphs.get(id).ok_or("unknown function")?;
     let worker = g.sig.public && g.contract.selected.is_none() && symbol == g.body_symbol();
     if symbol != g.symbol() && !worker && g.local_entry().as_deref() != Some(symbol) {
         return Err("unexpected contract symbol".into());
     }
-    render_page(g, symbol, 0, exact)
+    render_page(g, symbol, 0, exact, &m.graphs)
 }
 
-fn render_page(g: &Graph, symbol: &str, stack: u64, exact: bool) -> Result<String> {
+fn render_page(
+    g: &Graph,
+    symbol: &str,
+    stack: u64,
+    exact: bool,
+    functions: &[Graph],
+) -> Result<String> {
     if exact && g.contract.selected.is_some() {
         return Err("a selected declaration cannot be strengthened".into());
     }
     let extra = if exact {
-        exact::clauses(g)?
+        exact::clauses(g, functions)?
     } else {
         Vec::new()
     };
@@ -646,8 +675,11 @@ fn render_page(g: &Graph, symbol: &str, stack: u64, exact: bool) -> Result<Strin
     {
         return Err("expected a pure operation with a postcondition".into());
     }
-    let ResultType::Value(ty) = g.sig.result else {
-        return Err("unsupported public result".into());
+    let result = match g.sig.result {
+        ResultType::Value(ty) => page_type(ty)?,
+        ResultType::Fallible(WORD) if g.word_signature() => "(usize, error)".into(),
+        ResultType::Status if g.word_signature() => "error".into(),
+        _ => return Err("unsupported public result".into()),
     };
     let args = g
         .sig
@@ -657,10 +689,9 @@ fn render_page(g: &Graph, symbol: &str, stack: u64, exact: bool) -> Result<Strin
         .map(|(i, &ty)| Ok(format!("{}: {}", g.places[i].name, page_type(ty)?)))
         .collect::<Result<Vec<_>>>()?;
     let mut decl = format!(
-        "fn {}({}) -> {}\n    stack {stack}",
+        "fn {}({}) -> {result}\n    stack {stack}",
         symbol,
-        args.join(", "),
-        page_type(ty)?
+        args.join(", ")
     );
     let pre: Vec<_> = g
         .contract

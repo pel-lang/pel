@@ -138,33 +138,21 @@ and checks both linked helpers in separate builds.
 
 On startup, [the decoder](snapshot.pel) calls `entry_end(data, pos)` for
 each entry. It reads two little-endian 32-bit lengths at byte offsets
-`pos` and `pos + 4`. It returns zero for a missing or short header, an
-oversized key or value, or a payload that extends past the input.
-Otherwise it returns the absolute offset just past the value. An empty
-key and empty value form a valid eight-byte entry ending at `pos + 8`.
+`pos` and `pos + 4`. For a short header, an oversized key or value,
+or a truncated payload, it returns the pair `(0, 1002)`. On success
+the first word is the offset just past the value and the second is
+zero. An empty key and empty value form a valid eight-byte entry
+ending at `pos + 8`.
 
-Use the same `work` directory as above. This build keeps a direct call
-to the snapshot helper. Review the byte limits in the recipient declaration
-before replaying the proof.
+The function has no handwritten postcondition. Review the generated
+cases against the [recipient declaration](entry_end.peli). This example
+uses the default build and the same `work` directory as above.
 
 ```sh
-pel build examples/kv --keep-call entry_end --objects "$work/entry-objects" -o "$work/kv-entry"
-pel check examples/kv entry_end --keep-call entry_end --out "$work/entry-proof"
-cat > "$work/entry_end.peli" <<'PELI'
-fn entry_end(data: &[u8], pos: usize) -> usize
-    stack 0
-    ensures pos > data.len() ==> result == 0,
-        pos <= data.len() && data.len() - pos < 8 ==> result == 0,
-        pos <= data.len() && data.len() - pos >= 8 &&
-            (data[pos: le u32] > 1024 || data[pos + 4: le u32] > 131072 ||
-             data[pos: le u32] + data[pos + 4: le u32] > data.len() - pos - 8)
-            ==> result == 0,
-        pos <= data.len() && data.len() - pos >= 8 &&
-            data[pos: le u32] <= 1024 && data[pos + 4: le u32] <= 131072 &&
-            data[pos: le u32] + data[pos + 4: le u32] <= data.len() - pos - 8
-            ==> result == pos + 8 + data[pos: le u32] + data[pos + 4: le u32];
-PELI
-pel verify "$work/entry-proof" "$work/entry_end.peli" --object "$work/entry-objects/pel.program.o" \
+pel build examples/kv --objects "$work/entry-objects" -o "$work/kv-entry"
+pel define examples/kv entry_end --exact-result
+pel check examples/kv entry_end --exact-result --out "$work/entry-proof"
+pel verify "$work/entry-proof" examples/kv/entry_end.peli --object "$work/entry-objects/pel.program.o" \
     --program "$work/kv-entry" --python
 ```
 

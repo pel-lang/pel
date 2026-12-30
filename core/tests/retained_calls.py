@@ -1,0 +1,239 @@
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PEL = ROOT / "bin/pel"
+PROJECT = ROOT / "examples/phnum"
+CLAIM = PROJECT / "phnum.peli"
+
+
+RIFF = """pub fn byte_order(tag: usize) -> usize {
+    if tag == 0x52494646 { return 1; }
+    if tag == 0x52494658 { return 2; }
+    return 0;
+}
+
+pub fn chunk_size(header: &[u8]) -> (usize, error) {
+    if header.len() < 8 { fail 34; }
+    let order = byte_order(header[0: be u32]);
+    if order == 1 { return (header[4: le u32], 0); }
+    if order == 2 { return (header[4: be u32], 0); }
+    fail 22;
+}
+
+fn main() -> error {
+    let small = chunk_size("RIFFabcd")?;
+    let big = chunk_size("RIFXabcd")?;
+    if small != 0x64636261 { return 1; }
+    if big != 0x61626364 { return 2; }
+    return 0;
+}
+"""
+
+
+class RetainedCall(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.work = Path(tmp.name)
+        cls.app = cls.work / "read count"
+        cls.plain = cls.work / "ordinary"
+        for target, flags in [(cls.app, []), (cls.plain, ["--without-search"])]:
+            subprocess.run([PEL, "build", PROJECT, *flags, "-o", target], cwd=cls.work, check=True, timeout=90)
+
+    def test_little_endian_class_selects_the_field(self):
+        path = self.work / "sample.elf"
+        failure = b"phnum: unreadable or unsupported ELF header\n"
+        for app in (self.app, self.plain):
+            def run(data, output=b"", code=0):
+                path.write_bytes(data)
+                result = subprocess.run([app, path], capture_output=True, timeout=20)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1 if code else 0, output, failure if code else b""))
+
+            for kind, length, index in [(1, 52, 44), (2, 64, 56)]:
+                data = bytearray(b"\x7fELF" + bytes([kind, 1]) + b"\xaf" * 66)
+                for n in (0, 1, 512, 30001, 65535):
+                    data[index:index+2] = n.to_bytes(2, "little")
+                    run(data[:length], f"{n}\n".encode())
+                    run(data, f"{n}\n".encode())
+                for end in (0, 2, 4, 5, 6, index + 2, length - 1):
+                    run(data[:end], code=1)
+                for where, value in [(4, 0), (4, 3), (5, 2), (0, 255)]:
+                    damaged = data[:]
+                    damaged[where] = value
+                    run(damaged, code=1)
+
+    def pel(self, *args, status=0):
+        result = subprocess.run([PEL, *args, "--json"], cwd=self.work, capture_output=True, timeout=240)
+        self.assertEqual(result.returncode, status, (result.stderr[-1000:], result.stdout[-1000:]))
+        return json.loads(result.stdout)
+
+    def test_caller_and_helper_are_checked_in_one_executable(self):
+        proof = self.work / "checked call"
+        flags = ("--through", "count_offset")
+        report = self.pel("check", PROJECT, "phnum", *flags, "--contract", CLAIM, "--out", proof)
+        self.assertEqual(report["scope"], "linked-call")
+        self.assertGreater(report["direct_branches"], 0)
+        self.assertEqual(report["program_status"], "open")
+        self.assertTrue(report["component"]["accepted"])
+        self.assertEqual((proof / "contract.peli").read_bytes(), CLAIM.read_bytes())
+        binary = self.app.read_bytes()
+        self.assertEqual((proof / "program").read_bytes(), binary)
+        verify = ("verify", proof, CLAIM, *flags, "--program", self.app)
+        answer = self.pel(*verify, "--python")
+        self.assertTrue(answer["accepted"] and answer["python"])
+        self.assertEqual(answer["program_status"], "open")
+        receipt = answer["receipt"]
+        self.assertEqual(receipt, report["component"]["receipt"])
+        self.assertEqual((answer["caller"], answer["helper"]), ("phnum", "count_offset"))
+        self.assertEqual({receipt["FirstSymbol"], receipt["SecondSymbol"]}, {"phnum", "count_offset"})
+        self.assertFalse({"Symbol", "Entry", "Helper", "Callee"}.intersection(receipt))
+        self.assertEqual(receipt["FirstSymbol"], answer["caller"] if not answer["entry"] else answer["helper"])
+        self.assertEqual({answer["entry"], answer["callee"]}, {0, receipt["Split"]})
+        self.assertEqual(receipt["Linked"], hashlib.sha256(binary).hexdigest())
+        interval = answer["program"]["interval"]
+        self.assertEqual(interval["bytes"], receipt["Bytes"])
+        start = interval["at"]
+        self.assertEqual(start + answer["entry"], answer["program"]["at"])
+        self.assertEqual(start + answer["callee"], answer["program"]["helper"]["at"])
+        submission = proof / "submission"
+        image = (submission / "body.bin").read_bytes()
+        self.assertEqual(image, binary[start:start + receipt["Bytes"]])
+        self.assertEqual(receipt["Image"], hashlib.sha256(image).hexdigest())
+
+        def local_policy(claim, offset):
+            subprocess.run([sys.executable, "-IB", ROOT / "core/offer.py", "claim", CLAIM, claim,
+                            "--interval-entry", str(offset)], check=True, timeout=60)
+            reader = ROOT / "target/release/pel-accept"
+            identity = json.loads(subprocess.check_output([reader, "--identify", claim], timeout=60))
+            self.assertFalse(identity["Accepted"])
+            return identity["Claim"]
+
+        entry = answer["program"]["at"] - start
+        local = self.work / "recipient"
+        self.assertEqual(local_policy(local, entry), receipt["Claim"])
+        self.assertNotEqual(local_policy(self.work / "other entry", answer["callee"]), receipt["Claim"])
+
+        def refused(*args):
+            result = self.pel(*args, status=1)
+            self.assertFalse(result["accepted"])
+            self.assertNotIn("receipt", result)
+
+        changed = self.work / "other.peli"
+        changed.write_text(CLAIM.read_text().replace("56: le u16", "54: le u16"))
+        self.assertNotEqual(changed.read_bytes(), CLAIM.read_bytes())
+        refused("verify", proof, changed, *flags, "--program", self.app)
+        refused("verify", proof, CLAIM, "--through", "phnum", "--program", self.app)
+        for pos in [answer["callee"], answer["entry"]]:
+            alternate = self.work / "changed program"
+            data = bytearray(binary)
+            data[start + pos] ^= 1
+            alternate.write_bytes(data)
+            refused("verify", proof, CLAIM, *flags, "--program", alternate)
+        (submission / "000.holproof").write_bytes(b"truncated")
+        refused(*verify)
+
+    def run_fixture(self, project):
+        executable = project.with_suffix(".bin")
+        subprocess.run([PEL, "build", project, "-o", executable], cwd=self.work, check=True,
+                       capture_output=True, timeout=90)
+        subprocess.run([executable], check=True, timeout=10)
+        return executable
+
+    def test_chunk_size_uses_the_byte_order_selected_by_the_helper(self):
+        project = self.work / "chunks"
+        project.mkdir()
+        (project / "main.pel").write_text(RIFF)
+        proof = self.work / "chunk proof"
+        flags = ("--through", "byte_order")
+        report = self.pel("check", project, "chunk_size", *flags, "--out", proof)
+        self.assertTrue(report["component"]["accepted"])
+        self.assertEqual(report["program_status"], "open")
+        executable = self.run_fixture(project)
+        expected = self.work / "size.peli"
+        text = report["declaration"]
+        self.assertIn("header[4: le u32]", text)
+        self.assertIn("header[4: be u32]", text)
+        expected.write_text(text)
+        verify = ("verify", proof, expected, *flags, "--program", executable)
+        accepted = self.pel(*verify, "--python")
+        self.assertTrue(accepted["accepted"] and accepted["python"])
+        self.assertEqual(accepted["receipt"], report["component"]["receipt"])
+        expected.write_text(text.replace("4: be u32", "4: le u32"))
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+
+    def test_result_survives_a_nonzero_status(self):
+        project = self.work / "partial"
+        project.mkdir()
+        (project / "main.pel").write_text("""pub fn portion(n: usize) -> (usize, error) {
+    if n > 7 { return (7, 28); }
+    return (n, 0);
+}
+
+pub fn progress(n: usize) -> usize {
+    match try portion(n) {
+        ok(count) { return count; }
+        error(done, _) { return done; }
+    }
+}
+
+fn main() -> error {
+    if progress(7) != 7 || progress(8) != 7 { return 1; }
+    return 0;
+}
+""")
+        proof = self.work / "partial proof"
+        flags = ("--through", "portion")
+        expected = self.work / "progress.peli"
+        statement = """fn progress(n: usize) -> usize
+    stack 16
+    ensures n > 7 ==> result == 7, n <= 7 ==> result == n;
+"""
+        expected.write_text(statement)
+        report = self.pel("check", project, "progress", *flags, "--contract", expected, "--out", proof)
+        self.assertTrue(report["component"]["accepted"])
+        verify = ("verify", proof, expected, *flags, "--program", self.run_fixture(project))
+        reply = self.pel(*verify)
+        self.assertTrue(reply["accepted"])
+        self.assertEqual(reply["receipt"], report["component"]["receipt"])
+        expected.write_text(statement.replace("result == 7", "result == 0"))
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+
+    def test_proposed_stack_and_failed_selection(self):
+        suggestion = self.pel("define", PROJECT, "phnum", "--exact-result")
+        self.assertIn("--through count_offset", suggestion["object_issue"])
+        declared = self.pel("define", PROJECT, "phnum", "--through", "count_offset")
+        self.assertFalse(declared["verified"])
+        self.assertNotIn("object_issue", declared)
+        goals = self.pel("goals", PROJECT, "phnum", "--through", "count_offset", status=1)
+        self.assertEqual(goals["scope"], "linked-call")
+        self.assertEqual(goals["declaration"], declared["declaration"])
+        self.assertEqual(goals["program"]["sha256"], hashlib.sha256(self.app.read_bytes()).hexdigest())
+        proof = self.work / "inferred"
+        report = self.pel("check", PROJECT, "phnum", "--through", "count_offset", "--out", proof)
+        self.assertTrue(report["exact_result"])
+        self.assertEqual(declared["declaration"], report["declaration"])
+        self.assertTrue(report["component"]["accepted"])
+        self.assertEqual((proof / "contract.peli").read_text(), report["declaration"])
+        self.assertRegex(report["declaration"], r"stack [1-9][0-9]*")
+        missing = subprocess.run([PEL, "verify", proof, CLAIM, "--program", self.app],
+                                 cwd=self.work, capture_output=True, timeout=20)
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn(b"--through HELPER", missing.stderr)
+        refused = self.work / "incomplete"
+        result = self.pel("check", PROJECT, "phnum", "--through", "missing", "--out", refused, status=1)
+        self.assertFalse(result["component"]["accepted"])
+        self.assertEqual(result["program_status"], "open")
+        self.assertFalse(refused.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,6 @@
 use crate::protocol;
 use pel_prover::{library, request};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::thread;
 
@@ -59,6 +59,7 @@ struct Caches {
     tableaux: pel_prover::arith::Tableaux,
     choices: pel_prover::cert::Choices,
     fragments: pel_prover::fragments::Fragments,
+    reads: Option<pel_prover::tactic::Reads>,
 }
 
 struct Job {
@@ -90,11 +91,12 @@ impl Job {
             })
         });
         let (out, err) = request::finish();
+        self.cache.reads = retirement.as_ref().and_then(|s| s.ctx.reads());
         let status = if ok { "ok" } else { "failed" };
         (self.cache, [status.to_string(), out, err])
     }
 
-    fn definitions(&self) -> Option<String> {
+    fn script(&self) -> Option<(String, Option<String>)> {
         use pel_prover::syntax::{lex, Tok};
         let mut args = self.args.as_slice();
         while let [arg, path, rest @ ..] = args {
@@ -106,9 +108,14 @@ impl Job {
             }
             args = rest;
         }
-        let [file, save, library, export, proof] = args else { return None };
-        if save != "--save" || export != "--export" || !self.options.is_empty()
-            || [file, library, proof].iter().any(|p| p.starts_with('-')) {
+        let [file, save, library, export, proof, names @ ..] = args else {
+            return None;
+        };
+        if save != "--save"
+            || export != "--export"
+            || !self.options.is_empty()
+            || [file, library, proof].iter().any(|p| p.starts_with('-'))
+        {
             return None;
         }
         let info = std::fs::metadata(file).ok()?;
@@ -116,6 +123,15 @@ impl Job {
             return None;
         }
         let text = std::fs::read_to_string(file).ok()?;
+        if let [name] = names {
+            return (name.len() + text.len() <= 64 << 10
+                && !name.starts_with('-')
+                && text.trim_start().starts_with("theorem "))
+            .then(|| (text, Some(name.clone())));
+        }
+        if !names.is_empty() {
+            return None;
+        }
         let mut start = true;
         for (token, _) in lex(&text).ok()? {
             if start && !matches!(&token, Tok::Id(word) if word == "define") {
@@ -123,7 +139,7 @@ impl Job {
             }
             start = matches!(token, Tok::Sym(word) if word == ";");
         }
-        start.then_some(text)
+        start.then_some((text, None))
     }
 
     fn fresh(self, stack: usize) -> Result<Response, String> {
@@ -191,8 +207,16 @@ impl Pending {
         let handle = thread::Builder::new()
             .stack_size(stack)
             .spawn(move || {
-                let Ok(script) = plan.prepare() else { return };
-                let Ok((job, (inputs, source))) = rx.recv() else { return };
+                let Ok(mut script) = plan.prepare() else {
+                    return;
+                };
+                let Ok((job, (inputs, source))) = rx.recv() else {
+                    return;
+                };
+                let _observation = source
+                    .as_ref()
+                    .filter(|text| text.trim_start().starts_with("theorem "))
+                    .map(|_| script.ctx.observe());
                 let mut retirement = None;
                 let response = job.run(Some((script, inputs, source)), &mut retirement);
                 let _ = send.send(response);
@@ -259,11 +283,51 @@ impl Pending {
 }
 
 #[derive(Default)]
+struct Lessons {
+    scripts: Vec<(String, String)>,
+    reads: BTreeSet<String>,
+    full: Option<library::Prefix>,
+}
+
+impl Lessons {
+    fn learn(
+        &mut self,
+        prefix: library::Prefix,
+        script: (String, String),
+        mut reads: pel_prover::tactic::Reads,
+    ) -> Option<library::Prefix> {
+        if self.scripts.len() >= 8
+            || self.reads.len() + reads.names.len() > 4096
+            || self
+                .reads
+                .iter()
+                .chain(&reads.names)
+                .map(String::len)
+                .sum::<usize>()
+                > 1 << 20
+        {
+            return None;
+        }
+        reads.names.extend(self.reads.iter().cloned());
+        if self.full.is_some() && reads.names.len() == self.reads.len() {
+            self.scripts.push(script);
+            return None;
+        }
+        let selected = prefix.select(Some(&reads))?;
+        self.full = Some(prefix);
+        self.reads = reads.names;
+        self.scripts.push(script);
+        Some(selected)
+    }
+}
+
+#[derive(Default)]
 struct Plans {
     pipeline: bool,
     retiring: Option<thread::JoinHandle<()>>,
     ready: Option<Pending>,
     definitions: Option<Pending>,
+    proofs: Lessons,
     last: Option<library::Prefix>,
     prior: VecDeque<(&'static str, String, library::Prefix)>,
     pending: HashMap<&'static str, Pending>,
@@ -296,6 +360,7 @@ impl Plans {
         if let Some(item) = self.definitions.take() {
             item.stop();
         }
+        self.proofs = Lessons::default();
         for (_, pending) in self.pending.drain() {
             pending.stop();
         }
@@ -357,30 +422,117 @@ impl Plans {
         }
     }
 
+    fn prepared(
+        &mut self,
+        ready: Pending,
+        job: Job,
+        inputs: Vec<String>,
+        stack: usize,
+    ) -> Result<Response, String> {
+        let script = if job.cache.shelf.is_none() && !pel_prover::heap::tight() {
+            job.script()
+        } else {
+            None
+        };
+        if let Some((source, Some(export))) = script {
+            let key = (source, export);
+            let (ready, job, inputs) = if self.proofs.scripts.contains(&key) {
+                let next = Pending::start(ready.prefix.clone(), stack);
+                let args = job.args.clone();
+                let result = ready.dispatch(
+                    job,
+                    (inputs, Some(key.0.clone())),
+                    stack,
+                    Some(&mut self.retiring),
+                    None,
+                )?;
+                if result.1[0] == "ok" {
+                    self.ready = next;
+                    return Ok(result);
+                }
+                self.proofs.scripts.retain(|prior| prior != &key);
+                let retry = Job {
+                    args,
+                    options: Default::default(),
+                    cache: Default::default(),
+                };
+                let checked = next
+                    .as_ref()
+                    .and_then(|worker| worker.prefix.inputs(imports(&retry.args)));
+                let same = matches!(retry.script(), Some((text, Some(name))) if text == key.0 && name == key.1);
+                match (next, checked, same) {
+                    (Some(worker), Some(inputs), true) => (worker, retry, inputs),
+                    (worker, _, _) => {
+                        if let Some(worker) = worker {
+                            worker.stop();
+                        }
+                        self.stop();
+                        return retry.fresh(stack);
+                    }
+                }
+            } else {
+                (ready, job, inputs)
+            };
+            let (worker, previous) = if let Some(full) = &self.proofs.full {
+                let previous = ready.prefix.clone();
+                ready.stop();
+                let Some(worker) = Pending::start(full.clone(), stack) else {
+                    return job.fresh(stack);
+                };
+                (worker, Some(previous))
+            } else {
+                (ready, None)
+            };
+            let prefix = worker.prefix.clone();
+            let mut result = worker.dispatch(
+                job,
+                (inputs, Some(key.0.clone())),
+                stack,
+                Some(&mut self.retiring),
+                None,
+            )?;
+            let learned = result
+                .0
+                .reads
+                .take()
+                .and_then(|reads| self.proofs.learn(prefix, key, reads));
+            if let Some(next) = learned.or(previous) {
+                self.ready = Pending::start(next, stack);
+            }
+            return Ok(result);
+        }
+        let source = script.map(|(text, _)| text);
+        let (worker, prepare) =
+            if let Some(light) = source.as_ref().and_then(|_| self.definitions.take()) {
+                self.ready = Some(ready);
+                self.definitions = Pending::start(light.prefix.clone(), stack);
+                (light, false)
+            } else if let Some(full) = &self.proofs.full {
+                self.ready = Some(ready);
+                if source.is_some() {
+                    self.definitions = full
+                        .signature()
+                        .and_then(|plan| Pending::start(plan, stack));
+                }
+                return job.fresh(stack);
+            } else {
+                self.ready = Pending::start(ready.prefix.clone(), stack);
+                (ready, source.is_some())
+            };
+        worker.dispatch(
+            job,
+            (inputs, source),
+            stack,
+            Some(&mut self.retiring),
+            prepare.then_some(&mut self.definitions),
+        )
+    }
+
     fn preload(&mut self, job: Job, stack: usize, count: usize) -> Result<Response, String> {
         let paths: Vec<_> = imports(&job.args).take(count).map(str::to_owned).collect();
         let mut result = if let Some(ready) = self.ready.take() {
             if let Some(inputs) = ready.prefix.inputs(imports(&job.args)) {
-                let source = if job.cache.shelf.is_none() && !pel_prover::heap::tight() {
-                    job.definitions()
-                } else {
-                    None
-                };
-                let (worker, prepare) = if let Some(light) = source.as_ref().and_then(|_| self.definitions.take()) {
-                    self.ready = Some(ready);
-                    self.definitions = Pending::start(light.prefix.clone(), stack);
-                    (light, false)
-                } else {
-                    self.ready = Pending::start(ready.prefix.clone(), stack);
-                    (ready, source.is_some())
-                };
-                worker.dispatch(
-                    job,
-                    (inputs, source),
-                    stack,
-                    Some(&mut self.retiring),
-                    prepare.then_some(&mut self.definitions),
-                )?
+                self.prepared(ready, job, inputs, stack)?
             } else {
                 ready.stop();
                 self.stop();
@@ -664,6 +816,193 @@ mod tests {
         std::fs::write(&basis, text).unwrap();
         assert_eq!(run(definition, false).0[0], "ok");
         assert_eq!(outputs(), expected);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn preloaded_simplification_keeps_implicit_laws_and_rechecks_new_aliases() {
+        let folder = std::env::temp_dir().join(format!("pel-apart-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let stack = 16 << 20;
+        let args = |name: &str, script: &str, imports: &[&str]| {
+            let path = |s: &str| folder.join(s).display().to_string();
+            let file = path(&format!("{name}.thy"));
+            std::fs::write(&file, script).unwrap();
+            let mut args: Vec<_> = imports
+                .iter()
+                .flat_map(|p| ["--use".into(), path(p)])
+                .collect();
+            args.extend([
+                file,
+                "--save".into(),
+                path(&format!("{name}.lib")),
+                "--export".into(),
+                path(&format!("{name}.proof")),
+                name.into(),
+            ]);
+            args
+        };
+        let fresh = |args| {
+            let job = Job {
+                args,
+                options: Default::default(),
+                cache: Default::default(),
+            };
+            let (_, reply) = job.fresh(stack).unwrap();
+            assert_eq!(reply[0], "ok", "{reply:?}");
+        };
+        let outputs = || {
+            (
+                std::fs::read(folder.join("answer.lib")).unwrap(),
+                std::fs::read(folder.join("answer.proof")).unwrap(),
+            )
+        };
+        let warm = |plans: &mut Plans, args: &[String]| {
+            let job = Job {
+                args: args.to_vec(),
+                options: Default::default(),
+                cache: Default::default(),
+            };
+            let (_, reply) = plans.preload(job, stack, 1).unwrap();
+            assert_eq!(reply[0], "ok", "{reply:?}");
+            outputs()
+        };
+        fresh(args("apart", "define marked (x:bool) = T; define hollow (x:bool) = F;
+            theorem apart [simp]: !x y. ~(marked x = hollow y) proof simp [marked_def, hollow_def]; intro; taut qed
+            theorem idle: !p. p ==> p proof intro; taut qed", &[]));
+        let basis = ["apart.lib"];
+        let proof = "theorem answer: ~(marked T = hollow F) proof simp qed";
+        let implicit = args("answer", proof, &basis);
+        fresh(implicit.clone());
+        let expected = outputs();
+        let mut plans = Plans::default();
+        for _ in 0..4 {
+            assert_eq!(warm(&mut plans, &implicit), expected);
+        }
+        assert!(plans.proofs.reads.contains("apart"));
+        drop(plans);
+        let mut plans = Plans::default();
+        let explicit = args(
+            "answer",
+            &proof.replace("simp", "simp [other]"),
+            &["apart.lib", "other.lib"],
+        );
+        for (script, used) in [
+            (
+                "theorem other: ~(marked T = hollow F) proof simp qed",
+                false,
+            ),
+            (
+                "theorem other: !u v. ~(marked u = hollow v) proof apply apart qed",
+                true,
+            ),
+        ] {
+            fresh(args("other", script, &basis));
+            fresh(explicit.clone());
+            let expected = outputs();
+            for _ in 0..3 {
+                assert_eq!(warm(&mut plans, &explicit), expected);
+            }
+            assert_eq!(plans.proofs.reads.contains("apart"), used);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn proof_imports_follow_lookups_and_retry_even_if_an_alternative_succeeds() {
+        let folder = std::env::temp_dir().join(format!("pel-proof-imports-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let basis = folder.join("base.lib");
+        let later = folder.join("later.lib");
+        let file = folder.join("module.thy");
+        let saved = folder.join("module.lib");
+        let trace = folder.join("module.holproof");
+        let text = "ta bool\nc T 0\nfact second false 0\nfact safe false 0\nfact other false 0\nfact idle false 0\n";
+        let suffix = "ta bool\nc T 0\nc F 0\nfact first false 0\n";
+        let proof = "theorem result: T proof note known safe; { apply first | apply second | apply safe } qed";
+        std::fs::write(&basis, text).unwrap();
+        std::fs::write(&later, suffix).unwrap();
+        let mut plans = Plans::default();
+        let mut cache = Caches::default();
+        let mut run = |source: &str| {
+            std::fs::write(&file, source).unwrap();
+            let args = vec![
+                "--use".into(),
+                basis.display().to_string(),
+                "--use".into(),
+                later.display().to_string(),
+                file.display().to_string(),
+                "--save".into(),
+                saved.display().to_string(),
+                "--export".into(),
+                trace.display().to_string(),
+                "result".into(),
+            ];
+            let job = Job {
+                args,
+                options: Default::default(),
+                cache: std::mem::take(&mut cache),
+            };
+            let (next, reply) = plans.preload(job, 16 << 20, 1).unwrap();
+            cache = next;
+            (
+                reply,
+                plans.proofs.scripts.len(),
+                plans.proofs.reads.clone(),
+            )
+        };
+        let outputs = || {
+            (
+                std::fs::read_to_string(&saved).unwrap(),
+                std::fs::read(&trace).unwrap(),
+            )
+        };
+        let (answer, count, _) = run(proof);
+        assert_eq!(answer[0], "ok", "{answer:?}");
+        assert_eq!(count, 0);
+        let first = outputs();
+        let (answer, count, reads) = run(proof);
+        assert_eq!(answer[0], "ok", "{answer:?}");
+        assert_eq!(count, 1);
+        assert!(reads.contains("safe") && !reads.contains("second"));
+        assert_eq!(run(proof).1, 1);
+        assert_eq!(outputs(), first);
+        std::fs::write(&later, suffix.replace("first false 0", "first false 1")).unwrap();
+        let (answer, count, reads) = run(proof);
+        assert_eq!(answer[0], "ok", "{answer:?}");
+        assert_eq!(count, 1);
+        assert!(reads.contains("second") && reads.contains("safe"));
+        let second = outputs();
+        assert!(second.0.contains("read f second "), "{}", second.0);
+        assert_ne!(first.1, second.1);
+        std::fs::write(&later, suffix).unwrap();
+        assert_eq!(run(proof).2, reads);
+        assert_eq!(outputs(), first);
+        std::fs::write(&later, suffix.replace("first false 0", "first false 1")).unwrap();
+        assert_eq!(run(proof).2, reads);
+        assert_eq!(outputs(), second);
+        let changed = "theorem result: T proof apply other qed";
+        assert_eq!(run(changed).1, 2);
+        assert!(outputs().0.contains("read f other "));
+        for n in 1..=8 {
+            assert_eq!(
+                run(&format!("{changed}{}", " ".repeat(n))).1,
+                (n + 2).min(8)
+            );
+        }
+        std::fs::write(&later, format!("{suffix}fact idle false 0\n")).unwrap();
+        let (answer, count, _) = run(changed);
+        assert_eq!(answer[0], "failed");
+        assert!(answer[2].contains("idle already exists"), "{answer:?}");
+        assert_eq!(count, 0);
+        std::fs::write(&later, suffix).unwrap();
+        assert_eq!(run(proof).0[0], "ok");
+        assert_eq!(run(proof).1, 1);
+        std::fs::write(&basis, text.replace("other false 0", "other false 9")).unwrap();
+        let (answer, count, _) = run(proof);
+        assert_eq!(answer[0], "failed");
+        assert!(answer[2].contains("bad term number"), "{answer:?}");
+        assert_eq!(count, 0);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

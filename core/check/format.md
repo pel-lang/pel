@@ -283,19 +283,37 @@ Every line ends in LF. Use these fields in order.
 A pin is a `Claim`. Different derivations of the same statement may
 require different pins. A verifier never accepts a pin supplied in place
 of replaying the proof. `Files` and `Steps` include the four local proofs.
-Both verifiers accept `--linked EXECUTABLE SYMBOL` in place of `--image FILE`.
-Use a little-endian ARM64 ELF executable or shared object with a symbol
-table, or an unstripped ARM64 Mach-O executable. Supply the C symbol name
-without the leading underscore added by Mach-O. The reader locates a
-unique definition and compares the proved bytes at its address in both
-the text section and the executable, nonwritable file mapping. ELF also
-records the function size. On Mach-O the proof determines how many bytes
-to check.
 
-`Linked` is the digest of the entire file. `Symbol` and `Platform` identify
-the checked entry point and target. The theorem covers the submitted
-code under the selected model. Verification makes no claim about other
-functions, loader behavior or changes to memory at run time.
+## Linked images
+
+For one `--verify` request, both verifiers accept either of the following
+options in place of `--image FILE`. Supply a little-endian ARM64 ELF
+executable or shared object with a symbol table, or an unstripped ARM64
+Mach-O executable. Use C symbol names without the leading underscore
+added by Mach-O.
+
+- `--linked EXECUTABLE SYMBOL` checks all of `body.bin` at one symbol.
+  The receipt identifies it in `Symbol`.
+- `--interval PROGRAM FIRST SECOND SPLIT` checks two adjacent symbols in
+  increasing order of both file offset and virtual address. Give the byte
+  distance from the first symbol to the second as a positive decimal
+  integer without a sign or leading zeros. It must be a multiple of four
+  strictly less than the length of `body.bin`. The first symbol covers
+  the first `SPLIT` bytes and the second covers the remainder. The receipt
+  records `FirstSymbol`, `SecondSymbol` and numeric `Split`. It omits
+  `Symbol`. This option is unavailable in verification sessions.
+
+Each name must identify a unique definition. The two names in an interval
+must differ. The reader compares each proved slice at the symbol address in
+both the text section and the executable, nonwritable file mapping. ELF
+function sizes must match the slices. On Mach-O the proof and any supplied
+split determine how many bytes to check.
+
+For either option, `Linked` is the digest of the entire file and
+`Platform` identifies the target. The interval fields describe physical
+layout only. Any claim about an execution entry point must come from
+the selected predicate. Verification makes no claim about other functions,
+loader behavior or changes to memory at run time.
 
 ## Verification sessions
 

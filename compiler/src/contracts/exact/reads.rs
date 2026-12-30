@@ -1,6 +1,6 @@
 use super::{Expr, Node, Result, UNSUPPORTED, WORD};
 use crate::ir::Lane;
-use crate::tree::{Binary, Endian, Type, Unit};
+use crate::tree::{Binary, Type, Unit};
 
 #[derive(Clone)]
 pub(super) enum Cell {
@@ -69,24 +69,7 @@ impl Cell {
                 if cell == Type::Cell(Unit::BYTE, false) && lane.unit.width() == *width =>
             {
                 let order = lane.order.ok_or(UNSUPPORTED)?;
-                let part = |i: usize| {
-                    let digit = match order {
-                        Endian::Little => i,
-                        Endian::Big => width - i - 1,
-                    };
-                    let at = index.binary(Binary::Add, &Expr::word(i as u64), WORD)?;
-                    let byte = view.pair(&at, Type::Number(Unit::BYTE), Node::Index)?;
-                    byte.binary(Binary::Mul, &Expr::word(1 << (8 * digit)), WORD)
-                };
-                let mut sum = part(0)?;
-                for i in 1..*width {
-                    sum = sum.binary(
-                        Binary::Add,
-                        &part(i)?,
-                        if i + 1 == *width { ty } else { WORD },
-                    )?;
-                }
-                Ok(sum)
+                view.pair(index, ty, |data, at| Node::Packed(data, at, order, *width))
             }
             _ => Err(UNSUPPORTED),
         }

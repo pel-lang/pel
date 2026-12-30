@@ -238,6 +238,9 @@ def show_goals(args):
 
 
 def inspect_source(args):
+    if args.through is not None:
+        check_helper_name(args.through)
+        args.exact_result = True
     directory = args.file.is_dir()
     path = args.file / "main.pel" if directory else args.file
     names = args.function if args.command == "define" else [args.function]
@@ -250,11 +253,15 @@ def inspect_source(args):
             raise Told("examples, executable models and suggested bounds need a standalone Pel source")
         if args.command == "goals" and args.seconds is not None:
             raise Told("--seconds limits standalone proof searches, project inspection lists open obligations")
+        if args.through is not None and "." in names[0]:
+            raise Told("--through needs a public caller in a program")
         project = args.file
         args.file = path
         with contextlib.suppress(KeyboardInterrupt) if args.watch else contextlib.nullcontext():
             return goals.project(args, project, names[0])
         return 0
+    if args.through is not None:
+        raise Told("--through needs a program with fn main()")
     if directory:
         raise Told(f"expected a program with fn main() in {path}")
     entry = path.with_name("main.pel")
@@ -349,6 +356,112 @@ def check_component(args):
         return component_results(args, names, bool(symbols))
 
 
+def call_result(args, report):
+    check = args.command == "check"
+    result = report["component"] if check else report
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        if check and "declaration" in report:
+            print(report["declaration"], end="")
+        if result["accepted"]:
+            r = result["receipt"]
+            print(f"verified {result['caller']} through {result['helper']} in the executable ({size(r['Bytes'])})")
+            print(f"caller at byte {result['entry']}, helper at byte {result['callee']} of the interval")
+            print(f"claim {r['Claim']}")
+            print(f"program {r['Linked']}")
+            if check and args.out:
+                print(f"wrote {args.out} with the program, contract, policy and proof")
+            print("other entry points, inlined copies and the rest of the program remain open")
+        else:
+            print(f"call not proved\n{result['reason']}", file=sys.stderr)
+    return 0 if result["accepted"] else 1
+
+
+def check_call(args, report):
+    from author import retained
+    import offer
+
+    application.validate_options(args)
+    if args.watch or args.requests or len(args.function) != 1 or args.function == ["main"]:
+        raise Told("--through needs a single function in a program without --watch or --requests")
+    caller, = args.function
+    if not caller.isascii() or not caller.isidentifier() or args.file.suffix != ".pel":
+        raise Told("--through needs a public caller in a program")
+    if not application.main_source(read(args.file)):
+        raise Told("--through needs a program with fn main()")
+    if args.contract and (args.contract.suffix != ".peli" or args.exact_result):
+        raise Told("choose either --contract FILE.peli or --exact-result with --through")
+    if args.seconds is not None and args.seconds < 0:
+        raise Told("--seconds takes a number from 0 on")
+    if args.out and (args.out.exists() or args.out.is_symlink()):
+        raise Told(f"choose a new directory for the proof: {args.out}")
+    args.exact_result = not args.contract
+    report.update(symbol=caller, exact_result=args.exact_result)
+    with limited(3600 if args.seconds is None else args.seconds, args.file), contextlib.closing(application.generations(args)) as builds:
+        state = next(builds)
+        if isinstance(state, str):
+            raise Rejected(state)
+        unit = state.selected(caller)
+        report.update({key: unit[key] for key in ("direct_branches", "inlined") if key in unit})
+        executable = state.executable
+        interval = retained.Interval.select(executable, caller, args.through)
+        if args.contract:
+            text = read(args.contract)
+        else:
+            text = interval.propose(state.claim(0, True, caller)[0])
+        report["declaration"] = text.decode("ascii")
+        destination = offer.publish(args.out) if args.out else tempfile.TemporaryDirectory()
+        with destination as directory:
+            result = retained.check(BIN, Path(directory), text, interval, executable, args.python, produce=True)
+            if not state.current() or (args.contract and read(args.contract) != text):
+                raise Rejected("inputs changed while checking the call")
+            return result
+
+
+def verify_call(args):
+    from author import retained
+
+    if not args.program or args.file.suffix != ".peli":
+        raise Told("--through requires a .peli declaration and --program FILE")
+    allowed = {"work", "command", "bundle", "file", "program", "through", "python", "json", "verbose"}
+    for name, value in vars(args).items():
+        if name not in allowed and (value or name == "stack_bytes" and value is not None):
+            raise Told(f"--through cannot be combined with --{name.replace('_', '-')}")
+    text = read(args.file)
+    executable = read(args.program)
+    interval = retained.Interval.select(executable, component.declared(text).name, args.through)
+    result = retained.check(BIN, args.bundle, text, interval, executable, args.python)
+    if read(args.file) != text or read(args.program) != executable:
+        raise Rejected("inputs changed while verifying the call")
+    return result
+
+
+def check_helper_name(name):
+    if not name.isascii() or not name.isidentifier():
+        raise Told("--through expects a public helper name")
+
+
+def direct_call(args):
+    ready()
+    check_helper_name(args.through)
+    if args.command == "check" and args.file.is_dir():
+        args.file = args.file / "main.pel"
+    report = dict(scope="linked-call", program_status="open", helper=args.through)
+    try:
+        result = check_call(args, report) if args.command == "check" else verify_call(args)
+    except (OSError, ValueError, Rejected, Unsaid) as error:
+        if isinstance(error, application.Usage):
+            raise
+        reason = shorten(error, getattr(args, "verbose", False)) if isinstance(error, Rejected) else str(error)
+        result = dict(accepted=False, reason=reason)
+    if args.command == "check":
+        report["component"] = result
+    else:
+        report.update(result)
+    return call_result(args, report)
+
+
 def linked_result(session, state, proof, name, text, data, symbol):
     def produce(page, image, output):
         declaration = text.decode("ascii")
@@ -438,6 +551,7 @@ def component_results(args, names, symbols):
             observed = False
             for index, (name, proof) in enumerate(zip(names, proofs)):
                 report = {"scope": "component", key: name, "program_status": "open"}
+                unit = None
                 try:
                     if isinstance(state, str):
                         raise Rejected(state)
@@ -473,7 +587,7 @@ def component_results(args, names, symbols):
                     if args.out:
                         exports.append((report.get("symbol", name), proof.bundle, text if symbols else None))
                 except (Rejected, Unsaid, Told) as error:
-                    report["component"] = {"accepted": False, "reason": application.symbol_issue(error, name)}
+                    report["component"] = {"accepted": False, "reason": application.symbol_issue(error, name, unit)}
                 reports.append(report)
             if not isinstance(state, str) and not state.current():
                 if args.watch:
@@ -1826,6 +1940,8 @@ def verify(args):
     if args.object:
         return verify_component(args)
     if not (args.bundle / "body.bin").is_file():
+        if (args.bundle / "submission" / "body.bin").is_file():
+            raise Told("to verify a linked call, supply a .peli declaration, --through HELPER and --program FILE")
         raise Told(f"{args.bundle} is not a bundle, 'pel check FILE FUNCTION --out BUNDLE' makes one")
     text = read(args.file)
     contract = args.file.suffix == ".peli"
@@ -1924,6 +2040,7 @@ def call_option(p):
 
 def inspection_options(p):
     call_option(p)
+    p.add_argument("--through", metavar="HELPER", help="use the linked caller and an adjacent helper when proposing a result")
     p.set_defaults(link=(), host=())
     p.add_argument("--exact-result", action="store_true", help="include the result derived from a function in a program with fn main()")
     p.add_argument("--without-search", action="store_true", help="inspect the program object built without optimization search")
@@ -1935,11 +2052,12 @@ def parser():
     commands = top.add_subparsers(dest="command", metavar="", title=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
     def command(name, work, about, example):
-        intro = "Run these examples from the Pel installation or checkout root."
+        intro = ("Paths to supplied files are relative to the Pel root.\n"
+                 "In your project, use copies or absolute paths for those inputs.")
         if any("--watch" in line for line in example):
             intro += "\nPress Ctrl-C to stop each watcher."
         if any(" -o " in line or " --out " in line for line in example):
-            intro += "\nUse fresh output paths."
+            intro += "\nChoose new output paths outside the installation."
         made = commands.add_parser(name, prog="pel " + name, description=about,
                                    epilog=intro + "\n\n" + "\n".join("  " + e for e in example),
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1959,6 +2077,7 @@ def parser():
 
     p = command("define", definition, "Show a proposed project contract or a standalone definition.", [
         "pel define examples/records delimiter --exact-result",
+        "pel define examples/phnum phnum --through count_offset",
         "pel define core/examples/advance.pel advance",
         "pel define core/examples/advance.pel advance --executable",
         "pel define core/examples/advance.pel advance --example sent=7 total=20 written=3",
@@ -2039,12 +2158,14 @@ def parser():
     p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", [
         "pel check --types examples/cat",
         "pel check examples/packet --component load16",
+        "pel check examples/phnum phnum --through count_offset",
         "pel check core/examples/find_from.pel",
         "pel check --types --watch examples/packet",
         "pel check examples/tail_bytes advance contiguous --watch",
     ])
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="*", help="function names, including module.name for local functions in a program")
+    p.add_argument("--through", metavar="HELPER", help="prove an application function through a direct call to an adjacent helper")
     p.add_argument("--pages", metavar="HELPER", help="check allocation and release sites in a helper built with --locate")
     p.add_argument("--program", type=Path, metavar="FILE", help="select an executable for a linked claim or --process")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
@@ -2055,7 +2176,7 @@ def parser():
     p.set_defaults(images={})
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="prove this contract too, so that a recipient needs no source")
     mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--exact-result", action="store_true", help="check the result and arithmetic of a public word function in a program with fn main()")
+    mode.add_argument("--exact-result", action="store_true", help="derive result, status and arithmetic conditions for a function in a program with fn main()")
     mode.add_argument("--definition", action="store_true", help="prove the ordinary machine code against the definition from the source")
     mode.add_argument("--execution", action="store_const", const="execution", help="prove the ordinary code reaches the result and memory of the local source, including loops")
     mode.add_argument("--retained", metavar="ENTRY", help="check each labeled pure helper of ENTRY in --program and keep individual proofs even if others fail")
@@ -2103,6 +2224,7 @@ def parser():
     mode.add_argument("--caller", dest="convention", action="store_const", const="caller", help="verify a composed package under the caller convention")
     mode.add_argument("--callee", dest="convention", action="store_const", const="callee", help="verify a replacement package under the callee convention")
     p.add_argument("more", nargs="*", metavar="NAME_OR_FILE", help="a function name for source, or additional .peli declarations for a group")
+    p.add_argument("--through", metavar="HELPER", help="check the caller declaration and both linked symbols with --program")
     p.add_argument("--pages", metavar="HELPER", help="check the page sites against the selected source and executable")
     p.add_argument("--program", type=Path, metavar="FILE", help="locate the proved bytes in an executable and report any unproved suffix or missing name")
     p.add_argument("--watch", action="store_true", help="pin this proof until restart and recheck the named executable function after source or program edits")
@@ -2134,6 +2256,8 @@ def main():
         tempfile.tempdir = str(folder)
         if args.command in ("define", "goals"):
             return inspect_source(args)
+        if args.command in ("check", "verify") and args.through is not None:
+            return direct_call(args)
         if args.command == "check" and args.requests:
             if args.file.is_dir():
                 args.file = args.file / "main.pel"

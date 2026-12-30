@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -104,6 +105,61 @@ fn main() -> error {
                     refused = self.invoke(*verify, status=1)
                     self.assertFalse(refused["accepted"])
                     self.assertNotIn("receipt", refused)
+
+    def test_masked_byte_stores_cover_the_tail_and_preserve_the_suffix(self):
+        for change, expected, wrong in (("& 63", "i % 64", "& 31"), ("^ 178", "(i ^ 50)", "^ 179")):
+            with self.subTest(change=change):
+                self.check_mask(change, expected, wrong)
+
+    def check_mask(self, change, expected_value, wrong):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            source = root / "main.pel"
+            program = root / "transform"
+            image = root / "objects" / "pel.program.o"
+            proof = root / "proof"
+            source.write_text("""pub fn strip(data: &mut [u8], n: usize) -> usize
+    requires n <= data.len()
+{
+    for i in 0..n { data[i] = data[i] CHANGE; }
+    return n;
+}
+
+fn main() -> error {
+    let mut data = local_array[u8](70);
+    for n in 0..71 {
+        for i in 0..70 { data[i] = i + 128; }
+        if strip(data, n) != n { return 1; }
+        for i in 0..n { if data[i] != EXPECTED { return 2; } }
+        for i in n..70 { if data[i] != i + 128 { return 3; } }
+    }
+    return 0;
+}
+""".replace("CHANGE", change).replace("EXPECTED", expected_value))
+            flags = ("--keep-call", "strip")
+            self.invoke(PEL, "build", root, *flags, "--objects", image.parent, "-o", program)
+            self.invoke(program)
+            checked = self.invoke(PEL, "check", root, "strip", *flags, "--exact-result", "--json", "--out", proof)
+            self.assertGreater(checked["direct_branches"], 0)
+            self.assertEqual(checked["program_status"], "open")
+            expected = root / "expected.peli"
+            expected.write_text(f"""fn strip(data: &mut [u8], n: usize) -> usize
+    stack 0
+    requires n <= data.len()
+    ensures result == n,
+        forall j in 0..n: data[j] == (old(data[j]) {change}),
+        forall j in n..data.len(): data[j] == old(data[j]);
+""")
+            verify = (PEL, "verify", proof, expected, "--object", image, "--program", program, "--json")
+            result = self.invoke(*verify)
+            self.assertTrue(result["accepted"])
+            self.assertEqual(result["receipt"]["Interface"], hashlib.sha256(expected.read_bytes()).hexdigest())
+            self.assertEqual(checked["component"]["receipt"]["Interface"],
+                             hashlib.sha256(checked["declaration"].encode()).hexdigest())
+            for key in ("Linked", "Image", "Model", "Steps"):
+                self.assertEqual(result["receipt"][key], checked["component"]["receipt"][key])
+            expected.write_text(expected.read_text().replace(change, wrong))
+            self.assertFalse(self.invoke(*verify, status=1)["accepted"])
 
     def test_grouped_stores_and_scalar_tails(self):
         with tempfile.TemporaryDirectory() as home:

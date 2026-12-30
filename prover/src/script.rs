@@ -95,6 +95,10 @@ impl Script {
         let goals = crate::request::var("PEL_GOALS").is_ok();
         let skips = crate::request::var("PEL_SKIP_FAILED").is_ok();
         while p.peek().is_some() {
+            if !p.at("theorem") {
+                self.ctx.thms.complete();
+            }
+            self.ctx.thms.check()?;
             if !self.reserved.is_empty() && !p.at("define") {
                 return Err("a signature import requires definitions".into());
             }
@@ -118,7 +122,7 @@ impl Script {
             }
         }
         crate::resident::finish();
-        Ok(())
+        self.ctx.thms.check()
     }
 
     fn item(&mut self, p: &mut Parser) -> Res<()> {
@@ -173,7 +177,8 @@ impl Script {
                     units.learn(key, &self.ctx.thms[&name], &self.ctx.thms)?;
                 }
                 if let (Ok(()), Some((steps, inner, concl))) = (&result, open) {
-                    self.ctx.remember(&name, &self.ctx.thms[&name], &steps, inner, concl);
+                    let saved = self.ctx.thms.get(&name).ok_or("missing saved theorem")?;
+                    self.ctx.remember(&name, saved, &steps, inner, concl);
                 }
                 if let Some(start) = began {
                     crate::stats::add(&format!("obligation {name}"), start.elapsed());

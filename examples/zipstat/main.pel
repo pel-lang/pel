@@ -1,0 +1,62 @@
+use process: argument, argument_count;
+use file: open_file, file_size, read_exact_at;
+use directory: LIMIT32, Report, read16, inventory;
+use digits: format_uint;
+use io: write_all;
+
+const END: usize = 0x06054b50;
+const MAX_DIRECTORY: usize = 16 * 1024 * 1024;
+
+fn inspect(path: &[u8]) -> (Report, error) with io {
+    using file = open_file(path)?;
+    let size = file_size(file)?;
+    let mut tail = local_array[u8](22);
+    if size < tail.len() || size > LIMIT32 { fail 22; }
+    let at = size - tail.len();
+    read_exact_at(file, at, tail)?;
+    if tail[0: le u32] != END || tail[4: le u32] != 0 || read16(tail, 20)? != 0 { fail 22; }
+    let count = read16(tail, 10)?;
+    let bytes = tail[12: le u32];
+    let offset = tail[16: le u32];
+    if count == 65535 || read16(tail, 8)? != count { fail 22; }
+    if bytes > MAX_DIRECTORY || offset + bytes != at { fail 22; }
+    let mut data = allocate[u8](bytes)?;
+    read_exact_at(file, offset, data)?;
+    return (inventory(data, count, offset)?, 0);
+}
+
+fn line(out: &mut [u8], pos: usize, label: &[u8], value: usize) -> (usize, error) {
+    for i in 0..label.len() { out[pos + i] = label[i]; }
+    let start = pos + label.len();
+    let end = start + format_uint(out[start..], value, 10)?;
+    out[end] = 10;
+    return (end + 1, 0);
+}
+
+fn print_report(r: Report) -> error with io {
+    let mut out = local_array[u8](256);
+    let a = line(out, 0, "entries\t", r.entries)?;
+    let b = line(out, a, "directories\t", r.directories)?;
+    let c = line(out, b, "stored\t", r.entries - r.deflated)?;
+    let d = line(out, c, "deflated\t", r.deflated)?;
+    let e = line(out, d, "compressed_bytes\t", r.compressed)?;
+    let f = line(out, e, "uncompressed_bytes\t", r.expanded)?;
+    let n = line(out, f, "largest_bytes\t", r.largest)?;
+    write_all(1, out[..n])?;
+    return 0;
+}
+
+fn main() -> error with io {
+    if argument_count() != 1 {
+        write_all(2, "usage: zipstat FILE\n")?;
+        return 22;
+    }
+    let path = argument(0)?;
+    match try inspect(path) {
+        ok(report) { print_report(report)?; return 0; }
+        error(code) {
+            write_all(2, "zipstat: unreadable or unsupported ZIP32 directory\n")?;
+            return code;
+        }
+    }
+}

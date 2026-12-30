@@ -173,7 +173,19 @@ fn checked_affine_paths_supply_replacements_and_simpler_tests() {
             "{name}"
         );
     }
-    assert_eq!(code(&ordinary, "overflow"), code(&searched, "overflow"));
+    for image in [&ordinary, &searched] {
+        support::function(image, "overflow", true, &[]);
+        let words = code(image, "overflow").as_chunks::<4>().0;
+        let count = |mask: u32, opcode: u32| {
+            words
+                .iter()
+                .filter(|w| u32::from_le_bytes(**w) & mask == opcode)
+                .count()
+        };
+        assert_eq!(count(0xffe0fc00, 0x9b007c00), 2);
+        assert_eq!(count(0xffe0fc00, 0x9bc07c00), 2);
+        assert_eq!(count(0xff000000, 0xb5000000), 2);
+    }
     support::run(
         &searched,
         r#"
@@ -186,10 +198,24 @@ int main(void) {
         if (by_rank(a,b,5,6)!=(a<b?5:6)) return 2;
         if (payload(a,b,UINT64_MAX,UINT64_MAX-b-a)!=UINT64_MAX-b-a) return 3;
         if (room(a,UINT64_MAX,UINT64_MAX-a,UINT64_MAX)!=a) return 4;
+        if (overflow(a,b)!=(a<b?a:b)) return 5;
     }
+    W limit=UINT64_MAX/13;
+    if (overflow(limit,limit-1)!=limit-1 || overflow(limit-1,limit)!=limit-1) return 6;
     signal(SIGTRAP,trapped);
     overflow(UINT64_MAX,0);
-    return 5;
+    return 7;
+}
+"#,
+    );
+    support::run(
+        &searched,
+        r#"
+W overflow(W,W);
+int main(void) {
+    signal(SIGTRAP,trapped);
+    overflow(0,UINT64_MAX/13+1);
+    return 1;
 }
 "#,
     );

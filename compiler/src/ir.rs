@@ -373,7 +373,10 @@ impl Graph {
         let sig = &self.sig;
         self.interface.is_none()
             && sig.effects == Effects::Pure
-            && sig.result == ResultType::Value(WORD)
+            && matches!(
+                sig.result,
+                ResultType::Value(WORD) | ResultType::Fallible(WORD) | ResultType::Status
+            )
             && sig.output.is_none()
             && sig.cleanup.is_none()
             && self.cleanup.is_empty()
@@ -385,7 +388,11 @@ impl Graph {
     }
 
     pub fn local_entry(&self) -> Option<String> {
-        if self.sig.public || !self.word_signature() || self.contract.selected.is_some() {
+        if self.sig.public
+            || self.symbol() == "pel_local.main"
+            || !self.word_signature()
+            || self.contract.selected.is_some()
+        {
             return None;
         }
         crate::object::local_label(self.symbol())

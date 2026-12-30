@@ -68,7 +68,7 @@ impl Class {
     }
 }
 
-fn operator(op: Logic) -> Option<(char, &'static str, &'static str)> {
+pub(super) fn operator(op: Logic) -> Option<(char, &'static str, &'static str)> {
     match op {
         Logic::And => Some(('a', "BAND", "and")),
         Logic::Or => Some(('o', "BOR", "or")),

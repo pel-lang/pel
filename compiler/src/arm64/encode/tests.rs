@@ -15,6 +15,73 @@ fn emit(image: &mut Object) -> Emit<'_> {
     }
 }
 
+#[test]
+fn only_the_unchanged_register_can_reuse_a_literal_in_the_same_block() {
+    const N: u64 = 0x13579bdf01234567;
+    let reloads = |change: fn(&mut Emit<'_>)| {
+        let mut image = Object::default();
+        let mut out = emit(&mut image);
+        out.number(1, N);
+        change(&mut out);
+        let at = out.image.text.len();
+        out.number(1, N);
+        (out.image.text.len() - at) / 4
+    };
+    assert_eq!(reloads(|_| {}), 0);
+    assert_eq!(reloads(|e| e.maths(3, Alu::Mul, Var(1), Var(2))), 0);
+    assert_eq!(reloads(|e| e.memory(false, 8, 1, 3, 0)), 0);
+    assert_eq!(reloads(|e| e.memory(true, 4, 2, 3, 0)), 0);
+    assert_eq!(reloads(|e| e.memory(true, 1, 1, 3, 0)), 4);
+    assert_eq!(reloads(|e| e.mov(1, 0)), 4);
+    assert_eq!(reloads(|e| e.number(1, N ^ (1 << 48))), 4);
+    assert_eq!(reloads(|e| e.state.enter(true, 1, false)), 4);
+    assert_eq!(reloads(|e| e.state.enter(false, 2, true)), 4);
+    assert_eq!(
+        reloads(|e| e.conditional(Test(Cc::Eq, Var(2), Num(0)), 2)),
+        4
+    );
+    assert_eq!(reloads(|e| e.maths(1, Alu::Carry, Var(2), Var(3))), 4);
+    assert_eq!(
+        reloads(|e| {
+            e.subtract_flags(1, Test(Cc::Lo, Var(2), Var(3)));
+        }),
+        4
+    );
+    assert_eq!(
+        reloads(|e| {
+            e.step(&Inst::Call("callee".into(), vec![], vec![], 8, None));
+        }),
+        4
+    );
+    for (x, y) in [(1, 2), (2, 1)] {
+        let mut image = Object::default();
+        let mut out = emit(&mut image);
+        out.number(1, N);
+        out.sequence(&[
+            Inst::Set(x, Expr::Load(Offset(Var(3), 0), 4)),
+            Inst::Set(y, Expr::Load(Offset(Var(3), 4), 4)),
+        ]);
+        out.number(1, N);
+        assert_eq!(out.image.text.len(), (4 + 1 + 4) * 4);
+    }
+}
+
+#[test]
+fn number_emission_keeps_the_requested_register_and_the_ordinary_path() {
+    for search in [false, true] {
+        let mut image = Object::default();
+        let mut out = emit(&mut image);
+        out.search = search;
+        for n in [0, u64::MAX, 0x55aa, 0xffffffffffff5a2b] {
+            let at = out.image.text.len();
+            out.number(12, n);
+            out.number(13, n);
+            out.number(13, n);
+            assert_eq!(out.image.text.len() - at, if search { 8 } else { 12 });
+        }
+    }
+}
+
 fn needs_compare(change: impl FnOnce(&mut Emit<'_>)) -> bool {
     let mut image = Object::default();
     let mut out = emit(&mut image);

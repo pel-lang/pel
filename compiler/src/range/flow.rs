@@ -178,6 +178,29 @@ pub(crate) struct Selection {
     enabled: bool,
 }
 
+pub(crate) struct Checked<'a> {
+    base: &'a Selection,
+    changes: BTreeMap<usize, Choices>,
+    known: Results,
+}
+
+impl Checked<'_> {
+    pub(crate) fn body(&self, id: usize) -> &Choices {
+        self.changes.get(&id).unwrap_or(&self.base.bodies[id])
+    }
+
+    pub(crate) fn specialized(
+        &self,
+        module: &Module,
+        caller: usize,
+        at: (Label, usize),
+        id: usize,
+    ) -> Option<Choices> {
+        self.body(caller)
+            .specialized(at, id, &module.graphs[id], self.body(id), &self.known)
+    }
+}
+
 impl Selection {
     pub fn new(module: &Module, enabled: bool) -> Self {
         let known = if enabled {
@@ -211,14 +234,26 @@ impl Selection {
         result
     }
 
-    pub fn specialized(
+    pub(crate) fn checked(
         &self,
         module: &Module,
-        caller: usize,
-        at: (Label, usize),
-        id: usize,
-    ) -> Option<Choices> {
-        self.bodies[caller].specialized(at, id, &module.graphs[id], &self.bodies[id], &self.known)
+        coverage: &BTreeMap<usize, crate::contracts::Coverage>,
+    ) -> Checked<'_> {
+        let known = self.known.with_success(module, coverage);
+        let mut changes = BTreeMap::new();
+        for &id in coverage.keys() {
+            let g = &module.graphs[id];
+            if known.useful(g) {
+                let mut body = Choices::compile(g, &known);
+                body.inferred.clone_from(&self.bodies[id].inferred);
+                changes.insert(id, body);
+            }
+        }
+        Checked {
+            base: self,
+            changes,
+            known,
+        }
     }
 
     fn propagate(&self, module: &Module) -> BTreeSet<Input> {

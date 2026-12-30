@@ -45,7 +45,7 @@ fn reader(body: &Body) -> Option<Body> {
     Some(local)
 }
 
-fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body) {
+fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body, specialize: bool) {
     let source = &mut caller.blocks[i];
     let tail = Block {
         ops: source.ops.split_off(at + 1),
@@ -92,6 +92,9 @@ fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body) {
                     }
                 }
                 b.end = Exit::Jump(after);
+                if specialize {
+                    super::thread::continuation(&mut b, &caller.blocks[after]);
+                }
             }
             Exit::Trap => {}
         }
@@ -181,7 +184,7 @@ fn projection(
             if let Inst::Call(name, _, _, _, Some(_)) = op {
                 let scalar = arithmetic(&bodies[*ids.get(name)?])?;
                 used.insert(name.clone());
-                expand(&mut local, i, at, &scalar);
+                expand(&mut local, i, at, &scalar, false);
             }
         }
     }
@@ -214,7 +217,7 @@ fn project_fields(
             let id = *ids.get(name)?;
             let local = projection(id, bodies, ids, used)?;
             budget = budget.checked_sub(cost(&local)?)?;
-            expand(&mut candidate, i, at, &local);
+            expand(&mut candidate, i, at, &local, true);
             helpers.push(id);
         }
     }
@@ -277,7 +280,7 @@ pub fn run(
                             continue;
                         }
                         expanded.insert(local.name.clone());
-                        expand(&mut bodies[i], block, at, local);
+                        expand(&mut bodies[i], block, at, local, project.is_some());
                         budget[i] -= size;
                         changed = true;
                         continue;
@@ -299,7 +302,7 @@ pub fn run(
                         })
                         .unwrap_or((callee, size));
                     expanded.insert(callee.name.clone());
-                    expand(caller, block, at, callee);
+                    expand(caller, block, at, callee, project.is_some());
                     budget[i] -= charge;
                     inlined[id] = true;
                     changed = true;

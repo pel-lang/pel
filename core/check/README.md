@@ -96,8 +96,12 @@ All three proofs establish the same contract. They have different image
 and evidence digests. Require a successful exit and `Accepted` set to true.
 Pass `--image FILE` to compare with bytes already in hand. Both verifiers
 accept `--linked EXECUTABLE SYMBOL` to locate a function in an unstripped
-ARM64 Mach-O or ELF file and compare its bytes. Match the executable digest
-in the receipt to the file you use. Checking never runs the submitted code.
+ARM64 Mach-O or ELF file and compare its bytes. For two adjacent functions
+use `--interval PROGRAM FIRST SECOND SPLIT` with the symbols in physical
+order and the distance between their starts in bytes. Match the executable
+digest and [layout fields](format.md#linked-images) in the receipt to
+the file you use. Check the selected predicate for any execution entry
+point. Checking never runs the submitted code.
 
 Both also take `--still` as the first argument. They then refuse an image, before they read a
 proof, if one of its words would move the stack pointer or name `x18`. A signal or macOS can

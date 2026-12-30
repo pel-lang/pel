@@ -164,3 +164,17 @@ proof
   unfold_at h5 [put_def, h2, h3]
   rewrite [h1, h2, h3, store_def, load_def, low, rest]; assumption
 qed
+
+theorem chunk_map: !base count i op c h mask.
+  (!x y. (!j. j < 8 ==> x j < 256) ==> (!j. j < 8 ==> y j < 256) ==>
+     op (fan x) (fan y) = fan (\j. op (x j) (y j))) ==>
+  ordinary base count h ==> i + 8 <= count ==> c < 256 ==> mask = fan (\j. c) ==>
+  op (load 8 h (base + i)) mask = load 8 (\a. op (h a) c) (base + i)
+proof
+  intro
+  have small "!j. j < 8 ==> h (base + i + j) < 256"
+  { intro; have place "base + i + j = base + (i + j)" { arith }
+    rewrite [place]; apply typed_at "base" "count" >> { assumption | arith } }
+  note step h1 "\j. h (base + i + j)" "\j. c"
+  rewrite [fan_load, h5]; apply step; intro; assumption
+qed

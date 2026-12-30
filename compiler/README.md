@@ -38,6 +38,8 @@ By default the input is an ordered list of ASCII files forming one module. Keep 
 
 Scalar integers are unsigned. Numeric arithmetic promotes to a 64-bit word. Overflow, underflow, lossy left shift and shift distances over 63 produce status 75. Zero divisor produces 33. Bounds and narrowing conversion failures produce 34. A fallible signature propagates checked failures along explicit graph edges and clears the value on propagation. Explicit returns may supply their own pair. Other signatures trap on a failed check. Termination, stack use and absence of traps are open obligations.
 
+Use `return f(args);` when both functions return `error` or the same `(T, error)` for an integer or Boolean `T`. If `f` returns `(n, 34)`, the caller returns both words unchanged. Writing `return (f(args)?, 0);` would propagate `(0, 34)`. Argument checks and `using` cleanup still run as usual. The first error wins. A cleanup error after success clears the value. For buffers, views and records, return an explicit success pair or use `fail`. Scoped acquisitions require `using`.
+
 A buffer owns zero or more initialized elements. A resize takes an editable owner, preserves the common prefix, initializes newly visible elements to zero and invalidates derived views. A growth above the signed byte limit fails before calling the allocator. Failed allocation preserves the descriptor and returns 12. Zero size releases the storage. A failed inner operation releases local owners in reverse order before propagating the error. Explicit movement empties the old slot and changes who performs cleanup. Loans extend to their last live use through loops and evaluation temporaries. Release has no recoverable error in the chosen libc interface. These rules neither roll back prior external effects nor protect against an allocator violating its contract.
 
 A request that changes the size of heap storage is an observable operation, even if the caller uses only its status. Valid growth requests the new byte size once. Shrinking a buffer of plain elements to a shorter nonempty buffer also requests its new size. For elements that own storage, a shorter nonempty buffer retains its backing allocation after destroying the removed suffix. A request with unchanged size does nothing. An empty result from a failed request must be distinguished from a successful empty buffer. An owned value with no remaining uses still owes cleanup. These requirements do not constrain compiler-created temporaries invisible to the program. Run `sh tests/allocation.sh` to test failure at each request with both the normal allocator symbols and the testing interface.
@@ -105,7 +107,7 @@ For this build the caller must establish every precondition. Omit `--assume-inpu
 
 `programs/vector.pel` defines storage and a logical length in an ordinary generic product. The library chooses how to grow. The `Catalog` type in `programs/catalog.pel` owns two vectors. Its constructor returns ownership through a fallible call. The lookup returns named views without a copy. A caller can extend the catalog after the last use of those views. Run `sh tests/native.sh` to exercise both optimization levels and fault-injected storage.
 
-Inputs and results have logical layouts. Each private input path becomes a scalar, a view, or an address for exclusive editing. Private products and loans use separate result slots. A successful return transfers all owners after evaluating the complete product. Earlier failures unwind partial construction. The caller never observes partial results. The checked graph records the precise source of each returned loan by following the value across calls. Each loan in a private result must have the same argument source on every path that returns a nonstatic view. A view into the callee's own storage cannot escape. Cyclic provenance is rejected.
+Inputs and results have logical layouts. Each private input path becomes a scalar, a view, or an address for exclusive editing. Private products and loans use separate result slots. A successful return transfers all owners after evaluating the complete product. Earlier failures unwind partial construction. The caller never observes a partially constructed product. The checked graph records the precise source of each returned loan by following the value across calls. Each loan in a private result must have the same argument source on every path that returns a nonstatic view. A view into the callee's own storage cannot escape. Cyclic provenance is rejected.
 
 Multiple possible argument sources and ownership or allocation facts in public machine contracts remain open. The compiler selects a private calling convention for each product. There is no public ABI for products.
 
@@ -204,10 +206,38 @@ a recipient can inspect or supply the expected equations and replay
 the linked proof without running the search. This translation handles
 bounded scalar computations, checked reads from immutable integer
 slice parameters, a single counted first-match search or a prefix
-update. A packed read projects to a sum of bytes weighted by their
-positions in the specified byte order. A failed check enters the
-handler before evaluating any byte. The projection retains each
-unhandled bounds check as an obligation.
+update. A packed read keeps its offset, width and byte order.
+The receiver checks the submitted declaration. An older declaration
+that expands a field into arithmetic on individual bytes can have
+a different policy even when both expressions give the same value.
+Review any change before accepting a new policy.
+
+For loop-free fallible functions the projection distinguishes an
+explicit or forwarded pair, a propagated error and a trap. A pair
+can carry a partial result. Propagation fills the first word with zero
+and the second with the error code. The single return word of an
+`error` function is the status. Each checked operation splits off
+its first error before the next operation runs. A successful bounds
+check can cover a later read from the same slice, at the same base
+and within the checked window. The projection also uses integer
+widths and the slice length limit to avoid redundant carry cases.
+Every possible trap still needs a proof.
+
+The walk follows direct calls to read-only, loop-free helpers. Each
+return continues in the caller with the actual arguments, path
+conditions and return words. Each callee precondition becomes a goal
+on the path to its call. A callee postcondition cannot replace its body.
+The walk is bounded to eight nested calls, 128 block or continuation
+visits and 32 return paths per invocation. Exceeding a limit leaves
+exact inference unavailable.
+
+With search enabled, the same walk can discharge a bounds or carry
+check when every path reaching the operation establishes its success.
+An inlined helper can use facts specific to that call site. A second
+call and the exported body each need their own justification. No
+optimization depends on a user postcondition or a successful proof
+request. If the walk fails, the compiler discards all its suggestions
+for that function. Use `--without-search` to compare the two builds.
 
 For a search it follows one symbolic iteration of the original loop and
 checks the cursor update, both returns and the conditions needed to
@@ -502,6 +532,8 @@ The source boundary assumes the selected implementation and its dependencies are
 A nominal enum records which of its named payloads is active. Arguments may include scalar values, owning records, buffers or loans. An exhaustive match on a value transfers its active payload and a shared match borrows it. An enum stored in zero-initialized memory must explicitly opt in with an empty first case. Use a typed payload to keep an unsent or rejected owner on a domain failure.
 
 Use `match try operation(args)` to recover a failed checked computation locally. A successful value binds in the `ok` arm and the numerical status in the `error` arm. Failure releases temporaries of the attempted expression but does not undo earlier mutations. An enclosing fallible function can still propagate errors with `?`. An error can occur before or after an argument transfers its storage. An error handler can use an owner only if every failing path retained it.
+
+On a direct function call returning a number or boolean paired with an error, `error(value, code)` binds both words in return order. The value is the one returned by the callee, including any partial progress. A checked failure during argument evaluation skips the call and supplies zero or `false` for the value. Bindings are local to the arm. Use `_` to discard a word. The built-in `read` and `write` provide zero for a failed operation. A two-name arm cannot expose an owner or a loan.
 
 For example, [workspace.pel](programs/workspace.pel) chooses between owning a temporary array, borrowing existing space and reporting a failure. Sorting uses exactly the same generic algorithm and comparison operation with either choice. [The two clients](tests/workspace.pel) use ordinary integers and an unaligned external ranking table. This feature has native and rejection tests. Independent machine claims for these operations are open.
 

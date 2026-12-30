@@ -20,24 +20,13 @@ fn copy_bytes(value: &[u8]) -> (Buffer[u8], error) with alloc {
     return (move(copy), 0);
 }
 
-pub fn entry_end(data: &[u8], pos: usize) -> usize
-    ensures pos > data.len() ==> result == 0,
-        pos <= data.len() && data.len() - pos < 8 ==> result == 0,
-        pos <= data.len() && data.len() - pos >= 8 &&
-            (data[pos: le u32] > MAX_KEY || data[pos + 4: le u32] > MAX_BULK ||
-             data[pos: le u32] + data[pos + 4: le u32] > data.len() - pos - 8)
-            ==> result == 0,
-        pos <= data.len() && data.len() - pos >= 8 &&
-            data[pos: le u32] <= MAX_KEY && data[pos + 4: le u32] <= MAX_BULK &&
-            data[pos: le u32] + data[pos + 4: le u32] <= data.len() - pos - 8
-            ==> result == pos + 8 + data[pos: le u32] + data[pos + 4: le u32]
-{
-    if pos > data.len() || data.len() - pos < 8 { return 0; }
+pub fn entry_end(data: &[u8], pos: usize) -> (usize, error) {
+    if pos > data.len() || data.len() - pos < 8 { fail INVALID_SNAPSHOT; }
     let key = data[pos: le u32];
     let value = data[pos + 4: le u32];
     let start = pos + 8;
-    if key > MAX_KEY || value > MAX_BULK || key + value > data.len() - start { return 0; }
-    return start + key + value;
+    if key > MAX_KEY || value > MAX_BULK || key + value > data.len() - start { fail INVALID_SNAPSHOT; }
+    return (start + key + value, 0);
 }
 
 fn decode(data: &[u8]) -> (Store, error) with alloc {
@@ -50,8 +39,7 @@ fn decode(data: &[u8]) -> (Store, error) with alloc {
     let mut entries = byte_map[Buffer[u8]]()?;
     let mut pos = 8;
     for i in 0..count {
-        let end = entry_end(data, pos);
-        if end == 0 { fail INVALID_SNAPSHOT; }
+        let end = entry_end(data, pos)?;
         let start = pos + 8;
         let split = start + data[pos: le u32];
         let key = data[start..split];

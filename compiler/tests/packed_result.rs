@@ -29,17 +29,11 @@ fn the_error_precedes_every_byte_of_the_ordered_read() {
                 assert!(page.contains("i < a.len() ==> result == a[i];"));
                 continue;
             }
-            let sum = (0..width)
-                .map(|i| {
-                    let digit = if order == "le" { i } else { width - i - 1 };
-                    format!("a[i + {i}] * {}", 256u64.pow(digit))
-                })
-                .collect::<Vec<_>>()
-                .join(" + ");
+            let field = format!("a[i: {order} u{}]", width * 8);
             let expected = format!(
                 "i > a.len() ==> result == 34,\n        \
                  i <= a.len() && a.len() - i < {width} ==> result == 34,\n        \
-                 i <= a.len() && a.len() - i >= {width} ==> result == {sum};\n"
+                 i <= a.len() && a.len() - i >= {width} ==> result == {field};\n"
             );
             assert_eq!(page.split_once("ensures ").unwrap().1, expected);
         }
@@ -50,7 +44,7 @@ fn the_error_precedes_every_byte_of_the_ordered_read() {
 fn only_representable_fixed_ends_collapse_to_one_threshold() {
     let fixed = project(&handled("8: le u64")).unwrap();
     assert!(fixed.contains("a.len() < 16 ==> result == 34"));
-    assert!(fixed.contains("a.len() >= 16 ==> result == a[8 + 0] * 1"));
+    assert!(fixed.contains("a.len() >= 16 ==> result == a[8: le u64]"));
     let edge = project(&handled("18446744073709551615: be u16")).unwrap();
     assert!(edge.contains("18446744073709551615 > a.len() ==> result == 34"));
     assert!(edge.contains("a.len() - 18446744073709551615 < 2 ==> result == 34"));
@@ -74,7 +68,7 @@ fn checked_offsets_and_both_arm_bodies_preserve_their_failures() {
         "d > 0 && 1.add_high(i * n / d) != 0 ==> result == 75.wrapping_add(1)",
         "1 + i * n / d > a.len() ==> result == 34.wrapping_add(1)",
         "a.len() - (1 + i * n / d) < 2 ==> result == 34.wrapping_add(1)",
-        "a[1 + i * n / d + 1] * 1 <= 255",
+        "a[1 + i * n / d: be u16] <= 255",
     ] {
         assert!(page.contains(goal), "{page}");
     }
@@ -84,7 +78,7 @@ fn checked_offsets_and_both_arm_bodies_preserve_their_failures() {
 #[test]
 fn trapping_bounds_remain_obligations_for_discarded_reads() {
     let page = project("pub fn f(a:&[u8])->usize {return a[0: be u16];}").unwrap();
-    assert!(page.contains("a.len() >= 2, result == a[0 + 0] * 256 + a[0 + 1] * 1"));
+    assert!(page.contains("a.len() >= 2, result == a[0: be u16]"));
     let byte = project("pub fn f(a:&[u8])->usize {return a[0: le u8];}").unwrap();
     assert!(byte.contains("0 < a.len(), result == a[0]"));
     let text = "pub fn f(a:&[u8],i:usize)->usize {

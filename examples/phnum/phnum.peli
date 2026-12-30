@@ -1,0 +1,15 @@
+fn phnum(header: &[u8]) -> (usize, error)
+    stack 32
+    ensures
+        header.len() < 6 ==> result.0 == 0 && result.1 == 34,
+        header.len() >= 6 && header[5] != 1 ==> result.0 == 0 && result.1 == 22,
+        header.len() >= 6 && header[5] == 1 && header[4] == 1 && header.len() < 52
+            ==> result.0 == 0 && result.1 == 34,
+        header.len() >= 52 && header[5] == 1 && header[4] == 1
+            ==> result.0 == header[44: le u16] && result.1 == 0,
+        header.len() >= 6 && header[5] == 1 && header[4] == 2 && header.len() < 64
+            ==> result.0 == 0 && result.1 == 34,
+        header.len() >= 64 && header[5] == 1 && header[4] == 2
+            ==> result.0 == header[56: le u16] && result.1 == 0,
+        header.len() >= 6 && header[5] == 1 && header[4] != 1 && header[4] != 2
+            ==> result.0 == 0 && result.1 == 22;

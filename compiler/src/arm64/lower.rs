@@ -48,10 +48,12 @@ pub(super) struct Mode {
     pub assume: bool,
     pub search: bool,
     pub inherited: std::collections::BTreeSet<Label>,
+    pub proven: std::collections::BTreeSet<Value>,
 }
 
 struct Writer<'a, 'c> {
     checked_search: bool,
+    proven: std::collections::BTreeSet<Value>,
     continuations: BTreeMap<Label, Label>,
     searches: BTreeMap<Label, scan::Search>,
     module: &'a Module,
@@ -90,6 +92,7 @@ pub(super) fn function<'a>(
         assume,
         search,
         inherited,
+        proven,
     } = mode;
     let g = &module.graphs[i];
     let memory = &module.memory;
@@ -128,6 +131,7 @@ pub(super) fn function<'a>(
     let copies = b.space(plan.bytes);
     let mut writer = Writer {
         checked_search: search && !assume,
+        proven,
         continuations: BTreeMap::new(),
         searches: if search && !assume {
             scan::collect(g)
@@ -525,7 +529,9 @@ impl Writer<'_, '_> {
         let out = s.value.map(|v| self.values[v]).unwrap_or(EMPTY);
         let d = || target(out[0]);
         let mut err = s.error.map(|e| target(self.v(e)));
-        if s.error.is_some_and(|e| self.choices.removed.contains(&e)) {
+        if s.error
+            .is_some_and(|e| self.choices.removed.contains(&e) || self.proven.contains(&e))
+        {
             self.b.set(err.take().unwrap(), Expr::Copy(Num(0)));
         }
         let e = || err.unwrap();

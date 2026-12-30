@@ -85,6 +85,17 @@ print(json.load(open("claim.json"))["Claim"])')
 Require success, `Accepted: true`, your `Claim`, `Symbol` equal to `load16`
 and `Linked` equal to the SHA-256 digest of the executable you intend to use.
 
+## Trust boundary
+
+Keep the machine model, the statement you approved and your proof
+reader under your control. If you rely on the translation of a Pel
+declaration, include the local tools that prepare it. Neither proof
+production nor the program being checked has to run on the recipient.
+
+The [replay guide](../docs/replay.md) covers both readers and the files
+to exchange. For a caller and a helper, [choose the caller's entry](../docs/replay.md#check-a-linked-interval)
+and check their placement together.
+
 ## Build reports
 
 `pel build examples/packet -o app --obligations report.json` lists inputs,

@@ -4,6 +4,7 @@ mod context;
 mod counts;
 mod division;
 pub(crate) use division::{Origin, Quotient, Residue};
+mod exits;
 mod flow;
 pub(crate) mod inputs;
 mod order;
@@ -85,6 +86,7 @@ impl Plan {
             let action = match t.source {
                 transfer::Source::Copy(_) => "copy",
                 transfer::Source::Fill(_) => "fill",
+                transfer::Source::Map(..) => "map",
             };
             writeln!(
                 &mut out,
@@ -569,7 +571,9 @@ fn visit(
                 }
             }
             state.simple(s);
-            known.apply(s, &mut state);
+            if s.error.is_none() {
+                known.apply(s, &mut state);
+            }
         }
         if last {
             continue;
@@ -585,6 +589,7 @@ fn visit(
                 state.refine(test, true);
                 if let Some(s) = checked_success(block, test) {
                     state.success(g, s);
+                    known.apply(s, &mut state);
                 }
                 queue.push((a, state, None));
             }

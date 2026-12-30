@@ -4,6 +4,7 @@ use crate::Res;
 use pel_hol::term::{Kind, Name, Term, Type};
 use pel_hol::thm::Thm;
 use std::cell::{Cell, OnceCell};
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 #[derive(Default, Clone)]
@@ -159,13 +160,118 @@ pub enum Rule {
 pub struct Apart {
     left: Head,
     right: Head,
-    source: Thm,
+    source: Law,
     start: usize,
     compiled: OnceCell<Res<Vec<Compiled>>>,
 }
 
+enum Law {
+    Ready(Thm),
+    Missing(Rc<Cell<bool>>),
+}
+
+pub(crate) struct Deferred {
+    left: (String, usize),
+    right: (String, usize),
+    variables: usize,
+    key: u64,
+}
+
+enum Interest {
+    Original(Thm),
+    Needed,
+    Missing(Rc<Cell<bool>>),
+}
+
+#[derive(Default)]
+pub(crate) struct Interests(pel_hol::term::FxMap<u64, Interest>);
+
+thread_local! {
+    static INTERESTS: std::cell::RefCell<Interests> = Default::default();
+}
+
+impl Interests {
+    pub(crate) fn observe(&mut self, law: &Deferred, source: &Thm) {
+        self.0
+            .entry(law.key)
+            .and_modify(|slot| *slot = Interest::Needed)
+            .or_insert_with(|| Interest::Original(source.clone()));
+    }
+
+    pub(crate) fn hide(&mut self, law: &Deferred, missed: &Rc<Cell<bool>>) {
+        self.0.insert(law.key, Interest::Missing(missed.clone()));
+    }
+
+    pub(crate) fn enter(self) -> impl Drop {
+        struct Restore(Option<Interests>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                INTERESTS.set(self.0.take().unwrap_or_default());
+            }
+        }
+        Restore(Some(INTERESTS.replace(self)))
+    }
+
+    fn access(th: &Thm, selected: bool) {
+        INTERESTS.with_borrow_mut(|active| {
+            if active.0.is_empty() {
+                return;
+            }
+            let Some(slot) = active.0.get_mut(&Deferred::key(th)) else {
+                return;
+            };
+            match slot {
+                Interest::Original(original)
+                    if selected || !std::ptr::eq(original.step(), th.step()) =>
+                {
+                    *slot = Interest::Needed;
+                }
+                Interest::Missing(missed) => missed.set(true),
+                _ => (),
+            }
+        });
+    }
+}
+
+impl Deferred {
+    fn key(th: &Thm) -> u64 {
+        pel_hol::term::FxBuild::default().hash_one(th.concl())
+    }
+
+    pub(crate) fn needed(&self) -> bool {
+        INTERESTS.with_borrow(|active| matches!(active.0.get(&self.key), Some(Interest::Needed)))
+    }
+
+    pub(crate) fn describe(source: &Thm) -> Option<Self> {
+        if source.concl().has_redex() {
+            return None;
+        }
+        let ((a, n), (b, m), variables) = Apart::heads(source)?;
+        Some(Self {
+            left: (a.to_string(), n),
+            right: (b.to_string(), m),
+            variables,
+            key: Self::key(source),
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.left.0.len() + self.right.0.len()
+    }
+
+    fn rule(&self, missed: &Rc<Cell<bool>>) -> Rc<Rule> {
+        Rc::new(Rule::Apart(Apart {
+            left: (self.left.0.as_str().into(), self.left.1),
+            right: (self.right.0.as_str().into(), self.right.1),
+            source: Law::Missing(missed.clone()),
+            start: reserve_names(self.variables),
+            compiled: OnceCell::new(),
+        }))
+    }
+}
+
 impl Apart {
-    fn of(source: &Thm) -> Option<Self> {
+    fn heads(source: &Thm) -> Option<(Head, Head, usize)> {
         let mut t = source.concl();
         let mut count = 0;
         while let Kind::App(q, f) = t.kind() {
@@ -181,14 +287,31 @@ impl Apart {
         }
         let negated = dest_unary("~", t)?;
         let (x, y) = negated.dest_eq()?;
-        let (left, right) = (head(x)?, head(y)?);
+        Some((head(x)?, head(y)?, count))
+    }
+
+    fn of(source: &Thm) -> Option<Self> {
+        let (left, right, count) = Self::heads(source)?;
         Some(Self {
-            left, right, source: source.clone(), start: reserve_names(count), compiled: OnceCell::new(),
+            left,
+            right,
+            source: Law::Ready(source.clone()),
+            start: reserve_names(count),
+            compiled: OnceCell::new(),
         })
     }
 
     fn compile(&self) -> Res<Vec<Compiled>> {
-        let mut equation = Equation::new(self.source.clone());
+        let mut equation = match &self.source {
+            Law::Ready(source) => {
+                Interests::access(source, true);
+                Equation::new(source.clone())
+            }
+            Law::Missing(missed) => {
+                missed.set(true);
+                return Err("proof requires complete imports".into());
+            }
+        };
         let mut vars = Vec::new();
         while let Some(f) = dest_unary("!", &equation.conclusion) {
             let Kind::Abs(hint, _) = f.kind() else { return Err("bad quantified rewrite".into()) };
@@ -730,6 +853,7 @@ impl Simp {
                 });
                 continue;
             }
+            Interests::access(t, false);
             if MADE.with_borrow(|m| m.get(t.concl()).map(|known| all.extend_from_slice(known)).is_some()) {
                 continue;
             }
@@ -745,8 +869,25 @@ impl Simp {
         Ok(all)
     }
 
-    pub(crate) fn defaults(thms: &[Thm]) -> Res<Rc<RuleSet>> {
-        Ok(Rc::new(RuleSet::new(Self::rules(thms)?, None)))
+    pub(crate) fn defaults(
+        mut thms: &[Thm],
+        deferred: &[(usize, std::sync::Arc<Deferred>)],
+        missed: &Rc<Cell<bool>>,
+    ) -> Res<Rc<RuleSet>> {
+        if deferred.is_empty() {
+            return Ok(Rc::new(RuleSet::new(Self::rules(thms)?, None)));
+        }
+        let mut all = Vec::with_capacity(thms.len() + deferred.len());
+        for (older, law) in deferred.iter().rev() {
+            let (next, tail) = thms.split_at(thms.len() - older);
+            if !next.is_empty() {
+                all.extend(Self::rules(next)?);
+            }
+            all.push(law.rule(missed));
+            thms = tail;
+        }
+        all.extend(Self::rules(thms)?);
+        Ok(Rc::new(RuleSet::new(all, None)))
     }
 
     pub(crate) fn based(thms: &[Thm], suffix: &Rc<RuleSet>) -> Res<Simp> {
@@ -1196,6 +1337,30 @@ mod tests {
         assert_eq!(rhs(&prior)?, term("T")?);
         assert!(Apart::of(&assumed("!p. ~(p = F)")).is_none());
         assert!(Apart::of(&assumed("!p. p = T")).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_inequalities_guard_both_orders_and_keep_rule_priority() -> Res<()> {
+        let source = gen_free(&taut(&term("~((p /\\ ~p) = (q \\/ ~q))")?)?)?;
+        let law = std::sync::Arc::new(Deferred::describe(&source).unwrap());
+        let prior = assumed("((T /\\ ~T) = (F \\/ ~F)) = T");
+        let input = term("(T /\\ ~T) = (F \\/ ~F)")?;
+        let other = term("(T /\\ ~T) = (T /\\ ~F)")?;
+        let missed = Rc::new(Cell::new(false));
+        let first = Simp::defaults(std::slice::from_ref(&prior), &[(0, law.clone())], &missed)?;
+        let fast = Simp::based(&[], &first)?;
+        assert_eq!(rhs(&fast.conv(&other)?)?, other);
+        assert_eq!(rhs(&fast.conv(&input)?)?, term("T")?);
+        assert!(!missed.get());
+        for input in [input, term("(F \\/ ~F) = (T /\\ ~T)")?] {
+            let missed = Rc::new(Cell::new(false));
+            let guarded =
+                Simp::defaults(std::slice::from_ref(&prior), &[(1, law.clone())], &missed)?;
+            let fast = Simp::based(&[], &guarded)?;
+            assert!(fast.conv(&input).is_err());
+            assert!(missed.get());
+        }
         Ok(())
     }
 

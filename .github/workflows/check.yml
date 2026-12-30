@@ -50,11 +50,19 @@ jobs:
               Components.test_body_against_an_external_contract Components.test_unsigned_remainder \
               Components.test_verify_group
           }
+          formats() {
+            python3 -IB core/tests/linked_interval.py -v || return 1
+            python3 -IB core/tests/retained_calls.py -v || return 1
+            python3 -IB core/tests/zipstat.py -v || return 1
+            python3 -IB core/tests/packed_branches.py -v || return 1
+            python3 -IB core/tests/carry_branches.py -v
+          }
           programs & examples=$!
           executions & calls=$!
           components & linked=$!
+          formats & fields=$!
           result=0
-          for job in "$examples" "$calls" "$linked"; do
+          for job in "$examples" "$calls" "$linked" "$fields"; do
             wait "$job" || result=1
           done
           exit "$result"
