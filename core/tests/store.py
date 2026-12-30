@@ -185,10 +185,26 @@ class Store(unittest.TestCase):
         source.write_text((PROJECT / "main.pel").read_text().replace("return key + value + 1;", "return key + value;"))
         stale = self.work / "changed"
         subprocess.run([PEL, "build", source, *KEEP, "-o", stale], cwd=self.work, check=True, timeout=60)
-        size, difference = verify(stale, pages, status=1)
-        self.assertIn("linked bytes differ", size["reason"])
-        self.assertNotIn("receipt", size)
-        self.assertTrue(difference["accepted"])
+
+        def refused(candidate):
+            size, difference = verify(candidate, pages, status=1)
+            self.assertFalse(size["accepted"])
+            self.assertNotIn("receipt", size)
+            self.assertTrue(difference["accepted"])
+            self.assertEqual(difference["receipt"]["Linked"], hashlib.sha256(candidate.read_bytes()).hexdigest())
+            return size["reason"]
+
+        reason = refused(stale)
+        if stale.read_bytes().startswith(b"\x7fELF") and "expected an ELF function of the proved size" in reason:
+            self.assertIn("cannot place 'record_size'", reason)
+        else:
+            self.assertIn("linked bytes differ", reason)
+
+        edited = self.work / "edited"
+        data = bytearray(app.read_bytes())
+        data[report["components"][0]["component"]["program"]["at"]] ^= 1
+        edited.write_bytes(data)
+        self.assertIn("linked bytes differ", refused(edited))
 
 
 if __name__ == "__main__":
