@@ -1,7 +1,20 @@
 mod elf;
 mod macho;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+pub(crate) fn local_label(name: &str) -> Option<String> {
+    let id = name.strip_prefix("pel_local.")?;
+    if id.is_empty() || id.contains('.') {
+        return None;
+    }
+    Some(format!("pel_local_{id}"))
+}
+
+fn label(name: &str) -> Cow<'_, str> {
+    local_label(name).map_or(Cow::Borrowed(name), Cow::Owned)
+}
 
 #[derive(Default)]
 pub struct Object {
@@ -39,7 +52,7 @@ const TEXT: u8 = 1;
 const DATA: u8 = 2;
 
 struct Entry<'a> {
-    name: &'a str,
+    name: Cow<'a, str>,
     hidden: bool,
     section: u8,
     offset: usize,
@@ -111,7 +124,7 @@ impl Object {
                 return Err(format!("duplicate object symbol '{}'", s.name));
             }
             symbols.push(Entry {
-                name: &s.name,
+                name: label(&s.name),
                 hidden: section == TEXT && !s.public && s.offset < end,
                 section,
                 offset: s.offset,
@@ -141,7 +154,7 @@ impl Object {
             }
             let target = *names.entry(&r.name).or_insert_with(|| {
                 symbols.push(Entry {
-                    name: &r.name,
+                    name: label(&r.name),
                     hidden: false,
                     section: UNDEFINED,
                     offset: 0,
@@ -156,9 +169,10 @@ impl Object {
                 _ => return Err(format!("invalid {:?} target '{}'", r.kind, r.name)),
             }
         }
+        let mut emitted = std::collections::BTreeSet::new();
         if symbols
             .iter()
-            .any(|s| s.name.is_empty() || s.name.contains('\0'))
+            .any(|s| s.name.is_empty() || s.name.contains('\0') || !emitted.insert(s.name.as_ref()))
         {
             return Err("invalid object symbol name".into());
         }

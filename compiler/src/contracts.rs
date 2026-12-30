@@ -617,7 +617,8 @@ pub fn exact_result(g: &Graph, stack: u64) -> Result<String> {
 }
 
 pub fn entry(g: &Graph, symbol: &str, exact: bool) -> Result<String> {
-    if symbol != g.symbol() && (g.contract.selected.is_some() || symbol != g.body_symbol()) {
+    let worker = g.sig.public && g.contract.selected.is_none() && symbol == g.body_symbol();
+    if symbol != g.symbol() && !worker && g.local_entry().as_deref() != Some(symbol) {
         return Err("unexpected contract symbol".into());
     }
     render_page(g, symbol, 0, exact)
@@ -640,10 +641,10 @@ fn render_page(g: &Graph, symbol: &str, stack: u64, exact: bool) -> Result<Strin
         return Ok(claim.text.clone());
     }
     if g.sig.effects != Effects::Pure
-        || !g.sig.public
+        || !g.sig.public && g.local_entry().as_deref() != Some(symbol)
         || (g.contract.post.is_empty() && extra.is_empty())
     {
-        return Err("expected a pure public operation with a postcondition".into());
+        return Err("expected a pure operation with a postcondition".into());
     }
     let ResultType::Value(ty) = g.sig.result else {
         return Err("unsupported public result".into());

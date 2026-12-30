@@ -153,27 +153,109 @@ fn target(name: &str) -> Result<bool, String> {
     }
 }
 
+#[derive(Default)]
+struct Locals(BTreeMap<String, (usize, String)>);
+
+impl Locals {
+    fn select(unit: Unit, request: &Snapshot, graph: &Module) -> Self {
+        if !matches!(unit, Unit::Program) {
+            return Self::default();
+        }
+        let live = graph.reachable(graph.entry("main"));
+        let mut entries = graph
+            .graphs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| live[*i])
+            .filter_map(|(i, g)| {
+                Some((
+                    g.symbol().strip_prefix("pel_local.")?,
+                    (i, g.local_entry()?),
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        Self(
+            request
+                .declarations()
+                .iter()
+                .filter(|b| !b.record && !b.constant)
+                .filter_map(|b| {
+                    let entry = entries.remove(b.resolved.as_str())?;
+                    Some((format!("{}.{}", b.module, b.name), entry))
+                })
+                .collect(),
+        )
+    }
+
+    fn missing(&self, name: &str) -> String {
+        let (kind, short) = match name.split_once('.') {
+            Some((_, short)) => ("eligible local", short),
+            None => ("public", name),
+        };
+        let choices: Vec<_> = self
+            .0
+            .keys()
+            .filter(|s| s.rsplit_once('.').is_some_and(|(_, n)| n == short))
+            .map(String::as_str)
+            .collect();
+        let mut message = format!("no {kind} function '{name}' in the program object");
+        if !choices.is_empty() {
+            message.push_str(". For a local function use ");
+            message.push_str(&choices.join(" or "));
+        }
+        message
+    }
+
+    fn calls(&self, graph: &Module, names: &[String]) -> Result<Vec<String>, String> {
+        names
+            .iter()
+            .map(|name| {
+                if !name.contains('.') {
+                    if graph.find(name).is_none() {
+                        return Err(format!(
+                            "--keep-call needs a public function or module.name. {}",
+                            self.missing(name)
+                        ));
+                    }
+                    return Ok(name.clone());
+                }
+                let (id, _) = self.0.get(name).ok_or_else(|| self.missing(name))?;
+                Ok(graph.graphs[*id].symbol().to_owned())
+            })
+            .collect()
+    }
+}
+
 fn save_object(
     folder: &Path,
     unit: Unit<'_>,
     graph: &Module,
     listing: &mut String,
     output: &arm64::Emitted,
+    locals: &Locals,
 ) -> Result<(), String> {
     if matches!(unit, Unit::Program) {
+        let mut describe = |symbol: &str, local: Option<(&str, &str)>| {
+            if let Some((source, label)) = local {
+                writeln!(listing, "local\t{symbol}\t{source}\t{label}").unwrap();
+            }
+            let target = output.entries.get(symbol).map_or(symbol, String::as_str);
+            if target != symbol {
+                writeln!(listing, "entry\t{symbol}\t{target}").unwrap();
+            }
+            let count = output.direct.get(target).copied().unwrap_or(0);
+            writeln!(listing, "branches\t{symbol}\t{count}").unwrap();
+            if output.inlined.contains(symbol) {
+                writeln!(listing, "inline\t{symbol}").unwrap();
+            }
+        };
         for g in &graph.graphs {
             if g.sig.public && g.interface.is_none() {
-                let symbol = g.symbol();
-                let target = output.entries.get(symbol).map_or(symbol, String::as_str);
-                if target != symbol {
-                    writeln!(listing, "entry\t{symbol}\t{target}").unwrap();
-                }
-                let count = output.direct.get(target).copied().unwrap_or(0);
-                writeln!(listing, "branches\t{symbol}\t{count}").unwrap();
-                if output.inlined.contains(symbol) {
-                    writeln!(listing, "inline\t{symbol}").unwrap();
-                }
+                describe(g.symbol(), None);
             }
+        }
+        for (source, (id, label)) in &locals.0 {
+            describe(graph.graphs[*id].symbol(), Some((source, label)));
         }
     }
     write(&folder.join("unit.o"), &output.object)
@@ -303,6 +385,7 @@ impl Unit<'_> {
             }
         };
         let mut adapters = Vec::new();
+        let mut native = std::collections::BTreeSet::new();
         let live = graph.reachable(entry);
         for (g, included) in graph.graphs.iter().zip(live) {
             if !included {
@@ -322,6 +405,9 @@ impl Unit<'_> {
                 _ if g.interface.is_some() => {
                     let intf = g.interface.as_ref().unwrap();
                     if let Some(abi) = intf.abi.native() {
+                        if !native.insert(&intf.name) {
+                            continue;
+                        }
                         writeln!(
                             listing,
                             "host\t{name}\t{abi}\t{}\t{}",
@@ -365,9 +451,15 @@ impl Settings {
             if let Some(host) = host {
                 host.save(project, &graph, folder, self.linux)?;
             }
-            let options = unit.options(self.linux, &self.keep_calls);
+            let locals = Locals::select(unit, request, &graph);
+            let keep = if matches!(unit, Unit::Program) {
+                locals.calls(&graph, &self.keep_calls)?
+            } else {
+                Vec::new()
+            };
+            let options = unit.options(self.linux, &keep);
             let output = arm64::program(&graph, &options, self.without_search)?;
-            save_object(folder, unit, &graph, listing, &output)?;
+            save_object(folder, unit, &graph, listing, &output, &locals)?;
         }
         Ok(())
     }

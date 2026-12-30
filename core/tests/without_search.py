@@ -244,6 +244,78 @@ fn main() -> error with alloc {
         self.assertIn("index_at_byte_", report["reason"])
         self.assertNotIn("returned on line", report["reason"])
 
+    def test_combined_range_guard_bounds_the_original_input(self):
+        self.source.write_text("""pub fn slot(origin: usize, port: usize) -> usize
+    requires origin <= 4096
+    ensures port < 400 ==> result == 65535, port > 430 ==> result == 65535,
+        port >= 400 && port <= 430 ==> result == origin + port - 400
+{
+    if port < 400 || port > 430 { return 65535; }
+    return origin + port - 400;
+}
+
+fn main() -> error {
+    if slot(0, 0) != 65535 || slot(0, 399) != 65535 { return 1; }
+    if slot(0, 400) != 0 || slot(4096, 430) != 4126 { return 2; }
+    if slot(5, 412) != 17 || slot(5, 431) != 65535 { return 3; }
+    if slot(1, 18446744073709551615) != 65535 { return 4; }
+    return 0;
+}
+""")
+        proof = self.root / "proof"
+        app = self.root / "app"
+        flags = ("--keep-call", "slot")
+        self.invoke(PEL, "build", self.root, *flags, "-o", app)
+        self.invoke(app)
+        result = self.invoke(PEL, "check", self.root, "slot", *flags, "--out", proof, "--json")
+        report = json.loads(result.stdout)
+        self.assertTrue(report["component"]["accepted"])
+        self.assertEqual((proof / "program").read_bytes(), app.read_bytes())
+        contract = proof / "contract.peli"
+        obj = proof / "component.o"
+        checked = self.invoke(PEL, "verify", proof, contract, "--object", obj, "--program", app,
+                              "--python", "--json")
+        self.assertTrue(json.loads(checked.stdout)["receipt"]["Python"])
+        body = (proof / "body.bin").read_bytes()
+        compare_width = 0xf100001f | ((430 - 400) << 10)
+        words = struct.iter_unpack("<I", body)
+        offset, = (4 * i for i, (word,) in enumerate(words) if word & ~0x3e0 == compare_width)
+        image = bytearray(obj.read_bytes())
+        at = report["component"]["object"]["at"] + offset
+        word, = struct.unpack_from("<I", image, at)
+        struct.pack_into("<I", image, at, word + (1 << 10))
+        wider = self.root / "admits-431.o"
+        wider.write_bytes(image)
+        rejected = self.invoke(PEL, "check", contract, "--code", wider, "--json", status=1)
+        refusal, = json.loads(rejected.stdout)
+        self.assertFalse(refusal["proved"])
+        self.assertIn("cannot prove postcondition", refusal["reason"])
+
+    def test_wrapped_interval_includes_zero(self):
+        source = """pub fn shift(n: usize) -> usize
+    ensures result <= n
+{
+    if n.wrapping_sub(400) >= 0.wrapping_sub(400) { return 0; }
+    return n - 400;
+}
+
+fn main() -> error {
+    if shift(0) != 0 || shift(399) != 0 || shift(400) != 0 { return 1; }
+    if shift(18446744073709551615) != 18446744073709551615 - 400 { return 2; }
+    return 0;
+}
+"""
+        self.source.write_text(source)
+        flags = ("--keep-call", "shift")
+        command = (PEL, "check", self.root, "shift", *flags, "--json")
+        self.invoke(PEL, "run", self.root, *flags)
+        self.assertTrue(json.loads(self.invoke(*command).stdout)["component"]["accepted"])
+        self.source.write_text(source.replace(">=", ">"))
+        result = self.invoke(*command, status=1)
+        component = json.loads(result.stdout)["component"]
+        self.assertFalse(component["accepted"])
+        self.assertIn("cannot exclude a trap", component["reason"])
+
     def test_paired_slice_and_packed_bounds(self):
         self.source.write_text("""pub fn window(a: &[u8], lo: usize, hi: usize) -> usize
     ensures lo > hi ==> result == 34, hi > a.len() ==> result == 34,

@@ -392,3 +392,69 @@ int main(void) {
         ),
     );
 }
+
+#[test]
+fn linked_names_require_identical_native_declarations() {
+    let source = r#"
+        unsafe extern "C" fn a(dst: ptr &mut [u8], n: u32, ... offset: usize) -> u32 with io = "write_part";
+        unsafe extern "C" fn b(data: ptr &mut [u8], bytes: u32, ... start: usize) -> u32 with io = "write_part";
+    "#;
+    build(source).unwrap();
+    for different in [
+        source.replace("data: ptr", "data:"),
+        source.replace("data: ptr &mut", "data: ptr &"),
+        source.replace("bytes: u32", "bytes: usize"),
+        source.replace("... start", "start"),
+        source.replace("bytes: u32, ... start", "... bytes: u32, start"),
+        source.replace(", ... start: usize", ""),
+        source.replace("start: usize) -> u32", "start: usize) -> usize"),
+        source
+            .replace(r#""C" fn b"#, r#""posix" fn b"#)
+            .replace("start: usize) -> u32", "start: usize) -> (u32,error)"),
+        format!(r#"{source} pub fn write_part()->usize {{return 0;}}"#),
+    ] {
+        let reason = build(&different).err().unwrap();
+        assert!(
+            reason.contains("conflicting linked symbol 'write_part'"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn shared_native_declarations_are_rechecked_after_edits() {
+    let mut project = Workspace::default();
+    let mut session = pel_compiler::workspace::Session::default();
+    project
+        .set(
+            0,
+            "reader",
+            r#"unsafe extern "posix" fn finish(fd:u32)->error with io = "close";"#,
+        )
+        .unwrap();
+    project
+        .set(
+            project.revision(),
+            "app",
+            r#"
+        use reader: finish;
+        use writer: release;
+        fn main()->error with io { finish(3)?; release(4)?; return 0; }
+    "#,
+        )
+        .unwrap();
+    for ty in ["u32", "usize", "u32"] {
+        let source =
+            format!(r#"unsafe extern "posix" fn release(handle:{ty})->error with io = "close";"#);
+        project.set(project.revision(), "writer", &source).unwrap();
+        let reply = session.analyze(&mut project, "app", "main");
+        if ty == "u32" {
+            reply.unwrap();
+        } else {
+            assert!(reply
+                .unwrap_err()
+                .contains("conflicting linked symbol 'close'"));
+            assert!(session.program(&project, "app", "main").is_none());
+        }
+    }
+}

@@ -1,5 +1,5 @@
-use file_flags: CREATE, EXCLUSIVE, APPEND, CLOEXEC;
-use io: write_all, read_all, block_end, MAX_BYTES, TOO_LARGE, NO_PROGRESS;
+use file_flags: CREATE, EXCLUSIVE, APPEND, CLOEXEC, SEEK_CUR, STAT_BYTES, STAT_MODE, STAT_SIZE, STAT_BLOCKS;
+use io: write_all, read_all_with_hint, block_end, MAX_BYTES, MAX_READ_HINT, TOO_LARGE, NO_PROGRESS;
 
 seal {
     affine struct File {
@@ -52,8 +52,49 @@ seal {
         return (read(file.fd, out)?, 0);
     }
 
+    private unsafe extern "posix" fn fstat(fd: u32, out: ptr &mut [u8]) -> error with io;
+    private unsafe extern "posix" fn lseek(fd: u32, offset: usize, origin: u32) -> (usize, error) with io;
+
+    struct Regular {
+        size: usize,
+        blocks: usize,
+    }
+
+    private fn regular_info(file: &File) -> (Regular, error) with io {
+        let mut info = local_array[u8](STAT_BYTES);
+        while true {
+            match try fstat(file.fd, info) {
+                ok { break; }
+                error(code) { if code != 4 { fail code; } }
+            }
+        }
+        if (info[STAT_MODE: le u16] & 0xf000) != 0x8000 { fail 22; }
+        let size = info[STAT_SIZE: le u64];
+        if size > MAX_BYTES { fail TOO_LARGE; }
+        return (Regular { size: size, blocks: info[STAT_BLOCKS: le u64] }, 0);
+    }
+
+    fn file_size(file: &File) -> (usize, error) with io {
+        let info = regular_info(file)?;
+        return (info.size, 0);
+    }
+
+    private fn remaining(file: &File) -> (usize, error) with io {
+        let info = regular_info(file)?;
+        if info.size == 0 || info.size > MAX_READ_HINT { return (0, 0); }
+        if info.blocks > MAX_BYTES || info.blocks < (info.size + 511) / 512 { return (0, 0); }
+        let pos = lseek(file.fd, 0, SEEK_CUR)?;
+        if pos >= info.size { return (0, 0); }
+        return (info.size - pos, 0);
+    }
+
     fn contents(file: &mut File) -> (Buffer[u8], error) with io {
-        return (read_all(file.fd)?, 0);
+        let mut hint = 0;
+        match try remaining(file) {
+            ok(n) { hint = n; }
+            error(code) {}
+        }
+        return (read_all_with_hint(file.fd, hint)?, 0);
     }
 
     fn write_file(file: &mut File, data: &[u8]) -> error with io {
@@ -140,15 +181,18 @@ seal {
 
     private unsafe extern "posix" fn mkstemp(template: ptr &mut [u8]) -> (u32, error) with io;
     private unsafe extern "posix" fn link(from: ptr &[u8], to: ptr &[u8]) -> error with io;
+    private unsafe extern "posix" fn rename(from: ptr &[u8], to: ptr &[u8]) -> error with io;
     private unsafe extern "posix" fn unlink(path: ptr &[u8]) -> error with io;
 
     affine struct Pending {
         file: File,
         name: Buffer[u8],
         closed: bool,
+        renamed: bool,
     }
 
     private fn discard(stage: &mut Pending) -> error with io {
+        if stage.renamed { return 0; }
         let mut first = 0;
         if !stage.closed {
             match try close_file(stage.file) {
@@ -163,30 +207,48 @@ seal {
         return first;
     }
 
-    private fn temporary(dir: &[u8], first: u8) -> (Pending, error) with io finally discard {
+    private fn temporary(path: &[u8]) -> (Pending, error) with io finally discard {
+        let mut base = path.len();
+        while base > 0 && path[base - 1] != 47 { base = base - 1; }
+        if base == path.len() { fail 22; }
         let suffix = ".pel.XXXXXX";
-        let mut name = allocate[u8](dir.len() + suffix.len() + 1)?;
-        for i in 0..dir.len() { name[i] = dir[i]; }
-        for i in 0..suffix.len() { name[dir.len() + i] = suffix[i]; }
-        if first == suffix[0] { name[dir.len()] = 95; }
+        let mut name = allocate[u8](base + suffix.len() + 1)?;
+        for i in 0..base { name[i] = path[i]; }
+        for i in 0..suffix.len() { name[base + i] = suffix[i]; }
+        if path[base] == suffix[0] { name[base] = 95; }
         let fd = mkstemp(name)?;
         let file = File { fd: fd, append: false };
-        return (Pending { file: move(file), name: move(name), closed: false }, 0);
+        return (Pending { file: move(file), name: move(name), closed: false, renamed: false }, 0);
+    }
+
+    private fn write_stage[T, writer: fn(&mut File, &[T]) -> error with io](
+        stage: &mut Pending, data: &[T]
+    ) -> error with io {
+        writer(stage.file, data)?;
+        sync_file(stage.file)?;
+        stage.closed = true;
+        close_file(stage.file)?;
+        return 0;
     }
 
     fn publish_new[T, writer: fn(&mut File, &[T]) -> error with io](
         path: &[u8], data: &[T]
     ) -> error with io {
         let target = terminated(path)?;
-        let mut base = path.len();
-        while base > 0 && path[base - 1] != 47 { base = base - 1; }
-        if base == path.len() { return 22; }
-        using stage = temporary(path[..base], path[base])?;
-        writer(stage.file, data)?;
-        sync_file(stage.file)?;
-        stage.closed = true;
-        close_file(stage.file)?;
+        using stage = temporary(path)?;
+        write_stage[T, fn writer](stage, data)?;
         link(stage.name, target)?;
+        return 0;
+    }
+
+    fn publish_replace[T, writer: fn(&mut File, &[T]) -> error with io](
+        path: &[u8], data: &[T]
+    ) -> error with io {
+        let target = terminated(path)?;
+        using stage = temporary(path)?;
+        write_stage[T, fn writer](stage, data)?;
+        rename(stage.name, target)?;
+        stage.renamed = true;
         return 0;
     }
 }

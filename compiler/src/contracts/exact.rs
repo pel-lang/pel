@@ -5,7 +5,7 @@ mod updates;
 
 use super::{Contract, Node, Term};
 use crate::ir::{End, Graph, Op, Step, Value, WORD};
-use crate::tree::{Binary, Effects, ResultType, Type, WordOp};
+use crate::tree::{Binary, Type, WordOp};
 use std::rc::Rc;
 
 const LIMIT: &str = "the exact result exceeds the expression or path budget";
@@ -273,20 +273,7 @@ impl Path {
 
 pub(super) fn clauses(g: &Graph) -> Result<Vec<String>> {
     let sig = &g.sig;
-    if !sig.public
-        || sig.effects != Effects::Pure
-        || sig.result != ResultType::Value(WORD)
-        || sig.output.is_some()
-        || sig.cleanup.is_some()
-        || sig.by_address.contains(&true)
-        || sig.inputs.len() != sig.parameters.len()
-        || sig.inputs.iter().zip(&sig.parameters).any(|(&ty, p)| {
-            ty != p.ty || !(ty == WORD || matches!(ty, Type::View(u, _) if u.integer()))
-        })
-        || !g.cleanup.is_empty()
-        || g.iterations.len() > 1
-        || g.interface.is_some()
-    {
+    if !g.word_signature() || g.iterations.len() > 1 {
         return Err(UNSUPPORTED);
     }
     if g.regs.len() > 512 || g.places.len() > 128 {

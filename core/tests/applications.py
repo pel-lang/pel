@@ -69,6 +69,100 @@ class Applications(unittest.TestCase):
                     raise
             self.assertEqual(child.returncode, 0, child.stdout.read(1500) if child.returncode else None)
 
+    def test_local_entries_use_the_defining_module_and_stay_local(self):
+        main = self.work / "main.pel"
+        main.write_text("""use window: length;
+use other: amount;
+
+fn finish(n: usize, m: usize) -> usize {
+    if n < m { return m - n; }
+    return 0;
+}
+
+fn main() -> error {
+    if length(1, 3, 8) != 4 || length(5, 6, 8) != 8 { return 2; }
+    if amount(6) != 5 || finish(2, 8) != 6 { return 3; }
+    return 0;
+}
+""")
+        (self.work / "window.pel").write_text("""seal {
+    private fn bound(start: usize, width: usize, limit: usize) -> usize
+        requires start <= limit
+    {
+        if width >= limit - start { return limit; }
+        return start + width;
+    }
+
+    fn length(start: usize, width: usize, limit: usize) -> usize {
+        return bound(start, width, limit);
+    }
+}
+""")
+        other = self.work / "other.pel"
+        other.write_text("""fn bound(value: usize) -> usize {
+    if value == 0 { return 0; }
+    return value - 1;
+}
+
+fn amount(value: usize) -> usize {
+    return bound(value);
+}
+""")
+        names = ["window.bound", "other.bound", "main.finish"]
+        keep = [value for name in names for value in ("--keep-call", name)]
+        ask = (PEL, "goals", self.work, names[0], "--exact-result", "--json")
+        missing = json.loads(self.invoke(*ask, status=1).stdout)
+        self.assertTrue(missing["inlined"])
+        self.assertIn("--keep-call window.bound", missing["object_issue"])
+        self.assertFalse(missing["verified"])
+        app, parts, proof = [self.work / name for name in ("app", "objects", "proof")]
+        for command in (["check", self.work, "--exact-result"], ["check", self.work, "--keep-call", names[0]]):
+            refused = self.invoke(PEL, *command, status=2)
+            self.assertIn(b"module.name", refused.stderr)
+        refused = self.invoke(PEL, "build", self.work, "--keep-call", "bound", "-o", app, status=1)
+        self.assertIn(b"other.bound or window.bound", refused.stderr)
+        denied = json.loads(self.invoke(PEL, "check", main, "bound", "--exact-result", "--json", status=1).stdout)
+        self.assertIn("other.bound or window.bound", denied["component"]["reason"])
+        flags = [*keep, "--exact-result", "--json"]
+        self.invoke(PEL, "build", self.work, *keep, "-o", app, "--objects", parts)
+        self.invoke(app)
+        obj = parts / "pel.program.o"
+        checked = json.loads(self.invoke(PEL, "check", main, *names, *flags, "--out", proof).stdout)
+        self.assertEqual(checked["program_status"], "open")
+        reports = checked["components"]
+        self.assertEqual([part["function"] for part in reports], names)
+        self.assertEqual(len({part["symbol"] for part in reports}), len(names))
+        declarations = []
+        for name, part in zip(names, reports, strict=True):
+            self.assertGreater(part["direct_branches"], 0)
+            self.assertFalse(part.get("inlined"))
+            self.assertTrue(part["component"]["accepted"])
+            symbol = part["symbol"]
+            page = self.work / (name + ".peli")
+            page.write_text(part["declaration"])
+            self.assertEqual(part["component"]["receipt"]["Symbol"], symbol)
+            self.assertEqual(part["component"]["receipt"]["Linked"], identity(app)["sha256"])
+            declarations.append(page)
+        self.assertEqual((proof / "component.o").read_bytes(), obj.read_bytes())
+        verify = [PEL, "verify", proof, *declarations, "--object", obj, "--program", app, "--json"]
+        self.assertTrue(json.loads(self.invoke(*verify).stdout)["accepted"])
+        before = declarations[0].read_text()
+        declarations[0].write_text(before.replace("result == limit", "result == start"))
+        parts = json.loads(self.invoke(*verify, status=1).stdout)["components"]
+        self.assertEqual([row["component"]["accepted"] for row in parts], [False, True, True])
+        self.assertNotIn("receipt", parts[0]["component"])
+        hint = self.invoke(PEL, "define", "window.pel", "bound", "--exact-result", *keep, status=2)
+        self.assertIn(b"pel define . window.bound --exact-result --keep-call window.bound", hint.stderr)
+        for name in ("bound", "missing.bound", "window.finish", "main.main", "pel_local.finish"):
+            refused = self.invoke(PEL, "define", main, name, "--exact-result", status=2)
+            self.assertNotIn(b"Traceback", refused.stderr)
+        other.write_text(other.read_text().replace("bound", "next"))
+        self.invoke(PEL, "build", self.work, *keep, "-o", self.work / "stale", status=1)
+        self.assertFalse((self.work / "stale").exists())
+        main.write_text("use window: bound;\nfn main() -> error { return bound(1, 3, 8); }")
+        denied = self.invoke(PEL, "check", "--types", main, status=1)
+        self.assertIn(b"private", denied.stderr)
+
     def test_multiple_proofs_use_the_names_of_the_linked_entries(self):
         source = (ROOT / "examples/location/main.pel").read_text()
         source = source.replace("if argument_count()", "if arg_total(argument_count())")
@@ -226,7 +320,9 @@ fn main() -> error {return advance(0);}
 fn main() -> error {return value(0);}
 """)
         self.assertEqual(self.invoke(PEL, "define", helper, "value").stdout, original)
-        self.invoke(PEL, "define", helper, "value", "--exact-result", status=2)
+        error = self.invoke(PEL, "define", helper, "value", "--exact-result", status=2)
+        self.assertIn(f"pel define {self.work} old.value --exact-result".encode(), error.stderr)
+        self.assertNotIn(f"pel define {self.work} value".encode(), error.stderr)
         report = json.loads(self.invoke(PEL, "goals", ".", "value", "--json", status=1).stdout)
         self.assertFalse(report["verified"])
         self.assertIn("result == 5", report["declaration"])
@@ -234,7 +330,8 @@ fn main() -> error {return value(0);}
         helper.write_text("use missing: value;\n")
         for command in ("define", "goals"):
             rejected = self.invoke(PEL, command, helper.name, "value", status=2)
-            self.assertIn(f"pel {command} . value".encode(), rejected.stderr + rejected.stdout)
+            self.assertIn(f"pel {command} . old.value".encode(), rejected.stderr + rejected.stdout)
+            self.assertNotIn(f"pel {command} . value".encode(), rejected.stderr + rejected.stdout)
 
     def test_project_goals_follow_changed_imports(self):
         source = self.work / "main.pel"

@@ -1,5 +1,6 @@
 const IO_BLOCK: usize = 65536;
 const MAX_BYTES: usize = (1 << 63) - 1;
+const MAX_READ_HINT: usize = 64 * 1024 * 1024;
 const TOO_LARGE: usize = 27;
 const NO_PROGRESS: usize = 5;
 
@@ -12,30 +13,57 @@ pub fn block_end(start: usize, length: usize) -> usize
     return start + IO_BLOCK;
 }
 
-fn read_limit(fd: usize, limit: usize) -> (Buffer[u8], error) with io {
-    let mut bound = limit;
-    if bound > MAX_BYTES { bound = MAX_BYTES; }
-    let mut capacity = block_end(0, bound);
-    if capacity == 0 { capacity = 1; }
-    let mut data = allocate[u8](capacity)?;
-    let mut used = 0;
-    while true {
-        if used == bound {
-            if read(fd, data[..1])? != 0 { fail TOO_LARGE; }
-            break;
+seal {
+    private fn collect(fd: usize, data: &mut Buffer[u8], bound: usize, probe: bool) -> error with io {
+        let mut extra = local_array[u8](1);
+        let mut used = 0;
+        while true {
+            if used == bound {
+                if read(fd, data[..1])? != 0 { return TOO_LARGE; }
+                break;
+            }
+            if used == data.len() {
+                if probe && read(fd, extra)? == 0 { return 0; }
+                let mut next = bound;
+                if used <= bound - used { next = used * 2; }
+                if probe && next < IO_BLOCK { next = IO_BLOCK; }
+                resize(data, next)?;
+                if probe {
+                    data[used] = extra[0];
+                    used = used + 1;
+                    continue;
+                }
+            }
+            let end = block_end(used, data.len());
+            let n = read(fd, data[used..end])?;
+            if n == 0 { break; }
+            used = used + n;
         }
-        if used == data.len() {
-            let mut next = bound;
-            if used <= bound - used { next = used * 2; }
-            resize(data, next)?;
-        }
-        let end = block_end(used, data.len());
-        let n = read(fd, data[used..end])?;
-        if n == 0 { break; }
-        used = used + n;
+        resize(data, used)?;
+        return 0;
     }
-    resize(data, used)?;
-    return (move(data), 0);
+
+    fn read_limit(fd: usize, limit: usize) -> (Buffer[u8], error) with io {
+        let mut bound = limit;
+        if bound > MAX_BYTES { bound = MAX_BYTES; }
+        let mut capacity = block_end(0, bound);
+        if capacity == 0 { capacity = 1; }
+        let mut data = allocate[u8](capacity)?;
+        collect(fd, data, bound, false)?;
+        return (move(data), 0);
+    }
+
+    fn read_all_with_hint(fd: usize, hint: usize) -> (Buffer[u8], error) with io {
+        if hint == 0 || hint > MAX_READ_HINT { return (read_all(fd)?, 0); }
+        match try allocate[u8](hint) {
+            ok(storage) {
+                let mut data = move(storage);
+                collect(fd, data, MAX_BYTES, true)?;
+                return (move(data), 0);
+            }
+            error(code) { return (read_all(fd)?, 0); }
+        }
+    }
 }
 
 fn read_all(fd: usize) -> (Buffer[u8], error) with io {

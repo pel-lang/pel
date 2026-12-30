@@ -1,0 +1,2 @@
+const IPV4_HEADER: u16 = 2;
+const MSG_NOSIGNAL: u32 = 0x4000;

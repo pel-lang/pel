@@ -326,7 +326,7 @@ def proposal(args, project, name, state):
             command = shlex.join(["pel", args.command, str(project), name, "--exact-result", *flags])
             reason += f"\nFor a pure function without a written postcondition, try {command}"
         return result | dict(status="unavailable", reason=reason)
-    unit = state.exports.get(name, {})
+    unit = state.selected(name)
     symbol = unit.get("symbol", name)
     result["symbol"] = symbol
     if page.name != symbol:
@@ -335,7 +335,7 @@ def proposal(args, project, name, state):
         at, image = component.selected(data, page)
         result["object"] = dict(name=symbol, sha256=digest(data), at=at, bytes=len(image))
     except Rejected as error:
-        result["object_issue"] = str(error)
+        result["object_issue"] = application.symbol_issue(error, name)
     for key in ("inlined", "direct_branches"):
         if key in unit:
             result[key] = unit[key]

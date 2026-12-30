@@ -251,6 +251,7 @@ pub fn run(
         let leaves = bodies
             .iter()
             .enumerate()
+            .filter(|(_, body)| !keep_calls.contains(&body.name))
             .filter_map(|(i, b)| {
                 let leaf = readers[i].as_ref().unwrap_or(b);
                 Some((b.name.clone(), (i, cost(leaf)?)))
@@ -297,6 +298,7 @@ pub fn run(
                             (charge <= size).then_some((local, charge))
                         })
                         .unwrap_or((callee, size));
+                    expanded.insert(callee.name.clone());
                     expand(caller, block, at, callee);
                     budget[i] -= charge;
                     inlined[id] = true;

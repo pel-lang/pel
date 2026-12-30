@@ -1,6 +1,7 @@
 use super::*;
 use pel_hol::term::table::Table;
 
+#[derive(Clone)]
 enum Line<S> {
     App(usize, usize),
     Abs(S, usize, usize),
@@ -30,6 +31,7 @@ pub(super) struct Plan {
     rows: Vec<Line<Box<str>>>,
     terms: usize,
     binders: usize,
+    reserved: Option<crate::script::Reserved>,
 }
 
 impl Plan {
@@ -54,7 +56,90 @@ impl Plan {
             rows,
             terms,
             binders,
+            reserved: None,
         })
+    }
+
+    pub(super) fn omits_facts(&self) -> bool {
+        self.reserved.is_some()
+    }
+
+    pub(super) fn signature(&self) -> Option<Self> {
+        if self.omits_facts() {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        let mut ids = vec![None; self.terms];
+        let mut n = self.terms;
+        for row in self.rows.iter().rev() {
+            if let Line::Text(line) = row {
+                let (tag, text) = line.split_once(' ')?;
+                match tag {
+                    "fact" => {
+                        names.insert(text.split_once(' ')?.0.into());
+                        continue;
+                    }
+                    "define" | "deftype" => {
+                        *ids.get_mut(text.rsplit_once(' ')?.1.parse::<usize>().ok()?)? = Some(0);
+                        continue;
+                    }
+                    "v" | "c" => (),
+                    "tv" | "ta" | "needs" | "reads" | "read" => continue,
+                    _ => return None,
+                }
+            }
+            n = n.checked_sub(1)?;
+            if ids[n].is_some() {
+                match row {
+                    Line::App(left, right) => {
+                        *ids.get_mut(*left)? = Some(0);
+                        *ids.get_mut(*right)? = Some(0);
+                    }
+                    Line::Abs(_, _, body) => *ids.get_mut(*body)? = Some(0),
+                    _ => (),
+                }
+            }
+        }
+        if n != 0 {
+            return None;
+        }
+        let mut terms = 0;
+        let mut binders = 0;
+        let mut rows = Vec::new();
+        for row in &self.rows {
+            if let Line::Text(line) = row {
+                match line.split_once(' ')?.0 {
+                    "define" | "deftype" => {
+                        let (command, id) = line.rsplit_once(' ')?;
+                        let root = ids.get(id.parse::<usize>().ok()?)?.as_ref()?;
+                        rows.push(Line::Text(format!("{command} {root}").into()));
+                        continue;
+                    }
+                    "tv" | "ta" => {
+                        rows.push(row.clone());
+                        continue;
+                    }
+                    "v" | "c" => (),
+                    _ => continue,
+                }
+            }
+            let id = ids.get_mut(n)?;
+            n += 1;
+            if id.is_some() {
+                *id = Some(terms);
+                terms += 1;
+                rows.push(match row {
+                    Line::App(a, b) => Line::App(ids[*a]?, ids[*b]?),
+                    Line::Abs(name, ty, body) => {
+                        binders += 1;
+                        Line::Abs(name.clone(), *ty, ids[*body]?)
+                    }
+                    _ => row.clone(),
+                });
+            }
+        }
+        let reserved = (!names.is_empty()).then(|| std::sync::Arc::new(names));
+        Some(Self { rows, terms, binders, reserved })
     }
 
     pub(super) fn apply(&self, s: &mut Script) -> Res<()> {
@@ -74,6 +159,9 @@ impl Plan {
                     Line::Text(t) => Line::Text(t.as_ref()),
                 },
             )?;
+        }
+        if let Some(names) = &self.reserved {
+            s.reserved.push(names.clone());
         }
         Ok(())
     }
@@ -230,6 +318,30 @@ impl<'a> Reader<'a, '_> {
         if words.next().is_some() {
             return Err(bad());
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_declaration_roots_and_their_shared_operands_survive() -> Res<()> {
+        let text = "ta bool\nta fun 0 0\nc T 0\nfact private false 0\nb 0\nl x 1 1\nc T 0\na 2 3\ndefine yes 4\na 2 0\nfact law true 5\ndefine again 4\n";
+        let full = Plan::parse(text)?;
+        let reduced = full.signature().unwrap();
+        assert_eq!((full.terms, reduced.terms, reduced.binders), (6, 4, 1));
+        let mut s = Script::new()?;
+        pel_hol::trace::prepare_imports()?;
+        reduced.apply(&mut s)?;
+        assert_eq!(const_type("yes"), Some(Type::bool()));
+        assert_eq!(const_type("again"), Some(Type::bool()));
+        for name in ["private", "law"] {
+            assert!(!s.ctx.thms.contains_key(name));
+            assert!(s.reserved.iter().any(|names| names.contains(name)));
+        }
+        assert!(s.load("theorem inferred: T proof apply private qed").is_err());
         Ok(())
     }
 }

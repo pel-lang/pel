@@ -29,6 +29,8 @@ function. Edit your copies. The directory name can change. Keep `main.pel`
 and its modules together. The [archive tool](../examples/indexed_file/README.md)
 shows how to read and publish files. The [key-value store](../examples/store/README.md)
 shows how to keep updates across runs and check two functions in one executable.
+The [key-value server](../examples/kv/README.md) uses TCP streams and replaces
+a snapshot on each change. Its Python client restarts it and reads a saved value.
 
 ## Check a packet reader
 

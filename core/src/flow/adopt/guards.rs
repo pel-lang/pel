@@ -1,7 +1,28 @@
-use super::{lands, nexts, BTreeSet, Claim, Fact, Reg, Scalar, Walk};
+use super::{lands, nexts, BTreeSet, Claim, Cmp, Fact, Item, Logic, Node, Reg, Scalar, Walk};
 use crate::flow::solve::{Known, Solver};
+use crate::model::Reason;
 
 impl Walk<'_> {
+    pub(super) fn bounded_difference(&mut self, k: usize) {
+        let word = match self.flow.blocks[k].via {
+            Some(Fact(x, Cmp::Le | Cmp::Lt, _) | Fact(_, Cmp::Ge | Cmp::Gt, x)) => x,
+            _ => return,
+        };
+        let Node::Bits(Logic::Minus, x, base) = self.flow.node(word) else {
+            return;
+        };
+        let sum = self.flow.term(Node::Add(word, base));
+        let restored = Fact(sum, Cmp::Eq, x);
+        let max = self.flow.constant(u64::MAX);
+        let fits = |t| self.flow.entails(&self.known, Fact(t, Cmp::Le, max));
+        if !self.known.contains(&restored) && fits(x) && fits(sum) {
+            let block = &mut self.flow.blocks[k];
+            let need = Item::Need(block.line, Reason::Assertion, restored.into());
+            block.items.push(need);
+            self.known.push(restored);
+        }
+    }
+
     pub(super) fn checks_only(&self, cycle: &BTreeSet<usize>, cursor: Reg) -> bool {
         if !self
             .flow

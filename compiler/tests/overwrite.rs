@@ -145,3 +145,48 @@ fn only_total_infallible_unobserved_overwrites_qualify() {
         assert_eq!(clears_elided(&image, "trial"), eligible, "{body}");
     }
 }
+
+#[test]
+fn zeroed_storage_uses_the_allocator_for_fresh_buffers_only() {
+    let source = r#"
+        pub fn initial(n: usize) -> error with alloc {
+            let mut a = allocate[usize](n)?;
+            for i in 0..n {
+                if a[i] != 0 { return 1; }
+                a[i] = i + 1;
+            }
+            resize(a, n + 3)?;
+            for j in 0..n { if a[j] != j + 1 { return 2; } }
+            for j in n..a.len() { if a[j] != 0 { return 3; } }
+            return 0;
+        }
+    "#;
+    let m = build(source).unwrap();
+    let opts = Options {
+        hooks: false,
+        ..options()
+    };
+    let zero = arm64::compile(&m, &opts).unwrap();
+    let ordinary = arm64::compile_without_search(&m, &opts).unwrap();
+    support::function(&zero, "pel.allocate", false, &["calloc"]);
+    support::function(&ordinary, "pel.allocate", false, &["realloc", "memset"]);
+    for obj in [zero, ordinary] {
+        support::function(
+            &obj,
+            "pel.resize",
+            false,
+            &["realloc", "memset", "pel.release"],
+        );
+        support::run(
+            &obj,
+            r#"
+W initial(W);
+int main(void) {
+    for(W i=0;i<=160;i++) if(initial(i)) return 1;
+    if(initial(65537)) return 2;
+    return initial(UINT64_MAX)==75 ? 0 : 3;
+}
+"#,
+        );
+    }
+}

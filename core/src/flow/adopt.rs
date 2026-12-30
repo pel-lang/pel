@@ -848,6 +848,9 @@ impl Walk<'_> {
             let own = self.flow.term(Node::Arg(i));
             self.known.push(Fact(own, Cmp::Le, most));
         }
+        if self.flow.bare {
+            self.bounded_difference(k);
+        }
         let mut terms = Vec::new();
         for Fact(a, _, b) in self.known.clone() {
             self.flow.subterms(a, &mut terms);

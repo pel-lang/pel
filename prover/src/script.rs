@@ -40,17 +40,20 @@ fn byte_list(tokens: &[(Tok, usize)]) -> Option<Term> {
     Some(list)
 }
 
+pub(crate) type Reserved = std::sync::Arc<std::collections::BTreeSet<Box<str>>>;
+
 pub struct Script {
     pub ctx: Context,
     pub statements: Vec<(String, Thm, bool)>,
     pub verbose: bool,
     unproved: bool,
+    pub(crate) reserved: Vec<Reserved>,
     pub units: Option<Units>,
 }
 
 impl Script {
     pub fn new() -> Res<Script> {
-        let mut s = Script { ctx: Context::new()?, statements: vec![], verbose: false, unproved: false, units: None };
+        let mut s = Script { ctx: Context::new()?, statements: vec![], verbose: false, unproved: false, reserved: Default::default(), units: None };
         for (name, op) in [("ONE_ONE_def", "ONE_ONE"), ("ONTO_def", "ONTO")] {
             s.ctx.thms.insert(name.into(), logic(op)?);
         }
@@ -73,7 +76,7 @@ impl Script {
     }
 
     pub fn admit(&mut self, name: &str, th: &Thm, simp: bool) -> Res<()> {
-        if self.ctx.thms.contains_key(name) {
+        if self.ctx.thms.contains_key(name) || self.reserved.iter().any(|names| names.contains(name)) {
             return Err(format!("{name} already exists"));
         }
         crate::arith::register(name, th);
@@ -92,6 +95,9 @@ impl Script {
         let goals = crate::request::var("PEL_GOALS").is_ok();
         let skips = crate::request::var("PEL_SKIP_FAILED").is_ok();
         while p.peek().is_some() {
+            if !self.reserved.is_empty() && !p.at("define") {
+                return Err("a signature import requires definitions".into());
+            }
             let line = p.line();
             if goals {
                 let before: Vec<&str> = text.lines().take(line.saturating_sub(1)).collect();

@@ -1,0 +1,139 @@
+use io: block_end, NO_PROGRESS;
+use tcp_flags: IPV4_HEADER, MSG_NOSIGNAL;
+
+const AF_INET: u32 = 2;
+const SOCK_STREAM: u32 = 1;
+const SHUT_WR: u32 = 1;
+const F_SETFD: u32 = 2;
+const FD_CLOEXEC: u32 = 1;
+const IPV4_SIZE: usize = 16;
+
+seal {
+    affine struct Listener { fd: u32 }
+    affine struct Stream { fd: u32 }
+
+    private unsafe extern "posix" fn socket(domain: u32, kind: u32, protocol: u32) -> (u32, error) with io;
+    private unsafe extern "posix" fn fcntl(fd: u32, command: u32, ... flags: u32) -> error with io;
+    private unsafe extern "posix" fn bind(fd: u32, address: ptr &[u8], length: u32) -> error with io;
+    private unsafe extern "posix" fn listen(fd: u32, backlog: u32) -> error with io;
+    private unsafe extern "posix" fn getsockname(fd: u32, address: ptr &mut [u8], length: ptr &mut [u8]) -> error with io;
+    private unsafe extern "posix" fn accept(fd: u32, address: ptr &mut [u8], length: ptr &mut [u8]) -> (u32, error) with io;
+    private unsafe extern "posix" fn connect(fd: u32, address: ptr &[u8], length: u32) -> error with io;
+    private unsafe extern "posix" fn recv(fd: u32, out: &mut [u8], flags: u32) -> (usize, error) with io;
+    private unsafe extern "posix" fn send(fd: u32, data: &[u8], flags: u32) -> (usize, error) with io;
+    private unsafe extern "posix" fn shutdown(fd: u32, how: u32) -> error with io;
+    private unsafe extern "posix" fn socket_close(fd: u32) -> error with io = "close";
+
+    private fn close_listener(listener: &mut Listener) -> error with io {
+        socket_close(listener.fd)?;
+        return 0;
+    }
+
+    private fn close_stream(stream: &mut Stream) -> error with io {
+        socket_close(stream.fd)?;
+        return 0;
+    }
+
+    private fn close_failed(fd: u32, code: usize) -> usize with io {
+        match try socket_close(fd) {
+            ok {}
+            error(ignored) {}
+        }
+        return code;
+    }
+
+    private fn close_on_exec(fd: u32) -> (u32, error) with io {
+        match try fcntl(fd, F_SETFD, FD_CLOEXEC) {
+            ok { return (fd, 0); }
+            error(code) { fail close_failed(fd, code); }
+        }
+    }
+
+    private fn endpoint(out: &mut [u8], address: usize, port: usize) -> error {
+        if address > 0xffffffff || port > 65535 { return 22; }
+        out[0: le u16] = IPV4_HEADER;
+        out[2: be u16] = port;
+        out[4: be u32] = address;
+        return 0;
+    }
+
+    private fn bind_and_listen(fd: u32, address: &[u8], backlog: usize) -> error with io {
+        bind(fd, address, address.len())?;
+        listen(fd, backlog)?;
+        return 0;
+    }
+
+    fn listen_ipv4(address: usize, port: usize, backlog: usize) -> (Listener, error) with io finally close_listener {
+        if backlog > 0x7fffffff { fail 22; }
+        let mut target = local_array[u8](IPV4_SIZE);
+        endpoint(target, address, port)?;
+        let fd = close_on_exec(socket(AF_INET, SOCK_STREAM, 0)?)?;
+        match try bind_and_listen(fd, target, backlog) {
+            ok { return (Listener { fd: fd }, 0); }
+            error(code) { fail close_failed(fd, code); }
+        }
+    }
+
+    fn local_port(listener: &Listener) -> (usize, error) with io {
+        let mut address = local_array[u8](IPV4_SIZE);
+        let mut length = local_array[u8](4);
+        length[0: le u32] = address.len();
+        getsockname(listener.fd, address, length)?;
+        if length[0: le u32] != address.len() || address[0: le u16] != IPV4_HEADER { fail 5; }
+        return (address[2: be u16], 0);
+    }
+
+    fn accept_stream(listener: &mut Listener) -> (Stream, error) with io finally close_stream {
+        let mut address = local_array[u8](IPV4_SIZE);
+        let mut length = local_array[u8](4);
+        while true {
+            length[0: le u32] = address.len();
+            match try accept(listener.fd, address, length) {
+                ok(fd) { return (Stream { fd: close_on_exec(fd)? }, 0); }
+                error(code) { if code != 4 { fail code; } }
+            }
+        }
+    }
+
+    fn connect_ipv4(address: usize, port: usize) -> (Stream, error) with io finally close_stream {
+        if port == 0 { fail 22; }
+        let mut target = local_array[u8](IPV4_SIZE);
+        endpoint(target, address, port)?;
+        let fd = close_on_exec(socket(AF_INET, SOCK_STREAM, 0)?)?;
+        match try connect(fd, target, target.len()) {
+            ok { return (Stream { fd: fd }, 0); }
+            error(code) { fail close_failed(fd, code); }
+        }
+    }
+
+    fn read_stream(stream: &mut Stream, out: &mut [u8]) -> (usize, error) with io {
+        if out.len() == 0 { return (0, 0); }
+        let end = block_end(0, out.len());
+        while true {
+            match try recv(stream.fd, out[..end], 0) {
+                ok(n) { return (n, 0); }
+                error(code) { if code != 4 { fail code; } }
+            }
+        }
+    }
+
+    fn write_stream(stream: &mut Stream, data: &[u8]) -> error with io {
+        let mut done = 0;
+        while done < data.len() {
+            let end = block_end(done, data.len());
+            match try send(stream.fd, data[done..end], MSG_NOSIGNAL) {
+                ok(n) {
+                    if n == 0 { return NO_PROGRESS; }
+                    done = done + n;
+                }
+                error(code) { if code != 4 { return code; } }
+            }
+        }
+        return 0;
+    }
+
+    fn shutdown_write(stream: &mut Stream) -> error with io {
+        shutdown(stream.fd, SHUT_WR)?;
+        return 0;
+    }
+}

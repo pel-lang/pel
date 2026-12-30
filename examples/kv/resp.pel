@@ -1,0 +1,111 @@
+use digits: format_uint;
+use tcp: Stream, write_stream;
+
+const MAX_BULK: usize = 131072;
+const MAX_KEY: usize = 1024;
+const MAX_FRAME: usize = MAX_BULK + MAX_KEY + 128;
+const OVERSIZE: usize = 1001;
+const ARRAY: u8 = 42;
+const BULK: u8 = 36;
+const CR: u8 = 13;
+const LF: u8 = 10;
+
+struct Number {
+    value: usize,
+    next: usize,
+}
+
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+struct Request {
+    count: usize,
+    command: Span,
+    key: Span,
+    value: Span,
+    end: usize,
+}
+
+fn number(data: &[u8], pos: usize, marker: u8) -> (Number, error) {
+    let pending = Number { value: 0, next: 0 };
+    if pos == data.len() { return (pending, 0); }
+    if data[pos] != marker { fail 22; }
+    let mut i = pos + 1;
+    let mut n = 0;
+    while i < data.len() {
+        let c = data[i];
+        if c == CR {
+            if i == pos + 1 { fail 22; }
+            if i + 1 == data.len() { return (pending, 0); }
+            if data[i + 1] != LF { fail 22; }
+            return (Number { value: n, next: i + 2 }, 0);
+        }
+        if c < 48 || c > 57 { fail 22; }
+        if i > pos + 1 && n == 0 { fail 22; }
+        n = n * 10 + (c - 48);
+        if n > MAX_BULK { fail OVERSIZE; }
+        i = i + 1;
+    }
+    return (pending, 0);
+}
+
+pub fn bulk_end(start: usize, length: usize, limit: usize) -> usize
+    requires start <= limit
+    ensures limit - start < 2 ==> result == 0,
+        limit - start >= 2 && length > limit - start - 2 ==> result == 0,
+        limit - start >= 2 && length <= limit - start - 2 ==> result == start + length + 2
+{
+    if limit - start < 2 { return 0; }
+    if length > limit - start - 2 { return 0; }
+    return start + length + 2;
+}
+
+fn request(data: &[u8]) -> (Request, error) {
+    let empty = Span { start: 0, end: 0 };
+    let array = number(data, 0, ARRAY)?;
+    let mut frame = Request {
+        count: array.value, command: empty, key: empty, value: empty, end: 0,
+    };
+    if array.next == 0 { return (frame, 0); }
+    if array.value == 0 || array.value > 3 { fail 22; }
+    let mut pos = array.next;
+    for i in 0..array.value {
+        let size = number(data, pos, BULK)?;
+        if size.next == 0 { return (frame, 0); }
+        let trailer = size.next + size.value;
+        if trailer + 2 > MAX_FRAME { fail OVERSIZE; }
+        if trailer < data.len() && data[trailer] != CR { fail 22; }
+        let end = bulk_end(size.next, size.value, data.len());
+        if end == 0 { return (frame, 0); }
+        if data[end - 1] != LF { fail 22; }
+        let field = Span { start: size.next, end: trailer };
+        if i == 0 { frame.command = field; }
+        else if i == 1 { frame.key = field; }
+        else { frame.value = field; }
+        pos = end;
+    }
+    frame.end = pos;
+    return (frame, 0);
+}
+
+fn verb(data: &[u8], name: &[u8]) -> bool {
+    if data.len() != name.len() { return false; }
+    for i in 0..name.len() {
+        if (data[i] | 32) != name[i] { return false; }
+    }
+    return true;
+}
+
+fn bulk(stream: &mut Stream, value: &[u8]) -> error with io {
+    let mut header = local_array[u8](23);
+    header[0] = BULK;
+    let n = format_uint(header[1..], value.len(), 10)?;
+    header[n + 1] = CR;
+    header[n + 2] = LF;
+    write_stream(stream, header[..n + 3])?;
+    write_stream(stream, value)?;
+    write_stream(stream, "\r\n")?;
+    return 0;
+}

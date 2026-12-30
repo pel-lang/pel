@@ -28,7 +28,8 @@ jobs:
         run: |
           sh core/build.sh
           programs() {
-            for suite in applications host_calls indexed_file store tail_bytes deframe component_guards squeeze; do
+            for suite in applications host_calls indexed_file store tail_bytes deframe component_guards squeeze \
+                replace_file file_size byte_map_entries bufio tcp kv; do
               echo "Running $suite"
               python3 -IB "core/tests/$suite.py" || return 1
             done
