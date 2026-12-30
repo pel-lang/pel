@@ -94,6 +94,38 @@ impl Job {
         (self.cache, [status.to_string(), out, err])
     }
 
+    fn definitions(&self) -> Option<String> {
+        use pel_prover::syntax::{lex, Tok};
+        let mut args = self.args.as_slice();
+        while let [arg, path, rest @ ..] = args {
+            if arg != "--use" {
+                break;
+            }
+            if path.starts_with('-') {
+                return None;
+            }
+            args = rest;
+        }
+        let [file, save, library, export, proof] = args else { return None };
+        if save != "--save" || export != "--export" || !self.options.is_empty()
+            || [file, library, proof].iter().any(|p| p.starts_with('-')) {
+            return None;
+        }
+        let info = std::fs::metadata(file).ok()?;
+        if !info.is_file() || info.len() > 1 << 20 {
+            return None;
+        }
+        let text = std::fs::read_to_string(file).ok()?;
+        let mut start = true;
+        for (token, _) in lex(&text).ok()? {
+            if start && !matches!(&token, Tok::Id(word) if word == "define") {
+                return None;
+            }
+            start = matches!(token, Tok::Sym(word) if word == ";");
+        }
+        start.then_some(text)
+    }
+
     fn fresh(self, stack: usize) -> Result<Response, String> {
         let (send, result) = std::sync::mpsc::sync_channel(1);
         let handle = thread::Builder::new()
@@ -136,9 +168,11 @@ fn retired() -> Result<(), String> {
     }
 }
 
+type Inputs = (Vec<String>, Option<String>);
+
 struct Pending {
     prefix: library::Prefix,
-    tx: std::sync::mpsc::SyncSender<(Job, Vec<String>)>,
+    tx: std::sync::mpsc::SyncSender<(Job, Inputs)>,
     result: std::sync::mpsc::Receiver<Response>,
     handle: thread::JoinHandle<()>,
 }
@@ -151,16 +185,16 @@ fn imports(args: &[String]) -> impl Iterator<Item = &str> {
 
 impl Pending {
     fn start(prefix: library::Prefix, stack: usize) -> Option<Self> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(Job, Vec<String>)>(0);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Job, Inputs)>(0);
         let (send, result) = std::sync::mpsc::sync_channel(1);
         let plan = prefix.clone();
         let handle = thread::Builder::new()
             .stack_size(stack)
             .spawn(move || {
                 let Ok(script) = plan.prepare() else { return };
-                let Ok((job, inputs)) = rx.recv() else { return };
+                let Ok((job, (inputs, source))) = rx.recv() else { return };
                 let mut retirement = None;
-                let response = job.run(Some((script, inputs)), &mut retirement);
+                let response = job.run(Some((script, inputs, source)), &mut retirement);
                 let _ = send.send(response);
                 drop(retirement);
             })
@@ -183,20 +217,24 @@ impl Pending {
             self.stop();
             return job.fresh(stack);
         };
-        self.dispatch(job, inputs, stack, background)
+        self.dispatch(job, (inputs, None), stack, background, None)
     }
 
     fn dispatch(
         self,
         job: Job,
-        inputs: Vec<String>,
+        inputs: Inputs,
         stack: usize,
         background: Option<&mut Option<thread::JoinHandle<()>>>,
+        prepare: Option<&mut Option<Pending>>,
     ) -> Result<Response, String> {
         if let Err(e) = self.tx.send((job, inputs)) {
             self.stop();
             let (job, _) = e.0;
             return job.fresh(stack);
+        }
+        if let Some(slot) = prepare {
+            *slot = self.prefix.signature().and_then(|plan| Pending::start(plan, stack));
         }
         let response = self.result.recv();
         if let (Some(previous), Ok((_, status))) = (background, &response) {
@@ -225,6 +263,7 @@ struct Plans {
     pipeline: bool,
     retiring: Option<thread::JoinHandle<()>>,
     ready: Option<Pending>,
+    definitions: Option<Pending>,
     last: Option<library::Prefix>,
     prior: VecDeque<(&'static str, String, library::Prefix)>,
     pending: HashMap<&'static str, Pending>,
@@ -252,6 +291,9 @@ impl Plans {
         }
         self.last = None;
         if let Some(item) = self.ready.take() {
+            item.stop();
+        }
+        if let Some(item) = self.definitions.take() {
             item.stop();
         }
         for (_, pending) in self.pending.drain() {
@@ -319,10 +361,29 @@ impl Plans {
         let paths: Vec<_> = imports(&job.args).take(count).map(str::to_owned).collect();
         let mut result = if let Some(ready) = self.ready.take() {
             if let Some(inputs) = ready.prefix.inputs(imports(&job.args)) {
-                self.ready = Pending::start(ready.prefix.clone(), stack);
-                ready.dispatch(job, inputs, stack, Some(&mut self.retiring))?
+                let source = if job.cache.shelf.is_none() && !pel_prover::heap::tight() {
+                    job.definitions()
+                } else {
+                    None
+                };
+                let (worker, prepare) = if let Some(light) = source.as_ref().and_then(|_| self.definitions.take()) {
+                    self.ready = Some(ready);
+                    self.definitions = Pending::start(light.prefix.clone(), stack);
+                    (light, false)
+                } else {
+                    self.ready = Pending::start(ready.prefix.clone(), stack);
+                    (ready, source.is_some())
+                };
+                worker.dispatch(
+                    job,
+                    (inputs, source),
+                    stack,
+                    Some(&mut self.retiring),
+                    prepare.then_some(&mut self.definitions),
+                )?
             } else {
                 ready.stop();
+                self.stop();
                 job.fresh(stack)?
             }
         } else {
@@ -331,6 +392,7 @@ impl Plans {
         if result.1[0] != "ok" {
             self.stop();
         } else if paths.len() == count && self.ready.is_none() {
+            self.stop();
             self.ready = result.0.imports.prefix(paths.iter().map(String::as_str))
                 .and_then(|prefix| Pending::start(prefix, stack));
         }
@@ -531,6 +593,78 @@ mod tests {
         assert_eq!(run(&[&a, &b]), (true, true));
         assert_eq!(run(&[&a]), (true, false));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn definition_jobs_leave_proof_imports_ready_and_recheck_input_bytes() {
+        let folder = std::env::temp_dir().join(format!("pel-definitions-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let basis = folder.join("base.lib");
+        let later = folder.join("later.lib");
+        let file = folder.join("module.thy");
+        let saved = folder.join("module.lib");
+        let trace = folder.join("module.holproof");
+        let text = "ta bool\nta fun 0 0\nc T 0\nfact claim false 0\nfact busy_def true 0\nb 0\nl x 1 1\nc T 0\na 2 3\ndefine known 4\n";
+        std::fs::write(&basis, text).unwrap();
+        std::fs::write(&later, "ta bool\nc T 0\nfact claim false 0\n").unwrap();
+        let mut plans = Plans::default();
+        let mut cache = Caches::default();
+        let mut run = |source: &str, extra: bool| {
+            std::fs::write(&file, source).unwrap();
+            let mut args = vec!["--use".into(), basis.display().to_string()];
+            if extra {
+                args.extend(["--use".into(), later.display().to_string()]);
+            }
+            args.extend([
+                file.display().to_string(), "--save".into(), saved.display().to_string(),
+                "--export".into(), trace.display().to_string(),
+            ]);
+            let job = Job { args, options: Default::default(), cache: std::mem::take(&mut cache) };
+            let prior = plans.ready.as_ref().map(|p| p.handle.thread().id());
+            let (next, reply) = plans.preload(job, 16 << 20, 1).unwrap();
+            cache = next;
+            let same = prior.is_some_and(|id| plans.ready.as_ref().is_some_and(|p| p.handle.thread().id() == id));
+            (reply, same, plans.definitions.is_some())
+        };
+        let definition = "define copy = known; define again = copy;";
+        let outputs = || (std::fs::read(&saved).unwrap(), std::fs::read(&trace).unwrap());
+        let proof = "define copy = known; theorem example: T proof apply claim qed";
+        assert_eq!(run(proof, false).0[0], "ok");
+        let (reply, same, lighter) = run(proof, false);
+        assert_eq!(reply[0], "ok", "{reply:?}");
+        assert!(!same && !lighter);
+        let (reply, same, lighter) = run(definition, false);
+        assert_eq!(reply[0], "ok", "{reply:?}");
+        assert!(!same && lighter);
+        let expected = outputs();
+        let (reply, same, lighter) = run(definition, false);
+        assert_eq!(reply[0], "ok", "{reply:?}");
+        assert!(same && lighter);
+        assert_eq!(outputs(), expected);
+        let (reply, same, _) = run(proof, false);
+        assert_eq!(reply[0], "ok", "{reply:?}");
+        assert!(!same);
+        let (reply, same, lighter) = run("define busy = known;", false);
+        assert_eq!(reply[0], "failed");
+        assert!(reply[2].contains("busy_def already exists"), "{reply:?}");
+        assert!(!same && !lighter);
+        assert_eq!(run(definition, false).0[0], "ok");
+        assert!(run(definition, false).2);
+        let (reply, _, lighter) = run(definition, true);
+        assert_eq!(reply[0], "failed");
+        assert!(reply[2].contains("claim already exists"), "{reply:?}");
+        assert!(!lighter);
+        assert_eq!(run(definition, false).0[0], "ok");
+        assert!(run(definition, false).2);
+        std::fs::write(&basis, text.replace("claim false 0", "claim false 9")).unwrap();
+        let (reply, _, lighter) = run(definition, false);
+        assert_eq!(reply[0], "failed");
+        assert!(reply[2].contains("bad term number"), "{reply:?}");
+        assert!(!lighter);
+        std::fs::write(&basis, text).unwrap();
+        assert_eq!(run(definition, false).0[0], "ok");
+        assert_eq!(outputs(), expected);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

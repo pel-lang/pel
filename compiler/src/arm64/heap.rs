@@ -62,11 +62,16 @@ impl<'a> Heap<'a> {
         }
     }
 
-    pub fn finish(self) -> Vec<Body> {
+    pub fn finish(self, search: bool) -> Vec<Body> {
         let mut bodies = Vec::new();
         let realloc = if self.hooks { "pel_realloc" } else { "realloc" };
         if self.fresh {
-            bodies.push(resize(realloc, Request::Allocate));
+            let request = if search && !self.hooks {
+                Request::Calloc
+            } else {
+                Request::Allocate
+            };
+            bodies.push(resize(realloc, request));
         }
         if self.overwrite {
             bodies.push(resize(realloc, Request::Overwrite));
@@ -131,13 +136,14 @@ fn release(free: &str) -> Body {
 enum Request {
     Resize,
     Allocate,
+    Calloc,
     Overwrite,
 }
 
 fn resize(realloc: &str, request: Request) -> Body {
     let name = match request {
         Request::Resize => RESIZE,
-        Request::Allocate => ALLOCATE,
+        Request::Allocate | Request::Calloc => ALLOCATE,
         Request::Overwrite => OVERWRITE,
     };
     let fresh = !matches!(request, Request::Resize);
@@ -152,7 +158,7 @@ fn resize(realloc: &str, request: Request) -> Body {
     let empty = b.block();
     let failed = b.block();
     let success = b.block();
-    let init = (!matches!(request, Request::Overwrite)).then(|| b.block());
+    let init = matches!(request, Request::Resize | Request::Allocate).then(|| b.block());
     let publish = b.block();
     let done = b.block();
 
@@ -173,9 +179,13 @@ fn resize(realloc: &str, request: Request) -> Body {
     b.call(RELEASE, vec![slot], &[]);
     b.end(Exit::Jump(done));
     b.at = allocate;
-    let data = if fresh { Num(0) } else { b.load(slot, 0, 8) };
     let bytes = b.math(Alu::Mul, n, stride);
-    let base = b.invoke(realloc, vec![data, bytes]);
+    let base = if matches!(request, Request::Calloc) {
+        b.invoke("calloc", vec![n, stride])
+    } else {
+        let data = if fresh { Num(0) } else { b.load(slot, 0, 8) };
+        b.invoke(realloc, vec![data, bytes])
+    };
     b.end(Exit::If(Test(Cc::Ne, base, Num(0)), success, failed));
     b.at = failed;
     b.end(Exit::Return(vec![Num(12)]));
@@ -447,11 +457,11 @@ fn dispatch(b: &mut Body, tag: Arg, start: usize, targets: &[Label]) {
 #[test]
 fn plain_buffers_share_helpers_without_a_walker() {
     let memory = Memory::new(&[]).unwrap();
-    assert!(Heap::new(&memory, false).finish().is_empty());
+    assert!(Heap::new(&memory, false).finish(true).is_empty());
     let mut heap = Heap::new(&memory, false);
     assert_eq!(heap.resize(Unit::WORD), heap.resize(Unit::BYTE));
     assert_eq!(heap.release(Unit::WORD), heap.release(Unit::BYTE));
-    let bodies = heap.finish();
+    let bodies = heap.finish(true);
     assert_eq!(bodies.len(), 2);
     let names = bodies
         .iter()
@@ -471,7 +481,7 @@ fn recursive_release_calls_are_acyclic_and_need_only_free() {
     let mut heap = Heap::new(&module.memory, true);
     let release = heap.release(node);
     assert_eq!(heap.release(node), release);
-    let mut pending = heap.finish();
+    let mut pending = heap.finish(true);
     let mut ready = BTreeSet::from([String::from("pel_free")]);
     let mut obj = crate::object::Object::default();
     while !pending.is_empty() {

@@ -342,6 +342,34 @@ fn main() -> error with io {{ {call} return 0; }}""")
             failed = self.invoke(PEL, "check", "--types", self.entry, status=1)
             self.assertIn(b"incompatible platform declaration", failed.stderr)
 
+    def test_shared_native_symbol(self):
+        self.entry.write_text("""use file: open_file;
+seal {
+    private unsafe extern "posix" fn dup(fd: u32) -> (u32, error) with io;
+    private unsafe extern "posix" fn release(copy: u32) -> error with io = "close";
+
+    fn copy_stdout() -> error with io {
+        let copy = dup(1)?;
+        release(copy)?;
+        return 0;
+    }
+}
+
+fn main() -> error with io {
+    using file = open_file("main.pel")?;
+    copy_stdout()?;
+    return 0;
+}
+""")
+        self.invoke(PEL, "build", self.entry, "-o", self.exe, "--obligations", self.report)
+        functions = json.loads(self.report.read_bytes())["functions"]
+        self.assertEqual(functions["close"],
+                         {"status": "open", "kind": "host", "calls": [], "abi": "posix"})
+        callers = {name for name, row in functions.items() if "close" in row["calls"]}
+        self.assertIn("pel_local.close_file", callers)
+        self.assertIn("pel_local.copy_stdout", callers)
+        self.invoke(self.exe)
+
     def test_platform_symbol_overlap(self):
         self.entry.write_text("""use file: open_file;
 pub fn open(x: usize) -> usize { return x; }

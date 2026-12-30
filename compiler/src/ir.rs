@@ -369,6 +369,28 @@ impl Graph {
         &self.sig.symbol
     }
 
+    pub(crate) fn word_signature(&self) -> bool {
+        let sig = &self.sig;
+        self.interface.is_none()
+            && sig.effects == Effects::Pure
+            && sig.result == ResultType::Value(WORD)
+            && sig.output.is_none()
+            && sig.cleanup.is_none()
+            && self.cleanup.is_empty()
+            && !sig.by_address.contains(&true)
+            && sig.inputs.len() == sig.parameters.len()
+            && sig.inputs.iter().zip(&sig.parameters).all(|(&ty, p)| {
+                ty == p.ty && (ty == WORD || matches!(ty, Type::View(u, _) if u.integer()))
+            })
+    }
+
+    pub fn local_entry(&self) -> Option<String> {
+        if self.sig.public || !self.word_signature() || self.contract.selected.is_some() {
+            return None;
+        }
+        crate::object::local_label(self.symbol())
+    }
+
     pub(crate) fn body_symbol(&self) -> String {
         format!("pel_body_{}", self.symbol())
     }

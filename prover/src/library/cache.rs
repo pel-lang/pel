@@ -62,6 +62,20 @@ impl Prefix {
         self.0.iter().map(|(path, text, _)| 128 + path.len() + text.len()).sum()
     }
 
+    pub fn signature(&self) -> Option<Self> {
+        if self.weight() > 4 << 20 {
+            return None;
+        }
+        let mut rows = Vec::new();
+        let mut reduced = false;
+        for (path, text, plan) in &self.0 {
+            let signature = plan.signature()?;
+            reduced |= signature.omits_facts();
+            rows.push((path.clone(), text.clone(), Arc::new(signature)));
+        }
+        reduced.then_some(Self(rows))
+    }
+
     pub fn prepare(&self) -> Res<Script> {
         pel_hol::trace::prepare_imports()?;
         let mut s = Script::new()?;

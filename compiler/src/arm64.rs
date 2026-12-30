@@ -176,13 +176,14 @@ impl Encoding {
         for name in options.keep_calls {
             if options.entry != Some("main")
                 || name == "main"
-                || !module
-                    .graphs
-                    .iter()
-                    .any(|g| g.sig.public && g.interface.is_none() && g.symbol() == name)
+                || !module.graphs.iter().any(|g| {
+                    g.symbol() == name
+                        && g.interface.is_none()
+                        && (g.sig.public || g.local_entry().is_some())
+                })
             {
                 return Err(format!(
-                    "--keep-call needs a public function in this program, got '{name}'"
+                    "--keep-call needs a public function or module.name in this program, got '{name}'"
                 ));
             }
         }
@@ -392,7 +393,7 @@ impl Encoding {
         for target in support.disposals {
             emit(&mut image, runtime::dispose(&target), Pipeline::Native)?;
         }
-        for f in support.heap.finish() {
+        for f in support.heap.finish(search) {
             emit(&mut image, f, Pipeline::Native)?;
         }
         if let Some(id) = self.entry.filter(|id| range.contains(id)) {

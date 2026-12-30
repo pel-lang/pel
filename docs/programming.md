@@ -187,6 +187,11 @@ stream of unknown length.
 [`ByteMap[T]`](../lib/byte_map.pel) owns a copy of each byte key and the value you
 give it. Keys can be empty or contain zero bytes. `get` and `get_mut` return a
 slice of length one for a hit or zero for a miss.
+`visit` lends each key and one-element value slice to a callback with
+mutable state, in unspecified order. The first error stops the visit.
+The [snapshot writer](../examples/kv/snapshot.pel) uses
+`visit[Buffer[u8], File, fn save_entry](table, file)?` to write all the
+entries without copying their contents.
 
 ```pel
 use byte_map: byte_map, insert, get_mut, remove;
@@ -291,6 +296,16 @@ can interrupt cleanup. See [scoped resources](../compiler/providers.md).
 | [file](../lib/file.pel) | `read_at` and `write_at` transfer up to 64 KiB at a byte offset and return a count. `read_exact_at` and `write_all_at` repeat until the slice is complete. `set_length` resizes a file. These operations leave the cursor unchanged. |
 | [io](../lib/io.pel) | `read_all` and `write_all` operate on raw descriptors. `read_limit(fd, n)` reads at most `n` bytes and probes one more byte for EOF. Excess input gives status 27. |
 
+Use `file_size(file)?` to get the length of a regular file without moving
+the cursor. A pipe gives status 22. The length can change during a read.
+`contents` uses a bounded estimate of the remaining length to reserve
+space and keeps reading until EOF. It also works on streams. If a read or
+allocation fails, the cursor may have advanced. The error carries no data.
+
+For a raw descriptor, `read_all_with_hint(fd, n)?` tries an initial
+allocation of `n` bytes. A zero, a hint over 64 MiB or a failed reservation
+selects the ordinary growing buffer. Use `read_limit` to impose a limit.
+
 A positional transfer checks that the whole range ends at or before
 2⁶³ − 1. An unrepresentable range gives status 27. At EOF `read_at`
 returns zero. A short file causes `read_exact_at` to return status 5.
@@ -323,6 +338,12 @@ and error. A cleanup error can leave it behind, even after the complete file
 has appeared at the destination. The directory itself is never synced.
 There is no crash durability guarantee.
 
+To replace a snapshot, pass the same kind of writer to `publish_replace`.
+It syncs and closes a new file in the same directory before renaming it
+over the destination. Readers with the old file open can finish reading
+it. Replacement can change permissions. The operation does not sync
+the directory.
+
 The [streaming reader](../examples/cat/main.pel) copies files one block
 at a time. The [indexed archive](../examples/indexed_file/) uses positional
 I/O to stream a single value from a larger file.
@@ -331,6 +352,32 @@ deletions to a log. Try reopening it, then check the linked functions
 that measure records and compare keys.
 An OS error can occur after a partial read or write. Propagating the error
 does not undo earlier effects.
+
+## TCP streams and buffered input
+
+The [key-value server](../examples/kv/README.md) accepts several requests
+on one connection. A single read can end in the middle of a request or
+bring in the next one. The [connection loop](../examples/kv/main.pel)
+parses the slice returned by `available` and calls `consume` only after
+processing a complete request.
+
+The [tcp module](../lib/tcp.pel) provides blocking IPv4 sockets.
+Open a listener with `using listener = listen_ipv4(0x7f000001, 0, 16)?`
+for the loopback address and ask `local_port(listener)?` for the assigned
+port. Use `using peer = accept_stream(listener)?` on the server or
+`using peer = connect_ipv4(address, port)?` on the client. Each handle
+closes on scope exit. `write_stream` sends the whole slice on success.
+An error can leave a sent prefix. After `shutdown_write(peer)?` you
+can still read the reply.
+
+Create a [bounded input buffer](../lib/bufio.pel) with
+`let mut pending = input(capacity)?`. Use
+`fill[Stream, fn read_stream](pending, peer)?` to append bytes, or
+`fill[File, fn read_file](pending, file)?` for a file. The buffer
+allocates twice its positive capacity once, so the unread bytes stay
+contiguous. Filling a full buffer returns error 28. A zero count
+means the reader returned no new bytes. The remaining bytes are still
+available. Consuming more than the unread length returns error 34.
 
 ## What a contract permits
 
@@ -411,7 +458,7 @@ prints the proposed machine contract and checks the complete symbol in the
 object and executable. Use `--watch` to repeat on each edit. A JSON response
 includes the proposed `declaration` and the selected `symbol`.
 
-When the compiler expands a public function inside a caller, the report
+When the compiler expands a function inside a caller, the report
 shows `inlined: true`. This includes specialized searches at the call site.
 Checking the exported function leaves these copies open. The
 `direct_branches` count describes references to the function in the
@@ -419,7 +466,7 @@ program object. A zero can also mean that a call was eliminated.
 
 To keep calls to a particular function while optimizing the program,
 give `--keep-call NAME` to both `pel build` and `pel check`. Repeat it
-for each public function you want to keep. Pel requires a direct branch
+for each function you want to keep. Pel requires a direct branch
 to the selected entry in the object. Try the [store](../examples/store/README.md)
 for a complete example. The caller still has to satisfy the preconditions.
 
@@ -459,16 +506,37 @@ The receipt records the hash of your exact declaration. Keep the symbol,
 interface, machine image and linked program together. Different symbols can have the same behavior
 and even the same bytes.
 
-For this form of `pel check`, choose a pure `pub fn` with an explicit
-postcondition. The receiver must support the argument and result types.
+For this form of `pel check`, choose a pure function with a written
+postcondition or use `--exact-result` to derive one from the body. The receiver must support the argument and result types.
 The default claim requires a fixed stack pointer and a symbol with no
 relocations. A bounds check and its trap stay in the proof. The prover
 must show that the trap is unreachable under the stated conditions.
 The caller and the rest of the program remain open.
 
+### Checking a local function
+
+A public function takes its usual name. For a local function use
+`module.name`, even inside a seal. This keeps the implementation private.
+For example, the [merge sort](../lib/ordering.pel) used by the size
+report computes the end of each run in a private helper.
+
+```sh
+pel check examples/size_diff ordering.run_end --exact-result --keep-call ordering.run_end
+```
+
+The helper requires `start <= length`. Its result is the smaller of
+`length` and the mathematical sum of `start` and `width`. The proof
+covers arithmetic on the selected path. The caller still owes the bound.
+
+Local checks support a single `usize` result and `usize` or integer
+slice parameters. Choose a non-generic function that the program uses.
+If it was inlined, rebuild and check with `--keep-call` to retain it.
+This can change performance. The source name and the local machine
+symbol can differ. Use the reported `symbol` in the recipient declaration.
+
 ### Inspecting a claim before checking it
 
-Pass the project directory or its `main.pel` and a public function name.
+Pass the project directory or its `main.pel` and a function name.
 Use the project entry even when another module defines the function.
 Pel resolves imports and generates the same declaration as `pel check`.
 Inspection builds a temporary program object. It skips linking and proof
@@ -603,7 +671,7 @@ string or integer. Each line asks for the current files on disk. Close
 the stream to stop. To have Pel notice edits on its own, use `--watch`.
 
 Each reply echoes the ID and includes the usual linked check result for
-one or more named public functions. Use `component.accepted` on each
+one or more named functions. Use `component.accepted` on each
 function. A successful check leaves the rest of the program open.
 An invalid request returns `id: null` and an error.
 
@@ -828,6 +896,12 @@ The return convention depends on the declaration.
   A pair such as `(usize, error)` gives the value on success. A result of
   `error` alone discards a 32-bit success value. On failure Pel reads
   `errno`, using status 5 if it is zero. The caller decides whether to retry.
+
+Two modules can name the same native symbol, for instance `close` in
+separate file and socket bindings. They must agree on the calling
+convention, parameter and result types, pointer projections, variadic
+boundary and effects. Parameter names and local aliases can differ.
+Each caller still appears in the obligations report.
 
 The linker selects the provider. An additional object can supply a symbol
 even when the same name exists in the system library. Review all linked

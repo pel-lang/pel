@@ -73,6 +73,21 @@ seal {
         return map.values[hit.current - 1..hit.current];
     }
 
+    fn visit[T, S, each: fn(&mut S, &[u8], &[T]) -> error with io](
+        map: &ByteMap[T], state: &mut S
+    ) -> error with io {
+        if map.count == 0 { return 0; }
+        for bucket in 0..map.buckets.len() {
+            let mut current = map.buckets[bucket];
+            while current != 0 {
+                let i = current - 1;
+                each(state, map.entries[i].key, map.values[i..current])?;
+                current = map.entries[i].next;
+            }
+        }
+        return 0;
+    }
+
     private fn link[T](map: &mut ByteMap[T], i: usize) -> error {
         let bucket = map.entries[i].hash % map.buckets.len();
         map.entries[i].next = map.buckets[bucket];

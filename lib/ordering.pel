@@ -1,5 +1,7 @@
 seal {
-    private fn run_end(start: usize, width: usize, length: usize) -> usize {
+    private fn run_end(start: usize, width: usize, length: usize) -> usize
+        requires start <= length
+    {
         if width >= length - start { return length; }
         return start + width;
     }

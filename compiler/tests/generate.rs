@@ -277,7 +277,7 @@ pub fn client(n:usize)->(usize,error) with alloc {
         .map(|(_, code)| code)
         .collect::<Vec<_>>();
     let has_fresh = |all: &[Vec<u8>]| {
-        let code = all.iter().find(|s| has(s, b"pel_local.expand\0")).unwrap();
+        let code = all.iter().find(|s| has(s, b"pel_local_expand\0")).unwrap();
         has(code, b"pel.allocate\0")
     };
     assert!(has_fresh(&state));

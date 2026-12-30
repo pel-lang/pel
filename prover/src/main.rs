@@ -60,7 +60,7 @@ fn read(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
 }
 
-type Prepared = (Script, Vec<String>);
+type Prepared = (Script, Vec<String>, Option<String>);
 
 fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Option<Prepared>, retirement: &mut Option<Script>) -> Result<(), String> {
     let after = |flag: &str| -> Vec<&String> {
@@ -80,8 +80,11 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
         vocabulary.insert(&pair[1]);
     }
     let reading = std::time::Instant::now();
-    let (script, prefix) = prepared.unzip();
-    let mut prefix = prefix.unwrap_or_default().into_iter();
+    let (script, prefix, mut definitions) = match prepared {
+        Some((script, inputs, source)) => (Some(script), inputs, source),
+        None => (None, vec![], None),
+    };
+    let mut prefix = prefix.into_iter();
     let ready = prefix.len();
     let libraries = inputs.map(|pair| {
         let path = &pair[1];
@@ -232,7 +235,10 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
             s.verbose = true;
             continue;
         }
-        let text = read(path)?;
+        let text = match definitions.take() {
+            Some(text) => text,
+            None => read(path)?,
+        };
         let (start, before) = (std::time::Instant::now(), s.statements.len());
         let loaded = s.load(&text);
         if let Some(units) = &s.units {

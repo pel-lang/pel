@@ -141,10 +141,11 @@ optimization level 3, LTO, one code generation unit and aborting panics.
 
 All comparisons assume stable readable regular files, successful
 allocation and a writable regular output file. The file and allocation
-strategies may differ. C sizes the index command's input with `fstat`,
-Rust uses `fs::read` and Pel reads into a growing buffer. The comparison
-does not establish equal behavior on memory exhaustion, changing files,
-stream devices or partial output failures.
+strategies may differ. C sizes the index command's input with `fstat`.
+Rust uses `fs::read`. Pel uses `fstat` and the current file offset for a
+bounded allocation hint, then reads to EOF. The comparison does not
+establish equal behavior on memory exhaustion, changing files, stream
+devices or partial output failures.
 
 Before timing, every variant must match Python's expected exit status,
 stderr and stdout on the workloads and controls. Controls cover empty

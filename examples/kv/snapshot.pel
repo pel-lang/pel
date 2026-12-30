@@ -1,0 +1,142 @@
+use byte_map: ByteMap, byte_map, length, visit, get, insert, remove;
+use file: File, open_file, read_file, write_file, publish_new, publish_replace;
+use io: block_end;
+use resp: MAX_BULK, MAX_KEY;
+
+const MAGIC: &[u8] = "PKV1";
+const MAX_KEYS: usize = 256;
+const MAX_FILE: usize = 1048576;
+const INVALID_SNAPSHOT: usize = 1002;
+const DATABASE_FULL: usize = 1003;
+
+struct Store {
+    entries: ByteMap[Buffer[u8]],
+    bytes: usize,
+}
+
+fn copy_bytes(value: &[u8]) -> (Buffer[u8], error) with alloc {
+    let mut copy = allocate[u8](value.len())?;
+    for i in 0..value.len() { copy[i] = value[i]; }
+    return (move(copy), 0);
+}
+
+pub fn entry_end(data: &[u8], pos: usize) -> usize
+    ensures pos > data.len() ==> result == 0,
+        pos <= data.len() && data.len() - pos < 8 ==> result == 0,
+        pos <= data.len() && data.len() - pos >= 8 &&
+            (data[pos: le u32] > MAX_KEY || data[pos + 4: le u32] > MAX_BULK ||
+             data[pos: le u32] + data[pos + 4: le u32] > data.len() - pos - 8)
+            ==> result == 0,
+        pos <= data.len() && data.len() - pos >= 8 &&
+            data[pos: le u32] <= MAX_KEY && data[pos + 4: le u32] <= MAX_BULK &&
+            data[pos: le u32] + data[pos + 4: le u32] <= data.len() - pos - 8
+            ==> result == pos + 8 + data[pos: le u32] + data[pos + 4: le u32]
+{
+    if pos > data.len() || data.len() - pos < 8 { return 0; }
+    let key = data[pos: le u32];
+    let value = data[pos + 4: le u32];
+    let start = pos + 8;
+    if key > MAX_KEY || value > MAX_BULK || key + value > data.len() - start { return 0; }
+    return start + key + value;
+}
+
+fn decode(data: &[u8]) -> (Store, error) with alloc {
+    if data.len() < 8 { fail INVALID_SNAPSHOT; }
+    for i in 0..MAGIC.len() {
+        if data[i] != MAGIC[i] { fail INVALID_SNAPSHOT; }
+    }
+    let count = data[4: le u32];
+    if count > MAX_KEYS { fail INVALID_SNAPSHOT; }
+    let mut entries = byte_map[Buffer[u8]]()?;
+    let mut pos = 8;
+    for i in 0..count {
+        let end = entry_end(data, pos);
+        if end == 0 { fail INVALID_SNAPSHOT; }
+        let start = pos + 8;
+        let split = start + data[pos: le u32];
+        let key = data[start..split];
+        if get(entries, key).len() != 0 { fail INVALID_SNAPSHOT; }
+        let value = copy_bytes(data[split..end])?;
+        insert(entries, key, move(value))?;
+        pos = end;
+    }
+    if pos != data.len() { fail INVALID_SNAPSHOT; }
+    return (Store { entries: move(entries), bytes: data.len() }, 0);
+}
+
+fn read_snapshot(path: &[u8]) -> (Store, error) with io {
+    using file = open_file(path)?;
+    let mut data = allocate[u8](MAX_FILE + 1)?;
+    let mut used = 0;
+    while true {
+        let n = read_file(file, data[used..block_end(used, data.len())])?;
+        if n == 0 { break; }
+        used = used + n;
+        if used > MAX_FILE { fail INVALID_SNAPSHOT; }
+    }
+    return (decode(data[..used])?, 0);
+}
+
+fn open_store(path: &[u8]) -> (Store, error) with io {
+    match try read_snapshot(path) {
+        ok(store) { return (move(store), 0); }
+        error(code) {
+            if code != 2 { fail code; }
+            let empty = "PKV1\0\0\0\0";
+            publish_new[u8, fn write_file](path, empty)?;
+            return (decode(empty)?, 0);
+        }
+    }
+}
+
+fn copy_entry(target: &mut ByteMap[Buffer[u8]], key: &[u8], values: &[Buffer[u8]]) -> error with io {
+    let copy = copy_bytes(values[0])?;
+    insert(target, key, move(copy))?;
+    return 0;
+}
+
+fn save_entry(file: &mut File, key: &[u8], values: &[Buffer[u8]]) -> error with io {
+    let mut sizes = local_array[u8](8);
+    sizes[0: le u32] = key.len();
+    sizes[4: le u32] = values[0].len();
+    write_file(file, sizes)?;
+    write_file(file, key)?;
+    write_file(file, values[0])?;
+    return 0;
+}
+
+fn save(file: &mut File, tables: &[ByteMap[Buffer[u8]]]) -> error with io {
+    let mut count = local_array[u8](4);
+    count[0: le u32] = length(tables[0]);
+    write_file(file, MAGIC)?;
+    write_file(file, count)?;
+    visit[Buffer[u8], File, fn save_entry](tables[0], file)?;
+    return 0;
+}
+
+fn update(store: &mut Store, path: &[u8], key: &[u8], value: &[u8], erase: bool) -> (bool, error) with io {
+    let old = get(store.entries, key);
+    let mut bytes = store.bytes;
+    if old.len() == 0 {
+        if erase { return (false, 0); }
+        if length(store.entries) >= MAX_KEYS { fail DATABASE_FULL; }
+    } else {
+        bytes = bytes - (8 + key.len() + old[0].len());
+    }
+    if !erase {
+        bytes = bytes + 8 + key.len() + value.len();
+        if bytes > MAX_FILE { fail DATABASE_FULL; }
+    }
+    let mut next = allocate[ByteMap[Buffer[u8]]](1)?;
+    visit[Buffer[u8], ByteMap[Buffer[u8]], fn copy_entry](store.entries, next[0])?;
+    if erase {
+        let removed = remove(next[0], key)?;
+    } else {
+        let copy = copy_bytes(value)?;
+        insert(next[0], key, move(copy))?;
+    }
+    publish_replace[ByteMap[Buffer[u8]], fn save](path, next)?;
+    store.entries = take(next[0]);
+    store.bytes = bytes;
+    return (true, 0);
+}

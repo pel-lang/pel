@@ -25,6 +25,7 @@ EXAMPLES = {
     "cat": "main.pel",
     "deframe": "main.pel README.md",
     "indexed_file": "main.pel archive.pel README.md",
+    "kv": "main.pel resp.pel snapshot.pel README.md",
     "location": "main.pel README.md",
     "packet": "main.pel load16.peli load16.pel",
     "records": "main.pel README.md",
@@ -34,7 +35,8 @@ EXAMPLES = {
     "tail_bytes": "main.pel README.md",
 }
 GROUPS = {
-    "lib/*.pel": "byte_map digits file file_flags.linux file_flags.macos io ordering process ring slice vector",
+    "lib/*.pel": """bufio byte_map digits file file_flags.linux file_flags.macos io ordering process
+        ring slice tcp tcp_flags.linux tcp_flags.macos vector""",
     "core/lib/*.pel": """arena args byte_map byte_pool byte_set bytes delimited files named
         numbers ordered packed packed_batch sequence slab streams tcp_service""",
     "core/system/*.pel": "linux macos",

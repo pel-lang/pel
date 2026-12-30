@@ -30,7 +30,7 @@ pub(super) fn encode(object: &Object, table: &Table<'_>, writable: bool) -> Resu
     for (i, s) in table.symbols.iter().enumerate() {
         let kind = if s.section == DATA { 1 } else { 2 };
         let binding = u8::from(i >= table.locals) << 4;
-        symbols.words(&[names.string(s.name)?]);
+        symbols.words(&[names.string(&s.name)?]);
         symbols
             .0
             .extend([binding | kind, if s.hidden { 2 } else { 0 }, s.section, 0]);

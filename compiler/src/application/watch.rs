@@ -1,4 +1,4 @@
-use super::{argument, inventory, save_inputs, save_object, target, write, Unit};
+use super::{argument, inventory, save_inputs, save_object, target, write, Locals, Unit};
 use pel_compiler::{
     arm64::{Cache, Emitted},
     contracts,
@@ -69,6 +69,7 @@ impl Program {
             let host = unit.inspect(graph, listing)?;
             if let Some(build) = &self.build {
                 let part = unit.folder(&build.folder, request)?;
+                let locals = Locals::select(unit, request, graph);
                 if let Some(host) = host {
                     host.save(&project, graph, &part, build.linux)?;
                     for (i, path) in build.hosts.iter().enumerate() {
@@ -83,7 +84,12 @@ impl Program {
                         output
                     }
                     _ => {
-                        let options = unit.options(build.linux, &build.keep_calls);
+                        let keep = if matches!(unit, Unit::Program) {
+                            locals.calls(graph, &build.keep_calls)?
+                        } else {
+                            Vec::new()
+                        };
+                        let options = unit.options(build.linux, &keep);
                         let output = if build.without_search {
                             state.code.emit_without_search(graph, &options)?
                         } else {
@@ -95,17 +101,20 @@ impl Program {
                 };
                 if matches!(unit, Unit::Program) {
                     for (index, (name, exact)) in build.claims.iter().enumerate() {
-                        let page = graph
-                            .find(name)
-                            .filter(|&id| graph.graphs[id].interface.is_none())
-                            .ok_or_else(|| {
-                                format!("no public function '{name}' in the program object")
-                            })
-                            .and_then(|id| {
-                                let selected = &graph.graphs[id];
-                                let symbol = output.entries.get(name).unwrap_or(name);
-                                contracts::entry(selected, symbol, *exact)
-                            });
+                        let page = if let Some((id, label)) = locals.0.get(name) {
+                            contracts::entry(&graph.graphs[*id], label, *exact)
+                        } else if name.contains('.') {
+                            Err(locals.missing(name))
+                        } else {
+                            graph
+                                .find(name)
+                                .filter(|&id| graph.graphs[id].interface.is_none())
+                                .ok_or_else(|| locals.missing(name))
+                                .and_then(|id| {
+                                    let symbol = output.entries.get(name).unwrap_or(name);
+                                    contracts::entry(&graph.graphs[id], symbol, *exact)
+                                })
+                        };
                         let (suffix, text) = match page {
                             Ok(text) => ("peli", text),
                             Err(error) => ("error", error),
@@ -114,7 +123,7 @@ impl Program {
                     }
                 }
                 total += output.total;
-                save_object(&part, unit, graph, listing, output)?;
+                save_object(&part, unit, graph, listing, output, &locals)?;
             }
             Ok(())
         })?;

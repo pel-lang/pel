@@ -44,6 +44,9 @@ resources. You can run it with open obligations and [check a function in the lin
 executable](docs/programming.md#checking-a-linked-function).
 A recipient can [replay the proof](docs/replay.md) without the compiler or prover.
 
+The [key-value server](examples/kv/README.md) combines TCP, a byte map and
+file snapshots. Try it with a Python client or `redis-cli`.
+
 For a whole-program proof, try [json_check](core/examples/json_check.pel).
 
 ```sh

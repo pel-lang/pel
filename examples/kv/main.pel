@@ -1,0 +1,120 @@
+use bufio: input, available, consume, fill;
+use byte_map: get;
+use digits: format_uint;
+use io: write_all;
+use process: argument, argument_count;
+use resp: MAX_FRAME, MAX_KEY, OVERSIZE, Request, request, verb, bulk;
+use snapshot: Store, DATABASE_FULL, INVALID_SNAPSHOT, open_store, update;
+use tcp: Stream, listen_ipv4, local_port, accept_stream, read_stream, write_stream;
+
+fn execute(peer: &mut Stream, store: &mut Store, path: &[u8], data: &[u8], frame: Request) -> error with io {
+    let command = data[frame.command.start..frame.command.end];
+    let key = data[frame.key.start..frame.key.end];
+    if verb(command, "ping") && frame.count <= 2 {
+        if frame.count == 1 { write_stream(peer, "+PONG\r\n")?; }
+        else { bulk(peer, key)?; }
+        return 0;
+    }
+    let lookup = verb(command, "get") && frame.count == 2;
+    let erase = verb(command, "del") && frame.count == 2;
+    let set = verb(command, "set") && frame.count == 3;
+    if !(lookup || erase || set) {
+        write_stream(peer, "-ERR unsupported command or arity\r\n")?;
+        return 0;
+    }
+    if key.len() > MAX_KEY {
+        write_stream(peer, "-ERR key too large\r\n")?;
+        return 0;
+    }
+    if lookup {
+        let hit = get(store.entries, key);
+        if hit.len() == 0 { write_stream(peer, "$-1\r\n")?; }
+        else { bulk(peer, hit[0])?; }
+        return 0;
+    }
+    let value = data[frame.value.start..frame.value.end];
+    match try update(store, path, key, value, erase) {
+        ok(changed) {
+            if set { write_stream(peer, "+OK\r\n")?; }
+            else if changed { write_stream(peer, ":1\r\n")?; }
+            else { write_stream(peer, ":0\r\n")?; }
+        }
+        error(code) {
+            if code == DATABASE_FULL {
+                write_stream(peer, "-ERR database full\r\n")?;
+            } else {
+                write_stream(peer, "-ERR snapshot failed\r\n")?;
+            }
+        }
+    }
+    return 0;
+}
+
+fn session(peer: &mut Stream, store: &mut Store, path: &[u8]) -> error with io {
+    let mut buffer = input(MAX_FRAME)?;
+    while true {
+        let data = available(buffer);
+        match try request(data) {
+            ok(frame) {
+                if frame.end != 0 {
+                    execute(peer, store, path, data, frame)?;
+                    consume(buffer, frame.end)?;
+                } else {
+                    let unread = data.len();
+                    if unread == MAX_FRAME {
+                        write_stream(peer, "-ERR request too large\r\n")?;
+                        return 0;
+                    }
+                    if fill[Stream, fn read_stream](buffer, peer)? == 0 {
+                        if unread != 0 { write_stream(peer, "-ERR incomplete request\r\n")?; }
+                        return 0;
+                    }
+                }
+            }
+            error(code) {
+                if code == OVERSIZE { write_stream(peer, "-ERR request too large\r\n")?; }
+                else { write_stream(peer, "-ERR protocol error\r\n")?; }
+                return 0;
+            }
+        }
+    }
+}
+
+fn run(path: &[u8]) -> error with io {
+    let mut store = open_store(path)?;
+    using listener = listen_ipv4(0x7f000001, 0, 8)?;
+    let mut port = local_array[u8](6);
+    let n = format_uint(port, local_port(listener)?, 10)?;
+    port[n] = 10;
+    write_all(1, port[..n + 1])?;
+    while true {
+        using peer = accept_stream(listener)?;
+        match try session(peer, store, path) {
+            ok {}
+            error(disconnected) {}
+        }
+    }
+}
+
+fn main() -> error with io {
+    if argument_count() != 1 {
+        write_all(2, "usage: kv SNAPSHOT\n")?;
+        return 22;
+    }
+    let path = argument(0)?;
+    match try run(path) {
+        ok { return 0; }
+        error(code) {
+            if code == INVALID_SNAPSHOT {
+                write_all(2, "kv: invalid snapshot\n")?;
+            } else {
+                let mut digits = local_array[u8](20);
+                let n = format_uint(digits, code, 10)?;
+                write_all(2, "kv: I/O or resource error ")?;
+                write_all(2, digits[..n])?;
+                write_all(2, "\n")?;
+            }
+            return code;
+        }
+    }
+}

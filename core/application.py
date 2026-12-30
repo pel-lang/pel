@@ -26,12 +26,23 @@ def main_source(text):
     return re.search(rb"\bfn\s+main\s*\(\s*\)", cleaned) is not None
 
 
+def symbol_issue(error, name):
+    if isinstance(error, component.MissingSymbol) and "." in name:
+        return f"{error}. To keep an out-of-line call, pass --keep-call {name} to both build and check"
+    return str(error)
+
+
+def function_name(name):
+    parts = name.split(".")
+    return len(parts) <= 2 and all(p.isascii() and p.isidentifier() for p in parts)
+
+
 def checked_symbols(args):
     if args.command != "check" or not args.function or args.function == ["main"]:
         return ()
     names = tuple(args.function)
     if len(set(names)) != len(names) or "main" in names:
-        raise Usage("choose distinct public functions of the program")
+        raise Usage("choose distinct functions of the program")
     return names
 
 
@@ -81,11 +92,17 @@ def compile_unit(folder, system, path, source, options):
 
 
 def inventory(listing):
-    units, calls = {}, []
+    units, calls, locals_seen = {}, [], set()
     for row in listing.splitlines():
         kind, name, *extra = row.split("\t")
         if kind == "call":
             calls.append((name, extra[0]))
+        elif (kind == "local" and name in units and units[name]["kind"] == "body"
+              and name.startswith("pel_local.") and "symbol" not in units[name] and len(extra) == 2
+              and function_name(extra[0]) and "." in extra[0] and extra[0] not in locals_seen
+              and extra[1] == name.replace(".", "_", 1) and extra[1].isascii() and extra[1].isidentifier()):
+            locals_seen.add(extra[0])
+            units[name].update(function=extra[0], symbol=extra[1])
         elif (kind == "entry" and name in units and units[name]["kind"] == "body"
               and extra == [f"pel_body_{name}"] and "symbol" not in units[name]):
             units[name]["symbol"] = extra[0]
@@ -366,6 +383,11 @@ class Generation:
     @functools.cached_property
     def object(self):
         return (self.folder / "unit.o").read_bytes()
+
+    def selected(self, name):
+        if "." in name:
+            return next((unit for unit in self.exports.values() if unit.get("function") == name), {})
+        return self.exports.get(name, {})
 
     def claim(self, index, symbol, name):
         if symbol:

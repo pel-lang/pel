@@ -50,7 +50,7 @@ ABOUT = """Pel builds ARM64 programs and checks proofs about machine code.
   pel goals FILE NAME       list open obligations or search a standalone function
   pel check --types FILE    check types and ownership for a program with fn main()
   pel check FILE            check machine obligations and report open claims
-  pel check FILE NAME...    prove public functions in the linked executable
+  pel check FILE NAME...    prove functions in the linked executable
   pel compose CALLER.pel    prove a call using a separate implementation
   pel verify BUNDLE FILE... check proofs against your own declarations or source
 
@@ -242,8 +242,8 @@ def inspect_source(args):
     path = args.file / "main.pel" if directory else args.file
     names = args.function if args.command == "define" else [args.function]
     if path.suffix == ".pel" and path.is_file() and application.main_source(read(path)):
-        if len(names) != 1 or names[0] == "main" or not names[0].isascii() or not names[0].isidentifier():
-            raise Told(f"choose one public function with pel {args.command} PROJECT NAME")
+        if len(names) != 1 or names[0] == "main" or not application.function_name(names[0]):
+            raise Told(f"choose one function with pel {args.command} PROJECT NAME")
         if args.command == "define" and (
             args.executable or args.example is not None or args.sample is not None or args.suggest_requires
         ):
@@ -260,12 +260,16 @@ def inspect_source(args):
     entry = path.with_name("main.pel")
     if entry != path and entry.is_file() and len(names) == 1:
         with contextlib.suppress(OSError):
-            if application.main_source(entry.read_bytes()):
-                command = shlex.join(["pel", args.command, str(path.parent), *names])
-                args.project_hint = f"To inspect the application, run {command}"
+            local = names[0] if "." in names[0] else f"{path.stem}.{names[0]}"
+            if application.function_name(local) and application.main_source(entry.read_bytes()):
+                command = shlex.join(["pel", args.command, str(path.parent), local])
+                args.project_hint = (
+                    "An unqualified name selects a public function from the whole program.\n"
+                    f"For a local function, run {command}"
+                )
     if args.exact_result or args.without_search or args.keep_call:
         options = shlex.join((["--exact-result"] if args.exact_result else []) + application.build_options(args))
-        message = f"Use {options} with a public function in a program with fn main()"
+        message = f"Use {options} with a public function or module.name in a program with fn main()"
         if hasattr(args, "project_hint"):
             message += f"\n{args.project_hint} {options}"
         raise Told(message)
@@ -329,9 +333,9 @@ def check_component(args):
     application.validate_options(args)
     symbols = application.checked_symbols(args)
     names = symbols or (args.component,)
-    if args.file.suffix != ".pel" or not all(name.isascii() and name.isidentifier() for name in names):
+    if args.file.suffix != ".pel" or not all(application.function_name(name) and (symbols or "." not in name) for name in names):
         if symbols:
-            raise Told("choose a program and public function names")
+            raise Told("choose program functions by public name or module.name")
         raise Told("--component needs a program and a module name without the .peli suffix")
     if args.seconds is not None and args.seconds < 0:
         raise Told("--seconds takes a number from 0 on")
@@ -439,7 +443,7 @@ def component_results(args, names, symbols):
                         raise Rejected(state)
                     text, data = state.claim(index, symbols, name)
                     if symbols:
-                        unit = state.exports.get(name, {})
+                        unit = state.selected(name)
                         if "symbol" in unit:
                             report["function"] = name
                             report["symbol"] = unit["symbol"]
@@ -469,7 +473,7 @@ def component_results(args, names, symbols):
                     if args.out:
                         exports.append((report.get("symbol", name), proof.bundle, text if symbols else None))
                 except (Rejected, Unsaid, Told) as error:
-                    report["component"] = {"accepted": False, "reason": str(error)}
+                    report["component"] = {"accepted": False, "reason": application.symbol_issue(error, name)}
                 reports.append(report)
             if not isinstance(state, str) and not state.current():
                 if args.watch:
@@ -1915,13 +1919,13 @@ def verify(args):
 
 def call_option(p):
     p.add_argument("--keep-call", action="append", default=[], metavar="NAME",
-                   help="keep a direct call and identify the exact machine symbol for this public function, repeat for more functions")
+                   help="keep a direct call to a public name or module.name, repeat for more functions")
 
 
 def inspection_options(p):
     call_option(p)
     p.set_defaults(link=(), host=())
-    p.add_argument("--exact-result", action="store_true", help="include the result derived from a public function in a program with fn main()")
+    p.add_argument("--exact-result", action="store_true", help="include the result derived from a function in a program with fn main()")
     p.add_argument("--without-search", action="store_true", help="inspect the program object built without optimization search")
 
 
@@ -1953,7 +1957,7 @@ def parser():
         made.set_defaults(work=work)
         return made
 
-    p = command("define", definition, "Show the proposed contract for a public function in a project, or a standalone definition.", [
+    p = command("define", definition, "Show a proposed project contract or a standalone definition.", [
         "pel define examples/records delimiter --exact-result",
         "pel define core/examples/advance.pel advance",
         "pel define core/examples/advance.pel advance --executable",
@@ -2040,7 +2044,7 @@ def parser():
         "pel check examples/tail_bytes advance contiguous --watch",
     ])
     p.add_argument("file", type=Path)
-    p.add_argument("function", nargs="*", help="only these functions, or public functions in a program with fn main()")
+    p.add_argument("function", nargs="*", help="function names, including module.name for local functions in a program")
     p.add_argument("--pages", metavar="HELPER", help="check allocation and release sites in a helper built with --locate")
     p.add_argument("--program", type=Path, metavar="FILE", help="select an executable for a linked claim or --process")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
@@ -2134,7 +2138,7 @@ def main():
             if args.file.is_dir():
                 args.file = args.file / "main.pel"
             if args.watch or args.host or args.file.suffix != ".pel" or not application.checked_symbols(args):
-                raise Told("--requests needs a program and public function names without --watch or --host")
+                raise Told("--requests needs a program and function names without --watch or --host")
             args.watch = args.json = True
             return check_component(args)
         if args.command in ("check", "verify") and args.isolate and (not args.definition or args.calls or args.pages):
@@ -2165,13 +2169,13 @@ def main():
             or not (args.component or application.checked_symbols(args))
         ):
             flag = "--keep-call" if args.keep_call else "--without-search"
-            raise Told(f"{flag} needs a public function or --component in a program with fn main()")
+            raise Told(f"{flag} needs a public function, module.name or --component in a program with fn main()")
         if getattr(args, "exact_result", False):
             if args.file.is_dir():
                 args.file = args.file / "main.pel"
             if (not application.checked_symbols(args) or args.file.suffix != ".pel"
                     or not application.main_source(read(args.file))):
-                raise Told("--exact-result needs a public function in a program with fn main()")
+                raise Told("--exact-result needs a public function or module.name in a program with fn main()")
             return check_component(args)
         if getattr(args, "pages", None) is not None:
             import page_plan

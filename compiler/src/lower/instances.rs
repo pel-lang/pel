@@ -7,11 +7,35 @@ pub(crate) struct Instances {
     queue: Vec<Arc<Signature>>,
 }
 
+fn same_native(first: &Function, other: &Function) -> bool {
+    let (
+        Specification::Host { abi, args, .. },
+        Specification::Host {
+            abi: other_abi,
+            args: other_args,
+            ..
+        },
+    ) = (&first.specification, &other.specification)
+    else {
+        return false;
+    };
+    abi.native().is_some()
+        && abi == other_abi
+        && args == other_args
+        && first.result == other.result
+        && first.effects == other.effects
+        && first
+            .inputs
+            .iter()
+            .map(|(_, ty)| ty)
+            .eq(other.inputs.iter().map(|(_, ty)| ty))
+}
+
 impl Instances {
     pub(super) fn new(source: &crate::specialize::Concrete, affine: Vec<bool>) -> Result<Self> {
         let mut indices = BTreeMap::new();
         let mut queue = Vec::new();
-        let mut linked = BTreeSet::new();
+        let mut linked = BTreeMap::new();
         for (id, f) in source.functions.iter().enumerate() {
             let symbol = match &f.specification {
                 Specification::Host { symbol, .. } => Some(symbol),
@@ -20,7 +44,10 @@ impl Instances {
                 _ => None,
             };
             if let Some(symbol) = symbol {
-                if !linked.insert(symbol) {
+                if linked
+                    .insert(symbol, f)
+                    .is_some_and(|first| !same_native(first, f))
+                {
                     return Err(format!(
                         "line {}: conflicting linked symbol '{symbol}'",
                         f.line
