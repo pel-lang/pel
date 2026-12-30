@@ -1,6 +1,8 @@
+mod arguments;
 use crate::flow::data::literal;
 use crate::flow::Entry;
 use crate::parse::{Function, Kernel};
+use arguments::Arguments;
 
 const PROCESS: &str = include_str!("../../../proof/process.thy");
 
@@ -8,6 +10,7 @@ const PROCESS: &str = include_str!("../../../proof/process.thy");
 pub struct LinuxEntry {
     size: u32,
     code: [u8; 20],
+    pub(crate) arguments: Option<Arguments>,
 }
 
 impl LinuxEntry {
@@ -17,7 +20,11 @@ impl LinuxEntry {
         }
         let mut code = [0; 20];
         code.copy_from_slice(&start[..20]);
-        Ok(Self { size, code })
+        Ok(Self {
+            size,
+            code,
+            arguments: Arguments::read(start, size)?,
+        })
     }
 }
 
@@ -28,6 +35,10 @@ pub(super) fn demand(
     claim: &str,
     pay: &str,
 ) -> Result<String, String> {
+    if let Some(args) = launch.arguments {
+        args.validate(root, kernel)?;
+        return Ok(args.demand(launch, claim, pay));
+    }
     if kernel != Kernel::Linux || !Entry::fixed_room(root) {
         return Err("a process proof needs a Linux entry with one fixed byte room".into());
     }
@@ -39,7 +50,10 @@ pub(super) fn demand(
     ))
 }
 
-pub(super) fn proofs(launch: LinuxEntry, pay: &str) -> String {
+pub(super) fn proofs(launch: LinuxEntry, pay: &str, root: &Function) -> String {
+    if let Some(args) = launch.arguments {
+        return args.proofs(launch, pay, root);
+    }
     let size = launch.size;
     let at = PROCESS.find("theorem records_bind").unwrap();
     let steps = &PROCESS[at..];

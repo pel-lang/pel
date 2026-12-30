@@ -237,6 +237,7 @@ impl Build<'_, '_> {
     }
 
     pub(super) fn write_element(&mut self, access: &Element, x: &Expr) -> Result<()> {
+        self.graph.regs[access.view].assignment_base = true;
         let moved = match &x.kind {
             Kind::Call(f, _, args, false) if f == "move" && args.len() == 1 => Some(&args[0]),
             _ => None,

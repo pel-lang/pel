@@ -110,3 +110,56 @@ fn a_physical_history_cannot_supply_source_preconditions_or_public_ghost_results
         assert!(matches!(prefixes(&source,None),Err(s) if s.contains("history")));
     }
 }
+
+#[test]
+fn a_selection_before_an_output_preserves_the_source_join_and_write() {
+    let src = r"system fn write(file: usize, data: &[u8]) -> (usize, error) with io
+    requires file < 4294967296
+    ensures result.0 <= data.len(), result.1 != 0 ==> result.0 == 0
+    = linux 64(file, data, data.len());
+
+fn run(data: &mut [u8], flag: usize) -> usize with io {
+    let mut tag = 0;
+    for i in 0..data.len() {
+        let c = data[i];
+        if c == 0 { tag = 1; }
+        else if flag == 0 { tag = 2; }
+        else { tag = 3; }
+        data[i] = tag;
+    }
+    let (n, code) = write(1, data);
+    if code != 0 { return 0; }
+    return n;
+}";
+    let check = |src: &str| {
+        let image = compile(src, Goal::Image).unwrap().image;
+        let full = events(src).unwrap();
+        let partial = prefixes(src, None).unwrap();
+        for (mode, selected) in [(Goal::Events, full), (Goal::Prefixes(None), partial)] {
+            let unit = compile(src, mode).unwrap();
+            assert_eq!(unit.image, image);
+            assert_eq!(unit.reference, selected.reference);
+            assert_eq!(unit.demands, selected.demands);
+        }
+    };
+    check(src);
+    let chain = "c == 0 { tag = 1; }
+        else if flag == 0";
+    for guard in [
+        "flag == 0 && c == 9",
+        "flag == 0 || c == 9",
+        "flag == 0 && i == 0 && c == 9",
+    ] {
+        check(&src.replace(chain, guard));
+    }
+    for stale in [
+        src.replace("flag == 0", "flag != 0"),
+        src.replace("data[i] = tag", "data[i] = 0"),
+        src.replace("write(1,", "write(2,"),
+    ] {
+        assert_ne!(
+            prefixes(src, None).unwrap().reference,
+            prefixes(&stale, None).unwrap().reference
+        );
+    }
+}

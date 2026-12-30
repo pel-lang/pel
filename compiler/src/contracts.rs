@@ -1,3 +1,5 @@
+mod exact;
+
 use crate::ir::{Graph, Signature, WORD};
 use crate::tree::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -182,9 +184,14 @@ pub(crate) struct Frame {
     pub hi: Term,
 }
 
+pub(crate) fn policy(f: &Function, inputs: &[Type]) -> Result<Contract> {
+    let names = f.inputs.iter().map(|(n, _)| n.clone()).collect();
+    validate_terms(f, names, inputs, f.result, BTreeSet::new())
+}
+
 pub(crate) fn declaration(f: &Function, frame: &Expr) -> Result<(Contract, Frame)> {
-    let (names, inputs): (Vec<_>, Vec<_>) = f.inputs.iter().cloned().unzip();
-    let contract = validate_terms(f, names, &inputs, f.result, BTreeSet::new())?;
+    let inputs: Vec<_> = f.inputs.iter().map(|(_, ty)| *ty).collect();
+    let contract = policy(f, &inputs)?;
     let effect = checked_frame(&contract, &inputs, f.result, frame)?;
     Ok((contract, effect))
 }
@@ -344,7 +351,7 @@ impl<'a> Scope<'a> {
                 }
                 (a.ty, Node::Old(Box::new(a)))
             }
-            Kind::Forall(var, l, h, body) if self.post && !entry => {
+            Kind::Forall(var, l, h, body) if !entry => {
                 if matches!(var.as_str(), "result" | "error")
                     || self.args.contains_key(var.as_str())
                     || self.names.contains(&var.as_str())
@@ -387,6 +394,22 @@ pub(crate) fn same(a: &Term, b: &Term) -> bool {
             op == other && same(x, u) && same(y, v)
         }
         _ => false,
+    }
+}
+
+pub(crate) fn forward_offset(index: &Term) -> Option<&Term> {
+    let Node::Binary(Binary::Add, a, b) = &index.node else {
+        return None;
+    };
+    let offset = match (&a.node, &b.node) {
+        (Node::Bound(0), _) => b,
+        (_, Node::Bound(0)) => a,
+        _ => return None,
+    };
+    match &offset.node {
+        Node::Input(_) if offset.ty.number() => Some(offset),
+        Node::Literal(_) | Node::Length(_) => Some(offset),
+        _ => None,
     }
 }
 
@@ -586,6 +609,29 @@ fn write_clauses(decl: &mut String, kind: &str, terms: impl Iterator<Item = Stri
 }
 
 pub fn page(g: &Graph, stack: u64) -> Result<String> {
+    render_page(g, g.symbol(), stack, false)
+}
+
+pub fn exact_result(g: &Graph, stack: u64) -> Result<String> {
+    render_page(g, g.symbol(), stack, true)
+}
+
+pub fn entry(g: &Graph, symbol: &str, exact: bool) -> Result<String> {
+    if symbol != g.symbol() && (g.contract.selected.is_some() || symbol != g.body_symbol()) {
+        return Err("unexpected contract symbol".into());
+    }
+    render_page(g, symbol, 0, exact)
+}
+
+fn render_page(g: &Graph, symbol: &str, stack: u64, exact: bool) -> Result<String> {
+    if exact && g.contract.selected.is_some() {
+        return Err("a selected declaration cannot be strengthened".into());
+    }
+    let extra = if exact {
+        exact::clauses(g)?
+    } else {
+        Vec::new()
+    };
     g.require_plain_image()?;
     if let Some(claim) = &g.contract.selected {
         if claim.stack != Some(stack) {
@@ -593,7 +639,10 @@ pub fn page(g: &Graph, stack: u64) -> Result<String> {
         }
         return Ok(claim.text.clone());
     }
-    if g.sig.effects != Effects::Pure || !g.sig.public || g.contract.post.is_empty() {
+    if g.sig.effects != Effects::Pure
+        || !g.sig.public
+        || (g.contract.post.is_empty() && extra.is_empty())
+    {
         return Err("expected a pure public operation with a postcondition".into());
     }
     let ResultType::Value(ty) = g.sig.result else {
@@ -608,18 +657,29 @@ pub fn page(g: &Graph, stack: u64) -> Result<String> {
         .collect::<Result<Vec<_>>>()?;
     let mut decl = format!(
         "fn {}({}) -> {}\n    stack {stack}",
-        g.symbol(),
+        symbol,
         args.join(", "),
         page_type(ty)?
     );
-    let pre = g.contract.pre.iter().map(|term| term.display(&g.contract));
-    let post = g
+    let pre: Vec<_> = g
+        .contract
+        .pre
+        .iter()
+        .map(|term| term.display(&g.contract))
+        .collect();
+    let mut post: Vec<_> = g
         .contract
         .post
         .iter()
-        .flat_map(|term| consequences(term, &g.contract));
-    write_clauses(&mut decl, "requires", pre);
-    write_clauses(&mut decl, "ensures", post);
+        .flat_map(|term| consequences(term, &g.contract))
+        .collect();
+    for goal in extra {
+        if !post.contains(&goal) {
+            post.push(goal);
+        }
+    }
+    write_clauses(&mut decl, "requires", pre.into_iter());
+    write_clauses(&mut decl, "ensures", post.into_iter());
     decl.push_str(";\n");
     Ok(decl)
 }

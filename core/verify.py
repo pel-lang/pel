@@ -1,4 +1,5 @@
 import argparse
+import atexit
 import contextlib
 import fcntl
 import functools
@@ -51,6 +52,10 @@ class Rejected(Exception):
     @property
     def whole(self):
         return "\n".join(filter(None, [str(self), self.inner]))
+
+
+class OpenCondition(Rejected):
+    pass
 
 
 FRAME = r"spec_\w+_(?:same|tests|near|when|move\d+)"
@@ -281,7 +286,8 @@ def invoke(*args, home=None, early=None, env=None):
         out.seek(0)
         told = out.read()
     if p.returncode:
-        raise Rejected(
+        opened = p.returncode == 3 and len(args) > 1 and args[1] == "--report-open"
+        raise (OpenCondition if opened else Rejected)(
             (said or told).decode(errors="replace").rstrip()
             or f"{args[0]} stopped with {p.returncode}"
         )
@@ -557,23 +563,47 @@ def model_lock(shelf, mode):
         os.close(fd)
 
 
+def expected_model(names):
+    try:
+        pins = json.loads((HERE / "proof/model.json").read_bytes())
+    except (OSError, ValueError):
+        return None
+    expected = {}
+    keys = []
+    for name, texts in names:
+        key = identity(name, keys, texts, [])
+        row = pins.get(name) if isinstance(pins, dict) else None
+        if not isinstance(row, dict) or row.get("key") != key:
+            return None
+        if any(not isinstance(row.get(s), str) for s in (".lib", ".holproof")):
+            return None
+        expected[name] = row
+        keys.append(key)
+    return expected
+
+
 def basis(prover, theories, model=MODEL, *, read=Path.read_bytes):
     inputs = dict(theory_files(theories, model, read=read))
     program = prover.worker.program
     names = [[name, [digest(text) for text in texts]] for name, texts in inputs.items()]
-    shelf = program.parent / "model"
-    place = shelf / identity("model", stamp(program), names)
+    root = shared_cache() if (ROOT / "MANIFEST.json").is_file() else program.parent
     fresh = os.environ.get("PEL_MODEL") == "0"
     previous = None
-    if not fresh:
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            with model_lock(shelf, fcntl.LOCK_SH):
-                previous = place.stat()
-                return borrow(prover, place, model)
+    if root is not None:
+        shelf = root / "model"
+        place = shelf / identity("model", stamp(program), names)
+        expected = expected_model(names) if not fresh else None
+        if expected:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                with model_lock(shelf, fcntl.LOCK_SH):
+                    previous = place.stat()
+                    return borrow(prover, place, expected)
     proofs = []
     for name, texts in inputs.items():
         node, _ = prover.build(name, proofs, texts)
         proofs.append(node)
+    if root is None:
+        return proofs
     if fresh:
         if shelf.is_dir():
             with model_lock(shelf, fcntl.LOCK_SH):
@@ -601,18 +631,15 @@ def compare(place, proofs):
             )
 
 
-def borrow(prover, place, model):
-    rows = json.loads((place / "index.json").read_text())
+def borrow(prover, place, expected):
+    if json.loads((place / "index.json").read_bytes()) != expected:
+        raise ValueError("the stored model differs from the selected theories")
     folder = Path(tempfile.mkdtemp(dir=prover.store, prefix="model-"))
     proofs = []
-    for name in model:
-        row = rows[name]
+    for name, row in expected.items():
         for suffix in (".lib", ".holproof"):
             file = folder / (name + suffix)
-            try:
-                os.link(place / file.name, file)
-            except OSError:
-                shutil.copyfile(place / file.name, file)
+            shutil.copyfile(place / file.name, file)
             if stamp(file) != row[suffix]:
                 raise ValueError(f"{file.name} changed")
         trace = folder / (name + ".holproof")
@@ -625,7 +652,7 @@ def borrow(prover, place, model):
 def keep(shelf, place, proofs, previous):
     if previous is None and place.exists():
         return
-    shelf.mkdir(exist_ok=True)
+    shelf.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=shelf) as name:
         staging = Path(name)
         folder = staging / "model"
@@ -737,6 +764,10 @@ def filled(found, error):
     return Rejected(head[0] + ("\n  " if head[1] else "") + full[0], str(error))
 
 
+def unsolved(number, message):
+    return re.search(rf": checked_{number}: (?:line \d+: )?(?:unsolved goal|close: close: false when )", message)
+
+
 def explained(error, origins, reasons, given):
     message = str(error)
     if not isinstance(error, Unplaced):
@@ -773,10 +804,18 @@ def explained(error, origins, reasons, given):
                 known = ["  known:", *(f"  {note}" for note in known)] if known else []
                 hints += parting(line, goal, reasons)
                 more = others(number, origins, reasons)
-                return Rejected("\n".join([info, *known, *hints, *more]), message)
+                kind = OpenCondition if unsolved(match[1], message) else Rejected
+                return kind("\n".join([info, *known, *hints, *more]), message)
     if not given and (text := stopped(message, origins, reasons, error.scripts)):
         return Rejected(text, message)
-    return Rejected(placed(message, reasons, given), message)
+    text = placed(message, reasons, given)
+    if given and re.match(
+        r"\S*/candidate\d+\.thy: line \d+: go\d+: line \d+: "
+        r"(?:arith: arith cannot prove this(?:\n|$)|close: close: false when )",
+        message,
+    ):
+        return OpenCondition(text, message)
+    return Rejected(text, message)
 
 
 def stopped(message, origins, reasons, scripts):
@@ -1012,13 +1051,21 @@ def build_native(binary):
     return out
 
 
+@functools.cache
+def local_checker_directory():
+    folder = tempfile.TemporaryDirectory(prefix="pel-checker-")
+    atexit.register(folder.cleanup)
+    return Path(folder.name)
+
+
 def proved_native(binary):
     home = HERE / "examples/checker/proved" / SYSTEM
     used = (*sorted(home.iterdir()), HERE / "proved.py", HERE / "program.py")
     key = digest("".join(digest(p.read_bytes()) for p in used).encode())
-    out = (binary / f"proved-{key[:16]}").resolve()
+    dest = local_checker_directory() if (ROOT / "MANIFEST.json").is_file() else binary
+    out = (dest / f"proved-{key[:16]}").resolve()
     if not out.exists():
-        with tempfile.TemporaryDirectory(dir=binary) as folder:
+        with tempfile.TemporaryDirectory(dir=dest) as folder:
             fresh = Path(folder) / "holrecords"
             invoke(sys.executable, "-IB", HERE / "proved.py", "link", fresh, home=binary)
             fresh.replace(out)
@@ -1284,6 +1331,7 @@ class Session(contextlib.ExitStack):
             self.transforms = Prover(left, self.store)
             self.assemblies = Prover(left, self.store)
             self.linker = read_theory(HERE / "proof/deliver.thy")
+            self.layout_linker = read_theory(HERE / "proof/deliver_layout.thy")
             self.compiler = Compiler(self.bin / "pel-core", self.store)
             self.selector = None
             self.watching = None
@@ -1611,9 +1659,11 @@ class Session(contextlib.ExitStack):
         linked=None,
         compact=False,
         replay=None,
+        binary=None,
         **metrics,
     ):
-        binary = folder / "body.bin"
+        if binary is None:
+            binary = folder / "body.bin"
         if self.group:
             for proof in expand(proofs):
                 if stamp(proof.path) != proof.sha:
@@ -1820,6 +1870,35 @@ class Session(contextlib.ExitStack):
             node, _ = self.policies.build(f"policy{i}", self.base, [selected])
             proofs.extend([node, supplied(f"caller{i}"), supplied(f"assembly{i}")])
         return proofs
+
+    def linked_execution(self, bundle, source, image):
+        with self.lock:
+            proofs = self.submission(bundle, bundle, source, None, None, None, (), False)
+            for i in range(len(self.base), len(self.base) + 2):
+                proof = proofs[i]
+                path = bundle / proof.path.name
+                shutil.copyfile(proof.path, path)
+                proofs[i] = replace(proof, path=path)
+        expected = digest(source), digest(image)
+
+        def place(current, linked, image=None):
+            with self.lock, contextlib.ExitStack() as files:
+                binary = bundle / "body.bin"
+                actual = digest(current), digest(binary.read_bytes())
+                if actual != expected:
+                    raise Rejected("the selected source or image changed")
+                if image is not None and digest(image) != expected[1]:
+                    temp = files.enter_context(tempfile.TemporaryDirectory(dir=self.store))
+                    binary = Path(temp) / "body.bin"
+                    binary.write_bytes(image)
+                try:
+                    return self.accept(
+                        bundle, proofs, current, time.perf_counter(), "received", linked=linked, binary=binary
+                    )
+                except Refused as error:
+                    raise broken(error, DAMAGED) from error
+
+        return place
 
     def linked_claim(self, bundle, interface, image):
         with self.lock:
@@ -2069,9 +2148,11 @@ class Session(contextlib.ExitStack):
             if client is not None and (not hit or hits < 2):
                 replay.start(proofs)
             join_start = time.perf_counter()
-            if client is not None:
+            layout = b"theorem exact_image: layouts request\n" in (folder / "candidate.thy").read_bytes()
+            if client is not None or layout:
+                linker = self.layout_linker if layout else self.linker
                 delivered, shared = self.linked_delivery.build(
-                    "delivery", proofs, [self.linker], "delivered"
+                    "delivery", proofs, [linker], "delivered_layout" if layout else "delivered"
                 )
             else:
                 shared = self.template is not None

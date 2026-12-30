@@ -42,6 +42,18 @@ A buffer owns zero or more initialized elements. A resize takes an editable owne
 
 A request that changes the size of heap storage is an observable operation, even if the caller uses only its status. Valid growth requests the new byte size once. Shrinking a buffer of plain elements to a shorter nonempty buffer also requests its new size. For elements that own storage, a shorter nonempty buffer retains its backing allocation after destroying the removed suffix. A request with unchanged size does nothing. An empty result from a failed request must be distinguished from a successful empty buffer. An owned value with no remaining uses still owes cleanup. These requirements do not constrain compiler-created temporaries invisible to the program. Run `sh tests/allocation.sh` to test failure at each request with both the normal allocator symbols and the testing interface.
 
+For a counted loop over complete records, checked range analysis can use a successful division by a constant width. If the count is the number of whole records in a view, the count times the width fits in that view. A checked comparison before the loop can establish the same fact. The compiler carries these bounds through the loop header using the saved count and fixed input values or immutable view lengths. Header subtraction, narrowing and accesses to other buffers still need their own bounds.
+
+Optional search can skip the initial zero stores for a fresh integer buffer when the next counted loop writes every element before any read of its contents or another observable operation. The loop must start at zero, reach the allocation length and write one complete element at the current index on each iteration. An unresolved check, call, early exit, view of the contents or read from the destination keeps the initial stores. Allocation requests, failure behavior and later growth are unchanged. Use `--without-search` to retain ordinary initialization. This optimization has no machine proof.
+
+## Local arrays
+
+Use `let mut bins = local_array[usize](256);` to bind a fresh exclusive slice of 256 zeroed words. The length must be a positive integer literal or a named integer constant. The element type must be `u8`, `u16`, `u32`, `u64` or `usize` after specialization. Functions and operation parameters cannot be named `local_array`. Local bindings can. Use the call as the complete initializer of a mutable binding. It needs no effect annotation and has no allocation or recoverable failure. Every access follows the usual slice bounds, conversion and borrowing rules. A helper may return a loan to the enclosing function. No loan into this storage may escape the declaring function.
+
+The compiler reserves fixed space in the function frame and initializes the slice where its declaration executes. An unused declaration can disappear. Put declarations outside loop bodies. A helper called from a loop can use a fresh array on each invocation. The compiler rejects declarations in directly or indirectly recursive functions. It counts each declaration, even in different branches, rounded up separately to eight bytes. The total per function may be at most 2,048 bytes.
+
+A function that emits local arrays has a 4,096-byte frame limit including outgoing arguments, register spills, saved registers and compiler scratch. If optional search exceeds the limit the build retries ordinary code generation. A frame that still exceeds the limit causes a build error. The caller must supply enough stack for the full call chain. Machine page and proposal export remain unavailable for these functions and their callers.
+
 ## Scalar constants
 
 Declare a value at module scope with `const MASK: u32 = (1 << 31) | 0x400;`. Use `use flags: MASK as ACTIVE;` in a named project. The declared scalar type may be `bool`, `u8`, `u16`, `u32`, `u64` or `usize`. A decimal or hexadecimal numeral must fit a 64-bit word. Hexadecimal uses `0x` or `0X` followed by digits without separators. An initializer may use other constants in any order, grouping, logical negation and scalar binary operators. Arithmetic promotes to a word and the result must fit the declaration. Both sides of a logical initializer must be well defined. Cycles, calls, reads from runtime storage and failed arithmetic reject the selected program.
@@ -67,11 +79,11 @@ fn label(known: bool) -> &[u8] {
 
 Static initializers may use other byte constants, ranges, lengths, indexing and explicit byte fields. Invalid bounds or widths reject the declaration. Operations inside functions use the usual slice checks. A view can travel through a generic function or a field of a private result. It grants no mutation, transfer or release rights. If the same result can also come from an argument, the caller keeps that argument loan for the lifetime of the result. Two different argument origins remain an error.
 
-A generated unit keeps its own read-only data. Equal byte sequences may share storage. A body edit replaces the data with its unit. Changing a selected constant rebuilds the selection. Contracts and receiver declarations cannot refer to static byte views. A scalar computed in a constant initializer still projects as its value. The machine page and proposal commands refuse functions that use static byte storage directly or through another call. See `tests/literals.pel` for a hexadecimal formatter and binary field checks.
+A generated unit keeps its own read-only data. Literal roots start at eight-byte boundaries. A constant subrange keeps the same alignment as a runtime slice of the same bytes, including through nested ranges. Equal byte sequences may share storage when their start offsets agree modulo eight. A body edit replaces the data with its unit. Changing a selected constant rebuilds the selection. Contracts and receiver declarations cannot refer to static byte views. A scalar computed in a constant initializer still projects as its value. The machine page and proposal commands refuse functions that use static byte storage directly or through another call. See `tests/literals.pel` for a hexadecimal formatter and binary field checks.
 
 ## Machine boundary
 
-Views enter as a pointer and a count of naturally aligned elements in valid storage with fewer than 2^63 bytes. A mutable view grants exclusive access. Inputs to public functions must satisfy their type and separation rules. Scalar arguments are words with the declared domains. A pair of words carries a fallible result. The program adapter maps nonzero status to process exit 1. I/O retries an interrupted transfer. The target is little-endian AArch64 with a 64-bit libc ABI. Use the host target or `--target aarch64-linux-gnu` and link an object on that system.
+Views enter as a pointer and a count of naturally aligned elements in valid storage with fewer than 2^63 bytes. A mutable view grants exclusive access. Inputs to public functions must satisfy their type and separation rules. A public entry takes `u8`, `u16` and `u32` from the low 8, 16 and 32 bits of each argument word. A `bool` uses the low byte, which must be 0 or 1. The entry discards the upper bits before checking any precondition. Private calls pass values already in their declared domains. A pair of words carries a fallible result. The program adapter maps nonzero status to process exit 1. I/O retries an interrupted transfer. The target is little-endian AArch64 with a 64-bit libc ABI. Use the host target or `--target aarch64-linux-gnu` and link an object on that system.
 
 Preconditions are checked on entry by default. `--assume-inputs` permits the backend to rely on declared preconditions at external boundaries with no internal callers. It is unsuitable for an unchecked call. Internal guards remain. Typed postconditions store intended obligations, including entry snapshots and bounded quantifiers. None is fed to the optimizer as an assumption. The `page` command projects a small pure fragment with an explicit stack claim. A receiver must choose and understand the resulting proposition. An accepted proof speaks about the supplied machine bytes under that proposition. It does not certify the compiler, the source translation, library calls, the linker, unproved callers or the rest of an executable.
 
@@ -125,20 +137,92 @@ The compiler drops recursive dependencies and revisits affected callers
 after an edit. See [slice views](../lib/slice.pel) and their use in the
 [frame decoder](../examples/deframe/main.pel).
 
-A [choice body](../docs/programming.md#choosing-an-implementation) gives
-the compiler freedom to pick a result satisfying a relation. The search
-collects possible values at the boundaries of affine comparisons. It
-substitutes each value into the original conditions, optionally splitting
-the input domain on a comparison. It also checks bounds on intermediate
-word operations along each path. The search has fixed limits on terms,
-splits and proposals. Each proposed body goes through the same typed
-lowering and native code generator as a handwritten body. The compiler
-ranks distinct instruction sequences by the size of the standalone
-checked function, keeping the first proposal on a tie.
+### Preserving behavior
+
+An optimization must preserve the [written implementation](../docs/programming.md#what-a-contract-permits)
+on every input the caller is allowed to supply. This includes the chosen
+result when the contract admits several, observable memory and I/O effects,
+and failures in their original order. A new allocation can fail. A lookup
+that returns a later equal key can change the result. Either change needs
+a justification beyond satisfaction of a weak postcondition.
+
+A top-level `requires forall i in lo..hi: test` checks the predicate for
+each index from `lo` to `hi` excluded. An empty range passes. The bounds
+and the body of the test retain their arithmetic and access checks.
+An established order on a shared slice can turn a first-match scan into
+an interval search. A prior validation may also discharge a helper’s
+entry check if every path to the call establishes the required relation
+on the same data. Writes through a separate exclusive loan preserve that
+fact. An unproved postcondition supplies no such guarantee.
+
+The [line index](../examples/location/) exercises this across a batch
+of requests. For a stream of immutable keys, the compiler can overlap
+independent lookups and save their positions in private stack storage.
+Only in-bounds reads with no observable effects may run ahead. Checks
+on the requests and writes to the result stream keep their source order.
+The [record reader](../examples/records/) uses a different schedule.
+One vector comparison can identify many delimiters. The program still
+processes them in increasing byte order.
+
+### Searching for scalar expressions
+
+With `--ranges`, the compiler can search for a cheaper implementation of
+a small pure function returning a word. Program builds enable this pass.
+It follows paths through the typed graph. Equalities on those paths
+suggest ways to express the same value with fewer operations. For
+example, a check of `free == size - used` lets the compiler consider
+returning `free` in place of a second subtraction. It also looks for
+simpler comparisons by cancelling common terms and scale factors.
+Postconditions can suggest additional expressions and comparisons.
+Each must be justified by the computation and its checked conditions.
+
+The pass must account for every path, including arithmetic checks.
+It keeps the entry guards, rules out failures in the replaced code and
+establishes equality with the original return on each path. A candidate
+must take fewer bytes after register allocation and encoding. Its longest
+return path must fit within the shortest original one. If search runs
+out of work budget or a candidate cannot be emitted, the compiler can
+still emit the original body. Use `object --ranges --without-search` to
+compare both versions with the other range optimizations enabled.
+
+The separate `proposal` command can suggest a body for a contract.
+It produces text for review. It never supplies a missing implementation
+during a build.
 
 The analysis tracks empty buffer descriptors. A private function can use this fact when all possible call sites supply an empty owner or a loan of one. A change of a caller can invalidate an assumption in a callee even when its source is unchanged. The resident generator includes those assumptions in code identity.
 
-This optimization pass is an untrusted producer. Its local derivation only justifies a choice of code generation within the compiler. It confers no authority to execute an image as verified code. The machine verifier does not consume these derivations. The original preconditions and the exact final machine bytes remain the two inputs to independent reception.
+These compiler analyses carry no authority in the verifier. Independent
+replay checks the submitted machine instructions against the selected
+declaration. If the declaration allows several results, a proof of that
+declaration alone cannot tell which one the author chose.
+
+`pel check DIR NAME --exact-result` asks the front end for a stronger
+declaration. It walks the typed graph before optimization, including
+arithmetic checks on the path to each return. It retains all existing
+postconditions. The output uses the ordinary component interface, so
+a recipient can inspect or supply the expected equations and replay
+the linked proof without running the search. This translation handles
+bounded scalar computations, checked reads from immutable integer
+slice parameters, a single counted first-match search or a prefix
+update. A packed read projects to a sum of bytes weighted by their
+positions in the specified byte order. A failed check enters the
+handler before evaluating any byte. The projection retains each
+unhandled bounds check as an obligation.
+
+For a search it follows one symbolic iteration of the original loop and
+checks the cursor update, both returns and the conditions needed to
+evaluate the test. The declaration states the bounds, the predicate at a
+hit and its negation over the preceding range. The pass runs independently
+of the optimizer’s choice of search algorithm.
+
+For a prefix update, each iteration writes one integer at its own
+index. A read of that cell before the write uses its entry value.
+The declaration relates the updated prefix to the inputs and states
+that every cell outside the prefix is unchanged. A condition on
+entry never discharges a condition on exit, even when the two look
+identical. See the
+[programming guide](../docs/programming.md#checking-the-result-of-the-body)
+for the supported inputs and limits.
 
 ## Cleanup
 
@@ -153,6 +237,16 @@ Unsigned scalar storage now admits 8, 16, 32 and 64 bits. In this version, gener
 A byte slice also admits an unsigned field with a byte offset and explicit byte order. Read `src[i: be u32]` to decode four bytes in big-endian order. Use `dst[j: le u32] = v` for the reverse operation in little-endian order. A generic body can write `dst[j: le T]` when instantiated with an unsigned width. A `take` reads the old field and zeros exactly those bytes. No wider alignment is required. Each access needs all its bytes in the current slice and each write needs exclusive access to all of them. No atomicity is implied. On assignment, evaluate the destination view, byte offset and value, check conversion and finally check the byte range before writing. No write is issued if these checks fail. Earlier expression effects stand.
 
 Use the same form in a contract. A field expression denotes its constituent unsigned bytes combined with shifts and bitwise union. Page export expands the expression using ordinary byte indices. A separately selected machine contract must still be proved on the final bytes. See `programs/bytes.pel` for ordering unaligned binary keys of arbitrary length.
+
+### Little-endian views
+
+`le_view[T](bytes)?` borrows a byte slice as a shared `&[T]` on the little-endian AArch64 targets. Choose `u8`, `u16`, `u32`, `u64` or `usize`. For an element of width `w`, the view has `bytes.len() / w` elements. Reading element `i` gives the same value as `bytes[w * i: le T]`. Creating the view needs no allocation or data access.
+
+A nonempty slice needs both a start address and a byte count divisible by `w`. Either mismatch returns status 22. An empty slice always succeeds and uses a null pointer with count zero at call boundaries. Ordinary checks on the argument run first. For example, an invalid subrange fails with status 34 before the layout check.
+
+Pel aligns the start of byte literals, local arrays and standard heap buffers to at least eight bytes. A subrange changes the start by its byte offset. For bytes supplied by a caller or the operating system, including process arguments, the actual address determines alignment. Use individual byte fields for a format that permits arbitrary offsets.
+
+The view keeps the source loan. It can pass through a function or a record, and it cannot outlive its storage. Overlapping writes and changes to the owner must wait until the last use. A view of a local array cannot escape its function. Machine page export currently rejects functions using `le_view` and their callers.
 
 ## Alternative implementations
 
@@ -205,6 +299,8 @@ The example supplies a C test double. Link a separate implementation in its plac
 A buffer can hold unsigned values, records or other buffers. For example, `allocate[Buffer[u8]](n)?` creates `n` empty buffers. Owning elements stay private. A public slice cannot bring borrowed storage that purports to contain live owned allocations. Other options such as a view into a neighboring field, a nonzero default or a user destructor are outside the current model. A user-defined invariant must separately account for the default state. Types that refer to themselves through a buffer have a finite descriptor layout.
 
 On a shrinking resize, owned elements are destroyed from the end and their buffers in reverse field order. A nonempty parent may retain its physical storage. Emptying it releases the allocation. Later regrowth zeros the newly visible range. Expanding a buffer transfers existing descriptors without moving their payloads. Failure to acquire a larger parent leaves the previous ownership tree intact. Stored owners use a [bounded-stack traversal](destruction.md) through recursive fields. Its call depth depends on the static ownership graph. The machine claims for this storage, its users, the nested release code and the allocator remain open.
+
+For a complete `fn main` program, optional search can separate the owning descriptors of private sealed rows from their scalar fields inside the same allocation. A scan can then read adjacent scores without crossing each row's buffers. The two parts have power-of-two strides, and the scalar part takes at most half the row. Direct subviews of the row array, contiguous record arguments and exposure through a public or foreign interface keep the ordinary layout. The allocation size and count stay the same. Growth and nonempty shrink can move scalar data, so this choice can cost more when resizing often or reading both parts together. Use `bin/pel build --without-search` to compare ordinary storage and code generation. This choice has no machine proof.
 
 ## Disjoint views
 
@@ -296,7 +392,7 @@ The rule consumes no bytes, generates no destructor and needs no allocation perm
 
 `--abi fields` expands records into individual leaves. `--abi indirect` stores each record in the layout used for its elements in a contiguous buffer. A private parameter or result occupies a single address at a call boundary. `--abi mixed` keeps that representation for exclusive parameters and for other records whose layout takes more than sixteen bytes. It passes the remaining records as individual leaves. Layout, propagation and cleanup are decided before this choice. The external entry points only accept scalar and slice parameters and have the same ABI across all three.
 
-Arguments are evaluated from left to right. A shared record captures the values of its fields, including slice descriptors. A loan of a slice continues to govern the memory it designates. The implementation may use a stable address directly if the later arguments and callee preserve that observation. Otherwise it takes a copy from the captured values. The address of an exclusive record points into its original storage, including when that storage is an element at a checked index. A change that precedes an error therefore remains visible. A by-value argument occupies private storage. Transferring ownership clears the caller's copy and delegates cleanup to the callee.
+Arguments are evaluated from left to right. A shared record captures the values of its fields, including slice descriptors. A loan of a slice continues to govern the memory it designates. A temporary argument or indexed read holds that loan while later arguments or the index are evaluated. An overlapping write in that interval is rejected, just as it would be for a named view. The implementation may use a stable address directly if the later arguments and callee preserve that observation. Otherwise it takes a copy from the captured values. The address of an exclusive record points into its original storage, including when that storage is an element at a checked index. A change that precedes an error therefore remains visible. A by-value argument occupies private storage. Transferring ownership clears the caller's copy and delegates cleanup to the callee.
 
 After a move, the destination can reuse the old slot or a complete frame in the same field order. Fresh results can use private caller storage during construction if no consumer can observe incomplete values. On failure outstanding owners are released and the caller cannot use a partially constructed result.
 

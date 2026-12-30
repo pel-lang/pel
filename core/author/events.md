@@ -64,7 +64,7 @@ transfers no bytes.
 ## Linux program entry
 
 Use [`--process`](../README.md#from-program-entry-to-the-exit-request)
-to include the launcher in a proof. This form takes one public
+to include the launcher in a proof. The simplest form takes one public
 `fn` with a single `&mut [u8]` parameter and a `usize` result. Its
 `--room` names that parameter and supplies a nonzero 32-bit length.
 The entry has no command line.
@@ -77,7 +77,7 @@ An old receipt from a sender cannot select those inputs for you.
 The readers check the ELF header, load segments, entry address,
 system instruction, the complete function immediately following it
 and the absence of extra executable bytes after that function. They
-compare the first five instructions and the room size to the local
+compare the first five words and the room size to the local
 proof obligations. Both the ordinary body and the linked program
 must match. The ELF loader is assumed to set up the specified
 segments, with the code protected and the room initially zero.
@@ -96,6 +96,97 @@ initial length and `receipt.Linked` identifies the entire ELF file.
 Changing only the room size can preserve the body hash while
 invalidating the process proof. The `system` fields report the
 assumptions about replies and the omission of unused model fields.
+
+### Reading the initial command line
+
+To pass a conventional `args: &[u8]` first parameter, build the standalone
+Linux program with `--fixed-start`. [argv_bytes.pel](../examples/argv_bytes.pel)
+requests one write of the whole command line. It returns 0 if complete,
+1 on error and 2 on a short write.
+
+```sh
+src=core/examples/argv_bytes.pel
+pel build "$src" argv_bytes --system linux --fixed-start -o argv_bytes
+pel check "$src" argv_bytes --process --program argv_bytes --out argv_proof
+pel verify argv_proof "$src" argv_bytes --process --program argv_bytes --python
+```
+
+On Linux ARM64, `./argv_bytes a ""` requests the bytes
+`./argv_bytes\0a\0\0`, including the program name and the last NUL.
+With zero arguments the entry supplies a null pointer and length zero.
+Following `args`, the function can take up to three `&mut [u8]` rooms.
+Give the size of each with `--room name=bytes` or let Pel choose them.
+Rooms are positive and packed in declaration order in a single
+zero-filled region at 0x10000000. Their total is at most 4294967295.
+An entry without rooms reserves one unused byte at that address.
+
+The [entry proof](../proof/entry_arguments.thy) starts at the ELF entry.
+It assumes the same protected code, zeroed writable region and reply
+rules as above, together with this [initial stack](../proof/argv.thy).
+
+* SP is aligned to 16 bytes and at or above the end of the region.
+  Starting there, readable little-endian 64-bit words hold a count
+  below 2³¹, that many argument pointers and a null pointer.
+* The argument strings occupy consecutive readable bytes in pointer
+  order, after the pointer table. Each consists of nonzero bytes and
+  one NUL. Their total size is below 2⁶³. Neither the table nor the
+  strings wrap the address space.
+
+The proof follows the actual loads, the scan of the last string and
+the register setup. It proves that this slice and the disjoint rooms
+meet the selected source entry conditions. The launcher relies on
+the stack layout and does no runtime validation. The environment and
+auxiliary vector are outside the slice. No extra readable or writable
+stack space below the initial SP is assumed. The function still needs
+an event proof and entry conditions provable for all such stacks,
+including the empty command line.
+
+At build time, Pel determines room sizes before it knows the command
+line. The builder currently refuses entry `requires` clauses that depend
+on `args`, even a bound on `args.len()` implied by the initial stack
+assumptions. Giving explicit `--room` sizes does not supply arguments.
+Check command-line conditions in the program body. Proving the entry
+conditions against a selected executable is a separate step.
+
+For this form `entry.rooms` gives the lengths, `entry.application` the
+address reached after the decoder and `receipt.Room` the entire region
+size. `receipt.Image` includes the 88-byte decoder followed by the
+ordinary function, while `receipt.Text` also covers the 24-byte entry.
+The first instruction skips two words encoding the room partition.
+The same `--process` and `--process --prefixes` distinction applies.
+
+### Checking the entry and helpers in one file
+
+`--locate-all` can label the retained helper spans in the same
+`--fixed-start` executable. [argv_tail.pel](../tests/argv_tail.pel)
+skips the program name and requests a write of the remaining arguments,
+including their NULs. The following commands check two different claims.
+
+```sh
+src=core/tests/argv_tail.pel
+pel build "$src" argv_tail --system linux --fixed-start --locate-all -o tail_args
+pel check "$src" argv_tail --process --program tail_args --out entry
+pel verify entry "$src" argv_tail --process --program tail_args --python
+pel check "$src" --retained argv_tail --program tail_args --out helpers
+pel verify helpers "$src" --retained argv_tail --program tail_args --python
+```
+
+The builder compares the labeled application bytes with an ordinary
+compilation. At file offset 4096 the 24-byte entry is unchanged. The
+entry symbol starts at 4120 and includes the decoder and application.
+The builder adds 4208 to each application-relative helper offset to
+get the file offset shown as `program.at`. A helper span can include
+its callees. For individual labels use `--locate NAME` or
+`--locate NAME+` to include the forward call span. `--isolate` changes
+how a function is compiled and cannot be used with `--fixed-start`.
+
+The process receipt covers execution from entry. It does not certify
+helper labels as independent entry points. The [retained group](../README.md#checking-all-labeled-helpers)
+checks labeled pure functions independently and reports the program
+status as open even if every selected helper passes. An internal helper
+can fail that check when its layout differs from a separate compilation.
+Compare `receipt.Linked` with the group's `executable` to confirm that
+both checks used the same file.
 
 ## Streams with no fixed end
 
@@ -185,11 +276,31 @@ bind an independently supplied artifact. Without either, verification
 checks the supplied image or the bytes in the bundle.
 
 Both modes support register arguments, loops and system declarations
-on one target. System calls return a payload and
-an error. Helper calls must remain in the ordinary code. This path
-excludes private stack data, tables, explicit stream or ghost parameters,
-and active ghost counters. As in the ordinary source selection,
-an unused model field in an imported declaration may be
-erased. For instance, a caller of `close` that does not observe
-`io.faults` gets no theorem about that counter. The physical call,
-status, buffer changes and control flow remain observable.
+on one target. System calls return a payload and an error. The proof
+needs each helper that performs I/O to remain a call. A pure helper
+can be inlined when the machine paths can be matched to its source
+steps, including any writes to borrowed memory. Private helpers can
+use narrow scalars and additional internal argument registers.
+
+An `--events` function can read literal bytes and tables embedded in
+its image. Its claim additionally requires permission to read the
+loaded image. The proof checks the literal bytes and keeps the
+image disjoint from writable storage. The following commands check
+the diagnostic that [disk_server](../examples/disk_server.pel) writes
+to standard error. Its write loop can retry on interruption, so this
+example checks prefixes.
+
+```sh
+src=core/examples/disk_server.pel
+pel build "$src" disk_server --system linux --isolate usage -o server
+pel check "$src" usage --entry disk_server --events --prefixes --program server --out diagnostic
+pel verify diagnostic "$src" usage --entry disk_server --events --prefixes --program server --python
+```
+
+Embedded tables remain outside `--process`. Both modes exclude private
+stack data, explicit stream or ghost parameters, and active ghost
+counters. As in the ordinary source selection, an unused model field
+in an imported declaration may be erased. For instance, a caller of
+`close` that does not observe `io.faults` gets no theorem about that
+counter. The physical call, status, buffer changes and control flow
+remain observable.

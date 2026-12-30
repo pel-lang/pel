@@ -84,6 +84,7 @@ pub(crate) struct Choices {
     pub transfers: BTreeMap<Label, super::transfer::Transfer>,
     pub slices: BTreeMap<Value, SliceCheck>,
     pub local: BTreeSet<Value>,
+    pub overwrites: BTreeSet<Value>,
     pub inferred: BTreeSet<Value>,
     flow: Flow,
     refinable: bool,
@@ -106,9 +107,12 @@ impl Choices {
                             )
                     })
         });
+        let removed = p.removable();
+        let overwrites = super::overwrite::select(g, &p.fresh, &removed);
         Self {
             refinable,
-            removed: p.removable(),
+            removed,
+            overwrites,
             quotients: p
                 .decisions
                 .iter()

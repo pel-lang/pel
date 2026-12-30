@@ -1,7 +1,10 @@
 # Install Pel
 
-Pel runs on a Mac with Apple silicon and on ARM64 Linux. There is no package yet,
-so you build it from the source. That takes one to five minutes.
+Pel runs on Apple silicon and ARM64 Linux. Build the current development
+version from source, or [use a binary distribution](distribution.md)
+built from the same source. The extracted `README.md` includes
+[offline examples and proof replay](offline.md). A local build takes one
+to five minutes.
 
 ```sh
 git clone https://github.com/pel-lang/pel
@@ -10,6 +13,8 @@ sh core/build.sh
 export PATH="$PWD/bin:$PATH"
 pel --version
 ```
+
+`pel --version` reports a digest of the five native tools and the recorded source revision when available.
 
 To build the tools, install Rust, Go 1.24 or later, Python 3.10 or later
 and a C toolchain with `cc` on your path. On macOS you need the command

@@ -308,8 +308,23 @@ Use `--program FILE` to check the function's placement. The rest of the
 executable stays open. This mode handles scalar and slice arguments and
 results of one to eight register words. It can also bind read-only
 tables stored in the function image. System effects,
-recursive calls, borrowed results and some optimized control flows
+recursive calls and some optimized control flows
 remain open. If the proof fails, you can still build and run the code.
+
+If a check suggests a longer proof search, add `--without haste` to
+`pel check`. For example, the multiplication used to locate a record
+in [`find_note`](examples/record_slots.pel) can need more search.
+
+```sh
+src=core/examples/record_slots.pel
+pel check "$src" find_note --execution --without haste --out lookup
+pel verify lookup "$src" find_note --execution --python
+```
+
+The extra search keeps the same code and proof obligations, including
+when `--entry` selects a function in a program. With `--execution`,
+`--events` or `--process`, `haste` is the only supported value of
+`--without`. Verification uses the same inputs as usual.
 
 #### Passing more than eight argument words
 
@@ -372,8 +387,20 @@ the two inlined comparisons in [`first_window`](examples/tcp.pel) still
 have separate source rules. A loop can use the expanded body of a
 helper that the enclosing function also calls directly. Both kinds of
 call have to prove the same helper relation. The compiler can prove
-some straight-line and branching expansions. More complex expansions
-can require a proof it cannot produce yet.
+some straight-line and branching expansions. In
+[`insert_note`](examples/record_slots.pel), several tests can end a
+ticket check early. Each path to that shared return must justify the
+same result before the caller can use it. More complex expansions can
+require a proof the compiler cannot produce yet.
+
+When a helper returns a borrowed slice, check a caller that uses it.
+For example, `pel check core/examples/read_note.pel read_note --execution`
+checks how `note_fields` splits a record into a key and a value. The
+proof checks the start and end of each slice in elements of its declared
+input. The caller uses those offsets in the range it passed to the
+helper. Two returned ranges of the same input must be disjoint if either
+allows writes. A helper that returns a slice cannot serve as the public
+entry.
 
 #### Checking several functions
 
@@ -511,6 +538,11 @@ against the supplied file. The proof follows the calls through both
 loops to the Linux `exit_group` request with the result of `run`.
 Building and checking work on a different host. Running the file needs
 Linux ARM64.
+
+For an entry taking `args: &[u8]` followed by up to three writable
+byte rooms, build with [`--system linux --fixed-start`](author/events.md#reading-the-initial-command-line).
+The process proof covers the decoder from the initial stack through the
+last argument's NUL and assumes readable consecutive argument strings.
 
 #### Checking a stream
 
@@ -872,15 +904,103 @@ intervening function, or for the surrounding program.
 
 The second check starts at `clear_scan` in the same executable. Extended
 labels can include other labeled entries and share a helper. If two
-spans cross, use a trailing `+` on both names. The proof decodes only
-the caller and its helpers and checks the lengths and exact contents
-of intervening bytes. Changing those bytes requires a fresh proof of
-the span.
+spans cross, use a trailing `+` on both names. A receipt with
+`Layout` set to true uses a [proof for all fillings](check/README.md#code-between-functions)
+of the same gaps. Both readers check the size of each gap and the exact
+instructions of the caller and its helpers, including call offsets.
+The receipt still names one concrete image and one executable. A saved
+bundle keeps its original image. To submit a replacement span explicitly,
+pass `--image FILE` to `pel verify` with the rebuilt program.
 
-This placement requires forward direct calls and the same instructions
-as the ordinary function apart from the call displacements. It does
-not handle a different calling convention, code with embedded tables
-or a separately supplied object.
+For a retained function, the compiler can allocate registers differently
+than it would for a standalone object. If the standalone instructions
+do not match, `pel check` tries the register allocation the compiler
+uses for private helpers. The proof must still establish the same source
+behavior from the ordinary argument registers. It covers the actual
+instructions and the targets of all forward direct calls. This also
+works for a shorter leaf function.
+
+For example, check the argument parser as compiled inside the JSON tool.
+
+```sh
+src=core/examples/json_lines.pel
+pel build "$src" json_lines --locate argument+ -o lines
+pel check "$src" argument --execution --entry json_lines --program lines --out parser
+pel verify parser "$src" argument --execution --entry json_lines --program lines --python
+```
+
+This extra placement attempt requires arguments that fit in the ordinary
+argument registers. It cannot supply entry instructions to narrow scalar
+values or load extra words from the stack. It also leaves helpers that
+need extra stack space or separate constant tables open. With
+`--object`, the ordinary object must still match.
+
+### Checking all labeled helpers
+
+Use `--locate-all` to keep the ordinary code and label eligible retained
+helpers. Each span includes the code through the last helper it calls,
+including any compiler-generated workers. A single check can then try
+every labeled pure function in the source.
+
+Labels use ASCII letters, digits and underscores, start with a letter
+or underscore and have at most 255 characters. Automatic labeling skips
+other names, including internal worker names. Linux reserves `_start`.
+macOS reserves `main` and `_mh_execute_header`, plus `pthread_create`
+and `pthread_join` when the program takes a thread room. Explicit
+`--locate` requests for unsupported or reserved names fail. Helpers named
+`spawn` or `finish` can be labeled even in threaded programs.
+
+```sh
+src=core/examples/json_lines.pel
+pel build "$src" json_lines --locate-all -o lines
+pel check "$src" --retained json_lines --program lines --out proofs --json
+pel verify proofs "$src" --retained json_lines --program lines --python
+```
+
+The command returns a nonzero status if any selected function is open or
+there are no eligible labels. A partially successful check still saves the
+proved functions in `proofs/symbols`. Each bundle can be checked on its own.
+
+```sh
+pel verify proofs/symbols/escape "$src" escape --execution --entry json_lines --program lines
+pel check "$src" --retained json_lines --program lines --watch --json
+```
+
+The JSON result names the selected functions and their source locations.
+`unselected` lists the other declarations, including the entry, inlined
+functions and functions with effects. Only the claims with a receipt
+are checked. A helper may use a different calling convention in this
+program and fail its separate entry check. The entry and the program
+as a whole remain open even when all selected checks pass.
+On Linux, [combine `--fixed-start` with `--locate-all`](author/events.md#checking-the-entry-and-helpers-in-one-file)
+to label a command-line executable whose entry you can check separately
+with `--process`.
+
+To rebuild and check in one session, run
+
+```sh
+pel build "$src" json_lines --watch --prove --json -o lines
+```
+
+The build labels the retained helpers automatically. Use `--locate` to
+narrow the selection. Each successful build installs the executable
+immediately. Its background check emits a `retained` event with the
+same revision, source snapshot and executable digest. A newer edit
+can supersede a pending check. A failed build keeps the last executable
+and produces no proof event for the failed revision.
+
+With separate build and check commands, the check watcher reads the
+source and the executable on each change. Rebuild
+the labeled program after changing its code. When the selected source
+is unchanged, the watcher can reuse a proof for the same image or for
+a different filling of the same gaps. It checks the current span and
+its placement in the executable on every request.
+
+A repeated open condition appears with `diagnostic_reused` in JSON. For
+a changed image, the compiler first checks that the selected source,
+calling convention, offsets and instructions of the reachable functions
+are the same. The bytes between those functions may change. Reusing a
+diagnostic leaves the claim open and produces no receipt.
 
 ## Checking a page allocation in the executable
 
@@ -1031,6 +1151,40 @@ function may grow by at most one instruction per division removed.
 To compare plans with the same compiler, inspect `body.txt` and
 `facts.txt` from `pel-core compile` with and without `PEL_SCALE=1`.
 Passing `--without range` before `compile` also disables this pass.
+
+### Vector quotients and remainders
+
+Set `PEL_LANE_SCALE=1` for a second, independent experiment. In the
+example above, this setting processes 16 bytes at a time. Setting
+`PEL_SCALE=1` as well gives the scalar tail its own optimized division.
+
+```sh
+PEL_LANE_SCALE=1 pel build bins.pel bins --library -o lanes.o
+PEL_LANE_SCALE=1 pel check bins.pel bins --execution --object lanes.o --out lanes-proof
+pel verify lanes-proof bins.pel bins --execution --object lanes.o --python
+```
+
+This pass looks for independent writes on every iteration. It can
+combine arithmetic, masks and table lookups with division or remainder
+by a positive constant. The vectorizer checks the slice accesses,
+iteration order and lane widths. For instance, `(src[i] + 1) / 3` on
+a byte slice needs 16-bit lanes for the sum. At 255 the correct result
+is 85. Narrowing the sum to a byte before dividing would give zero.
+
+For each divisor the compiler tries a multiplier rounded up or down.
+The [lane proofs](proof/ratios.thy) establish exact division over the
+whole unsigned lane. `UMULL` and `UMULL2` form double-width products.
+A multiplier rounded down also needs a correction in that wider type.
+The proof checks the correction, high halves, shift and any subtraction
+for a remainder. The same source execution statement applies to both
+paths, including the original arithmetic preconditions. Short inputs
+and final partial blocks run the scalar loop without extra reads.
+
+This experiment supports 8-, 16- and 32-bit lanes. It leaves variable
+divisors, loop-carried sums and values needing 64-bit lanes to the
+ordinary planner. Larger code and extra setup may cost more on short
+inputs. The setting is off by default. Either `--without vectors` or
+`--without range` also disables it.
 
 ## Reading binary data
 
@@ -1225,18 +1379,21 @@ declaration for a call. The session can reuse the generated artifacts.
 to the independent receiver. Its `Hits` and `Files` count proofs with matching
 content and dependencies. A new session starts with empty proof caches.
 
-The proofs of the five model files are kept in `model/` next to the prover, so
-a new session does not prove them again. The key covers the prover and the
-text of every model file. The receiver of each session still replays these
-proofs from the start.
+Pel keeps the five proofs of its machine model in `model/` beside the
+prover in a checkout, or under the user cache in a distribution. The
+directory key covers the prover and every model input. Before reuse, Pel
+matches the input and dependency keys against `core/proof/model.json` in
+the selected toolchain. It copies the proof and library files into a
+private workspace and checks their digests there. A missing or different
+pin, index or file triggers fresh proofs. Each receiver still replays the
+proofs. The model definitions and pins belong to the trusted installation.
 
-The reuse assumes that nobody else writes to the folder of the prover. The
-files are checked against an index in the same folder. This finds damage, but
-not a stored model with other definitions and a matching index. The receiver
-does not find it either, because it only knows that the proofs are valid, not
-which theory files they come from. For a run that decides a release, set
-`PEL_MODEL=0`. The model is then proved from the theory files. The store is
-only compared with the result, and any difference is an error.
+Use `PEL_MODEL=0` for a release check. Pel proves the model from its
+sources and compares any available cache entry with the fresh result.
+To review the pins from a source checkout, run
+`python3 -ISB core/tests/model.py --cache-pins` after building the tools.
+Compare its output with `core/proof/model.json`. Review changes to the
+definitions separately before accepting new pins.
 
 An ordinary build first looks for a previous choice of machine image
 by the selected source and the requested `--without` options. On a possible

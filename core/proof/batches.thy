@@ -150,3 +150,17 @@ proof
   { intro; have same "j' = i" { arith }; rewrite [same, h3]; apply put_put_same; arith }
   { intro; apply put_put_above; arith }
 qed
+
+theorem transfer_octet: !k d s w m a h b out.
+  w = SUC k ==> a = d ==> b = s ==> h s < 256 ==>
+  store k (put m d (h s)) (a + 1) (load k h (b + 1)) = out ==>
+  store w m a (load w h b) = out
+proof
+  intro
+  have low "MOD (h s + 256 * load k h (s + 1)) 256 = h s"
+  { apply arith_mod "h s + 256 * load k h (s + 1)" "256" "load k h (s + 1)" "h s" >> arith }
+  have rest "DIV (h s + 256 * load k h (s + 1)) 256 = load k h (s + 1)"
+  { apply arith_div "h s + 256 * load k h (s + 1)" "256" "load k h (s + 1)" "h s" >> arith }
+  unfold_at h5 [put_def, h2, h3]
+  rewrite [h1, h2, h3, store_def, load_def, low, rest]; assumption
+qed

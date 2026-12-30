@@ -200,9 +200,6 @@ impl Build<'_, '_> {
         annotation: Option<Type>,
         x: &Expr,
     ) -> Result<bool> {
-        if self.lookup_name(name).is_some() || matches!(name, "result" | "error") {
-            return Err(self.error(format!("duplicate or reserved binding '{name}'")));
-        }
         let line = self.line;
         let check = |ty| {
             if let Some(expected) = annotation.filter(|t| *t != ty) {

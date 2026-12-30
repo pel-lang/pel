@@ -38,6 +38,8 @@ define lane_xor s a b c = lane_two (pow2 s) BXOR a b;
 
 define lane_select s m a b = vnum (\j. wlogic 1 1 (vbyte m j) (vbyte a j) (vbyte b j));
 
+define lane_largest s v b c = wall (pow2 s) (wthree 1 12 (8 * pow2 s) 0) (vlane (pow2 s) v);
+
 define lane_sum s v b c = wall (pow2 s) (\x y. x + y) (vlane (pow2 s) v);
 
 define lane_right k s a b c = vput (pow2 s) (\i. DIV (vlane (pow2 s) a i) (pow2 k));
@@ -1034,7 +1036,7 @@ proof
 qed
 
 theorem step_bits: !s k c t d n v q w f R W r z c2 p h nf vf P.
-  f p = Vector (Vshrn t n) ==> f q = Wide (Wget 1 8 d t) ==> WADD p 4 = q ==> WADD q 4 = w ==> vget r n = vall v ==>
+  f p = Vector (Vshrn t n) ==> (f q = Wide (Wget 1 8 d t) \/ f q = Vector (Vfmovx d t)) ==> WADD p 4 = q ==> WADD q 4 = w ==> vget r n = vall v ==>
   pow2 s = k ==> k = 1 \/ k = 2 \/ k = 4 \/ k = 8 ==> k * c = 16 ==> masked s v ==> ~(d = 31) ==>
   returns f R W (Mach (UPDATE (setv r t (vfine v)) d (lane_bits s v 0 0)) z c2 w h nf vf) P ==>
   returns f R W (Mach r z c2 p h nf vf) P
@@ -1065,8 +1067,9 @@ proof
   apply enter "Vector (Vshrn t n)" { assumption }
   rewrite [go_def, vgo_def, pc, fine]
   have got "!R W (r:num -> num) z c p h nf vf. go (Wide (Wget 1 8 d t)) R W r z c p h nf vf = Mach (UPDATE r d (dget r t)) z c (WADD p 4) h nf vf" { apply go_get; assumption }
-  apply enter "Wide (Wget 1 8 d t)" { assumption }
-  rewrite [got, next, value]; assumption
+  cases h2
+  { apply enter "Wide (Wget 1 8 d t)" { assumption }; rewrite [got, next, value]; assumption }
+  { apply enter "Vector (Vfmovx d t)" { assumption }; rewrite [go_def, vgo_def, next, value]; assumption }
 qed
 
 theorem nibs_limit: !n (P:num -> bool). nibs n P < pow2 (4 * n)
@@ -1077,6 +1080,14 @@ proof
     have u "4 * SUC n = SUC (SUC (SUC (SUC (4 * n))))" { arith }
     note low h1 "\i. P (i + 1)"
     rewrite [nibs_def, u, pow2_def]; cases "(P:num -> bool) 0" >> { simp [h2]; arith } }
+qed
+
+theorem packed_predicate_word: !s v. lane_bits s v 0 0 < WORD
+proof
+  intro
+  have e "4 * 16 = 64" { arith }
+  note bound nibs_limit "16" "\j. vbyte v j = 0"
+  unfold_at bound [e, pow2_64]; unfold [lane_bits_def, WORD_def]; assumption
 qed
 
 theorem step_first: !s k c l d n v q1 q2 q f R W r z c2 p h nf vf P.
@@ -2469,6 +2480,21 @@ qed
 theorem zero_byte: !i. vbyte 0 i = 0
 proof intro; unfold [vbyte_def]; rewrite [octet_pow]; have pos "0 < pow2 (8 * i)" { apply pow2_pos }; have d "DIV 0 (pow2 (8 * i)) = 0" { apply arith_div "0" "pow2 (8 * i)" "0" "0" >> arith }; rewrite [d]; arith qed
 
+theorem step_largest: !s k d n v q f R W r z c p h nf vf P.
+  f p = Wide (Wmost 1 0 s d n) ==> WADD p 4 = q ==> pow2 s = k ==> k = 1 \/ k = 2 \/ k = 4 ==> vget r n = vall v ==>
+  returns f R W (Mach (setv r d (vall (lane_join 3 (lane_largest s v 0 0) 0 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  have e "pow2 s = k" { assumption }
+  have same "!o. wall k o (wlane k (lanes r n)) = wall k o (vlane k v)" { intro; apply wall_same { assumption } { intro; apply wlane_vget >> assumption } }
+  have total "wall k (wthree 1 12 (8 * k) 0) (vlane k v) = lane_largest s v 0 0" { unfold [lane_largest_def]; rewrite [e] }
+  have put "!a. vnum (dput a) = lane_join 3 a 0 0" { intro; unfold [lane_join_def]; apply vnum_same; intro; rewrite [dput_byte, zero_byte] }
+  apply enter "Wide (Wmost 1 0 s d n)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, wbyte_def, e, same, total, vall_set, put, pc]; assumption
+qed
+
 theorem zero_state: !(r:num -> num) d (g:num -> num). setv r d (\i. vb4 (BXOR (g i) (g i)) i) = setv r d (vall 0)
 proof
   intro; apply setv_same; intro
@@ -3318,4 +3344,28 @@ theorem step_table_4: !d n m u1 u2 u3 t0 t1 t2 t3 x q f R W r z c p h nf vf P.
   returns f R W (Mach r z c p h nf vf) P
 proof
   intro; apply step_look_4 "d" "n" "m" "t0" "t1" "t2" "t3" "x" "q" { assumption } { assumption } { assumption } { assumption } { have turn "n + 1 = u1" { arith }; rewrite [turn]; assumption } { have turn "n + 2 = u2" { arith }; rewrite [turn]; assumption } { have turn "n + 3 = u3" { arith }; rewrite [turn]; assumption } { assumption } { assumption }
+qed
+
+theorem opposite_nibs: !n (P:num -> bool) (Q:num -> bool). (!i. i < n ==> (Q i = ~P i)) ==> nibs n P + nibs n Q + 1 = pow2 (4 * n)
+proof
+  apply num_induct
+  { intro; have e "4 * 0 = 0" { arith }; rewrite [nibs_def, e, pow2_zero]; arith }
+  { intro
+    have pair "nibs n (\i. P (i + 1)) + nibs n (\i. Q (i + 1)) + 1 = pow2 (4 * n)" { apply h1; intro; apply h2; arith }
+    have next "4 * SUC n = SUC (SUC (SUC (SUC (4 * n))))" { arith }
+    have other "Q 0 = ~P 0" { apply h2; arith }
+    rewrite [nibs_def, next, pow2_def]
+    cases "(P:num -> bool) 0" >> { simp [other, h3]; arith } }
+qed
+
+theorem inverse_bits: !v. DIFF 18446744073709551615 (lane_bits 0 v 0 0) = lane_bits 0 (lane_equal 0 v 0 0) 0 0
+proof
+  intro
+  have pair "nibs 16 (\i. vbyte v i = 0) + nibs 16 (\i. vbyte (lane_equal 0 v 0 0) i = 0) + 1 = pow2 (4 * 16)"
+  { apply opposite_nibs; intro
+    have same "lane_at 0 (lane_equal 0 v 0 0) i 0 = (if lane_at 0 v i 0 = lane_at 0 0 i 0 then DIFF 256 1 else 0)" { apply at_equal "0" "1" "256" { simp [pow2_num] } { simp [pow2_num] } { arith } }
+    unfold_at same [look_byte, zero_byte]; rewrite [h2]
+    cases "vbyte v i = 0" >> { simp [h3] } }
+  have e "4 * 16 = 64" { arith }
+  unfold_at pair [e, pow2_64]; unfold [lane_bits_def]; diffs; arith
 qed

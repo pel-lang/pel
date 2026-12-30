@@ -12,13 +12,28 @@ impl Data {
         }
     }
 
-    pub(in crate::flow) fn length_proof(&self) -> &'static str {
+    pub(in crate::flow) fn image_claim(&self, size: usize) -> String {
         if self.gaps.is_empty() {
-            "simp [body_def, extent_def]"
-        } else {
-            "apply span_length"
+            return format!(
+                r#"theorem exact_image: request body
+proof
+  have len "extent body = {size}" {{ simp [body_def, extent_def] }}"#
+            );
         }
+        let condition = installed(size);
+        format!(
+            r#"theorem exact_image: layouts request
+proof
+  apply lay_out
+  intro
+  have install_image "{condition}" {{ assumption }}
+  have len "extent body = {size}" {{ assumption }}"#
+        )
     }
+}
+
+fn installed(size: usize) -> String {
+    format!("!mem p. aligned p ==> loaded body mem p ==> p + {size} < WORD ==> installed_parts (within p (p + {size}) (fetch mem)) p")
 }
 
 fn block(out: &mut String, offsets: &mut Vec<usize>, bytes: &[u8]) -> usize {
@@ -41,12 +56,22 @@ pub(super) fn image(out: &mut String, parts: &[Part], data: &Data, tags: &[usize
     let mut offsets = vec![0];
     let mut clauses = Vec::new();
     let mut steps = String::new();
+    let mut variables = Vec::new();
+    let mut premises = String::new();
+    let mut lengths = String::new();
     let read = format!("(within p (p + {size}) (fetch mem))");
     for &i in &data.order {
         if let Some(bytes) = data.gaps.get(&i) {
-            for fragment in bytes.chunks(1024) {
-                block(out, &mut offsets, fragment);
-            }
+            let j = offsets.len() - 1;
+            let length = bytes.len();
+            offsets.push(offsets[j] + length);
+            variables.push(format!("slice{j}"));
+            write!(premises, "extent slice{j} = {length} ==> ").unwrap();
+            writeln!(
+                lengths,
+                r#"  have length{j} "extent slice{j} = {length}" {{ assumption }}"#
+            )
+            .unwrap();
         }
         let part = &parts[i];
         let tag = tags[i];
@@ -103,17 +128,18 @@ qed"#
     };
     writeln!(
         out,
-        r#"define body = {};
-define installed_parts (f:num -> instr) p = {};
-theorem span_length: extent body = {size}
-proof simp [body_def, grouped_size{extent}, extent_def] qed
-theorem install_image: !mem p.
-  aligned p ==> loaded body mem p ==> p + {size} < WORD ==>
-  installed_parts {read} p
+        r#"define installed_parts (f:num -> instr) p = {};
+define layouts (claim:bytes -> bool) = !{}. {premises}claim {};
+theorem lay_out: !claim. (!body. extent body = {size} ==> ({}) ==> claim body) ==> layouts claim
 proof
-  intro; unfold_at h2 [body_def]"#,
+  intro; unfold [layouts_def]; intro
+{lengths}  apply h1
+  {{ simp [grouped_size{extent}, extent_def] }}
+  {{ intro"#,
+        clauses.join(" /\\ "),
+        variables.join(" "),
         tail(0),
-        clauses.join(" /\\ ")
+        installed(size),
     )
     .unwrap();
     for j in 0..count {
@@ -127,7 +153,7 @@ proof
     }
     writeln!(
         out,
-        "{steps}  unfold [installed_parts_def]; conjs >> assumption\nqed"
+        "{steps}  unfold [installed_parts_def]; conjs >> assumption }}\nqed"
     )
     .unwrap();
 }

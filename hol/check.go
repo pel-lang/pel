@@ -1409,7 +1409,7 @@ func releaseBuffer(in *bufio.Reader) {
 }
 
 const localWindow = 8 << 20
-const toolVersion = "0.1.1"
+const toolVersion = "0.2.0-dev"
 const proofFormat = "pel-hol-4"
 const proofHeader = proofFormat + "\n"
 

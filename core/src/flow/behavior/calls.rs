@@ -12,7 +12,7 @@ mod inline;
 pub(super) use inline::expand;
 
 pub(in crate::flow) struct Source {
-    names: Vec<String>,
+    declarations: Vec<(String, Signature)>,
     retained: Vec<usize>,
     bodies: Vec<(build::Body, Tables)>,
     frames: BTreeMap<usize, Signature>,
@@ -31,6 +31,7 @@ struct Exit {
 }
 
 pub(super) struct Family<'a> {
+    signature: &'a Signature,
     pub(super) events: bool,
     pub(super) tag: String,
     exits: &'a [Exit],
@@ -42,10 +43,24 @@ pub(super) struct Family<'a> {
 #[derive(Default)]
 pub(in crate::flow) struct EventPaths {
     exits: Vec<Exit>,
+    bodies: Vec<(build::Body, Tables)>,
+    pub(in crate::flow) retained: Vec<usize>,
 }
 
 impl EventPaths {
-    pub(in crate::flow) fn system(&mut self, f: &Function) {
+    pub(in crate::flow) fn graph(&self, index: usize) -> &Flow {
+        &self.bodies[index].0.graph
+    }
+
+    pub(in crate::flow) fn system(&mut self, f: &Function, graph: Flow) {
+        self.retained.push(self.exits.len());
+        let body = build::Body {
+            graph,
+            evaluation: BTreeMap::new(),
+            local_reads: BTreeMap::new(),
+            local_outputs: BTreeSet::new(),
+        };
+        self.bodies.push((body, Tables::default()));
         let tag = self.exits.len() + 1;
         self.exits.push(Exit {
             events: true,
@@ -59,7 +74,7 @@ impl EventPaths {
     pub(in crate::flow) fn member(
         &mut self,
         f: &Function,
-        body: &build::Body,
+        body: build::Body,
         private: bool,
         code: Option<&Flow>,
         fused: &BTreeSet<usize>,
@@ -73,15 +88,19 @@ impl EventPaths {
         let family = Family {
             tag,
             events: f.effects,
+            signature: &f.signature,
             exits: &self.exits,
-            retained: &[],
-            earlier: &[],
+            retained: &self.retained,
+            earlier: &self.bodies,
             tables: &tables,
         };
-        let path = match code {
-            Some(emitted) => Execution::for_code(body, emitted, fused, &family)?,
-            None => Execution::of(body, fused, None, &family)?,
+        let mut path = match code {
+            Some(emitted) => Execution::for_code(&body, emitted, fused, &family)?,
+            None => Execution::of(&body, fused, None, &family)?,
         };
+        if code.is_some() {
+            self.retained.push(self.exits.len());
+        }
         if private {
             let histories = [("prior", "log".to_string()), ("log", "later".to_string())]
                 .into_iter()
@@ -91,9 +110,10 @@ impl EventPaths {
                 inputs: body.graph.entry_slots,
                 results: body.graph.answers,
                 statement: rename(&histories, &path.finish),
-                intro: Introductions::default(),
+                intro: std::mem::take(&mut path.intro),
             });
         }
+        self.bodies.push((body, tables));
         Ok(path)
     }
 }
@@ -103,6 +123,7 @@ impl Source {
         let mut bodies = Vec::new();
         let mut frames = BTreeMap::new();
         for (i, part) in f.helpers.iter().chain([f]).enumerate() {
+            let private = i < f.helpers.len();
             if !part.signature.beside.all.is_empty() {
                 return Err(
                     "an execution statement needs constants inside the function image".into(),
@@ -114,13 +135,12 @@ impl Source {
                 || !part.pages.is_empty()
                 || part.effects
                 || part.signature.cleared
-                || !part.signature.returned.is_empty()
+                || (!private && !part.signature.returned.is_empty())
                 || part.signature.buffers.iter().any(|s| s.shade())
                 || part.signature.scalars.iter().any(|s| s.shade())
             {
                 return Err("an execution statement needs register results and no recursion, system effects, clearing or ghost parameters".into());
             }
-            let private = i < f.helpers.len();
             if part.signature.stacked() > 0 {
                 if private {
                     part.signature.validate()?;
@@ -141,11 +161,11 @@ impl Source {
             bodies.push((body, tables));
         }
         Ok(Self {
-            names: f
+            declarations: f
                 .helpers
                 .iter()
                 .chain([f])
-                .map(|part| part.name.clone())
+                .map(|part| (part.name.clone(), part.signature.clone()))
                 .collect(),
             bodies,
             frames,
@@ -171,6 +191,7 @@ impl Source {
         };
         let family = Family {
             events: false,
+            signature: &self.declarations[index].1,
             tag,
             exits: &self.exits,
             retained: &self.retained,
@@ -221,6 +242,7 @@ impl Source {
         };
         let family = Family {
             events: false,
+            signature: &self.declarations[0].1,
             tag: String::new(),
             exits: &[],
             retained: &[],
@@ -237,7 +259,7 @@ impl Source {
         flow: &Flow,
         fused: &BTreeSet<usize>,
     ) -> Result<Execution, String> {
-        while let Some(next) = self.names.get(self.exits.len()) {
+        while let Some((next, _)) = self.declarations.get(self.exits.len()) {
             if next == name {
                 let index = self.exits.len();
                 let paths = self.member(Some(flow), fused)?;

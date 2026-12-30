@@ -1,0 +1,7 @@
+use process: argument as read_arg, argument_count as count;
+fn argument_count() -> usize with io {
+    return count() - 1;
+}
+fn argument(i: usize) -> (Buffer[u8], error) with io {
+    return (read_arg(i + 1)?, 0);
+}

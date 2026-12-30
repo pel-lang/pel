@@ -16,18 +16,24 @@ fn symbols(file: &[u8], headers: &[u8], h: &[u8], t: &mut Table, second: bool) -
     let limit = names + strings[32: le u64];
     if limit > file.len() { return 22; }
 
+    let mut code_index = 0;
+    let mut code_size = 0;
     for i in 0..entries.len() / 24 {
         let at = i * 24;
         if (entries[at + 4] & 15) != 2 { continue; }
         let index = entries[at + 6: le u16];
         if index == 0 || index >= 0xff00 { continue; }
-        let section = headers[index * 64..index * 64 + 64];
-        if (section[8: le u64] & 4) == 0 { continue; }
-        if section[4: le u32] != 1 { return 22; }
-        let code = section_data(file, section)?;
+        if index != code_index {
+            let section = headers[index * 64..index * 64 + 64];
+            if (section[8: le u64] & 4) == 0 { continue; }
+            if section[4: le u32] != 1 { return 22; }
+            let code = section_data(file, section)?;
+            code_size = code.len();
+            code_index = index;
+        }
         let offset = entries[at + 8: le u64];
         let size = entries[at + 16: le u64];
-        if offset + size > code.len() { return 22; }
+        if offset + size > code_size { return 22; }
         let start = names + entries[at: le u32];
         record(t, file, start, limit, size, second)?;
     }

@@ -28,7 +28,8 @@ class Dependencies:
         model = theory_paths(ROOT / "prover/theories", MODEL)
         self.theories = [
             *(path for _, paths in model for path in paths),
-            HERE / "proof/deliver.thy", HERE / "proof/calm/runs.thy", HERE / "proof/calm/front.thy",
+            HERE / "proof/deliver.thy", HERE / "proof/deliver_layout.thy",
+            HERE / "proof/calm/runs.thy", HERE / "proof/calm/front.thy",
         ]
 
     def revision(self):

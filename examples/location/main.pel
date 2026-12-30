@@ -1,0 +1,102 @@
+use file: open_file, contents;
+use io: MAX_BYTES, write_all;
+use process: argument, argument_count;
+
+const MAGIC: usize = 0x3158494c;
+const HEADER: usize = 16;
+
+pub fn after(starts: &[usize], pos: usize) -> usize
+    requires forall k in 1..starts.len(): starts[k - 1] <= starts[k]
+{
+    for i in 0..starts.len() {
+        if starts[i] > pos { return i; }
+    }
+    return starts.len();
+}
+
+fn resolve(starts: &[usize], size: usize, requests: &[u8], out: &mut [u8]) -> error {
+    if starts.len() == 0 || starts[0] != 0 { return 22; }
+    for j in 1..starts.len() {
+        if starts[j] < starts[j - 1] { return 22; }
+    }
+    if starts[starts.len() - 1] > size { return 22; }
+    if requests.len() % 8 != 0 { return 33; }
+    for i in 0..requests.len() / 8 {
+        let offset = requests[8 * i: le u64];
+        if offset > size { return 34; }
+        let line = after(starts, offset);
+        out[16 * i: le u64] = line;
+        out[16 * i + 8: le u64] = offset - starts[line - 1] + 1;
+    }
+    return 0;
+}
+
+fn make_index(text: &[u8]) -> (Buffer[u8], error) with alloc {
+    let mut count = 1;
+    for i in 0..text.len() {
+        if text[i] == 10 { count = count + 1; }
+    }
+    let mut index = allocate[u8](HEADER + count * 8)?;
+    index[0: le u64] = MAGIC;
+    index[8: le u64] = text.len();
+    index[HEADER: le u64] = 0;
+    let mut next = HEADER + 8;
+    for i in 0..text.len() {
+        if text[i] == 10 {
+            index[next: le u64] = i + 1;
+            next = next + 8;
+        }
+    }
+    return (move(index), 0);
+}
+
+fn locations(index: &[u8], requests: &[u8]) -> (Buffer[u8], error) with alloc {
+    if index.len() < HEADER + 8 || index.len() % 8 != 0 { fail 22; }
+    if index[0: le u64] != MAGIC { fail 22; }
+    let size = index[8: le u64];
+    if size > MAX_BYTES { fail 22; }
+    let starts = le_view[usize](index[HEADER..])?;
+    let mut out = allocate[u8](requests.len() * 2)?;
+    resolve(starts, size, requests, out)?;
+    return (move(out), 0);
+}
+
+fn load(path: &[u8]) -> (Buffer[u8], error) with io {
+    using file = open_file(path)?;
+    return (contents(file)?, 0);
+}
+
+fn equal(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn main() -> error with io {
+    if argument_count() != 2 {
+        write_all(2, "usage: location --index SOURCE | location INDEX OFFSETS\n")?;
+        return 22;
+    }
+    let a = argument(0)?;
+    let b = argument(1)?;
+    if equal(a, "--index") {
+        let text = load(b)?;
+        let index = make_index(text)?;
+        write_all(1, index)?;
+        return 0;
+    }
+    let index = load(a)?;
+    let requests = load(b)?;
+    match try locations(index, requests) {
+        ok(out) { write_all(1, out)?; }
+        error(code) {
+            if code == 22 { write_all(2, "invalid index\n")?; }
+            if code == 33 { write_all(2, "incomplete offset\n")?; }
+            if code == 34 { write_all(2, "offset outside source\n")?; }
+            return code;
+        }
+    }
+    return 0;
+}

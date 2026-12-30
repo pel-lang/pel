@@ -54,11 +54,10 @@ fn direct<'a>(body: &'a [Line], calls: &mut BTreeSet<&'a str>) {
     }
 }
 
-pub fn units(source: &str, system: &str) -> Result<String, String> {
-    let selected = parse::parse(source)?;
+fn declarations(source: &str, selected: &parse::Function) -> Vec<(String, String)> {
     let places = Places::of(source);
     let mut rows = Vec::new();
-    for unit in selected.helpers.iter().chain([&selected]) {
+    for unit in selected.helpers.iter().chain([selected]) {
         let kind = if unit.system.is_some() {
             "system"
         } else if unit.name.contains('#') {
@@ -86,6 +85,25 @@ pub fn units(source: &str, system: &str) -> Result<String, String> {
         );
         rows.push((unit.name.clone(), row));
     }
+    rows
+}
+
+pub fn members(source: &str) -> Result<String, String> {
+    let selected = parse::parse(source)?;
+    Ok(inventory(source, &selected))
+}
+
+pub fn inventory(source: &str, selected: &parse::Function) -> String {
+    let mut out = String::new();
+    for (name, row) in declarations(source, selected) {
+        writeln!(out, "{name}\t{row}").unwrap();
+    }
+    out
+}
+
+pub fn units(source: &str, system: &str) -> Result<String, String> {
+    let selected = parse::parse(source)?;
+    let rows = declarations(source, &selected);
     let frames = proof_frames(selected, system)?;
     let mut out = String::new();
     for (name, row) in rows {

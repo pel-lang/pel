@@ -12,6 +12,7 @@ pub use session::{Image, Session};
 #[derive(Clone, Default)]
 pub(super) struct Plan {
     bodies: BTreeMap<String, Body>,
+    inventory: Option<RefCell<Vec<Region>>>,
     spans: std::collections::BTreeSet<String>,
     pub(super) request: Option<std::sync::Arc<super::placement::Request>>,
     observed: BTreeMap<String, RefCell<Option<Placement>>>,
@@ -68,6 +69,7 @@ pub struct Call {
     pub keep: bool,
 }
 
+#[derive(Clone)]
 pub struct Region {
     pub name: String,
     pub offset: usize,
@@ -240,6 +242,10 @@ impl Plan {
     }
 
     pub(super) fn place(&self, parts: &[Part]) -> Result<(), String> {
+        if let Some(all) = &self.inventory {
+            all.replace(super::placement::inventory(parts)?);
+            return Ok(());
+        }
         let mut targets = BTreeMap::new();
         for (index, part) in parts.iter().enumerate() {
             if let Some(body) = self.bodies.get(&part.law.name) {
@@ -402,6 +408,12 @@ impl Plan {
         names: &[String],
         mut saved: Option<&mut Bodies>,
     ) -> Result<Self, String> {
+        if matches!(names, [name] if name == "@*") {
+            return Ok(Self {
+                inventory: Some(RefCell::default()),
+                ..Self::default()
+            });
+        }
         let mut plan = Plan::default();
         let entries = std::cell::OnceCell::new();
         let mut origins = parse::module::Isolates::default();
@@ -477,6 +489,16 @@ impl Plan {
             unit = narrow.unit(unit)?;
         }
         let shift = unit.image.len() - size;
+        if let Some(inventory) = self.inventory {
+            let mut ranges = inventory.into_inner();
+            for region in &mut ranges {
+                region.offset += shift;
+                if region.offset + region.size > unit.image.len() {
+                    return Err(format!("'{}' extends past the program", region.name));
+                }
+            }
+            return Ok((unit, ranges));
+        }
         let mut regions = Vec::new();
         let mut placed = self.calls.into_inner();
         let compiled = self.bodies.into_iter().map(|(name, body)| {

@@ -228,7 +228,10 @@ impl Build<'_, '_> {
         let mut expr = x.clone();
         let mut status = false;
         if let Kind::Call(f, _, _, q) = &mut expr.kind {
-            if matches!(f.as_str(), "allocate" | "resize" | "read" | "write") {
+            if matches!(
+                f.as_str(),
+                "allocate" | "resize" | "read" | "write" | "le_view"
+            ) {
                 *q = true;
                 status = f == "resize";
             } else if let Some(id) = self.instances.get(f) {
@@ -255,8 +258,8 @@ impl Build<'_, '_> {
                 name.clone()
             };
             self.declaration(&dest, *writable, None, &expr)?;
-        } else if let Kind::Call(f, _, args, q) = &expr.kind {
-            self.call(f, args, *q)?;
+        } else if let Kind::Call(f, spec, args, q) = &expr.kind {
+            self.call(f, spec, args, *q)?;
         }
         if !self.recover.take().unwrap().reached {
             return Err(self.error("try needs a checked operation"));

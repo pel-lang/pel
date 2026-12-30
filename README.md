@@ -6,8 +6,8 @@
 
 ## Design philosophy
 
-1. [Contracts](docs/start.md#a-function-that-says-what-it-does) define what a program must do.
-2. [Implementations](https://pel-lang.org/notes#optimization) are free to change in pursuit of performance.
+1. Your code defines the program’s behavior.
+2. [Contracts](docs/start.md#a-function-that-says-what-it-does) guide the [compiler’s search](docs/programming.md#what-a-contract-permits) for faster, equivalent implementations.
 3. [Proofs](core/README.md) establish that the machine code satisfies the contract.
 
 ## Research questions
@@ -42,6 +42,7 @@ printf 'one\ntwo\n' | pel run examples/reverse_lines
 [Write a program](docs/programming.md) with modules, generic collections and scoped
 resources. You can run it with open obligations and [check a function in the linked
 executable](docs/programming.md#checking-a-linked-function).
+A recipient can [replay the proof](docs/replay.md) without the compiler or prover.
 
 For a whole-program proof, try [json_check](core/examples/json_check.pel).
 

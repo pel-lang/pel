@@ -9,6 +9,7 @@ import unittest
 from errno import EBADF
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from check import linked
 from check.submission import request
 import component
 import objects
@@ -378,6 +379,46 @@ pub fn run(args: &[u8]) -> usize with io stack 512
                 self.assertFalse(altered["Result"]["Accepted"])
                 self.assertIn("linked bytes differ", altered["Error"])
 
+    def test_threaded_application_labels(self):
+        def text(data):
+            if data.startswith(objects.ELF):
+                return data[program.HEAD:int.from_bytes(data[96:104], "little")]
+            sections, _, _ = objects.apple_symbols(data)
+            size, at = next(s[3:5] for s in sections if objects.word(s[0]) == "__text")
+            return data[at:at + size]
+
+        apps = (("column_tool", "column", "finish", "round8"), ("team", "team", "sum_parts", "sum"))
+        for system in self.systems():
+            if system == "hosted":
+                continue
+            for file, entry, outer, inner in apps:
+                with self.subTest(system=system, entry=entry):
+                    source = CORE / "examples" / f"{file}.pel"
+                    exe = self.work / entry
+                    build = [PEL, "build", source, entry, "--system", system, "-o", exe]
+                    subprocess.run(build, capture_output=True, check=True, timeout=60)
+                    before = text(exe.read_bytes())
+                    subprocess.run([*build, "--locate-all"], capture_output=True, check=True, timeout=60)
+                    data = exe.read_bytes()
+                    self.assertEqual(text(data), before)
+                    self.assertFalse(any("#" in name for name in component.retained_names(data)))
+                    start, body = component.extract(data, outer, True, retained=True)
+                    at, part = component.extract(data, inner, True, retained=True)
+                    self.assertGreater(at, start)
+                    self.assertEqual(body[at - start:at - start + len(part)], part)
+                    self.assertEqual(linked.check(data, outer, body), f"{system}-arm64")
+
+    def test_explicit_startup_labels(self):
+        for system, names in (("linux", ("_start",)), ("macos", ("main", "_mh_execute_header", "pthread_join"))):
+            for name in names:
+                with self.subTest(system=system, name=name):
+                    source = f"""fn {name}(x: usize) -> usize {{ return x / 2; }}
+pub fn run(args: &[u8], threads: &mut Threads) -> usize with io {{
+    return {name}(args.len());
+}}
+"""
+                    self.executable(source, flags=["--system", system, "--locate", name], failure="reserves function name")
+
     def test_invalid_symbols(self):
         cases = [
             [("bad", 4)],
@@ -385,7 +426,7 @@ pub fn run(args: &[u8]) -> usize with io stack 512
             [("late", 4, 8), ("early", 0, 8)],
             [("first", 8, 4), ("other", 8, 4)],
         ]
-        cases.extend([(name, 0, 4)] for name in ("", "0", "mañana", "x\nret", "x.y", "a" * 256, None))
+        cases.extend([(name, 0, 4)] for name in ("", "0", "mañana", "x\nret", "x.y", "x#worker", "a" * 256, None))
         invalid = ((-4, 4), (0, 0), (2, 4), (0, 6), (8, 8), (0, -4), (False, 4), (0, 4.0))
         cases.extend([("bad", at, size)] for at, size in invalid)
         for system, entry in (("linux", "_start"), ("macos", "main"), ("hosted", "main")):
@@ -393,10 +434,31 @@ pub fn run(args: &[u8]) -> usize with io stack 512
                 with self.subTest(system=system, symbols=symbols), self.assertRaises(ValueError):
                     self.build(system, bytes(12), symbols)
         for system in ("macos", "hosted"):
-            for name in ("spawn", "finish", "pthread_create", "pthread_join"):
+            for name in ("pthread_create", "pthread_join"):
                 with self.subTest(system=system, name=name), self.assertRaises(ValueError):
                     self.build(system, bytes(8), [(name, 0, 8)], [("crew", program.REGION, 8, True)])
         self.assertFalse((self.work / "start.s").exists())
+
+    def test_fixed_start_label_offsets(self):
+        body = bytes.fromhex("400580d2 c0035fd6 600580d2 c0035fd6 800580d2 c0035fd6")
+        symbols = [("left", 0, 16), ("right", 8, 16)]
+
+        def build(symbols, spans=()):
+            return program.linux(body, [], self.work, symbols=symbols, spans=spans,
+                                 fixed_entry="run", fixed_start=True)
+
+        plain = build([])
+        labeled = build(symbols, ("left", "right"))
+        end = 4208 + len(body)
+        self.assertEqual(plain[:end], labeled[:end])
+        self.assertEqual(component.extract(labeled, "run", True), (4120, plain[4120:end]))
+        for name, at, width in symbols:
+            self.assertEqual(component.extract(labeled, name, True, retained=True),
+                             (4208 + at, body[at:at + width]))
+        for labels in ([("before", -4, 8)], [("after", 24, 4)], [("run", 4, 8)],
+                       [("left", 8, 4), ("left", 16, 4)], symbols):
+            with self.subTest(labels=labels), self.assertRaises(ValueError):
+                build(labels)
 
     def test_explicit_retained_extents(self):
         body = bytes.fromhex("400580d2 c0035fd6 600580d2 c0035fd6 800580d2 c0035fd6")
@@ -458,6 +520,28 @@ pub fn run(args: &[u8]) -> usize with io stack 512
         self.assertEqual(objects.areas(plain), objects.areas(named))
         self.assertEqual(plain[64:], named[64:len(plain)])
         self.assertEqual(program.section(named, b".text"), plain[program.HEAD:])
+
+    def test_direct_hosted_link(self):
+        if "macos" not in self.systems():
+            self.skipTest("macOS linker required")
+        body = bytes.fromhex("400580d2 c0035fd6 600580d2 c0035fd6 800580d2 c0035fd6 abcdef")
+        for directory, local, symbols in (
+            ("plain", True, ()),
+            ("named executable", False, (("outer", 0, 24), ("inner", 8, 16), ("leaf", 16, 8))),
+            ('path"quoted', True, (("middle", 8, 8), ("last", 16, 8))),
+        ):
+            with self.subTest(directory=directory):
+                folder = self.work / directory
+                folder.mkdir()
+                exe = folder / "run"
+                rooms = [("data", 4096, 1, False)]
+                args = body, rooms, folder, exe, "macos", local, symbols
+                program.link(*args, isolate=("@*",))
+                original = exe.read_bytes()
+                exe.unlink()
+                program.link(*args, isolate=("@*",), direct=True)
+                self.assertEqual(exe.read_bytes(), original)
+                self.assertEqual(subprocess.run([exe], timeout=10).returncode, 42)
 
     def test_adjacent_functions_and_data(self):
         body = bytes.fromhex("400580d2 c0035fd6 600580d2 c0035fd6 abcdef")

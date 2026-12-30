@@ -6,6 +6,7 @@ import select
 import signal
 import shutil
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,189 @@ class Applications(unittest.TestCase):
                     child.kill()
                     raise
             self.assertEqual(child.returncode, 0, child.stdout.read(1500) if child.returncode else None)
+
+    def test_multiple_proofs_use_the_names_of_the_linked_entries(self):
+        source = (ROOT / "examples/location/main.pel").read_text()
+        source = source.replace("if argument_count()", "if arg_total(argument_count())")
+        source += "\npub fn arg_total(n: usize) -> usize { return n; }\n"
+        (self.work / "main.pel").write_text(source)
+        proof = self.work / "proof"
+        result = self.invoke(PEL, "check", self.work, "after", "arg_total", "--exact-result",
+                             "--keep-call", "after", "--keep-call", "arg_total", "--out", proof, "--json")
+        names = ["pel_body_after", "arg_total"]
+        reports = json.loads(result.stdout)["components"]
+        self.assertEqual([row["symbol"] for row in reports], names)
+        self.assertEqual(sorted(p.name for p in (proof / "symbols").iterdir()), sorted(names))
+        rank = self.work / "rank.peli"
+        total = self.work / "total.peli"
+        rank.write_text("""fn pel_body_after(starts: &[u64], pos: usize) -> usize
+    stack 0
+    requires forall k in 1..starts.len(): starts[k-1] <= starts[k]
+    ensures result <= starts.len(),
+            result < starts.len() ==> starts[result] > pos,
+            forall j in 0..result: starts[j] <= pos;
+""")
+        total.write_text("fn arg_total(n: usize) -> usize stack 0 ensures result == n;\n")
+        args = (PEL, "verify", proof, rank, total, "--program", proof / "program",
+                "--object", proof / "component.o", "--json")
+        accepted = json.loads(self.invoke(*args).stdout)
+        self.assertTrue(accepted["accepted"])
+        self.assertEqual([row["component"]["receipt"]["Symbol"] for row in accepted["components"]], names)
+        rank.write_text(rank.read_text().replace("pel_body_after", "after"))
+        refused = json.loads(self.invoke(*args, status=1).stdout)
+        bad, good = (row["component"] for row in refused["components"])
+        self.assertFalse(bad["accepted"])
+        self.assertNotIn("receipt", bad)
+        self.assertTrue(good["accepted"])
+
+    def test_kept_call_replays_the_actual_entry_after_edits(self):
+        source = (ROOT / "examples/location/main.pel").read_text()
+        changed = source.replace("starts[j] < starts[j - 1]", "starts[j] == starts[j - 1]")
+        path = self.work / "main.pel"
+        path.write_text(source)
+        command = [PEL, "check", self.work, "after", "--keep-call", "after", "--exact-result", "--requests"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.work) as child:
+            def check(ticket, body, target):
+                path.write_text(body)
+                child.stdin.write(json.dumps({"id": ticket}).encode() + b"\n")
+                child.stdin.flush()
+                self.assertTrue(select.select([child.stdout], [], [], 90)[0])
+                report = json.loads(child.stdout.readline())
+                self.assertEqual(report["id"], ticket)
+                self.assertEqual(report["inputs"][str(path)], identity(path)["sha256"])
+                self.assertEqual(report["program_status"], "open")
+                self.assertEqual(report["symbol"], target)
+                self.assertEqual(report["direct_branches"], 1)
+                self.assertTrue(report["declaration"].startswith(f"fn {target}("))
+                part = report["component"]
+                self.assertTrue(part["accepted"], report)
+                self.assertEqual(part["receipt"]["Symbol"], target)
+                self.assertEqual(part["object"]["name"], target)
+                self.assertEqual(part["program"]["name"], target)
+                return part
+
+            try:
+                first = check(1, source, "pel_body_after")
+                ordinary = check(2, changed, "after")
+                self.assertFalse(ordinary["proof_reused"])
+                restored = check(3, source, "pel_body_after")
+                for field in ("Image", "Interface", "Linked"):
+                    self.assertNotEqual(first["receipt"][field], ordinary["receipt"][field])
+                    self.assertEqual(first["receipt"][field], restored["receipt"][field])
+                child.stdin.close()
+                self.assertEqual(child.wait(timeout=30), 0)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+
+    def test_inspection_uses_the_project_claim_without_a_link_or_proof(self):
+        directory = self.work / "read module"
+        directory.mkdir()
+        main = directory / "main.pel"
+        helper = directory / "amount.pel"
+        main.write_text("use amount: used;\nfn main() -> error {return used(9);}\n")
+        helper.write_text("""pub fn used(n: usize) -> usize
+    requires n > 0
+    ensures result < n
+{ return n - 1; }
+""")
+        tools = self.work / "only-python"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        cache = self.work / "inspected"
+        env = dict(os.environ, PATH=str(tools), PEL_CACHE=str(cache))
+        options = ["--exact-result", "--without-search"]
+        definition = self.invoke(PEL, "define", directory.name, "used", *options, env=env)
+        self.assertIn(b"No proof checked", definition.stderr)
+        self.assertIn(b"pel check 'read module' used --exact-result --without-search", definition.stderr)
+        self.assertIn(b"result == n - 1", definition.stdout)
+        report = json.loads(self.invoke(PEL, "goals", main, "used", *options, "--json", status=1, env=env).stdout)
+        self.assertEqual(report["status"], "pending")
+        self.assertFalse(report["verified"])
+        self.assertNotIn("receipt", report)
+        self.assertEqual(report["program_status"], "open")
+        self.assertEqual(report["declaration"], definition.stdout.decode())
+        self.assertEqual(report["inputs"][str(helper)], identity(helper)["sha256"])
+        self.assertIn("n > 0", report["assumptions"])
+        self.assertIn("result == n - 1", [g["need"] for g in report["goals"]])
+        self.assertFalse(cache.exists())
+        check = json.loads(self.invoke(PEL, "check", main, "used", *options, "--json").stdout)
+        self.assertTrue(check["component"]["accepted"])
+        self.assertEqual(check["declaration"], report["declaration"])
+        self.assertEqual(check["component"]["object"], report["object"])
+
+    def test_project_inspection_handles_missing_claims_and_rejects_bad_inputs(self):
+        root = ROOT / "examples/records"
+        for command in ("define", "goals"):
+            ask = (PEL, command, root, "delimiter")
+            error = self.invoke(*ask, status=2)
+            self.assertIn(b"--exact-result", error.stderr + error.stdout)
+            self.assertNotIn(b"Errno", error.stderr + error.stdout)
+            status = 0 if command == "define" else 1
+            report = json.loads(self.invoke(*ask, "--json", "--exact-result", status=status).stdout)
+            self.assertIn("forall j in start..result", report["declaration"])
+            self.assertFalse(report["verified"])
+            self.assertEqual(report["symbol"], "delimiter")
+            unknown = json.loads(self.invoke(PEL, command, root, "record", "--json", status=2).stdout)
+            self.assertIn("no public function", unknown["reason"])
+            self.assertNotIn("declaration", unknown)
+            self.assertFalse(unknown["verified"])
+            for file, symbol in [(self.work, "foo"), (root, "main"), (root, "bad-name")]:
+                rejected = self.invoke(PEL, command, file, symbol, status=2)
+                self.assertNotIn(b"Errno", rejected.stderr)
+                self.assertNotIn(b"Traceback", rejected.stderr)
+        self.invoke(PEL, "define", root, status=2)
+        self.invoke(PEL, "define", root, "delimiter", "--executable", status=2)
+        self.invoke(PEL, "goals", root, "delimiter", "--seconds", "30", status=2)
+
+    def test_inspection_reports_an_object_barrier_with_the_declaration(self):
+        (self.work / "main.pel").write_text("""pub fn inc(n: usize) -> usize {return n.wrapping_add(1);}
+pub fn advance(n: usize) -> usize ensures result == n.wrapping_add(1) {return inc(n);}
+fn main() -> error {return advance(0);}
+""")
+        options = [".", "advance", "--without-search"]
+        definition = self.invoke(PEL, "define", *options)
+        self.assertIn(b"Object check blocked", definition.stderr)
+        self.assertIn(b"result == n.wrapping_add(1)", definition.stdout)
+        report = json.loads(self.invoke(PEL, "goals", *options, "--json", status=1).stdout)
+        self.assertIn("relocation", report["object_issue"])
+        self.assertEqual(report["declaration"], definition.stdout.decode())
+        self.assertNotIn("object", report)
+        self.assertFalse(report["verified"])
+
+    def test_project_inspection_keeps_standalone_source_selection(self):
+        helper = self.work / "old.pel"
+        helper.write_text("pub fn value(n: usize) -> usize {return n;}\n")
+        original = self.invoke(PEL, "define", helper, "value").stdout
+        (self.work / "main.pel").write_text("""pub fn value(n: usize) -> usize ensures result == 5 {return 4;}
+fn main() -> error {return value(0);}
+""")
+        self.assertEqual(self.invoke(PEL, "define", helper, "value").stdout, original)
+        self.invoke(PEL, "define", helper, "value", "--exact-result", status=2)
+        report = json.loads(self.invoke(PEL, "goals", ".", "value", "--json", status=1).stdout)
+        self.assertFalse(report["verified"])
+        self.assertIn("result == 5", report["declaration"])
+        self.assertNotIn("accepted", report)
+        helper.write_text("use missing: value;\n")
+        for command in ("define", "goals"):
+            rejected = self.invoke(PEL, command, helper.name, "value", status=2)
+            self.assertIn(f"pel {command} . value".encode(), rejected.stderr + rejected.stdout)
+
+    def test_project_goals_follow_changed_imports(self):
+        source = self.work / "main.pel"
+        source.write_text("use part: word;\nfn main() -> error {return word(0);}\n")
+        part = self.work / "part.pel"
+        part.write_text("pub fn word(n: usize) -> usize {return n;}\n")
+        command = [PEL, "goals", self.work, "word", "--exact-result", "--json"]
+        with self.watching(*command) as edit:
+            first = json.loads(edit())
+            broken = json.loads(edit(part, "pub fn word("))
+            last = json.loads(edit(part, "pub fn word(n: usize) -> usize {return n | 3;}\n"))
+        self.assertEqual(broken["status"], "unavailable")
+        self.assertNotIn("declaration", broken)
+        self.assertNotEqual(first["declaration"], last["declaration"])
+        self.assertNotEqual(first["inputs"], last["inputs"])
+        self.assertEqual(last, json.loads(self.invoke(*command, status=1).stdout))
 
     def assert_edits(self, path, edits, *options):
         command = [PEL, "check", "--types", path, *options]
@@ -323,38 +507,385 @@ fn main() -> error with io { call()?; return 0; }""")
         self.invoke(*command, "--types", status=2)
         self.invoke(*command, "--watch", "--out", self.work / "proof", status=2)
 
-    def test_choice_depends_on_the_contract(self):
+    def test_contract_edits_preserve_the_authored_result(self):
         path = self.work / "main.pel"
+        program = self.work / "app"
         source = """pub fn offset(x: usize, n: usize) -> usize
     requires x <= n
     ensures x <= result, result <= n
-{ choose; }
+{
+    return n;
+}
 fn main() -> error {
-    if offset(1, 2) < 1 { return 1; }
+    if offset(1, 2) == 2 { return 0; }
+    return 1;
+}
+"""
+        interval = "x <= result, result <= n"
+        path.write_text(source)
+        report = json.loads(self.invoke(PEL, "check", self.work, "--types", "--json").stdout)
+        self.assertFalse(report["proved"])
+        self.assertEqual(report["functions"]["offset"]["status"], "open")
+        self.assertNotIn("choices", report["functions"]["offset"])
+
+        def run(status):
+            self.invoke(PEL, "build", self.work, "-o", program)
+            self.invoke(program, status=status)
+
+        run(0)
+        with self.watching(PEL, "check", self.work, "offset", "--json", timeout=90) as edit:
+            def check(*args):
+                component = json.loads(edit(*args))["component"]
+                self.assertTrue(component["accepted"], component)
+                return component["receipt"]
+
+            first = check()
+            same = check(path, source.replace(interval, "result == n"))
+            self.assertNotEqual(first["Interface"], same["Interface"])
+            wrong = source.replace(interval, "result == x")
+            refused = json.loads(edit(path, wrong))["component"]
+            self.assertFalse(refused["accepted"], refused)
+            self.assertNotIn("receipt", refused)
+            run(0)
+            changed = check(path, source.replace("return n;", "return x;"))
+            self.assertEqual(first["Interface"], changed["Interface"])
+            self.assertNotEqual(first["Image"], changed["Image"])
+            run(1)
+            restored = check(path, source)
+            self.assertEqual(first["Image"], restored["Image"])
+            run(0)
+
+    def test_optimized_returns_in_one_checked_program(self):
+        path = self.work / "main.pel"
+        source = """pub fn remaining(free: usize, used: usize, size: usize) -> usize
+    requires used <= size, free == size - used
+    ensures result == free
+{
+    return size - used;
+}
+
+pub fn finish(start: usize, end: usize) -> usize
+    requires start <= end
+    ensures result == end
+{
+    let length = end - start;
+    return start + length;
+}
+
+fn main() -> error {
+    if remaining(6, 3, 9) != 6 { return 1; }
+    if finish(3, 9) != 9 { return 2; }
     return 0;
 }
 """
         path.write_text(source)
-        report = json.loads(self.invoke(PEL, "check", self.work, "--types", "--json").stdout)
-        self.assertFalse(report["proved"])
-        function = report["functions"]["offset"]
-        self.assertEqual(function["status"], "open")
-        self.assertEqual([c["body"] for c in function["choices"]], ["return x;", "return n;"])
-        a, b = function["choices"]
-        self.assertLess(a["standalone_bytes"], b["standalone_bytes"])
-        with self.watching(PEL, "check", self.work, "offset", "--json", timeout=90) as edit:
-            first = json.loads(edit())["component"]["receipt"]
-            changed = source.replace("x <= result, result <= n", "result == n")
-            last = json.loads(edit(path, changed))["component"]["receipt"]
-            self.assertNotEqual(first["Image"], last["Image"])
-            self.assertNotEqual(first["Interface"], last["Interface"])
-            bad = changed.replace("result == n", "result > n")
-            refused = json.loads(edit(path, bad))["component"]
-            self.assertFalse(refused["accepted"])
-            self.assertNotIn("receipt", refused)
-            self.assertIn("no implementation", refused["reason"])
-            restored = json.loads(edit(path, source))["component"]["receipt"]
-            self.assertEqual(first["Image"], restored["Image"])
+        target = self.work / "proofs"
+        names = ["remaining", "finish"]
+        command = [PEL, "check", self.work, *names, "--json"]
+        group = json.loads(self.invoke(*command, "--out", target, "--python").stdout)
+        self.assertEqual(group["program_status"], "open")
+        (target / "program").chmod(0o700)
+        self.invoke(target / "program")
+        linked = sha256((target / "program").read_bytes()).hexdigest()
+        for name, row in zip(names, group["components"], strict=True):
+            self.assertEqual(row["symbol"], name)
+            component = row["component"]
+            receipt = component["receipt"]
+            self.assertTrue(receipt["OK"] and receipt["Python"])
+            self.assertEqual(receipt["PythonModelHits"], 5)
+            self.assertEqual(receipt["Linked"], linked)
+            image = (target / "symbols" / name / "body.bin").read_bytes()
+            self.assertEqual(receipt["Image"], sha256(image).hexdigest())
+        path.write_text(source.replace("result == free", "result == used"))
+        rejected = json.loads(self.invoke(*command, status=1).stdout)
+        first, other = rejected["components"]
+        self.assertFalse(first["component"]["accepted"])
+        self.assertNotIn("receipt", first["component"])
+        self.assertTrue(other["component"]["accepted"])
+        program = self.work / "program"
+        self.invoke(PEL, "build", self.work, "-o", program)
+        self.invoke(program)
+
+    def test_result_projection_follows_the_body_across_rebuilds(self):
+        path = self.work / "main.pel"
+        text = """pub fn offset(a: usize, b: usize) -> usize
+    requires a <= b
+    ensures a <= result, result <= b
+{
+    return b;
+}
+
+pub fn next(index: usize, limit: usize) -> usize {
+    if index >= limit { return limit; }
+    return index + 1;
+}
+
+fn main() -> error {
+    if next(offset(2, 8), 10) == 9 { return 0; }
+    return 1;
+}
+"""
+        path.write_text(text)
+        command = [PEL, "check", self.work, "offset", "next", "--exact-result", "--json"]
+        bundle = self.work / "proof"
+        results = json.loads(self.invoke(*command, "--out", bundle).stdout)["components"]
+        first, second = results
+        for report in results:
+            self.assertTrue(report["exact_result"])
+            self.assertTrue(report["component"]["accepted"])
+            self.assertEqual(report["program_status"], "open")
+        self.assertIn("result == b", first["declaration"])
+        self.assertIn("index < limit ==> result == index + 1", second["declaration"])
+        self.assertIn("index + 1 <= 18446744073709551615", second["declaration"])
+        declarations = [bundle / "symbols" / name / "contract.peli" for name in ("offset", "next")]
+        verify = [PEL, "verify", bundle, *declarations, "--object", bundle / "component.o",
+                  "--program", bundle / "program", "--json"]
+        replay = json.loads(self.invoke(*verify, "--python").stdout)
+        self.assertTrue(replay["accepted"])
+        for before, after in zip(results, replay["components"], strict=True):
+            saved = before["component"]["receipt"]
+            seen = after["component"]["receipt"]
+            self.assertTrue(seen["Python"])
+            for key in ("Image", "Linked", "Interface", "Steps"):
+                self.assertEqual(saved[key], seen[key])
+        path.write_text(text.replace("return b;", "return a;"))
+        changed = json.loads(self.invoke(*command).stdout)["components"][0]
+        self.assertIn("result == a", changed["declaration"])
+        wrong = self.work / "other.peli"
+        wrong.write_text(changed["declaration"])
+        verify[3] = wrong
+        rejected = json.loads(self.invoke(*verify, status=1).stdout)
+        self.assertFalse(rejected["accepted"])
+        self.assertFalse(rejected["components"][0]["component"]["accepted"])
+        self.assertTrue(rejected["components"][1]["component"]["accepted"])
+        self.invoke(PEL, "check", self.work, "--exact-result", status=2)
+        for extra in [("--stack-bytes", "0"), ("--stack-bytes", "16"), ("--prefixes",), ("--infer-stack",)]:
+            self.invoke(*command, *extra, status=2)
+        with self.watching(PEL, "check", self.work, "offset", "--exact-result", "--json", timeout=90) as edit:
+            left = json.loads(edit())
+            right = json.loads(edit(path, text))
+            for live, rebuilt in [(left, changed), (right, first)]:
+                self.assertEqual(live["declaration"], rebuilt["declaration"])
+                self.assertTrue(live["component"]["accepted"])
+                self.assertEqual(live["component"]["receipt"]["Interface"], rebuilt["component"]["receipt"]["Interface"])
+
+    def test_linked_requests_follow_loaded_bytes_and_module_selection(self):
+        path = self.work / "main.pel"
+        helper = self.work / "delta.pel"
+        target = "macos" if sys.platform == "darwin" else "linux"
+        shadow = self.work / f"delta.{target}.pel"
+        initial = """use delta: local;
+pub fn adjust(x: usize) -> usize {
+    if x > 4 { return 4; }
+    return x;
+}
+pub fn invert(x: usize) -> usize { return x ^ 1; }
+fn main() -> error {
+    if adjust(local()) != invert(2) { return 1; }
+    return 0;
+}
+"""
+        source = "fn local() -> usize { return 3; }\n"
+        path.write_text(initial)
+        helper.write_text(source)
+        command = [PEL, "check", self.work, "adjust", "invert", "--exact-result"]
+        with subprocess.Popen([*command, "--requests"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              cwd=self.work) as child:
+            def receive(value):
+                packet = value if isinstance(value, bytes) else json.dumps(value).encode()
+                child.stdin.write(packet + b"\n")
+                child.stdin.flush()
+                self.assertTrue(select.select([child.stdout], [], [], 90)[0])
+                return json.loads(child.stdout.readline())
+
+            def ask(ticket, unchanged=False):
+                response = receive({"id": ticket})
+                self.assertEqual(response["id"], ticket)
+                self.assertEqual(response["unchanged"], unchanged)
+                self.assertEqual(response["program_status"], "open")
+                self.assertEqual(response["inputs"][str(path)], identity(path)["sha256"])
+                for name, expected in response["inputs"].items():
+                    self.assertEqual(expected, identity(Path(name))["sha256"])
+                a, b = response["components"]
+                self.assertEqual((a["symbol"], b["symbol"]), ("adjust", "invert"))
+                return a["component"], b["component"]
+
+            try:
+                for bad in ({"id": True}, b'{"id":1,"id":2}', b'{"id":3,"id":3}'):
+                    refusal = receive(bad)
+                    self.assertIn("error", refusal)
+                    self.assertIsNone(refusal["id"])
+                first, second = ask(0)
+                self.assertTrue(first["accepted"] and second["accepted"])
+                same, other = ask("same", True)
+                for old, new in ((first, same), (second, other)):
+                    self.assertEqual(old["receipt"], new["receipt"])
+                    self.assertTrue(new["receipt_reused"])
+                before = helper.stat()
+                helper.write_text(source.replace("3", "2"))
+                os.utime(helper, ns=(before.st_atime_ns, before.st_mtime_ns))
+                caller, _ = ask(2)
+                self.assertTrue(caller["proof_reused"])
+                self.assertNotEqual(first["receipt"]["Linked"], caller["receipt"]["Linked"])
+                shadow.write_text(source)
+                for failed in ask(3) + ask(4, True):
+                    self.assertFalse(failed["accepted"])
+                    self.assertNotIn("receipt", failed)
+                shadow.unlink()
+                helper.write_text(source)
+                path.write_text(initial.replace("return 4;", "return 5;"))
+                changed, stable = ask(5)
+                for field in ("Image", "Interface", "Linked"):
+                    self.assertNotEqual(first["receipt"][field], changed["receipt"][field])
+                self.assertEqual(stable["receipt"]["Image"], second["receipt"]["Image"])
+                path.write_text(initial.replace("usize {\n", "usize ensures result == 1 {\n", 1))
+                refused, good = ask(6)
+                self.assertFalse(refused["accepted"])
+                self.assertNotIn("receipt", refused)
+                self.assertTrue(good["accepted"])
+                path.write_text(initial)
+                restored, _ = ask(7)
+                self.assertEqual(restored["receipt"]["Linked"], first["receipt"]["Linked"])
+                child.stdin.close()
+                self.assertEqual(child.wait(timeout=30), 0)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+        for flag in ("--out", "--watch", "--types"):
+            extra = [self.work / "proof"] if flag == "--out" else []
+            self.invoke(*command, "--requests", flag, *extra, status=2)
+
+    def test_first_match_watch_keeps_the_current_machine_claim(self):
+        path = self.work / "main.pel"
+        source = """pub fn cut(a: &[usize], key: usize) -> usize
+    requires forall j in 1..a.len(): a[j - 1] <= a[j]
+    ensures result <= a.len()
+{
+    for i in 0..a.len() {
+        if a[i] > key { return i; }
+    }
+    return a.len();
+}
+fn main() -> error with alloc {
+    let mut a = allocate[usize](56)?;
+    if cut(a, 0) == 56 { return 0; }
+    return 1;
+}
+"""
+        path.write_text(source)
+        command = [PEL, "check", self.work, "cut", "--exact-result", "--json"]
+        alternate = source.replace("> key", ">= key")
+        fresh = json.loads(self.invoke(*command).stdout)
+        with self.watching(*command, timeout=90) as edit:
+            first = json.loads(edit())
+            changed = json.loads(edit(path, alternate))
+            invalid = json.loads(edit(path, alternate.replace("result <= a.len()", "result == 0")))
+            restored = json.loads(edit(path, source))
+        self.assertFalse(invalid["component"]["accepted"])
+        self.assertNotIn("receipt", invalid["component"])
+        for report in (first, restored, changed):
+            self.assertEqual(report["program_status"], "open")
+            self.assertTrue(report["component"]["accepted"], report)
+        self.assertIn("a[result] > key", first["declaration"])
+        self.assertIn("a[result] >= key", changed["declaration"])
+        for key in ("Image", "Interface", "Linked"):
+            wanted = fresh["component"]["receipt"][key]
+            self.assertEqual(first["component"]["receipt"][key], wanted)
+            self.assertEqual(restored["component"]["receipt"][key], wanted)
+            self.assertNotEqual(changed["component"]["receipt"][key], wanted)
+
+    def test_result_projection_cannot_skip_an_unused_check(self):
+        path = self.work / "main.pel"
+        path.write_text("""pub fn keep(x: usize) -> usize {
+    let ignored = x + 1;
+    return x;
+}
+fn main() -> error {
+    if keep(1) == 1 { return 0; }
+    return 1;
+}
+""")
+        program = self.work / "app"
+        self.invoke(PEL, "build", self.work, "-o", program)
+        self.invoke(program)
+        command = [PEL, "check", self.work, "keep", "--exact-result", "--json"]
+        report = json.loads(self.invoke(*command, status=1).stdout)
+        self.assertIn("x + 1 <= 18446744073709551615", report["declaration"])
+        self.assertFalse(report["component"]["accepted"])
+        self.assertNotIn("receipt", report["component"])
+
+    def test_wrapping_results_survive_word_reassociation(self):
+        source = """pub fn slide(n: usize, a: usize, b: usize) -> usize {
+    return n.wrapping_add(a).wrapping_add(b).wrapping_sub(a);
+}
+
+pub fn scale(x: usize, y: usize) -> usize {
+    return x.wrapping_add(y).wrapping_mul(9).wrapping_sub(y.wrapping_mul(9)).wrapping_sub(x);
+}
+
+pub fn reflect(x: usize) -> usize {
+    return x.wrapping_mul(18446744073709551615).wrapping_mul(18446744073709551615);
+}
+
+pub fn shifted(x: usize, y: usize, n: usize) -> usize {
+    return x.mul_high(y).wrapping_add(n).wrapping_add(y).wrapping_sub(n);
+}
+
+fn main() -> error {
+    if slide(18446744073709551615, 2, 3) != 2 { return 1; }
+    if scale(18446744073709551615, 2) != 18446744073709551608 { return 2; }
+    if reflect(9) != 9 { return 3; }
+    if shifted(18446744073709551615, 9, 1) != 17 { return 4; }
+    return 0;
+}
+"""
+        (self.work / "main.pel").write_text(source)
+        names = ("slide", "scale", "reflect", "shifted")
+        bundle = self.work / "proof"
+        command = [PEL, "check", self.work, *names, "--exact-result", "--out", bundle, "--python", "--json"]
+        rows = json.loads(self.invoke(*command).stdout)["components"]
+        for row, name in zip(rows, names, strict=True):
+            self.assertEqual(row["symbol"], name)
+            self.assertTrue(row["component"]["receipt"]["Python"])
+            self.assertEqual(row["program_status"], "open")
+            self.assertIn("wrapping_", row["declaration"])
+        obj, program = bundle / "component.o", bundle / "program"
+        program.chmod(0o700)
+        self.invoke(program)
+        parts = bundle / "symbols"
+        for name, before, after in [
+            ("slide", "wrapping_sub(a)", "wrapping_sub(b)"),
+            ("scale", "y.wrapping_mul(9)", "y.wrapping_mul(10)"),
+            ("shifted", "mul_high", "wrapping_mul"),
+            ("shifted", "mul_high", "add_high"),
+        ]:
+            proof = parts / name
+            wrong = self.work / "wrong.peli"
+            page = (proof / "contract.peli").read_text()
+            self.assertIn(before, page)
+            wrong.write_text(page.replace(before, after))
+            self.invoke(PEL, "check", wrong, "--code", obj, status=1)
+            self.invoke(PEL, "verify", proof, wrong, "--object", obj, "--program", program, status=1)
+
+    def test_unsupported_search_keeps_an_executable_body(self):
+        path = self.work / "main.pel"
+        program = self.work / "app"
+        source = """pub fn choose(x: usize) -> usize
+    ensures result == x % 17
+{
+    return x % 17;
+}
+fn main() -> error {
+    if choose(40) == 6 { return 0; }
+    return 1;
+}
+"""
+        path.write_text(source)
+        self.invoke(PEL, "build", self.work, "-o", program)
+        self.invoke(program)
+        path.write_text(source.replace("result == x % 17", "result == 6").replace("return x % 17;", "choose;"))
+        self.invoke(PEL, "build", self.work, "-o", self.work / "bad", status=1)
+        self.assertFalse((self.work / "bad").exists())
 
     def test_program_function_feedback(self):
         caller = self.work / "main.pel"
@@ -862,6 +1393,53 @@ fn main() -> error { if transform(3) == 11 { return 0; } return 1; }
                 self.assertEqual(self.invoke(tool, program, bad, status=1).stdout, b"")
         self.assertEqual(self.invoke(tool, program, status=1).stdout, b"")
 
+    def test_size_diff_preserves_first_seen_order_after_growth(self):
+        def object_file(name, rows):
+            strings = bytearray(b"\0")
+            symbols = bytearray(24)
+            for label, size, section in rows:
+                symbols += struct.pack("<IBBHQQ", len(strings), 18, 0, section, 0, size)
+                strings += label.encode() + b"\0"
+            code = bytes(65536 + 8)
+            start = 64 + len(code)
+            names = start + len(symbols)
+            headers = (names + len(strings) + 7) & ~7
+            data = bytearray(struct.pack("<16sHHIQQQIHHHHHH", objects.ELF, 1, 183, 1,
+                                         0, 0, headers, 0, 64, 0, 0, 64, 5, 0))
+            data += code + symbols + strings
+            data += bytes(headers - len(data) + 64)
+            for kind, flags, at, length, link, width in [
+                (1, 6, 64, 65536, 0, 0),
+                (1, 6, 64 + 65536, 8, 0, 0),
+                (2, 0, start, len(symbols), 4, 24),
+                (3, 0, names, len(strings), 0, 0),
+            ]:
+                data += struct.pack("<IIQQQQIIQQ", 0, kind, flags, 0, at, length, link, 1, 1, width)
+            path = self.work / name
+            path.write_bytes(data)
+            return path
+
+        before = object_file("before.o", [
+            ("lima", 3, 2), ("uniform", 4, 2), ("xray", 256, 1), ("left", 0, 1), ("unchanged", 5, 2),
+            ("late", 65536, 1), ("delta", 9, 1), ("alpha", 1, 2), ("papa", 255, 1), ("lima", 5, 1),
+        ])
+        after = object_file("after.o", [
+            ("left", 8, 2), ("uniform", 12, 1), ("new", 1, 1), ("unchanged", 5, 2), ("xray", 0, 1),
+            ("lima", 0, 1), ("new", 7, 2), ("added", 65536, 1), ("zero", 0, 1), ("papa", 511, 1),
+        ])
+        expected = (b"before\tafter\tname\n65536\t0\tlate\n0\t65536\tadded\n"
+                    b"256\t0\txray\n255\t511\tpapa\n9\t0\tdelta\n8\t0\tlima\n"
+                    b"4\t12\tuniform\n0\t8\tleft\n0\t8\tnew\n1\t0\talpha\n"
+                    b"5\t5\tunchanged\n0\t0\tzero\n")
+        bad_name = object_file("bad.o", [("left", 1, 1), ("bad\tname", 8, 2)])
+        bad_size = object_file("extent.o", [("left", 1, 1), ("small", 8, 2), ("large", 9, 2)])
+        tool = self.work / "size_diff"
+        for options in [(), ("--without-search",)]:
+            self.invoke(PEL, "build", ROOT / "examples/size_diff", "-o", tool, *options)
+            self.assertEqual(self.invoke(tool, before, after).stdout, expected)
+            for invalid in [bad_name, bad_size]:
+                self.assertEqual(self.invoke(tool, before, invalid, status=1).stdout, b"")
+
     def test_run_binary_stream(self):
         result = self.invoke(PEL, "run", EXAMPLE, data=b"first\n\n\xff\x00\r\nlast")
         self.assertEqual(result.stdout, b"last\n\xff\x00\r\n\nfirst")
@@ -891,7 +1469,9 @@ fn main() -> error { if transform(3) == 11 { return 0; } return 1; }
         self.assertEqual(model["format"], "pel-program-obligations-v1")
         self.assertEqual(model["status"], "open")
         self.assertEqual(model["entry"], "main")
-        self.assertEqual(model["functions"], functions)
+        self.assertNotIn("direct_branches", functions["block_end"])
+        linked = functions | {"block_end": {**functions["block_end"], "direct_branches": 3}}
+        self.assertEqual(model["functions"], linked)
         self.assertEqual(model["components"], {})
         self.assertEqual(model["executable"], identity(binary))
         modules = [entry, EXAMPLE / "lines.pel", ROOT / "lib/io.pel", ROOT / "lib/vector.pel"]

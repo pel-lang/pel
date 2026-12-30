@@ -31,6 +31,7 @@ impl Part {
         flow.spots = BTreeMap::new();
         flow.joints = BTreeMap::new();
         flow.arithmetic_steps = BTreeMap::new();
+        flow.lane_steps = BTreeMap::new();
         self.law.library = crate::model::Library::default();
     }
 }
@@ -154,8 +155,7 @@ impl Feedback {
 }
 
 pub fn placed(src: &str, actual: Vec<u8>) -> Result<Unit, String> {
-    let mut plan = separate::Plan::default();
-    plan.request = Some(Arc::new(placement::Request::new(src, actual)?));
+    let plan = placement::Request::plan(src, actual)?;
     prepared(src, Goal::Execution, &plan)
 }
 
@@ -828,11 +828,12 @@ fn allocate(
         }
         let calls = flow.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
         let codes = parts.iter().map(|p| &p.code).collect::<Vec<_>>();
+        let helper = private || probe.separate.request.as_ref().is_some_and(|r| r.helper());
         let mode = emit::Mode {
-            private,
+            private: helper,
             roomy: tall || checked || adopt::given().is_some(),
             recursive,
-            upper: tight && private && calls,
+            upper: tight && helper && calls,
             deep,
         };
         let found = match flow.emit(&codes, mode) {
@@ -935,6 +936,7 @@ fn allocate(
         let free = !function.ensures.iter().any(|(_, c)| c.any(said));
         let free = free && function.results() == [Width::Word] || adopt::alone();
         adopt::adopt(part, bytes, free)?;
+        super::order::intervals(&mut part.flow, &function)?;
     }
     let last = parts.len() - 1;
     let mut data = data::Data::new(&function, &parts[last].flow, checked)?;

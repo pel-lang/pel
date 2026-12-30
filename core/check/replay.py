@@ -11,6 +11,114 @@ def claim(k, theorems, label, term):
     k.need(k.thaw(theorems[0][1]) == [term], f"incorrect statement of {label}")
 
 
+def layout_equations(k, model):
+    k.check_byte_join()
+    seq, num = k.ta("bytes"), k.ta("num")
+
+    def symbol(name, ty):
+        k.need(k.consts.get(name) == ty, f"unexpected type of {name}")
+        return k.const(name, ty)
+
+    zero = symbol("0", num)
+    bit0, bit1, suc = (symbol(name, k.fun(num, num)) for name in ("BIT0", "BIT1", "SUC"))
+    one = k.app(bit1, zero)
+    plus = symbol("+", k.fun(num, num, num))
+    extent = symbol("extent", k.fun(seq, num))
+    byte = k.const("Byte", k.fun(num, seq, seq))
+    n, xs = k.var("n", num), k.var("xs", seq)
+    base = k.mk_eq(k.app(extent, k.const("End", seq)), zero)
+    step = k.mk_eq(k.app(extent, k.apply(byte, n, xs)), k.apply(plus, k.app(extent, xs), one))
+    rules = {
+        "extent_def": k.op("/\\", base, k.forall(n, k.forall(xs, step))),
+        "plus_one_suc": k.forall(n, k.mk_eq(k.apply(plus, n, one), k.app(suc, n))),
+        "arith_suc_0": k.mk_eq(k.app(suc, zero), one),
+        "arith_suc_b0": k.forall(n, k.mk_eq(k.app(suc, k.app(bit0, n)), k.app(bit1, n))),
+        "arith_suc_b1": k.forall(n, k.mk_eq(k.app(suc, k.app(bit1, n)), k.app(bit0, k.app(suc, n)))),
+    }
+    for name in ("join_def", *rules):
+        k.need(any(name in part.named for part in model), f"missing model equation {name}")
+    for name, rule in rules.items():
+        k.need(k.thaw(k.named[name]) == [rule], f"incorrect model equation {name}")
+
+
+def layout_image(k, definition, expected):
+    seq, num = k.ta("bytes"), k.ta("num")
+    predicate = k.fun(seq, k.BOOL)
+    layout = k.fun(predicate, k.BOOL)
+    every = k.const("!", layout)
+    implies = k.const("==>", k.fun(k.BOOL, k.BOOL, k.BOOL))
+    extent = k.const("extent", k.fun(seq, num))
+    join = k.const("join", k.fun(seq, seq, seq))
+    end = k.const("End", seq)
+    items = k.terms.items
+
+    def body(t, ty):
+        tag, actual, result = items[t]
+        k.need(tag == "l" and actual == ty, "expected a layout binder")
+        return result
+
+    def arguments(t, head, count):
+        args = []
+        for _ in range(count):
+            kind, t, value = items[t]
+            k.need(kind == "a", "incorrect layout expression")
+            args.append(value)
+        k.need(t == head, "incorrect layout expression")
+        return reversed(args)
+
+    term = body(k.thaw(definition)[0], layout)
+    count = 0
+    while items[term][:2] == ("a", every):
+        term = body(items[term][2], predicate)
+        count += 1
+    k.need(0 < count and (2 * count + 1) * 4 <= len(expected), "invalid layout gap count")
+    gaps = []
+    for index in reversed(range(count)):
+        condition, term = arguments(term, implies, 2)
+        left, right = k.dest_eq(condition)
+        gap = k.bound(index, seq)
+        k.need(left == k.app(extent, gap), "expected ordered layout extents")
+        size = k.cnum(right)
+        k.need(size and size % 4 == 0, "invalid layout extent")
+        gaps.append((gap, size))
+
+    image, = arguments(term, k.bound(count, predicate), 1)
+    data = bytearray()
+    used, fixed = 0, False
+    while image != end:
+        fragment, image = arguments(image, join, 2)
+        kind, name, ty = items[fragment]
+        if kind == "b":
+            k.need(fixed and used < count and gaps[used][0] == fragment, "unexpected layout gap")
+            stop = len(data) + gaps[used][1]
+            k.need(stop <= len(expected), "layout exceeds the image")
+            data.extend(expected[len(data):stop])
+            used += 1
+            fixed = False
+        else:
+            k.need(kind == "c" and ty == seq and k.consts.get(name) == seq, "expected a named byte fragment")
+            literal = k.byte_list(name)
+            k.need(literal and len(literal) % 4 == 0, "invalid layout fragment")
+            k.need(len(data) + len(literal) <= len(expected), "layout exceeds the image")
+            data.extend(literal)
+            fixed = True
+    k.need(fixed and used == count, "incomplete layout")
+    return bytes(data)
+
+
+def uses_layout(k, theorems):
+    if "layouts" not in k.consts or len(theorems) != 1:
+        return False
+    term = k.thaw(theorems[0][1])[0]
+    tag, head, _ = k.terms.items[term]
+    return tag == "a" and k.terms.items[head][:2] == ("c", "layouts")
+
+
+def layout_claim(k, theorems, label, name):
+    predicate = k.fun(k.ta("bytes"), k.BOOL)
+    claim(k, theorems, label, k.op("layouts", k.const(name, predicate)))
+
+
 def inspect(k, i, theorems, data):
     def defined(name):
         k.need(name in k.Stream.cur.defs, f"missing definition of {name}")
@@ -145,6 +253,7 @@ def replay(k, binary, sha, *arguments, model=None):
             k.need(h.hexdigest() == identities[i], f"changed proof {paths[i]}")
             parts.append(delta)
     data = b""
+    layouts = None
     for i in range(len(parts), len(paths)):
         path, identity = paths[i], arguments[2 * i + 1]
         k.enter(context(parts, pieces))
@@ -158,7 +267,17 @@ def replay(k, binary, sha, *arguments, model=None):
         k.Stream.cur.named.update(info["fresh"])
         k.clear_terms()
         k.check_logic()
-        if i >= 8 + pieces:
+        if i == 8 + pieces and uses_layout(k, theorems):
+            k.need(count == 10 and not process, "layouts require a direct execution proof")
+            layouts = k.Stream.cur.defs.get("layouts")
+            k.need(layouts is not None, "the candidate must define layouts")
+            layout_claim(k, theorems, "exact_image", "request")
+            layout_equations(k, parts[:5])
+            data = layout_image(k, layouts, expected)
+        elif i == 9 + pieces and layouts is not None:
+            k.need(k.defs.get("layouts") == layouts, "different layout definition")
+            layout_claim(k, theorems, "delivered_layout", "guaranteed")
+        elif i >= 8 + pieces:
             data = inspect(k, i - pieces, theorems, data)
         elif i < 8:
             data = inspect(k, i, theorems, data)

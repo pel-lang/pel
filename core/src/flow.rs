@@ -38,6 +38,7 @@ mod placement;
 mod prefix;
 pub(crate) use prefix::guard as expand_patterns;
 mod proof;
+mod ratio;
 mod release;
 mod reuse;
 mod ring;
@@ -72,6 +73,7 @@ pub use drive::{compile, constants, fits, placed, sizes, Feedback, Goal, RunChec
 pub(crate) use drive::{iterates, library, measured, scans};
 pub use entry::{Entry, Prepared};
 pub use frame::{proof_frames, FrameWords};
+pub use placement::placed_inputs;
 pub use proof::events::{events, prefixes, process};
 pub use proof::process::LinuxEntry;
 pub use proof::workers;
@@ -400,6 +402,7 @@ pub struct Flow {
     spots: BTreeMap<Term, (Term, Term, u8)>,
     joints: BTreeMap<Term, merge::Joint>,
     arithmetic_steps: BTreeMap<Term, scale::Step>,
+    lane_steps: BTreeMap<Term, ratio::Step>,
     shaded: bool,
     lanes: bool,
     turning: bool,
@@ -450,7 +453,7 @@ const FLOORS: [&str; 7] = [
     "observed t 16 ",
     "covered 16 ",
     "certified 16 ",
-    "\"16\" \"18\" ",
+    "apply same_keeping \"t\" \"16\" \"18\" ",
     "covered_deeper \"16\" ",
 ];
 
@@ -778,10 +781,27 @@ impl Flow {
     }
 
     fn replace(&mut self, x: Term, with: &BTreeMap<usize, Term>) -> Term {
-        match self.node(x) {
-            Node::Param(p) => with.get(&p).copied().unwrap_or(x),
-            _ => self.children(x, &mut |flow, y| flow.replace(y, with)),
+        self.replace_shared(x, with, &mut BTreeMap::new())
+    }
+
+    fn replace_shared(
+        &mut self,
+        x: Term,
+        with: &BTreeMap<usize, Term>,
+        done: &mut BTreeMap<Term, Term>,
+    ) -> Term {
+        if let Some(&y) = done.get(&x) {
+            return y;
         }
+        if let Node::Param(p) = self.node(x) {
+            return with.get(&p).copied().unwrap_or(x);
+        }
+        if self.free[x.0].iter().all(|p| !with.contains_key(p)) {
+            return x;
+        }
+        let y = self.children(x, &mut |flow, child| flow.replace_shared(child, with, done));
+        done.insert(x, y);
+        y
     }
 
     fn replace_fact(&mut self, fact: Fact, with: &BTreeMap<usize, Term>) -> Fact {

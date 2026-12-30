@@ -911,6 +911,12 @@ impl<'a> Builder<'a> {
                 if region != view.source {
                     return Err("returned slice does not come from its declared input".into());
                 }
+                if self.evaluation.is_some() {
+                    let length = self.count(region);
+                    for fact in [Fact(lo, Cmp::Le, hi), Fact(hi, Cmp::Le, length)] {
+                        self.evaluate(s.block, Reason::Range, || fact.into());
+                    }
+                }
                 for &(base, prior, writable) in &lent {
                     if base == region && (write || writable) {
                         self.separate(s.block, (lo, hi), prior, || {
@@ -2089,8 +2095,21 @@ impl<'a> Builder<'a> {
 
     fn route(&self, from: usize, split: usize) -> Path {
         let mut path = Path::default();
+        let leaving = !self.tested && self.broken.contains(&from);
         let mut at = Some(from);
         while let Some(k) = at.filter(|&k| k != split) {
+            if leaving {
+                for (_, claim) in self
+                    .shown
+                    .iter()
+                    .rev()
+                    .filter(|x| x.0 == k && !x.1.is_plain())
+                {
+                    if !path.claims.contains(claim) {
+                        path.claims.push(claim.clone());
+                    }
+                }
+            }
             path.facts.extend(self.flow.blocks[k].via);
             if !self.flow.blocks[k].cases.is_empty() {
                 path.inner.push(self.flow.blocks[k].cases.clone());
@@ -2104,14 +2123,6 @@ impl<'a> Builder<'a> {
         path.facts.reverse();
         path.claims.reverse();
         path.inner.reverse();
-        if !self.tested && self.broken.contains(&from) {
-            let last = self.shown.iter().filter(|x| x.0 == from);
-            for (_, claim) in last.filter(|x| !x.1.is_plain()) {
-                if !path.claims.contains(claim) {
-                    path.claims.push(claim.clone());
-                }
-            }
-        }
         path
     }
 
@@ -2726,7 +2737,7 @@ impl<'a> Builder<'a> {
             let (above, carried) = (outer.header, &outer.carried);
             let now = carried.iter().map(|name| inside.names[name].term);
             let now = now.collect::<Vec<_>>();
-            let fact = self.progress(above, &now)?;
+            let fact = self.flow.progress(above, &now)?;
             let line = self.line;
             self.flow.blocks[header].stated.push((line, fact.into()));
         }
@@ -3036,7 +3047,7 @@ impl<'a> Builder<'a> {
             self.establish(s.block, header, &args, Reason::Invariant);
             return self.finish(s.block, End::Jump(header, args));
         }
-        let fact = self.progress(header, &args)?;
+        let fact = self.flow.progress(header, &args)?;
         self.need(s.block, Reason::Progress, fact);
         self.establish(s.block, header, &args, Reason::Invariant);
         self.finish(s.block, End::Jump(header, args))
@@ -3066,24 +3077,26 @@ impl<'a> Builder<'a> {
         scope.waiting.entry(value).or_default().push(s.clone());
         Ok(None)
     }
+}
 
-    fn progress(&mut self, header: usize, args: &[Term]) -> Result<Fact, String> {
-        let (high, low) = self.flow.blocks[header].rank.ok_or("missing loop rank")?;
-        let map = self.flow.blocks[header]
+impl Flow {
+    pub(super) fn progress(&mut self, header: usize, args: &[Term]) -> Result<Fact, String> {
+        let (high, low) = self.blocks[header].rank.ok_or("missing loop rank")?;
+        let map = self.blocks[header]
             .params
             .iter()
             .copied()
             .zip(args.iter().copied())
             .collect();
-        let top = self.flow.replace(high, &map);
-        let next = self.flow.replace(low, &map);
+        let top = self.replace(high, &map);
+        let next = self.replace(low, &map);
         Ok(if top == high {
             Fact(low, Cmp::Lt, next)
         } else if next == low {
             Fact(top, Cmp::Lt, high)
         } else {
-            let before = self.flow.term(Node::Add(high, next));
-            let after = self.flow.term(Node::Add(top, low));
+            let before = self.term(Node::Add(high, next));
+            let after = self.term(Node::Add(top, low));
             Fact(after, Cmp::Lt, before)
         })
     }

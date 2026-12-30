@@ -1,0 +1,76 @@
+use file: open_file, read_file;
+use process: argument, argument_count;
+use io: IO_BLOCK, write_all;
+use digits: parse_uint, format_uint;
+
+struct Stats {
+    count: usize,
+    over: usize,
+    longest: usize,
+    first: usize,
+}
+
+pub fn delimiter(data: &[u8], start: usize) -> usize {
+    for i in start..data.len() {
+        if data[i] == 10 { return i; }
+    }
+    return data.len();
+}
+
+fn record(stats: &mut Stats, first: usize, length: usize, width: usize) -> error {
+    stats.count = stats.count + 1;
+    if length > width { stats.over = stats.over + 1; }
+    if length > stats.longest {
+        stats.longest = length;
+        stats.first = first;
+    }
+    return 0;
+}
+
+fn field(out: &mut [u8], at: usize, n: usize, sep: u8) -> (usize, error) {
+    let next = at + format_uint(out[at..], n, 10)?;
+    out[next] = sep;
+    return (next + 1, 0);
+}
+
+fn report(s: &Stats) -> error with io {
+    let mut out = local_array[u8](96);
+    let a = field(out, 0, s.count, 32)?;
+    let b = field(out, a, s.over, 32)?;
+    let c = field(out, b, s.longest, 32)?;
+    let end = field(out, c, s.first, 10)?;
+    write_all(1, out[..end])?;
+    return 0;
+}
+
+fn main() -> error with io {
+    if argument_count() != 2 { return 22; }
+    let path = argument(0)?;
+    let text = argument(1)?;
+    let width = parse_uint(text, 10)?;
+    using file = open_file(path)?;
+    let mut block = allocate[u8](IO_BLOCK)?;
+    let mut s = Stats { count: 0, over: 0, longest: 0, first: 0 };
+    let mut base = 0;
+    let mut start = 0;
+    while true {
+        let size = read_file(file, block)?;
+        if size == 0 { break; }
+        let data = block[..size];
+        let mut from = 0;
+        while from < data.len() {
+            let pos = delimiter(data, from);
+            if pos == data.len() { break; }
+            from = pos + 1;
+            let end = base + from;
+            record(s, start, end - start, width)?;
+            start = end;
+        }
+        base = base + size;
+    }
+    if start < base {
+        record(s, start, base - start, width)?;
+    }
+    report(s)?;
+    return 0;
+}

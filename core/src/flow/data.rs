@@ -459,13 +459,12 @@ impl Data {
             let paged = law.signature.beside.page.map_or("", |_| " { assumption }");
             let met = format!("apply implements {{ apply install_image >> assumption }} {{ assumption }}{paged}\n      unfold [granted_def]; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}");
             return super::proof::calm::exact(
-                n,
+                &self.image_claim(n),
                 answers,
                 bound,
                 &steps,
                 &met,
                 beside,
-                self.length_proof(),
             );
         }
         format!(

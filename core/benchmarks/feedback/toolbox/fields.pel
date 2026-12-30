@@ -1,0 +1,48 @@
+use io: read_all, write_all;
+use digits: parse_uint;
+use cmdline: argument;
+
+const SEPARATOR: u8 = 10;
+
+pub fn mask(dst: &mut [u64], n: usize) -> usize
+    requires n <= dst.len()
+{
+    for i in 0..n { dst[i] = dst[i] ^ 255; }
+    return n;
+}
+
+fn decode(data: &[u8]) -> (Buffer[u64], error) with alloc {
+    if data.len() % 8 != 0 { fail 22; }
+    let mut words = allocate[u64](data.len() / 8)?;
+    for i in 0..words.len() { words[i] = data[8 * i: le u64]; }
+    return (move(words), 0);
+}
+
+fn encode(data: &mut [u8], words: &[u64]) -> error {
+    for i in 0..words.len() { data[8 * i: le u64] = words[i]; }
+    return 0;
+}
+
+fn run_mask() -> error with io {
+    let arg = argument(0)?;
+    let n = parse_uint(arg, 10)?;
+    let mut data = read_all(0)?;
+    let mut words = decode(data)?;
+    if n > words.len() || mask(words, n) != n { return 22; }
+    encode(data, words)?;
+    write_all(1, data)?;
+    return 0;
+}
+
+pub fn field(data: &[u8]) -> usize {
+    if data.len() < 2 { return 0; }
+    return data[0: le u16];
+}
+
+fn run_field() -> error with io {
+    let data = read_all(0)?;
+    let mut output = local_array[u8](8);
+    output[0: le u64] = field(data);
+    write_all(1, output)?;
+    return 0;
+}

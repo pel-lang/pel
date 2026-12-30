@@ -12,12 +12,17 @@ import objects
 import stack_plan
 from activity import Activity
 from author.events import Events, Prefixes
-from author.execution import Execution, RetainedExecution
+from author.execution import Execution, RepeatedCondition, RetainedExecution, WatchedEntry
 from author.process import Process, ProcessPrefixes
+from author.projection import Projection
 from author.joined import Joined
 from author.watch import Dependencies
 from contract import Unsaid
-from verify import InstalledCompiler, OUTPUT, ROOT, SYSTEM, Rejected, Session, Sources, destination, digest, public, sources
+from program import reserved_labels
+from verify import (
+    InstalledCompiler, OUTPUT, ROOT, SYSTEM, Rejected,
+    Session, Sources, destination, digest, public, sources,
+)
 
 
 def confirm_name(name, interface, declare):
@@ -141,10 +146,12 @@ def inspect(binaries, args):
 
 def options(args, checking):
     if checking:
+        if args.execution and args.without and args.without != "haste":
+            raise Rejected(f"--{args.execution} accepts only --without haste to search longer for the same code")
         incompatible = (
             args.types or args.component is not None or args.contract or args.code
             or args.focus or args.lemmas or args.unneeded or args.found
-            or args.find is not None or args.jobs is not None or args.without
+            or args.find is not None or args.jobs is not None or (args.without and not args.execution)
             or args.host or args.link
         )
         if args.watch and (args.out or args.write_contract or args.seconds is not None):
@@ -162,6 +169,10 @@ def options(args, checking):
         not args.program or len(names) != 1 or args.entry or args.object or getattr(args, "image", None)
     ):
         raise Rejected("--process needs one entry name and a Linux --program without other selections")
+    if args.retained:
+        if names or args.infer_stack or args.isolate or getattr(args, "image", None):
+            raise Rejected("--retained selects helper names and images from the program")
+        return []
     if args.entry is not None and (not args.program or not names or not args.entry):
         raise Rejected("--entry needs --program and one or more named functions")
     if len(set(names)) != len(names) or any(not n.isascii() or not n.isidentifier() for n in names):
@@ -202,6 +213,7 @@ class Target:
         declare = partial(component.declared, reader=translator.ask) if translator else component.declared
         self.declare = lru_cache(maxsize=1)(declare)
         self.previous = self.place = None
+        self.watched = None
 
     def prove(self, session, defined, interface, image, linked, bundle):
         key = interface, image
@@ -232,6 +244,8 @@ class Target:
         return translate(session.compiler, self.projected(body), self.name, self.declare)
 
     def ordinary(self, session, source):
+        if isinstance(session, RetainedExecution):
+            return session.ordinary(source)
         image, = session.compiler.render(("body.bin",), "compile", source, OUTPUT)
         return image
 
@@ -269,7 +283,8 @@ class Target:
         return bind
 
     def evaluate(self, session, args, files, obj, data, program, bundle, body):
-        planned = None
+        retain = isinstance(session, RetainedExecution) and self.scratch is not None
+        prepared = planned = None
         if args.execution:
             if args.execution == "process":
                 if self.name not in public(files.source):
@@ -286,6 +301,10 @@ class Target:
                 source = files.entry(session.compiler, name) if name else files.source
             if args.infer_stack:
                 source, planned, result = session.planned(source, name, args.stack_bytes)
+            elif retain:
+                if self.watched is None:
+                    self.watched = WatchedEntry(self.scratch)
+                result, prepared = self.watched.inspect(session, source, name)
             else:
                 result = session.selected(source, name)
             interface = None
@@ -314,7 +333,9 @@ class Target:
                 raise Rejected("the image differs from the compiled caller and isolated functions")
             image = ordinary
         elif args.command == "check" or planned is not None:
-            ordinary = self.ordinary(session, source)
+            ordinary = prepared if retain else self.ordinary(session, source)
+            if args.execution == "process":
+                ordinary = session.executable(ordinary)
             if planned is not None and ordinary != planned:
                 raise Rejected("the planned stack bound changed the ordinary image")
             if image is not None and image != ordinary:
@@ -323,7 +344,7 @@ class Target:
             image = ordinary
             if isinstance(session, RetainedExecution):
                 _, actual = component.extract(data, symbol, True, retained=True)
-                if len(actual) >= len(image) and not actual.startswith(image):
+                if not actual.startswith(image):
                     image = actual
         linked = None
         if data is not None:
@@ -334,7 +355,10 @@ class Target:
                 session.placement(result, data, image)
             linked = program, symbol
         if args.execution:
-            receipt = session.verify_execution(result, source, image, linked, bundle, args.command == "check")
+            if retain:
+                receipt = self.watched.prove(session, result, source, image, linked)
+            else:
+                receipt = session.verify_execution(result, source, image, linked, bundle, args.command == "check")
         elif args.command == "check":
             receipt, reused = self.prove(session, defined, interface, image, linked, bundle)
             if args.watch:
@@ -355,43 +379,122 @@ def confirm(receipt, interface, image):
         raise Rejected("the receipt differs from the requested definition or image")
 
 
-def program_bodies(session, entry, files, names):
+def projection(session, entry, files):
     if entry not in public(files.source):
         raise Rejected(f"expected a public entry '{entry}'")
-    selected = session.choose(files.source, entry, files.imports(), focus=True)
+    return session.choose(files.source, entry, files.imports(), focus=True)
+
+
+def program_bodies(session, entry, files, names, *, service=None):
+    if service is not None:
+        bodies = service.bodies(session, entry, files, names)
+        if bodies is not None:
+            return bodies
+    selected = projection(session, entry, files)
     outputs = tuple(str(i) for i in range(len(names)))
     return session.compiler.render(outputs, "entries", selected, OUTPUT, *names)
 
 
-def group(session, args, targets, inputs, folder, save, project):
+def inventory(session, entry, files, *, service=None):
+    content = service.inventory(session, entry, files) if service else None
+    if content is None:
+        selected = projection(session, entry, files)
+        content, = session.compiler.render(("members.tsv",), "entries", selected, OUTPUT)
+    found = {}
+    for row in content.decode().splitlines():
+        name, kind, module, line, io, *rest = row.split("\t")
+        if name in found or len(rest) != 5:
+            raise Rejected("inconsistent function inventory")
+        found[name] = dict(kind=kind, module=module, line=int(line), effects=io == "true")
+    if entry not in found:
+        raise Rejected("the selected program is missing its entry")
+    return found
+
+
+def retained(members, entry, data, previous, folder):
+    system = "macos" if data.startswith(objects.MACHO) else "linux"
+    labels = component.retained_names(data) - reserved_labels(system, ())
+    targets, outside = [], {}
+    for name, unit in members.items():
+        if name == entry:
+            other = "entry"
+        elif unit["kind"] != "function":
+            other = unit["kind"]
+        elif unit["effects"]:
+            other = "effects"
+        elif name not in labels:
+            other = "unlabeled"
+        else:
+            if not name.isascii() or not name.isidentifier():
+                raise Rejected("expected a named function in the program")
+            if name not in previous:
+                previous[name] = Target(name, folder / digest(name.encode()) if folder else None)
+            targets.append(previous[name])
+            continue
+        outside[name] = other
+    for name in previous.keys() - {target.name for target in targets}:
+        gone = previous.pop(name)
+        if gone.scratch and gone.scratch.exists():
+            shutil.rmtree(gone.scratch)
+    if not targets:
+        raise Rejected("no labeled pure helpers, build the program with --locate-all")
+    return targets, outside
+
+
+def group(session, args, targets, inputs, folder, save, project, members=None, active=None):
     checking = args.command == "check"
     files, obj, data = inputs
     program = folder / "program"
     if data is not None:
         program.write_bytes(data)
+    if args.retained:
+        scratch = folder / "checked" if args.watch else None
+        targets, outside = retained(members, args.entry, data, targets, scratch)
     bodies = [None] * len(targets)
     if args.entry is not None:
         names = tuple(target.name for target in targets)
         bodies = project(session, args.entry, files, names)
     output = args.out if checking else args.bundle
     bundle = folder / "proof" if checking and output else output
+    if args.retained and not checking:
+        submitted = {p.name for p in (bundle / "symbols").iterdir()}
+        expected = {target.name for target in targets}
+        if submitted - expected:
+            raise Rejected("the submitted bundles include helpers outside the current selection")
     reports = []
     for target, body in zip(targets, bodies, strict=True):
+        if active is not None and not active():
+            return None
         try:
             part = bundle
-            if part is not None and len(targets) > 1:
+            if part is not None and (len(targets) > 1 or args.retained):
                 part = part / "symbols" / target.name
                 if checking:
                     destination(part)
+                elif args.retained and not part.is_dir():
+                    raise Rejected("no proof submitted for this helper")
             report, interface = target.evaluate(
                 session, args, files, obj, data, program, part, body
             )
         except (Rejected, Unsaid, OSError) as error:
             report = dict(accepted=False, symbol=target.name, reason=str(error))
+            if isinstance(error, RepeatedCondition):
+                report["diagnostic_reused"] = True
+        if args.retained:
+            report["origin"] = members[target.name]
         reports.append(report)
     if not args.watch and inputs != current(args):
         raise Rejected("the source, object or program changed during the check")
     accepted = all(r["accepted"] for r in reports)
+    if args.retained:
+        checked = sum(r["accepted"] for r in reports)
+        if checking and output and checked:
+            bundle.rename(destination(output))
+        return dict(
+            scope="retained", entry=args.entry, accepted=accepted, definitions=reports,
+            selected=len(reports), checked=checked, unselected=outside,
+            program_status="open", executable=digest(data),
+        )
     if accepted and checking:
         if args.write_contract:
             save(args.write_contract, interface)
@@ -412,6 +515,9 @@ def show(args, result):
     if args.json:
         print(json.dumps(result, indent=None if args.watch else 2), flush=True)
         return
+    if result.get("scope") == "retained" and "checked" in result:
+        print(f"{result['checked']} of {result['selected']} labeled helpers checked independently")
+        print(f"{len(result['unselected'])} other declarations outside this check")
     for item in result.get("definitions", [result]):
         name = item.get("symbol")
         if not item["accepted"]:
@@ -420,12 +526,10 @@ def show(args, result):
             continue
         if item.get("scope") == "process-prefixes":
             print(f"{name} matches every finite call prefix from Linux entry and any exit request")
-            print(f"  {item['entry']['size']} bytes of initial room, assuming the declared ELF layout is loaded")
         elif item.get("scope") == "event-prefixes":
             print(f"{name} matches every finite call prefix and any return")
         elif item.get("scope") == "process":
             print(f"{name} matches the source from Linux entry through the exit_group request")
-            print(f"  {item['entry']['size']} bytes of initial room, assuming the declared ELF layout is loaded")
         elif item.get("scope") == "events":
             print(f"{name} matches the source call order, arguments, replies and result")
         elif item.get("scope") == "execution":
@@ -435,6 +539,15 @@ def show(args, result):
             print(f"{name} satisfies the execution rules and contract from your source")
         else:
             print(f"{name} satisfies the generated result and safety conditions")
+        if item.get("scope") in ("process", "process-prefixes"):
+            entry = item["entry"]
+            if entry.get("arguments"):
+                sizes = ", ".join(map(str, entry["rooms"]))
+                region = f"byte rooms of sizes {sizes}" if sizes else "one unused byte"
+                print(f"  assuming the declared ELF layout is loaded with {region}")
+                print("  assumes an aligned stack and readable, bounded consecutive arguments through the last NUL")
+            else:
+                print(f"  {entry['size']} bytes of initial room, assuming the declared ELF layout is loaded")
         if item.get("scope") in ("process-prefixes", "event-prefixes"):
             print("  assumes the declared reply rules, omits private history clauses and leaves termination open")
         elif "system" in item:
@@ -480,13 +593,12 @@ def run(binaries, args, save):
             session_type = Joined if args.isolate else Session
         parent = destination(args.out).parent if checking and args.out else None
         watched = Dependencies(binaries, checker) if args.watch and args.execution else None
-        grouped = len(names) > 1 and (args.python or (not checking and not args.execution))
+        grouped = (len(names) > 1 or bool(args.retained)) and (args.python or (not checking and not args.execution))
         with (
             tempfile.TemporaryDirectory(dir=parent) as folder,
             contextlib.ExitStack() as checks,
             contextlib.closing(Activity()) as changes,
         ):
-            project = lru_cache(maxsize=1)(program_bodies)
             root = Path(folder)
             previous = session = active = None
             while True:
@@ -505,20 +617,27 @@ def run(binaries, args, save):
                         raise Rejected(inputs)
                     if session is None or revision != active:
                         checks.close()
-                        session = None
-                        project.cache_clear()
+                        session = project = index = None
                         read = watched.confirm(revision) if watched else Path.read_bytes
                         opened = checks.enter_context(session_type(
                             binaries, ROOT / "prover/theories", checker,
                             group=grouped or (watched is not None and args.python),
                             revisions=args.watch, read_theory=read,
                         ))
+                        if checking and args.execution:
+                            opened.without = args.without
                         if watched:
                             watched.confirm_compiler(opened.compiler.binary)
+                        service = Projection(opened, args.entry) if args.watch and args.retained else None
+                        project = lru_cache(maxsize=1)(partial(program_bodies, service=service))
+                        index = lru_cache(maxsize=1)(partial(inventory, service=service))
                         session = opened
-                        targets = [Target(n, root / str(k) if args.watch else None) for k, n in enumerate(names)]
+                        targets = {} if args.retained else [
+                            Target(n, root / str(k) if args.watch else None) for k, n in enumerate(names)
+                        ]
                         active = revision
-                    result = group(session, args, targets, inputs, root, save, project)
+                    members = index(session, args.entry, inputs[0]) if args.retained else None
+                    result = group(session, args, targets, inputs, root, save, project, members)
                 except (Rejected, Unsaid, OSError) as error:
                     result = dict(accepted=False, reason=str(error))
                 if args.watch and (inputs != current(args) or (watched and revision != watched.revision())):

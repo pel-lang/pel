@@ -60,6 +60,7 @@ type receipt struct {
 	OK                bool
 	Prepared          bool   `json:",omitempty"`
 	Retained          bool   `json:",omitempty"`
+	Layout            bool   `json:",omitempty"`
 	Error             string `json:",omitempty"`
 	Model             string
 	Reference         string
@@ -89,10 +90,12 @@ type receipt struct {
 }
 
 type checked struct {
-	key     [32]byte
-	exports *delta
-	steps   int
-	image   []byte
+	key       [32]byte
+	exports   *delta
+	steps     int
+	image     []byte
+	layout    *imageLayout
+	universal bool
 }
 
 const (
@@ -103,8 +106,9 @@ const (
 )
 
 type judgment struct {
-	model string
-	steps int
+	layout bool
+	model  string
+	steps  int
 }
 
 type judgments struct {
@@ -113,9 +117,24 @@ type judgments struct {
 	next    int
 }
 
-func (q request) localKey() [32]byte {
-	q.Linked = &linked{Symbol: q.Linked.Symbol}
-	payload, err := json.Marshal(q)
+func (q request) localKey(files []object) [32]byte {
+	identity := struct {
+		Symbol string
+		Image  string
+		Policy bool
+		Pieces int
+		Proofs []string
+	}{
+		Symbol: q.Linked.Symbol,
+		Image:  q.Image.SHA256,
+		Policy: q.Policy != nil,
+		Pieces: len(q.Pieces),
+		Proofs: make([]string, len(files)),
+	}
+	for i, file := range files {
+		identity.Proofs[i] = file.SHA256
+	}
+	payload, err := json.Marshal(identity)
 	must(err)
 	return sha256.Sum256(payload)
 }
@@ -127,7 +146,7 @@ func (j *judgments) add(key [32]byte, r receipt) {
 	if len(j.entries) == len(j.keys) {
 		delete(j.entries, j.keys[j.next])
 	}
-	j.entries[key] = judgment{r.Model, r.Steps}
+	j.entries[key] = judgment{r.Layout, r.Model, r.Steps}
 	j.keys[j.next] = key
 	j.next = (j.next + 1) % len(j.keys)
 }
@@ -250,7 +269,8 @@ func (s *session) remember(i int, n *checked) {
 	s.recent[0] = n
 }
 
-func approved(d *delta, st *state, role int) []byte {
+func (n *checked) approved(st *state, role int, parents []*delta) []byte {
+	d := n.exports
 	switch role {
 	case 2:
 		for _, name := range []string{"conforms", "certified", "invocation"} {
@@ -280,16 +300,22 @@ func approved(d *delta, st *state, role int) []byte {
 		need(len(st.proved) == 1 && st.proved[0].label == "source_valid", "expected the source theorem")
 		editApp(thaw(st.proved[0].concl)[0], "definition_ok", 0)
 	case 8:
+		need(len(st.proved) == 1 && st.proved[0].label == "exact_image", "expected one image theorem")
+		if layoutClaim(st.proved[0].concl, "request") {
+			n.layout = readLayout(d, parents[:modelFiles])
+			return nil
+		}
 		_, defined := d.defs["body"]
 		need(defined, "missing local image")
-		need(len(st.proved) == 1 && st.proved[0].label == "exact_image", "expected one image theorem")
-		term := editApp(thaw(st.proved[0].concl)[0], "request", 1)[0]
-		editApp(term, "body", 0)
 		return byteList("body")
 	case 9:
-		need(len(st.proved) == 1 && st.proved[0].label == "delivered", "expected the delivery theorem")
-		term := editApp(thaw(st.proved[0].concl)[0], "guaranteed", 1)[0]
-		editApp(term, "body", 0)
+		need(len(st.proved) == 1, "expected one delivery theorem")
+		n.universal = layoutClaim(st.proved[0].concl, "guaranteed")
+		label := "delivered"
+		if n.universal {
+			label = "delivered_layout"
+		}
+		need(st.proved[0].label == label, "expected the delivery theorem")
 	case 10:
 		_, present := d.defs["policy"]
 		need(present, "missing client policy")
@@ -407,7 +433,8 @@ func (s *session) replay(files []object, r *receipt) (nodes []*checked) {
 			}
 			exports, steps, _, hash := readDelta(file.Path, parents, st)
 			need(hash == file.SHA256, "wrong proof digest for "+file.Path)
-			n = &checked{key: key, exports: exports, steps: steps, image: approved(exports, st, role)}
+			n = &checked{key: key, exports: exports, steps: steps}
+			n.image = n.approved(st, role, parents)
 			s.scratch = st.tables
 			s.remember(i, n)
 			if st.reuse != nil {
@@ -496,13 +523,13 @@ func (s *session) verify(line []byte) (r receipt) {
 	if q.Linked != nil && q.Linked.Process {
 		need(q.Policy == nil && len(q.Layers) == 0, "a process needs a direct execution proof")
 	}
-	eligible := q.Linked != nil && q.Policy != nil && len(q.Layers) == 0
+	eligible := q.Linked != nil && !q.Linked.Process && len(q.Layers) == 0 && (q.Policy != nil || s.revisions)
 	var key [32]byte
 	if eligible {
-		key = q.localKey()
+		key = q.localKey(files)
 		if prior, ok := s.linked.entries[key]; ok {
 			r.Retained = true
-			r.Model, r.Steps = prior.model, prior.steps
+			r.Layout, r.Model, r.Steps = prior.layout, prior.model, prior.steps
 			r.Hits, r.Files = len(files), len(files)
 			for i := range files {
 				r.Reused = append(r.Reused, i)
@@ -547,6 +574,14 @@ func (s *session) checkImage(q request, files []object, data []byte, r *receipt)
 			declaration = n.image
 		} else if i == 8 {
 			image = n.image
+			if n.layout != nil {
+				need(q.Policy == nil && len(q.Layers) == 0 && (q.Linked == nil || !q.Linked.Process), "layouts require a direct execution proof")
+				need(n.layout.matches(data), "the submitted bytes differ from the proved image")
+				r.Layout = true
+				image = data
+			}
+		} else if i == 9 {
+			need(n.universal == r.Layout, "inconsistent image and delivery claims")
 		} else if i >= 12 && i%3 == 1 {
 			need(len(n.image) > 0 && len(n.image)%4 == 0 && len(n.image)+len(image) <= len(data), "invalid caller size")
 			image = append(n.image[:len(n.image):len(n.image)], image...)

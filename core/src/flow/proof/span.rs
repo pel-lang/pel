@@ -239,6 +239,27 @@ impl Writer<'_> {
             }
         }
 
+        let map = self
+            .flow
+            .edges(h)
+            .into_iter()
+            .find(|e| e.0 == last)
+            .ok_or("missing scalar update")?
+            .1;
+        let value = |p: usize| {
+            map.get(&p)
+                .map_or_else(|| plain(Slot::Param(p)), |&x| self.flow.show(x, &plain))
+        };
+        let advanced = self
+            .reach(h, &|slot| match slot {
+                Slot::Param(p) => value(p),
+                other => plain(other),
+            })
+            .ok_or("missing scalar update state")?;
+        let actual = self.scope[&h]
+            .iter()
+            .map(|&p| format!(" \"{}\"", value(p)))
+            .collect::<String>();
         let mut route = vec![last];
         while let Some(&k) = route.last().filter(|&&k| k != h) {
             route.push(self.flow.blocks[k].above.ok_or("missing scalar path")?);
@@ -264,30 +285,18 @@ impl Writer<'_> {
                 .step
                 .get(&(k, to))
                 .ok_or("missing scalar edge")?;
-            let reached = self
-                .behavior
-                .edges
-                .get(&(k, to))
-                .ok_or("missing scalar state")?;
+            let reached = if to == h {
+                &advanced
+            } else {
+                self.behavior
+                    .edges
+                    .get(&(k, to))
+                    .ok_or("missing scalar state")?
+            };
             lines.push(format!("have visit{to} \"{reached}\" {{ {step} }}"));
             k = to;
         }
 
-        let map = self
-            .flow
-            .edges(h)
-            .into_iter()
-            .find(|e| e.0 == last)
-            .ok_or("missing scalar update")?
-            .1;
-        let value = |p: usize| {
-            map.get(&p)
-                .map_or_else(|| plain(Slot::Param(p)), |&x| self.flow.show(x, &plain))
-        };
-        let actual = self.scope[&h]
-            .iter()
-            .map(|&p| format!(" \"{}\"", value(p)))
-            .collect::<String>();
         let passed = format!("{zoned} \"R\" \"W\"{frame} \"r\" \"h\"");
         let steps = lines.join("\n    ");
         self.out.push_str(&std::mem::take(&mut self.lemmas));

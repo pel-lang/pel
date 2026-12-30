@@ -1,3 +1,4 @@
+use super::columns::{Columns, Split};
 use super::machine::*;
 use crate::storage::{Destruction, Memory};
 use crate::tree::Unit;
@@ -6,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const RELEASE: &str = "pel.release";
 const RESIZE: &str = "pel.resize";
 const ALLOCATE: &str = "pel.allocate";
+const OVERWRITE: &str = "pel.allocate.overwrite";
 const TRIM: &str = "pel.trim";
 const LAST_ROW_BIT: Arg = Num(1 << 63);
 const MAX_LENGTH: Arg = Num(i64::MAX as u64);
@@ -13,7 +15,9 @@ const MAX_LENGTH: Arg = Num(i64::MAX as u64);
 pub(super) struct Heap<'a> {
     memory: &'a Memory,
     hooks: bool,
+    pub(super) columns: Columns,
     fresh: bool,
+    overwrite: bool,
     releases: BTreeSet<Unit>,
     resizes: BTreeSet<Unit>,
 }
@@ -23,7 +27,9 @@ impl<'a> Heap<'a> {
         Self {
             memory,
             hooks,
+            columns: Columns::default(),
             fresh: false,
+            overwrite: false,
             releases: BTreeSet::new(),
             resizes: BTreeSet::new(),
         }
@@ -46,30 +52,46 @@ impl<'a> Heap<'a> {
         self.symbol(RESIZE, unit)
     }
 
-    pub fn allocate(&mut self) -> String {
-        self.fresh = true;
-        ALLOCATE.to_owned()
+    pub fn allocate(&mut self, overwrite: bool) -> String {
+        if overwrite {
+            self.overwrite = true;
+            OVERWRITE.to_owned()
+        } else {
+            self.fresh = true;
+            ALLOCATE.to_owned()
+        }
     }
 
     pub fn finish(self) -> Vec<Body> {
         let mut bodies = Vec::new();
         let realloc = if self.hooks { "pel_realloc" } else { "realloc" };
         if self.fresh {
-            bodies.push(resize(realloc, true));
+            bodies.push(resize(realloc, Request::Allocate));
+        }
+        if self.overwrite {
+            bodies.push(resize(realloc, Request::Overwrite));
         }
         if self.releases.is_empty() && self.resizes.is_empty() {
             return bodies;
         }
         bodies.push(release(if self.hooks { "pel_free" } else { "free" }));
         if !self.resizes.is_empty() {
-            bodies.push(resize(realloc, false));
+            bodies.push(resize(realloc, Request::Resize));
         }
         let units = self.releases.union(&self.resizes).copied();
         let rows = self.memory.releases(units);
         if !rows.is_empty() {
             let mut walk = Walk::new(rows.iter().map(|&(unit, _)| unit));
-            for (unit, row) in rows {
-                let stride = self.memory.stride(unit);
+            for (unit, mut row) in rows {
+                let split = self.columns.get(unit);
+                let stride = if let Some(shape) = split {
+                    for (offset, _) in &mut row.to_mut().fields {
+                        *offset = shape.field(*offset).1;
+                    }
+                    shape.owners
+                } else {
+                    self.memory.stride(unit)
+                };
                 let release = self.releases.contains(&unit);
                 let resize = self.resizes.contains(&unit);
                 if release || resize {
@@ -78,7 +100,7 @@ impl<'a> Heap<'a> {
                         bodies.push(managed_release(&self.symbol(RELEASE, unit), tag));
                     }
                     if resize {
-                        bodies.push(managed_resize(&self.symbol(RESIZE, unit), tag));
+                        bodies.push(managed_resize(&self.symbol(RESIZE, unit), tag, split));
                     }
                 }
                 walk.row(unit, stride, &row);
@@ -106,8 +128,20 @@ fn release(free: &str) -> Body {
     b
 }
 
-fn resize(realloc: &str, fresh: bool) -> Body {
-    let mut b = Body::new(if fresh { ALLOCATE } else { RESIZE }, false);
+enum Request {
+    Resize,
+    Allocate,
+    Overwrite,
+}
+
+fn resize(realloc: &str, request: Request) -> Body {
+    let name = match request {
+        Request::Resize => RESIZE,
+        Request::Allocate => ALLOCATE,
+        Request::Overwrite => OVERWRITE,
+    };
+    let fresh = !matches!(request, Request::Resize);
+    let mut b = Body::new(name, false);
     let slot = b.argument();
     let n = b.argument();
     let stride = b.argument();
@@ -118,7 +152,7 @@ fn resize(realloc: &str, fresh: bool) -> Body {
     let empty = b.block();
     let failed = b.block();
     let success = b.block();
-    let init = b.block();
+    let init = (!matches!(request, Request::Overwrite)).then(|| b.block());
     let publish = b.block();
     let done = b.block();
 
@@ -146,16 +180,18 @@ fn resize(realloc: &str, fresh: bool) -> Body {
     b.at = failed;
     b.end(Exit::Return(vec![Num(12)]));
     b.at = success;
-    b.end(if fresh {
-        Exit::Jump(init)
-    } else {
-        Exit::If(Test(Cc::Hi, n, old), init, publish)
-    });
-    b.at = init;
-    let prior = b.math(Alu::Mul, old, stride);
-    let start = b.math(Alu::Add, base, prior);
-    let extra = b.math(Alu::Sub, bytes, prior);
-    b.call("memset", vec![start, Num(0), extra], &[]);
+    if let Some(init) = init {
+        b.end(if fresh {
+            Exit::Jump(init)
+        } else {
+            Exit::If(Test(Cc::Hi, n, old), init, publish)
+        });
+        b.at = init;
+        let prior = b.math(Alu::Mul, old, stride);
+        let start = b.math(Alu::Add, base, prior);
+        let extra = b.math(Alu::Sub, bytes, prior);
+        b.call("memset", vec![start, Num(0), extra], &[]);
+    }
     b.end(Exit::Jump(publish));
     b.at = publish;
     b.store(slot, 0, 8, base);
@@ -174,7 +210,7 @@ fn managed_release(name: &str, tag: Arg) -> Body {
     b
 }
 
-fn managed_resize(name: &str, tag: Arg) -> Body {
+fn managed_resize(name: &str, tag: Arg, split: Option<&Split>) -> Body {
     let mut b = Body::new(name, false);
     let slot = b.argument();
     let n = b.argument();
@@ -185,9 +221,43 @@ fn managed_resize(name: &str, tag: Arg) -> Body {
     b.end(Exit::If(Test(Cc::Lo, n, old), trim, grow));
     b.at = trim;
     b.call(TRIM, vec![slot, n, tag], &[]);
+    if let Some(shape) = split {
+        let compact = b.block();
+        let done = b.block();
+        b.end(Exit::If(Test(Cc::Ne, n, Num(0)), compact, done));
+        b.at = compact;
+        let base = b.load(slot, 0, 8);
+        let from = b.index(base, old, shape.owners);
+        let to = b.index(base, n, shape.owners);
+        let bytes = b.math(Alu::Mul, n, Num(shape.scalars as u64));
+        b.call("memmove", vec![to, from, bytes], &[]);
+        b.end(Exit::Jump(done));
+        b.at = done;
+    }
     b.end(Exit::Return(vec![Num(0)]));
     b.at = grow;
     let status = b.invoke(RESIZE, vec![slot, n, stride]);
+    if let Some(shape) = split {
+        let check = b.block();
+        let nonempty = b.block();
+        let update = b.block();
+        let done = b.block();
+        b.end(Exit::If(Test(Cc::Eq, status, Num(0)), check, done));
+        b.at = check;
+        b.end(Exit::If(Test(Cc::Ne, old, Num(0)), nonempty, done));
+        b.at = nonempty;
+        b.end(Exit::If(Test(Cc::Hi, n, old), update, done));
+        b.at = update;
+        let base = b.load(slot, 0, 8);
+        let from = b.index(base, old, shape.owners);
+        let to = b.index(base, n, shape.owners);
+        let bytes = b.math(Alu::Mul, old, Num(shape.scalars as u64));
+        b.call("memmove", vec![to, from, bytes], &[]);
+        let gap = b.math(Alu::Sub, to, from);
+        b.call("memset", vec![from, Num(0), gap], &[]);
+        b.end(Exit::Jump(done));
+        b.at = done;
+    }
     b.end(Exit::Return(vec![status]));
     b
 }

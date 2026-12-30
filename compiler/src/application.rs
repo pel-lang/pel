@@ -84,12 +84,16 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
     let library = PathBuf::from(argument(&mut args)?);
     let folder = PathBuf::from(argument(&mut args)?);
     let mut types = false;
+    let mut without_search = false;
+    let mut keep_calls = Vec::new();
     let mut assume_inputs = false;
     let mut contract = None;
     let mut imports = BTreeMap::new();
     while let Some(option) = args.next() {
         match option.as_str() {
             "--types" => types = true,
+            "--without-search" => without_search = true,
+            "--keep-call" => keep_calls.push(argument(&mut args)?),
             "--assume-inputs" => assume_inputs = true,
             "--contract" if contract.is_none() => {
                 let name = argument(&mut args)?;
@@ -109,6 +113,12 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
     if assume_inputs && contract.is_none() {
         return Err("expected a component declaration".into());
     }
+    if !keep_calls.is_empty() && (types || contract.is_some()) {
+        return Err("--keep-call needs an executable build".into());
+    }
+    if without_search && (types || contract.is_some()) {
+        return Err("--without-search needs an executable build".into());
+    }
     let mut source = String::new();
     std::io::stdin()
         .read_to_string(&mut source)
@@ -119,7 +129,12 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
     let project =
         ProjectLoader::for_target(linux).load(&path, source, &library, imports, selected)?;
     save_inputs(&project, &folder)?;
-    let settings = Settings { types, linux };
+    let settings = Settings {
+        types,
+        linux,
+        without_search,
+        keep_calls,
+    };
     let root = selected.map_or(Unit::Program, |(name, _)| {
         Unit::Library(name, assume_inputs)
     });
@@ -136,6 +151,32 @@ fn target(name: &str) -> Result<bool, String> {
         "macos" => Ok(false),
         _ => Err("expected linux or macos".into()),
     }
+}
+
+fn save_object(
+    folder: &Path,
+    unit: Unit<'_>,
+    graph: &Module,
+    listing: &mut String,
+    output: &arm64::Emitted,
+) -> Result<(), String> {
+    if matches!(unit, Unit::Program) {
+        for g in &graph.graphs {
+            if g.sig.public && g.interface.is_none() {
+                let symbol = g.symbol();
+                let target = output.entries.get(symbol).map_or(symbol, String::as_str);
+                if target != symbol {
+                    writeln!(listing, "entry\t{symbol}\t{target}").unwrap();
+                }
+                let count = output.direct.get(target).copied().unwrap_or(0);
+                writeln!(listing, "branches\t{symbol}\t{count}").unwrap();
+                if output.inlined.contains(symbol) {
+                    writeln!(listing, "inline\t{symbol}").unwrap();
+                }
+            }
+        }
+    }
+    write(&folder.join("unit.o"), &output.object)
 }
 
 fn save_inputs(project: &Project, folder: &Path) -> Result<(), String> {
@@ -193,6 +234,8 @@ fn inventory(
 struct Settings {
     types: bool,
     linux: bool,
+    without_search: bool,
+    keep_calls: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -216,9 +259,14 @@ impl Unit<'_> {
         Ok(part)
     }
 
-    fn options(self, linux: bool) -> arm64::Options<'static> {
+    fn options(self, linux: bool, keep_calls: &[String]) -> arm64::Options<'_> {
         arm64::Options {
             entry: matches!(self, Unit::Program).then_some("main"),
+            keep_calls: if matches!(self, Unit::Program) {
+                keep_calls
+            } else {
+                &[]
+            },
             linux,
             assume_inputs: matches!(self, Unit::Library(_, true) | Unit::Component(..)),
             ranges: true,
@@ -287,9 +335,6 @@ impl Unit<'_> {
                 }
                 _ => writeln!(listing, "body\t{name}").unwrap(),
             }
-            for (bytes, body) in &g.alternatives {
-                writeln!(listing, "choice\t{name}\t{bytes}\t{body}").unwrap();
-            }
             for step in g.blocks.iter().flat_map(|b| &b.steps) {
                 if let Op::Call(to, _) = step.op {
                     let target = self.symbol(&graph.graphs[to]);
@@ -320,8 +365,9 @@ impl Settings {
             if let Some(host) = host {
                 host.save(project, &graph, folder, self.linux)?;
             }
-            let object = arm64::emit(&graph, &unit.options(self.linux))?;
-            write(&folder.join("unit.o"), object)?;
+            let options = unit.options(self.linux, &self.keep_calls);
+            let output = arm64::program(&graph, &options, self.without_search)?;
+            save_object(folder, unit, &graph, listing, &output)?;
         }
         Ok(())
     }

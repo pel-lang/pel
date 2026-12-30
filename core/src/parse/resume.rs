@@ -435,9 +435,10 @@ impl<'a> Pass<'a, '_> {
             let Some(read) = &next.previous else {
                 break;
             };
-            if self.local.is_some()
-                && (next.frame.state.texts.is_some() || p.tokens.watch.within(p.pos..read.stop))
-            {
+            if self.local.as_ref().is_some_and(|round| {
+                round.strings && next.frame.state.texts.is_some()
+                    || p.tokens.watch.within(p.pos..read.stop)
+            }) {
                 break;
             }
             let Some(src) = read.source(self.src, &self.bank[self.step].frame, &p.tokens) else {
@@ -527,6 +528,86 @@ fn f0(x: usize) -> usize { return x; }
         assert_ne!(table(&base).name, table(&named).name);
         let wider = compared(&mut session, &src.replace("= 9;", "= 11;")).unwrap();
         assert_ne!(base.signature, wider.signature);
+    }
+
+    #[test]
+    fn scalar_sites_rejoin_across_strings_without_reusing_changed_tables() {
+        let src = example();
+        let mut session = Launch::default();
+        let base = compared(&mut session, &src).unwrap();
+        let changed = src.replace("x + 173", "x + 200");
+        let next = compared(&mut session, &changed).unwrap();
+        assert!(next.helpers != base.helpers);
+        assert!(Arc::ptr_eq(table(&base), table(&next)));
+        let shifted = changed.replace("first", "longer word");
+        let texts = compared(&mut session, &shifted).unwrap();
+        assert_ne!(table(&next).body, table(&texts).body);
+        let extra = shifted.replace("x + 115", "x + width(b\"early\")");
+        let edited = extra.replace("x + 200", "x + 300");
+        let fewer = edited.replace("width(b\"middle\")", "100");
+        let same = fewer.replace("longer word", "short");
+        for text in [&extra, &edited, &fewer, &same, &changed, &src] {
+            compared(&mut session, text).unwrap();
+        }
+        assert!(base == compared(&mut session, &src).unwrap());
+    }
+
+    #[test]
+    fn comparisons_reparse_the_enclosing_function_and_check_the_header() {
+        let source = r#"fn width(s: &[u8]) -> usize { return s.len(); }
+fn first() -> usize { return width(b"first"); }
+fn choose(x: usize, y: usize) -> usize requires x >= 1 {
+    if x < y && x != 0 { return x; }
+    return y;
+}
+fn run() -> usize { return choose(first(), 7); }"#;
+        let mut session = Launch::default();
+        compared(&mut session, source).unwrap();
+        let with = |op| source.replace("x < y", &format!("x {op} y"));
+        let base = compared(&mut session, &with(">")).unwrap();
+        for op in ["==", "!=", "<=", ">=", "<"] {
+            let updated = compared(&mut session, &with(op)).unwrap();
+            assert!(Arc::ptr_eq(table(&base), table(&updated)));
+            assert!(base.helpers != updated.helpers);
+        }
+        let header = source.replace("x >= 1", "x == 1");
+        let changed = compared(&mut session, &header).unwrap();
+        assert!(changed.helpers != base.helpers);
+        assert!(compared(&mut session, &with("< =")).is_err());
+        assert!(base == compared(&mut session, &with(">")).unwrap());
+    }
+
+    #[test]
+    fn distinct_comparison_misses_drop_unused_snapshots_and_repeats_recover() {
+        let make = |a, b| {
+            format!(
+                r#"fn width(s: &[u8]) -> usize {{ return s.len(); }}
+fn seed() -> usize {{ return width(b"first"); }}
+fn left(x: usize) -> usize {{ if x {a} 3 {{ return 1; }} return x; }}
+fn right(x: usize) -> usize {{ if x {b} 2 {{ return 0; }} return x; }}
+fn run() -> usize {{ return left(right(seed())); }}"#
+            )
+        };
+        let mut session = Launch::default();
+        let mut previous = compared(&mut session, &make("<", "<")).unwrap();
+        for (a, b, reused) in [
+            ("<=", "<", false),
+            ("<=", ">", false),
+            ("<", ">", false),
+            ("<", "<=", false),
+            (">=", "<=", true),
+            (">=", "==", true),
+            ("<", "==", true),
+            ("<", "!=", true),
+        ] {
+            let next = compared(&mut session, &make(a, b)).unwrap();
+            assert_eq!(
+                Arc::ptr_eq(table(&previous), table(&next)),
+                reused,
+                "{a} {b}"
+            );
+            previous = next;
+        }
     }
 
     #[test]

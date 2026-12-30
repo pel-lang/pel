@@ -5,21 +5,37 @@ use crate::range::transfer::{Scalar, Source, Span, Transfer};
 const BYTES: usize = 32;
 
 impl Writer<'_, '_> {
-    fn scalar(&mut self, value: Scalar) -> Arg {
+    pub(super) fn scalar(&mut self, value: Scalar) -> Arg {
         match value {
             Scalar::Literal(n) => Num(n),
             Scalar::Slot(p) => self.read(p)[0],
         }
     }
 
-    fn guard(&mut self, test: Test, fallback: Label) {
+    pub(super) fn guard(&mut self, test: Test, fallback: Label) {
         let next = self.b.block();
         self.b.end(Exit::If(test, next, fallback));
         self.b.at = next;
     }
 
-    fn span(&mut self, span: Span, high: Arg, fallback: Label) -> Arg {
+    pub(super) fn span(&mut self, span: Span, high: Arg, fallback: Label) -> Arg {
         let [base, length] = self.read(span.storage);
+        if span.order.is_some() {
+            let (start, remaining) = if let Some(value) = span.offset {
+                let off = self.scalar(value);
+                self.guard(Test(Cc::Ls, off, length), fallback);
+                (
+                    self.b.index(base, off, 1),
+                    self.b.math(Alu::Sub, length, off),
+                )
+            } else {
+                (base, length)
+            };
+            let shift = span.unit.width().trailing_zeros();
+            let capacity = self.b.math(Alu::Lsr, remaining, Num(shift.into()));
+            self.guard(Test(Cc::Ls, high, capacity), fallback);
+            return start;
+        }
         self.guard(Test(Cc::Ls, high, length), fallback);
         if let Some(value) = span.offset {
             let off = self.scalar(value);
@@ -29,6 +45,18 @@ impl Writer<'_, '_> {
         } else {
             base
         }
+    }
+
+    fn transfer_base(&mut self, span: Span, high: Arg, fallback: Label, bounded: bool) -> Arg {
+        if !bounded || span.order.is_some() {
+            return self.span(span, high, fallback);
+        }
+        let base = self.read(span.storage)[0];
+        if let Some(offset) = span.offset {
+            let at = self.scalar(offset);
+            return self.b.index(base, at, span.unit.width());
+        }
+        base
     }
 
     fn repeat_word(&mut self, scalar: Scalar, width: usize) -> Arg {
@@ -42,6 +70,12 @@ impl Writer<'_, '_> {
     }
 
     pub(super) fn transfer(&mut self, op: Transfer, fallback: Label) {
+        let packed = op.output.order.is_some()
+            || matches!(op.source, Source::Copy(span) if span.order.is_some());
+        if packed && !self.checked_search {
+            self.b.end(Exit::Jump(fallback));
+            return;
+        }
         let it = op.iteration;
         let width = op.output.unit.width();
         let step = Num((BYTES / width) as u64);
@@ -49,12 +83,14 @@ impl Writer<'_, '_> {
         self.guard(Test(Cc::Lo, lo, hi), fallback);
         let count = self.b.math(Alu::Sub, hi, lo);
         self.guard(Test(Cc::Hs, count, step), fallback);
-        let out = self.span(op.output, hi, fallback);
+        let out = self.transfer_base(op.output, hi, fallback, op.bounded);
         let input = match op.source {
             Source::Copy(span) => {
-                let src = self.span(span, hi, fallback);
-                let gap = self.b.math(Alu::Sub, out, src);
-                self.guard(Test(Cc::Hs, gap, Num(BYTES as u64)), fallback);
+                let src = self.transfer_base(span, hi, fallback, op.bounded);
+                if span.storage != op.output.storage || op.output.offset.is_some() {
+                    let gap = self.b.math(Alu::Sub, out, src);
+                    self.guard(Test(Cc::Hs, gap, Num(BYTES as u64)), fallback);
+                }
                 src
             }
             Source::Fill(value) => self.repeat_word(value, width),

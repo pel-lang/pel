@@ -19,6 +19,8 @@ impl Insn {
             Raise(small),
             Movz(d, (word >> 5) as u16),
             Mov(d, m),
+            Mirror(d, n),
+            Lanes(super::Lanes::Narrow(super::SLOT + d, super::SLOT + n)),
             Add(d, n, m),
             Sub(d, n, m),
             Mul(d, n, m),
@@ -110,6 +112,7 @@ mod tests {
     fn a_word_reads_as_the_instruction_that_writes_it() {
         for word in [
             0xd2800008, 0xb40000e1, 0x38401409, 0x121a0529, 0x7102013f, 0x9a880508, 0xf1000421,
+            0x0f0c8610, 0x9e660202, 0x4e083e02, 0xdac00042, 0xdac01042, 0xd342fc42, 0xaa2203e2,
             0x54ffff61, 0xaa0803e0, 0xd65f03c0, 0xd10043ff, 0x910083ff, 0xf90007e8, 0xf9400be9,
         ] {
             assert_eq!(Insn::read(word).expect("a reading").encode(), word);

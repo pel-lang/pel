@@ -92,6 +92,7 @@ pub(crate) enum Scalar {
     Frame(bool, u64),
     Quads(Size, bool, [Option<Reg>; 2], Reg, At),
     Group(Group, Reg, At),
+    Packed(Reg, Reg),
     Lanes(Vector),
     Low(Vector),
     Single(Single),
@@ -283,6 +284,7 @@ fn vector(form: Value) -> Option<Scalar> {
     let far = |i: usize, by: u8| At::Far(all[i] as Reg, 3, by * all[i + 1] as u8);
     let (quad, half) = (Size::Quad, Size::Double);
     Some(match (name, all[0]) {
+        ("Vshrn", _) => Scalar::Packed(seat(0)?, seat(1)?),
         ("Wq", load) => one(quad, load, 1, At::Near(0, 16 * all[3])),
         ("Wqnear", load) => one(quad, load, 1, near(3)),
         ("Wqfar", load) => one(quad, load, 1, far(3, 4)),
@@ -336,7 +338,8 @@ impl Scalar {
     pub(crate) fn written(self) -> Vec<Reg> {
         use Scalar::*;
         let mut out = match self {
-            Const(d, _)
+            Packed(d, _)
+            | Const(d, _)
             | Place(_, d, _)
             | Insert(_, d, ..)
             | Sum(_, _, _, d, ..)
@@ -377,6 +380,7 @@ impl Scalar {
             Second::Reg(m, ..) | Second::Wide(m, ..) => Some(m),
         };
         let mut out = match self {
+            Packed(_, n) => vec![n],
             Insert(_, d, ..) => vec![d],
             Sum(.., n, s) | Logic(.., n, s) => [n].into_iter().chain(second(s)).collect(),
             Also(_, n, s, ..) => [n].into_iter().chain(second(s)).collect(),

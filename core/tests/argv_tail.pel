@@ -1,0 +1,30 @@
+use system;
+
+fn skip(args: &[u8]) -> usize
+    ensures result <= args.len()
+{
+    let mut i = 0;
+    while i < args.len()
+        invariant i <= args.len()
+    {
+        if args[i] == 0 { return i + 1; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn changed_bits(n: usize, wanted: usize) -> usize {
+    return n ^ wanted;
+}
+
+fn status(err: usize, n: usize, wanted: usize) -> usize {
+    if err != 0 { return 1; }
+    if changed_bits(n, wanted) != 0 { return 2; }
+    return 0;
+}
+
+pub fn argv_tail(args: &[u8]) -> usize with io {
+    let begin = skip(args);
+    let (n, err) = write(OUTPUT, args[begin..args.len()]);
+    return status(err, n, args.len() - begin);
+}

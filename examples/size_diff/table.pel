@@ -1,6 +1,3 @@
-use byte_map: ByteMap, byte_map, get, insert;
-use vector: Vector, vector, items, items_mut, append;
-
 struct Row {
     start: usize,
     end: usize,
@@ -9,36 +6,100 @@ struct Row {
     after: usize,
 }
 
+struct Slot {
+    head: usize,
+    next: usize,
+    hash: usize,
+}
+
 struct Table {
-    slots: ByteMap[usize],
-    rows: Vector[Row],
+    before: Buffer[u8],
+    slots: Buffer[Slot],
+    rows: Buffer[Row],
+    count: usize,
 }
 
 fn table() -> (Table, error) with alloc {
-    return (Table { slots: byte_map[usize]()?, rows: vector[Row]()? }, 0);
+    return (Table {
+        before: allocate[u8](0)?,
+        slots: allocate[Slot](0)?,
+        rows: allocate[Row](0)?,
+        count: 0,
+    }, 0);
+}
+
+fn equal(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn link(slots: &mut [Slot], i: usize) -> error {
+    let bucket = slots[i].hash & (slots.len() - 1);
+    slots[i].next = slots[bucket].head;
+    slots[bucket].head = i + 1;
+    return 0;
+}
+
+fn grow(t: &mut Table) -> error with alloc {
+    let n = t.slots.len();
+    let mut capacity = n * 2;
+    if n == 0 { capacity = 8; }
+    resize(t.rows, capacity)?;
+    resize(t.slots, capacity)?;
+    for i in 0..n { t.slots[i].head = 0; }
+    for i in 0..n { link(t.slots, i)?; }
+    return 0;
 }
 
 fn record(t: &mut Table, data: &[u8], start: usize, limit: usize, size: usize, second: bool) -> error with alloc {
+    let names = data[..limit];
+    let mut hash = 14695981039346656037;
     let mut end = start;
-    while end < limit && data[end] != 0 {
-        if data[end] < 32 || data[end] > 126 { return 22; }
+    while end < names.len() {
+        let byte = names[end];
+        if byte == 0 { break; }
+        if byte < 32 || byte > 126 { return 22; }
+        hash = (hash ^ byte).wrapping_mul(1099511628211);
         end = end + 1;
     }
     if end >= limit || start == end { return 22; }
-    let name = data[start..end];
-    let found = get(t.slots, name);
-    let mut i = items(t.rows).len();
-    if found.len() != 0 {
-        i = found[0];
-    } else {
-        insert(t.slots, name, i)?;
-        append(t.rows, Row { start: start, end: end, added: second, before: 0, after: 0 })?;
+    hash = hash ^ (hash >> 32);
+    let name = names[start..end];
+    let count = t.count;
+    let mut current = 0;
+    if count != 0 { current = t.slots[hash & (t.slots.len() - 1)].head; }
+    while current != 0 {
+        let i = current - 1;
+        if t.slots[i].hash == hash {
+            let first = t.rows[i].start;
+            let last = t.rows[i].end;
+            let mut same = false;
+            if second && !t.rows[i].added {
+                same = equal(name, t.before[first..last]);
+            } else {
+                same = equal(name, data[first..last]);
+            }
+            if same {
+                if second {
+                    t.rows[i].after = t.rows[i].after + size;
+                } else {
+                    t.rows[i].before = t.rows[i].before + size;
+                }
+                return 0;
+            }
+        }
+        current = t.slots[i].next;
     }
-    let mut rows = items_mut(t.rows);
-    if second {
-        rows[i].after = rows[i].after + size;
-    } else {
-        rows[i].before = rows[i].before + size;
-    }
+    if count == t.slots.len() { grow(t)?; }
+    t.rows[count].start = start;
+    t.rows[count].end = end;
+    t.rows[count].added = second;
+    if second { t.rows[count].after = size; } else { t.rows[count].before = size; }
+    t.slots[count].hash = hash;
+    link(t.slots, count)?;
+    t.count = count + 1;
     return 0;
 }

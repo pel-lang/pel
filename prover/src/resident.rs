@@ -18,6 +18,7 @@ type Facts = BTreeMap<String, Thm>;
 
 const MAX_ARENA: usize = 32 << 20;
 const MAX_BYTES: usize = 64 << 20;
+const MAX_BOOKS: usize = 8;
 
 struct Item {
     opening: Option<Id>,
@@ -82,7 +83,8 @@ impl Book {
 pub struct Shelf {
     prefix: usize,
     arena: Arena,
-    prior: Book,
+    prior: Arc<Book>,
+    history: Vec<Arc<Book>>,
 }
 
 #[derive(Default)]
@@ -90,7 +92,8 @@ struct State {
     prefix: usize,
     base: Vec<Thm>,
     shapes: Shapes,
-    old: Book,
+    old: Arc<Book>,
+    history: Vec<Arc<Book>>,
     new: Book,
     sealed: FxMap<usize, Id>,
     available: FxMap<Id, usize>,
@@ -229,6 +232,25 @@ impl Shelf {
         }
     }
 
+    fn remember(&mut self, book: Book) {
+        let previous = std::mem::replace(&mut self.prior, Arc::new(book));
+        self.history.insert(0, previous);
+        let mut remaining = MAX_BYTES - self.prior.bytes;
+        self.history.retain(|old| {
+            if old.items.is_empty()
+                || old.bytes > remaining
+                || old.imports != self.prior.imports
+                || old.items.len() == self.prior.items.len()
+                    && old.items.keys().all(|k| self.prior.items.contains_key(k))
+            {
+                return false;
+            }
+            remaining -= old.bytes;
+            true
+        });
+        self.history.truncate(MAX_BOOKS - 1);
+    }
+
     pub fn scoped(&mut self, enabled: bool, run: impl FnOnce() -> bool) -> bool {
         if !enabled
             || crate::cert::on()
@@ -254,7 +276,8 @@ impl Shelf {
         let mut state = State::default();
         state.prefix = self.prefix;
         state.shapes.arena = std::mem::take(&mut self.arena);
-        state.old = std::mem::take(&mut self.prior);
+        state.old = self.prior.clone();
+        state.history = self.history.clone();
         let old = ACTIVE.replace(Some(state));
         let hook = trace::observe(Some(observed));
         let ok = run();
@@ -262,7 +285,12 @@ impl Shelf {
         let state = ACTIVE.replace(old).unwrap();
         if state.shapes.arena.bytes() < MAX_ARENA {
             self.arena = state.shapes.arena;
-            self.prior = if ok { state.new } else { state.old };
+            if ok {
+                self.remember(state.new);
+            }
+        } else {
+            self.prior = Arc::default();
+            self.history.clear();
         }
         ok
     }
@@ -286,7 +314,8 @@ pub fn imports(libraries: &[(&String, String)], ctx: &Context) {
         {
             state.new.imports = prior.clone();
         } else {
-            state.old = Book::default();
+            state.old = Arc::default();
+            state.history.clear();
             state.new.imports = libraries
                 .iter()
                 .map(|(_, text)| Box::<str>::from(text.as_str()))
@@ -316,10 +345,13 @@ fn encoded(tokens: &[(Tok, usize)]) -> Vec<u8> {
 pub(crate) fn prepare(mut tokens: &[(Tok, usize)]) {
     ACTIVE.with_borrow_mut(|slot| {
         let Some(state) = slot.as_mut() else { return };
-        if state.old.items.is_empty() {
+        if state.old.items.is_empty() && state.history.is_empty() {
             return;
         }
-        state.old.aliases.reserve();
+        let mut choices = std::iter::once(state.old.clone())
+            .chain(state.history.drain(..))
+            .map(|book| (book, 0usize, Vec::new()))
+            .collect::<Vec<_>>();
         while let Some(at) = tokens
             .iter()
             .position(|(t, _)| matches!(t,Tok::Id(w) if w=="theorem"))
@@ -333,13 +365,30 @@ pub(crate) fn prepare(mut tokens: &[(Tok, usize)]) {
             else {
                 return;
             };
-            if let Some(old) = state.old.items.get(name) {
-                if old.tokens != encoded(&rest[..=stop]) {
-                    state.refresh.extend(old.uses.iter().map(|id| (*id, ())));
+            let mut bytes = None;
+            for (book, score, changed) in &mut choices {
+                if let Some(item) = book.items.get(name) {
+                    if item.tokens == *bytes.get_or_insert_with(|| encoded(&rest[..=stop])) {
+                        *score += item.tokens.len();
+                    } else {
+                        changed.push(name);
+                    }
                 }
             }
             tokens = &rest[stop + 1..];
         }
+        let (book, _, changed) = choices
+            .into_iter()
+            .rev()
+            .max_by_key(|(_, score, _)| *score)
+            .unwrap();
+        book.aliases.reserve();
+        for name in changed {
+            state
+                .refresh
+                .extend(book.items[name].uses.iter().map(|id| (*id, ())));
+        }
+        state.old = book;
     });
 }
 

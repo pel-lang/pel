@@ -1,0 +1,8 @@
+use system;
+
+pub fn argv_bytes(args: &[u8]) -> usize with io {
+    let (n, err) = write(OUTPUT, args);
+    if err != 0 { return 1; }
+    if n != args.len() { return 2; }
+    return 0;
+}

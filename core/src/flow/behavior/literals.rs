@@ -98,13 +98,20 @@ impl Tables {
             write!(args, " {answer}").unwrap();
             write!(typed, " ({answer}:num)").unwrap();
         }
+        let (history, logs) = if paths.private_history {
+            (" (prior:journal) (log:journal)", " prior log")
+        } else if paths.events {
+            (" (log:journal)", " log")
+        } else {
+            ("", "")
+        };
         writeln!(
             paths.rules,
-            "define literal_exit{tag} (r:num -> num) (h:num -> num){typed} (after:num -> num) = ?{}. {};",
+            "define literal_exit{tag} (r:num -> num) (h:num -> num){typed} (after:num -> num){history} = ?{}. {};",
             self.typed, paths.finish
         )
         .unwrap();
-        paths.finish = format!("literal_exit{tag} r h{args} after");
+        paths.finish = format!("literal_exit{tag} r h{args} after{logs}");
         let expose = self.expose(tag);
         for ((_, to), step) in &mut paths.step {
             if *to == flow.blocks.len() {

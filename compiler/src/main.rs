@@ -112,6 +112,8 @@ fn run() -> Result<(), String> {
     let mut assume_inputs = false;
     let mut policy = false;
     let mut ranges = false;
+    let mut without_search = false;
+    let mut exact_result = false;
     let mut share_brands = false;
     let mut abi = arm64::Abi::default();
     let mut stack = None;
@@ -156,6 +158,8 @@ fn run() -> Result<(), String> {
                 )
             }
             "--ranges" => ranges = true,
+            "--without-search" => without_search = true,
+            "--exact-result" if mode == "page" => exact_result = true,
             "--share-brands" => share_brands = true,
             "--abi" => {
                 abi = match next(&mut args)?.as_str() {
@@ -297,6 +301,12 @@ fn run() -> Result<(), String> {
         let id = graph
             .find(name)
             .ok_or_else(|| format!("unknown public symbol '{name}'"))?;
+        if exact_result {
+            return emit(pel_compiler::contracts::exact_result(
+                &graph.graphs[id],
+                stack.ok_or("provide --stack BYTES")?,
+            )?);
+        }
         if let Some(claim) = &graph.graphs[id].contract.selected {
             graph.graphs[id].require_plain_image()?;
             if stack.is_some() {
@@ -333,17 +343,20 @@ fn run() -> Result<(), String> {
         }
     }
     let path = path.ok_or("provide --out PATH")?;
-    let bytes = arm64::emit(
-        &graph,
-        &arm64::Options {
-            entry: entry.as_deref(),
-            assume_inputs,
-            ranges,
-            abi,
-            hooks,
-            linux,
-        },
-    )?;
+    let options = arm64::Options {
+        entry: entry.as_deref(),
+        keep_calls: &[],
+        assume_inputs,
+        ranges,
+        abi,
+        hooks,
+        linux,
+    };
+    let bytes = if without_search {
+        arm64::compile_without_search(&graph, &options)?.encode(linux)?
+    } else {
+        arm64::emit(&graph, &options)?
+    };
     if mode == "object" {
         return fs::write(path, bytes).map_err(|e| e.to_string());
     }

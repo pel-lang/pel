@@ -1,4 +1,9 @@
-use super::{data::Data, emit, Part};
+use super::{
+    data::Data,
+    drive, emit,
+    separate::{Plan, Region},
+    Goal, Part,
+};
 use crate::arm::Insn;
 use std::collections::BTreeMap;
 
@@ -26,35 +31,121 @@ pub(super) fn extent(parts: &[Part], root: usize) -> Result<Vec<u8>, String> {
     Ok(crate::arm::bytes(&span.collect::<Vec<_>>()))
 }
 
+pub(super) fn inventory(parts: &[Part]) -> Result<Vec<Region>, String> {
+    let mut ends = BTreeMap::new();
+    let mut regions = Vec::new();
+    for part in &parts[..parts.len() - 1] {
+        let bytes = part.code.own;
+        if bytes == 0 {
+            continue;
+        }
+        let start = part.code.base;
+        let mut end = start + bytes;
+        for (i, op) in part.list().enumerate() {
+            if let Insn::Call(distance) = op {
+                let target = start + 4 * i + distance as usize;
+                let stop = ends
+                    .get(&target)
+                    .ok_or("a retained call has no later helper")?;
+                end = end.max(*stop);
+            }
+        }
+        if ends.insert(start, end).is_some() {
+            return Err("two retained functions share an entry".into());
+        }
+        regions.push(Region {
+            name: part.law.name.clone(),
+            offset: start,
+            size: end - start,
+            calls: Vec::new(),
+        });
+    }
+    regions.reverse();
+    Ok(regions)
+}
+
+enum Entry {
+    Standalone(Vec<u8>),
+    Helper,
+}
+
 pub(super) struct Request {
-    ordinary: Vec<u8>,
+    entry: Entry,
     actual: Vec<u8>,
+    fragments: std::sync::OnceLock<Vec<(usize, usize)>>,
+}
+
+pub fn placed_inputs(src: &str, actual: Vec<u8>) -> Result<Vec<u8>, String> {
+    let plan = Request::plan(src, actual)?;
+    let request = plan.request.as_ref().ok_or("missing retained placement")?;
+    let parts = request
+        .fragments
+        .get()
+        .ok_or("missing retained fragments")?;
+    let mut inputs = vec![u8::from(request.helper())];
+    inputs.extend_from_slice(&request.actual.len().to_le_bytes());
+    for &(at, len) in parts {
+        inputs.extend_from_slice(&at.to_le_bytes());
+        inputs.extend_from_slice(&len.to_le_bytes());
+        inputs.extend_from_slice(&request.actual[at..at + len]);
+    }
+    Ok(inputs)
 }
 
 impl Request {
-    pub(super) fn new(src: &str, actual: Vec<u8>) -> Result<Self, String> {
+    pub(super) fn plan(src: &str, actual: Vec<u8>) -> Result<Plan, String> {
         if actual.is_empty() || !actual.len().is_multiple_of(4) || actual.len() > emit::CODE {
             return Err("expected whole instructions in the retained image".into());
         }
-        let crate::Route::Graph(unit) = crate::route(src, super::Goal::Image)? else {
-            return Err("expected a retained call in the ordinary image".into());
+        let f = crate::parse::parse(src)?;
+        if crate::stacked::Stacked::of(&f).is_some() || crate::narrow::Narrow::of(&f)?.is_some() {
+            return Err(
+                "the retained entry needs an adapter for stack arguments or narrow values".into(),
+            );
+        }
+        let fits = |entry| {
+            let mut plan = Plan::default();
+            plan.request = Some(std::sync::Arc::new(Self {
+                entry,
+                actual: actual.clone(),
+                fragments: std::sync::OnceLock::new(),
+            }));
+            let emitted = drive::separate(src, Goal::Image, &plan)?;
+            if emitted.image != actual {
+                return Err("the retained entry differs from its emitted image".into());
+            }
+            Ok(plan)
         };
-        Ok(Self {
-            ordinary: unit.image,
-            actual,
-        })
+        match crate::route(src, Goal::Image)? {
+            crate::Route::Graph(unit) => fits(Entry::Standalone(unit.image))
+                .or_else(|first| fits(Entry::Helper).map_err(|_| first)),
+            crate::Route::Tree(_) => fits(Entry::Helper),
+        }
+    }
+
+    pub(super) fn helper(&self) -> bool {
+        matches!(self.entry, Entry::Helper)
     }
 
     pub(super) fn arrange(&self, data: &mut Data, parts: &mut [Part]) -> Result<(), String> {
-        if parts.len() < 2
-            || !data.entry.is_empty()
+        let root = parts.last().ok_or("missing retained entry")?;
+        if root.code.inputs.is_some() {
+            return Err("the retained entry uses a different argument layout".into());
+        }
+        if !data.entry.is_empty()
             || !data.blocks.is_empty()
             || parts
                 .iter()
                 .any(|p| p.code.own == 0 || !p.code.flat.is_empty())
-            || data.image(parts) != self.ordinary
         {
-            return Err("expected the ordinary caller and its retained helpers".into());
+            return Err(
+                "expected retained code without embedded tables or extra entry instructions".into(),
+            );
+        }
+        if let Entry::Standalone(ordinary) = &self.entry {
+            if data.image(parts) != *ordinary {
+                return Err("expected the ordinary caller and its retained helpers".into());
+            }
         }
         let actual = &self.actual;
         let positions: BTreeMap<_, _> = parts
@@ -124,6 +215,8 @@ impl Request {
         if data.image(parts) != *actual {
             return Err("the placed code differs from the selected image".into());
         }
+        self.fragments
+            .get_or_init(|| parts.iter().map(|p| (p.code.base, p.code.own)).collect());
         Ok(())
     }
 }

@@ -1,5 +1,8 @@
+mod batch;
 mod division;
 mod native;
+mod ordered;
+mod scan;
 mod transfer;
 use super::machine::*;
 use super::Support;
@@ -40,7 +43,17 @@ enum Location {
     Memory(Arg),
 }
 
+pub(super) struct Mode {
+    pub abi: Abi,
+    pub assume: bool,
+    pub search: bool,
+    pub inherited: std::collections::BTreeSet<Label>,
+}
+
 struct Writer<'a, 'c> {
+    checked_search: bool,
+    continuations: BTreeMap<Label, Label>,
+    searches: BTreeMap<Label, scan::Search>,
     module: &'a Module,
     g: &'a Graph,
     choices: &'c Choices,
@@ -59,18 +72,38 @@ struct Writer<'a, 'c> {
     count: Reg,
 }
 
+pub(super) struct Entry {
+    pub at: (Label, usize),
+    pub inputs: Vec<Words>,
+}
+
 pub(super) fn function<'a>(
     module: &'a Module,
     i: usize,
     params: &[Parameters],
     choices: &Choices,
     support: &mut Support<'a>,
-    abi: Abi,
-    assume: bool,
-) -> Result<Body, String> {
+    mode: Mode,
+) -> Result<(Body, Option<Entry>), String> {
+    let Mode {
+        abi,
+        assume,
+        search,
+        inherited,
+    } = mode;
     let g = &module.graphs[i];
     let memory = &module.memory;
     let mut plan = Plan::new(module, i, params, abi)?;
+    let columns = &support.heap.columns;
+    for pass in plan.calls.values().flatten() {
+        if let Pass::Address(p) = *pass {
+            if let Some((cell, _)) = g.places[p].address {
+                if columns.cell(g.regs[cell].ty).is_some() {
+                    return Err("a contiguous argument needs the original row layout".into());
+                }
+            }
+        }
+    }
     let parameters = &params[i];
     let cleanup = Cleanup::new(g, memory, parameters, &mut plan);
     let moves = Moves::plan(g, memory, parameters, &mut plan);
@@ -81,9 +114,26 @@ pub(super) fn function<'a>(
     let exits = cleanup.tails.iter().map(|_| b.block()).collect();
     let exit_values = [Var(b.reg()), Var(b.reg())];
     let count = b.reg();
-    let values = g.regs.iter().map(|r| words(&mut b, r.ty)).collect();
+    let values = g
+        .regs
+        .iter()
+        .map(|r| {
+            let mut parts = words(&mut b, r.ty);
+            if columns.cell(r.ty).is_some() {
+                parts[1] = Var(b.reg());
+            }
+            parts
+        })
+        .collect();
     let copies = b.space(plan.bytes);
     let mut writer = Writer {
+        checked_search: search && !assume,
+        continuations: BTreeMap::new(),
+        searches: if search && !assume {
+            scan::collect(g)
+        } else {
+            BTreeMap::new()
+        },
         module,
         g,
         choices,
@@ -101,26 +151,47 @@ pub(super) fn function<'a>(
         exit_values,
         count,
     };
-    writer.prepare(parameters);
+    let inputs = writer.prepare(parameters);
+    let mut start = None;
     for (id, block) in g.blocks.iter().enumerate() {
-        writer.b.at = id;
-        for (index, step) in block.steps.iter().enumerate() {
+        writer.b.at = writer.continuations.remove(&id).unwrap_or(id);
+        let mut steps = block.steps.iter().enumerate();
+        if id == g.body.0 {
+            for (index, step) in steps.by_ref().take(g.body.1) {
+                writer.step((id, index), step);
+            }
+            start = Some((writer.b.at, writer.b.blocks[writer.b.at].ops.len()));
+        }
+        for (index, step) in steps {
             writer.step((id, index), step);
         }
-        writer.finish(id, block.end);
+        if let Some(check) = g
+            .input_checks
+            .get(&id)
+            .filter(|_| assume || inherited.contains(&id))
+        {
+            writer.b.end(Exit::Jump(check.exit));
+        } else {
+            writer.finish(id, block.end);
+        }
     }
     writer.tails();
-    Ok(writer.b)
+    Ok((writer.b, start.map(|at| Entry { at, inputs })))
 }
 
 impl Writer<'_, '_> {
-    fn prepare(&mut self, params: &Parameters) {
+    fn prepare(&mut self, params: &Parameters) -> Vec<Words> {
         let sig = &self.g.sig;
         let mut inputs = vec![EMPTY; sig.inputs.len()];
         for arg in &params.inputs {
             match *arg {
                 Argument::Field(i) => {
-                    inputs[i][0] = self.b.argument();
+                    let bytes = if sig.by_address[i] {
+                        8
+                    } else {
+                        width(sig.inputs[i])
+                    };
+                    inputs[i][0] = self.b.parameter(bytes);
                     if !sig.by_address[i] && pair(sig.inputs[i]) {
                         inputs[i][1] = self.b.argument();
                     }
@@ -182,6 +253,7 @@ impl Writer<'_, '_> {
                 self.store(i, inputs[i]);
             }
         }
+        inputs
     }
 
     fn ptr(&self, p: Slot) -> Arg {
@@ -384,6 +456,16 @@ impl Writer<'_, '_> {
         self.b.set(d, Expr::Math(Alu::Or, p, q));
     }
 
+    fn field(&self, cell: Value, offset: usize) -> (Arg, usize) {
+        let (part, at) = self
+            .support
+            .heap
+            .columns
+            .cell(self.g.regs[cell].ty)
+            .map_or((0, offset), |shape| shape.field(offset));
+        (self.values[cell][part], at)
+    }
+
     fn stride(&self, v: Value) -> usize {
         let Type::View(u, _) = self.g.regs[v].ty else {
             unreachable!()
@@ -399,6 +481,46 @@ impl Writer<'_, '_> {
         }
     }
 
+    fn local_array(&mut self, p: Slot, count: usize) {
+        if !self
+            .g
+            .blocks
+            .iter()
+            .flat_map(|b| &b.steps)
+            .any(|s| matches!(s.op, Op::Load(q) if q == p))
+        {
+            return;
+        }
+        let Type::View(unit, true) = self.g.places[p].ty else {
+            unreachable!()
+        };
+        let bytes = (count * unit.width()).next_multiple_of(8);
+        let b = &mut self.b;
+        b.local_arrays = true;
+        let base = b.space(bytes);
+        if bytes <= 32 {
+            for offset in (0..bytes).step_by(8) {
+                b.store(base, offset, 8, Num(0));
+            }
+        } else {
+            let cursor = b.reg();
+            let clear = b.block();
+            let done = b.block();
+            b.set(cursor, Expr::Copy(Num(0)));
+            b.end(Exit::Jump(clear));
+            b.at = clear;
+            b.push(Inst::Store(Index(base, Var(cursor), 3), 8, Num(0)));
+            b.set(cursor, Expr::Math(Alu::Add, Var(cursor), Num(1)));
+            b.end(Exit::If(
+                Test(Cc::Lo, Var(cursor), Num((bytes / 8) as u64)),
+                clear,
+                done,
+            ));
+            b.at = done;
+        }
+        self.store(p, [base, Num(count as u64)]);
+    }
+
     fn step(&mut self, at: (usize, usize), s: &Step) {
         let out = s.value.map(|v| self.values[v]).unwrap_or(EMPTY);
         let d = || target(out[0]);
@@ -408,9 +530,10 @@ impl Writer<'_, '_> {
         }
         let e = || err.unwrap();
         match s.op {
+            Op::LocalArray(p, count) => self.local_array(p, count),
             Op::Constant(n) => self.b.set(d(), Expr::Copy(Num(n))),
             Op::Bytes(ref data) => {
-                let id = self.support.bytes[data.as_slice()];
+                let id = self.support.bytes[&super::literal(data)];
                 self.b.set(d(), Expr::Static(id));
                 self.b.set(
                     target(out[1]),
@@ -419,10 +542,9 @@ impl Writer<'_, '_> {
             }
             Op::Project(p) => {
                 let (cell, offset) = self.g.places[p].address.unwrap();
-                self.b.set(
-                    target(self.ptr(p)),
-                    Expr::Pointer(Offset(self.v(cell), offset)),
-                );
+                let (base, off) = self.field(cell, offset);
+                self.b
+                    .set(target(self.ptr(p)), Expr::Pointer(Offset(base, off)));
             }
             Op::Load(p) => {
                 let val = self.read(p);
@@ -447,10 +569,12 @@ impl Writer<'_, '_> {
                     unreachable!()
                 };
                 let stride = self.module.memory.stride(unit);
-                let name = if s.error.is_some_and(|status| self.choices.fresh(status)) {
-                    self.support.heap.allocate()
-                } else {
-                    self.support.heap.resize(unit)
+                let name = match s.error {
+                    Some(status) if self.choices.fresh(status) => self
+                        .support
+                        .heap
+                        .allocate(self.checked_search && self.choices.overwrites.contains(&status)),
+                    _ => self.support.heap.resize(unit),
                 };
                 self.b.call(
                     &name,
@@ -468,6 +592,25 @@ impl Writer<'_, '_> {
             Op::Drop(p) => self.release(p, Num(1)),
             Op::Len(v) => self.b.set(d(), Expr::Copy(self.values[v][1])),
 
+            Op::LeView(v) => {
+                let [source, count] = self.values[v];
+                let width = self.stride(s.value.unwrap());
+                let base = self.b.value(Expr::Select(
+                    Test(Cc::Eq, count, Num(0)),
+                    Num(0),
+                    source,
+                    Alternative::Same,
+                ));
+                let bits = self.b.math(Alu::Or, base, count);
+                let misaligned = self.b.math(Alu::And, bits, Num((width - 1) as u64));
+                self.b
+                    .set(e(), Expr::Flag(Test(Cc::Ne, misaligned, Num(0)), 22));
+                self.b.set(d(), Expr::Copy(base));
+                self.b.set(
+                    target(out[1]),
+                    Expr::Math(Alu::Lsr, count, Num(width.trailing_zeros().into())),
+                );
+            }
             Op::Part(v, lo, hi) => {
                 let [base, n] = self.values[v];
                 let (a, z) = (self.v(lo), self.v(hi));
@@ -499,19 +642,33 @@ impl Writer<'_, '_> {
                         );
                     }
                 }
-                let ptr = self.b.index(base, index, self.stride(v));
+                let width = if let Some(shape) = self
+                    .support
+                    .heap
+                    .columns
+                    .cell(self.g.regs[s.value.unwrap()].ty)
+                {
+                    let start = self.b.index(base, n, shape.owners);
+                    let ptr = self.b.index(start, index, shape.scalars);
+                    self.b.set(target(out[1]), Expr::Copy(ptr));
+                    shape.owners
+                } else {
+                    self.stride(v)
+                };
+                let ptr = self.b.index(base, index, width);
                 self.b.set(d(), Expr::Copy(ptr));
             }
             Op::Read(cell, lane) => {
-                let x = self.b.load(self.v(cell), lane.offset, lane.unit.width());
+                let (base, off) = self.field(cell, lane.offset);
+                let x = self.b.load(base, off, lane.unit.width());
                 let x = self.scalar_read(x, lane.unit.value_type());
                 let y = self.ordered(x, lane);
                 self.b.set(d(), Expr::Copy(y));
             }
             Op::Write(cell, lane, v) => {
                 let val = self.ordered(self.v(v), lane);
-                self.b
-                    .store(self.v(cell), lane.offset, lane.unit.width(), val);
+                let (base, off) = self.field(cell, lane.offset);
+                self.b.store(base, off, lane.unit.width(), val);
             }
             Op::Fits(v) => {
                 if let Some(e) = err {
@@ -571,6 +728,25 @@ impl Writer<'_, '_> {
                     Op::Call(id, _) => self.module.graphs[id].symbol(),
                     _ => self.g.interface.as_ref().unwrap().name.as_str(),
                 };
+                if self.checked_search
+                    && s.value.is_some()
+                    && s.error.is_none()
+                    && !self.support.keep_calls.iter().any(|name| name == callee)
+                {
+                    if let Some((op, q, key)) = crate::range::batch::call(self.module, self.g, at) {
+                        if let Location::Local([base, length]) = self.locations[op.table] {
+                            let done = self.b.block();
+                            if self.batch(op, q, d(), done) {
+                                self.support.expanded.insert(callee.to_owned());
+                                let rank = self.partition(op, base, self.v(key), Num(0), length);
+                                self.b.set(d(), Expr::Copy(rank));
+                                self.b.end(Exit::Jump(done));
+                                self.b.at = done;
+                                return;
+                            }
+                        }
+                    }
+                }
                 let inputs = self.arguments(at, args, Default::default());
                 let outputs = s
                     .value
@@ -579,7 +755,10 @@ impl Writer<'_, '_> {
                     .chain(err)
                     .collect::<Vec<_>>();
                 let site = matches!(s.op, Op::Call(..)).then_some(at);
-                self.b.call_at(callee, inputs, &outputs, 8, site);
+                let target = site
+                    .and_then(|_| self.support.entries.get(callee))
+                    .map_or(callee, String::as_str);
+                self.b.call_at(target, inputs, &outputs, 8, site);
             }
         }
     }
@@ -601,6 +780,19 @@ impl Writer<'_, '_> {
     fn finish(&mut self, label: Label, end: End) {
         let values = match end {
             End::Jump(to) => {
+                if let Some(&search) = self.searches.get(&label) {
+                    match search {
+                        scan::Search::Ordered(it, op) => {
+                            if self.ordered_lookup(it, op, to) {
+                                return;
+                            }
+                        }
+                        scan::Search::First(plan) => {
+                            self.scan(plan, to);
+                            return;
+                        }
+                    }
+                }
                 if let Some(&op) = self.choices.transfers.get(&label) {
                     self.transfer(op, to);
                     return;

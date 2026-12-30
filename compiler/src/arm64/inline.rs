@@ -1,5 +1,5 @@
 use super::machine::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn cost(b: &Body) -> Option<usize> {
     if b.public || b.frame != 0 {
@@ -13,6 +13,36 @@ fn cost(b: &Body) -> Option<usize> {
         size += 1 + block.ops.len();
     }
     (size <= 224).then_some(size)
+}
+
+fn reader(body: &Body) -> Option<Body> {
+    if !body.public
+        || body.frame != 0
+        || body.params.len() > 8
+        || body.input_bits != [64; 8]
+        || body.blocks.len() > 96
+        || body.registers > 384
+    {
+        return None;
+    }
+    let mut scans = false;
+    for op in body.blocks.iter().flat_map(|block| &block.ops) {
+        let Inst::Set(_, expr) = op else {
+            return None;
+        };
+        scans |= matches!(
+            expr,
+            Expr::Probe(_) | Expr::Bitmap { .. } | Expr::Tally { .. }
+        );
+    }
+    if !scans {
+        return None;
+    }
+    let mut local = body.clone();
+    local.public = false;
+    prepare(&mut local);
+    compact(&mut local);
+    Some(local)
 }
 
 fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body) {
@@ -69,6 +99,31 @@ fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body) {
     }
 }
 
+fn compact(body: &mut Body) {
+    let mut live = body.order();
+    if live.len() == body.blocks.len() {
+        return;
+    }
+    live.sort_unstable();
+    let mut labels = vec![0; body.blocks.len()];
+    for (label, &old) in live.iter().enumerate() {
+        labels[old] = label;
+    }
+    for (label, old) in live.iter().copied().enumerate() {
+        body.blocks.swap(old, label);
+        match &mut body.blocks[label].end {
+            Exit::Jump(to) => *to = labels[*to],
+            Exit::If(_, yes, no) => {
+                *yes = labels[*yes];
+                *no = labels[*no];
+            }
+            Exit::Trap | Exit::Return(_) => {}
+        }
+    }
+    body.blocks.truncate(live.len());
+    body.at = 0;
+}
+
 fn prepare(body: &mut Body) {
     if !body.public && body.frame == 0 {
         super::simplify::run(body);
@@ -76,10 +131,106 @@ fn prepare(body: &mut Body) {
     }
 }
 
+fn arithmetic(body: &Body) -> Option<Body> {
+    if !body.public
+        || body.frame != 0
+        || body.input_bits != [64; 8]
+        || body.params.len() > 8
+        || body.registers > 96
+        || body.blocks.len() > 32
+    {
+        return None;
+    }
+    let mut scalar = body.clone();
+    super::ssa::run(&mut scalar, true);
+    super::encode::prepare(&mut scalar);
+    compact(&mut scalar);
+    let entry = &scalar.blocks[0];
+    (entry.ops.len() <= 12
+        && matches!(&entry.end, Exit::Return(out) if out.len() == 1)
+        && entry.ops.iter().all(|op| {
+            matches!(
+                op,
+                Inst::Set(
+                    _,
+                    Expr::Copy(_)
+                        | Expr::Math(..)
+                        | Expr::Select(..)
+                        | Expr::Flag(..)
+                        | Expr::SubProduct(..)
+                        | Expr::Reverse(..)
+                )
+            )
+        }))
+    .then_some(scalar)
+}
+
+fn projection(
+    id: usize,
+    bodies: &[Body],
+    ids: &BTreeMap<String, usize>,
+    used: &mut BTreeSet<String>,
+) -> Option<Body> {
+    let callee = &bodies[id];
+    if callee.public || callee.frame != 0 || callee.registers > 384 || callee.blocks.len() > 96 {
+        return None;
+    }
+    let mut local = callee.clone();
+    for (i, block) in callee.blocks.iter().enumerate() {
+        for (at, op) in block.ops.iter().enumerate().rev() {
+            if let Inst::Call(name, _, _, _, Some(_)) = op {
+                let scalar = arithmetic(&bodies[*ids.get(name)?])?;
+                used.insert(name.clone());
+                expand(&mut local, i, at, &scalar);
+            }
+        }
+    }
+    prepare(&mut local);
+    compact(&mut local);
+    Some(local)
+}
+
+fn project_fields(
+    caller: usize,
+    bodies: &[Body],
+    ids: &BTreeMap<String, usize>,
+    mut budget: usize,
+    used: &mut BTreeSet<String>,
+) -> Option<(Body, Vec<usize>)> {
+    let body = &bodies[caller];
+    if body.frame == 0 || body.public || body.registers > 2048 || body.blocks.len() > 384 {
+        return None;
+    }
+    let mut candidate = body.clone();
+    let mut helpers = Vec::new();
+    for (i, block) in body.blocks.iter().enumerate() {
+        for (at, op) in block.ops.iter().enumerate().rev() {
+            let Inst::Call(name, args, _, _, Some(_)) = op else {
+                continue;
+            };
+            if !args.iter().any(|a| matches!(a, Stack(_))) {
+                continue;
+            }
+            let id = *ids.get(name)?;
+            let local = projection(id, bodies, ids, used)?;
+            budget = budget.checked_sub(cost(&local)?)?;
+            expand(&mut candidate, i, at, &local);
+            helpers.push(id);
+        }
+    }
+    super::simplify::run(&mut candidate);
+    super::allocate::discard_unused(&mut candidate);
+    compact(&mut candidate);
+    Some((super::promote::fields(candidate)?, helpers))
+}
+
 pub fn run(
     mut bodies: Vec<Body>,
     shared: bool,
     entry: Option<&str>,
+    project: Option<&mut super::Object>,
+    keep_calls: &[String],
+    expanded: &mut BTreeSet<String>,
     mut specialize: impl FnMut(usize, (Label, usize), usize) -> Result<Option<Body>, String>,
 ) -> Result<Vec<Body>, String> {
     for body in &mut bodies {
@@ -87,11 +238,23 @@ pub fn run(
     }
     let mut budget = vec![448usize; bodies.len()];
     let mut inlined = vec![false; bodies.len()];
+    let readers = bodies
+        .iter()
+        .map(|b| {
+            project
+                .as_ref()
+                .filter(|_| !keep_calls.contains(&b.name))
+                .and_then(|_| reader(b))
+        })
+        .collect::<Vec<_>>();
     for _ in 0..6 {
         let leaves = bodies
             .iter()
             .enumerate()
-            .filter_map(|(i, b)| Some((b.name.clone(), (i, cost(b)?))))
+            .filter_map(|(i, b)| {
+                let leaf = readers[i].as_ref().unwrap_or(b);
+                Some((b.name.clone(), (i, cost(leaf)?)))
+            })
             .collect::<BTreeMap<_, _>>();
         let mut changed = false;
         for i in 0..bodies.len() {
@@ -108,6 +271,16 @@ pub fn run(
                     if size > budget[i] {
                         continue;
                     }
+                    if let Some(local) = &readers[id] {
+                        if site.is_none() || bodies[i].public {
+                            continue;
+                        }
+                        expanded.insert(local.name.clone());
+                        expand(&mut bodies[i], block, at, local);
+                        budget[i] -= size;
+                        changed = true;
+                        continue;
+                    }
                     let mut chosen = match site {
                         Some(site) => specialize(i, *site, id)?,
                         None => None,
@@ -115,6 +288,7 @@ pub fn run(
                     let [caller, callee] = bodies.get_disjoint_mut([i, id]).unwrap();
                     if let Some(local) = &mut chosen {
                         prepare(local);
+                        compact(local);
                     }
                     let (callee, charge) = chosen
                         .as_ref()
@@ -135,6 +309,29 @@ pub fn run(
         }
         if !changed {
             break;
+        }
+    }
+    if let Some(image) = project {
+        let ids = bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !keep_calls.contains(&b.name))
+            .map(|(i, b)| (b.name.clone(), i))
+            .collect();
+        for i in 0..bodies.len() {
+            let mut used = BTreeSet::new();
+            if let Some((candidate, helpers)) =
+                project_fields(i, &bodies, &ids, budget[i], &mut used)
+            {
+                if !super::encode::cheaper_projection(image, &bodies[i], &candidate) {
+                    continue;
+                }
+                expanded.extend(used);
+                bodies[i] = candidate;
+                for id in helpers {
+                    inlined[id] = true;
+                }
+            }
         }
     }
     for body in &mut bodies {
@@ -158,7 +355,7 @@ pub fn run(
                 None
             }
         })
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     for (b, drop) in bodies.iter().zip(&mut inlined) {
         *drop &= entry != Some(b.name.as_str()) && !retained.contains(b.name.as_str());
     }

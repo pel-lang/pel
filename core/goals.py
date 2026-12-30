@@ -7,7 +7,10 @@ import subprocess
 import sys
 import time
 
-from verify import ROOT, SYSTEM, child, digest, module_names, sources, word
+import application
+import component
+from contract import Unsaid
+from verify import ROOT, SYSTEM, Rejected, child, digest, module_names, sources, word
 
 
 SCOPE = "The search covers one body and assumes the contracts of callees and the lemmas it uses. No proof checked."
@@ -129,6 +132,8 @@ class Session:
             files = sources(path, names=names)
             self.index = index
             return files
+        except FileNotFoundError as e:
+            return f"there is no file {e.filename}"
         except (OSError, UnicodeError) as e:
             return str(e)
 
@@ -293,6 +298,8 @@ def report(args, session):
             function=args.function, scope=SCOPE, verified=False,
             inputs={str(path): digest(data) for path, data in inputs},
         )
+        if result["status"] == "unavailable" and hasattr(args, "project_hint"):
+            result["reason"] += "\n" + args.project_hint
         describe(args, result)
         if not args.watch:
             return CODES[result["status"]]
@@ -300,3 +307,93 @@ def report(args, session):
         before = f"{session.reuse}, " if session.reuse else ""
         print(f"{before}waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
         wait(paths, saved)
+
+
+def proposal(args, project, name, state):
+    flags = ["--exact-result"] if args.exact_result else []
+    flags.extend(application.build_options(args))
+    result = dict(scope="component", function=name, symbol=name, verified=False, program_status="open",
+                  exact_result=args.exact_result, inputs={}, goals=[])
+    if isinstance(state, str):
+        return result | unavailable(state)
+    result["inputs"] = application.loaded(state.process)
+    try:
+        text, data = state.claim(0, True, name)
+        page = component.declared(text)
+    except (Rejected, Unsaid) as error:
+        reason = str(error)
+        if not args.exact_result and "postcondition" in reason:
+            command = shlex.join(["pel", args.command, str(project), name, "--exact-result", *flags])
+            reason += f"\nFor a pure function without a written postcondition, try {command}"
+        return result | dict(status="unavailable", reason=reason)
+    unit = state.exports.get(name, {})
+    symbol = unit.get("symbol", name)
+    result["symbol"] = symbol
+    if page.name != symbol:
+        return result | unavailable("the proposed declaration names another function")
+    try:
+        at, image = component.selected(data, page)
+        result["object"] = dict(name=symbol, sha256=digest(data), at=at, bytes=len(image))
+    except Rejected as error:
+        result["object_issue"] = str(error)
+    for key in ("inlined", "direct_branches"):
+        if key in unit:
+            result[key] = unit[key]
+    needs = [("postcondition", clause) for clause in page.ensures]
+    needs.extend([
+        ("execution", "Return without trapping and preserve memory outside the declared changes"),
+        ("stack", "Keep the stack pointer fixed" if page.stack == "0" else f"Stay within {page.stack} stack bytes"),
+        ("linkage", f"Match the complete object symbol '{symbol}' to the linked function"),
+    ])
+    assumptions = list(page.requires)
+    if page.slices:
+        assumptions.append(page.valid)
+    if page.written and len(page.slices) > 1:
+        assumptions.append(page.alone())
+    return result | dict(status="proposed" if args.command == "define" else "pending",
+                         declaration=text.decode("ascii"), assumptions=assumptions,
+                         goals=[dict(status="pending", kind=kind, need=need) for kind, need in needs],
+                         total=len(needs), check=["pel", "check", str(project), name, *flags])
+
+
+def show_project(args, result):
+    if args.json:
+        print(json.dumps(result), flush=True)
+        return
+    defining = args.command == "define"
+    if result["status"] == "unavailable":
+        print(result["reason"], file=sys.stderr if defining else sys.stdout, flush=True)
+        return
+    if defining:
+        print(result["declaration"], end="")
+    else:
+        print(f"Open obligations for {result['symbol']}. No proof checked.")
+        for clause in result["assumptions"]:
+            print(f"  caller  {clause}")
+        for goal in result["goals"]:
+            print(f"  {goal['kind']}  {goal['need']}")
+        if "direct_branches" in result:
+            count = result["direct_branches"]
+            print(f"The program object has {count} direct branch{'' if count == 1 else 'es'} to this symbol.")
+        if result.get("inlined"):
+            print("Inlined copies remain unchecked.")
+        print("The callers and the rest of the program remain open.")
+    if "object_issue" in result:
+        print(f"Object check blocked. {result['object_issue']}", file=sys.stderr if defining else sys.stdout)
+    label = "Proposed declaration. No proof checked." if defining else "Proof pending."
+    print(f"{label} To check the symbol, run {shlex.join(result['check'])}",
+          file=sys.stderr if defining else sys.stdout, flush=True)
+
+
+def project(args, root, name):
+    with closing(application.generations(args, proposal=name)) as builds:
+        for state in builds:
+            result = proposal(args, root, name, state)
+            if not isinstance(state, str) and not state.current():
+                if args.watch:
+                    continue
+                result = unavailable("inputs changed during inspection, run it again") | dict(
+                    verified=False, program_status="open", scope="component", function=name, symbol=name, inputs={})
+            show_project(args, result)
+            if not args.watch:
+                return 0 if result["status"] == "proposed" else CODES[result["status"]]

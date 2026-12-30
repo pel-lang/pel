@@ -214,6 +214,7 @@ fn previous(step: &Step, g: &Graph, set: &mut Set) {
         | Op::Read(x, _)
         | Op::Write(x, _, _)
         | Op::Part(x, _, _)
+        | Op::LeView(x)
         | Op::Input(_, x)
         | Op::Output(_, x) => temp(set, *x),
         Op::Publish(fields) => {
@@ -289,7 +290,7 @@ fn effects(module: &Module, g: &Graph, step: &Step) -> Vec<Use> {
         }
         Op::Install(dest, src) => vec![Use(Name(*dest), Relocate), Use(Name(*src), Relocate)],
         Op::Load(p) if g.places[*p].address.is_some() => vec![Use(Name(*p), Read)],
-        Op::Read(v, _) | Op::Output(_, v) => vec![Use(Temp(*v), Read)],
+        Op::LeView(v) | Op::Read(v, _) | Op::Output(_, v) => vec![Use(Temp(*v), Read)],
         Op::Write(v, _, _) | Op::Input(_, v) => vec![Use(Temp(*v), Write)],
         Op::Bind(p, _) if g.captures.active() && g.places[*p].ty.scalar() => {
             vec![Use(Name(*p), Write)]
@@ -388,7 +389,10 @@ fn loans(module: &Module, g: &Graph) -> Result<(), String> {
                     } else {
                         Access::Read
                     };
-                    let through = ancestor(g, q, p)
+                    let through = (access == Access::Read
+                        || at == loan
+                        || !paths.temporary_view(loan))
+                        && ancestor(g, q, p)
                         && (access != Access::Relocate || q != p && g.places[p].address.is_some());
                     if !through && conflicts(loan, mode) {
                         return Err(format!(

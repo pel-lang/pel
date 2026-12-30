@@ -3,6 +3,9 @@ use super::{items, scan, Entries, Modules, Text};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
+mod retained;
+pub use retained::Retained;
+
 #[derive(Default)]
 pub(super) struct Record {
     pub proof: Origins,
@@ -120,9 +123,7 @@ impl Record {
     ) -> Option<Projection> {
         let files = projectable(modules)?;
         Some(Projection {
-            sources: files.iter().map(|t| Source::of(t)).collect(),
-            name: name.into(),
-            proof: self.proof.finish(proof.to_owned(), &files)?,
+            focus: Focus::new(&files, name, self.proof, proof)?,
             read: self.read.finish(read, &files)?,
         })
     }
@@ -156,10 +157,15 @@ fn projectable<'a, 'b>(modules: &'a Modules<'b>) -> Option<Vec<&'a Text<'b>>> {
 
 #[derive(Default)]
 pub(in super::super) struct Projection {
+    focus: Focus,
+    read: Output,
+}
+
+#[derive(Default)]
+struct Focus {
     sources: Vec<Source>,
     name: String,
     proof: Output,
-    read: Output,
 }
 
 struct Source {
@@ -378,12 +384,16 @@ impl Output {
     }
 }
 
-impl Projection {
-    pub(super) fn validated(&self, read: &str) -> bool {
-        self.read.text == read
+impl Focus {
+    fn new(files: &[&Text], name: &str, origins: Origins, text: &str) -> Option<Self> {
+        Some(Self {
+            sources: files.iter().map(|t| Source::of(t)).collect(),
+            name: name.into(),
+            proof: origins.finish(text.to_owned(), files)?,
+        })
     }
 
-    pub(super) fn apply(&self, src: &str, name: &str, used: &[&str]) -> Option<(String, String)> {
+    fn edits<'a>(&'a self, src: &'a str, name: &str, used: &[&'a str]) -> Option<Vec<Change<'a>>> {
         if self.name != name || self.sources.len() != used.len() + 1 {
             return None;
         }
@@ -396,7 +406,18 @@ impl Projection {
         {
             old.changes(file, new, &mut edits)?;
         }
-        Some((self.proof.render(&edits)?, self.read.render(&edits)?))
+        Some(edits)
+    }
+}
+
+impl Projection {
+    pub(super) fn validated(&self, read: &str) -> bool {
+        self.read.text == read
+    }
+
+    pub(super) fn apply(&self, src: &str, name: &str, used: &[&str]) -> Option<(String, String)> {
+        let edits = self.focus.edits(src, name, used)?;
+        Some((self.focus.proof.render(&edits)?, self.read.render(&edits)?))
     }
 }
 

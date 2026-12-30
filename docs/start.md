@@ -196,6 +196,12 @@ written Pel function does even where its contract is silent, follow the
 They use `--execution` to check the returned values and memory against
 your local source.
 
+In a program with `fn main()`, use
+[`--exact-result`](programming.md#checking-the-result-of-the-body) to
+check the return expressions of a small word function or the first
+matching position in a search loop.
+You can review these equations even if you wrote no postcondition.
+
 You can also [prove a function compiled from C](c.md).
 
 ## Looking for gaps while you edit

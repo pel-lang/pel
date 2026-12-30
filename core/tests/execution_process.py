@@ -39,7 +39,7 @@ class ProgramEntry(unittest.TestCase):
             built = self.command(*build, "room=4096")
             self.assertIn("run --process --program", built)
             claim = (HEAD, "run", "--process", "--program", prog, "--json")
-            receipt = self.command("check", *claim, "--out", proof)
+            receipt = self.command("check", *claim, "--without", "haste", "--out", proof)
             got = self.command("verify", proof, *claim, "--python")
             self.assertTrue(got["receipt"]["Python"])
             elf = prog.read_bytes()
@@ -68,6 +68,82 @@ class ProgramEntry(unittest.TestCase):
             self.command(*build, "room=65536")
             self.assertEqual(prog.read_bytes()[4120:end], elf[4120:end])
             self.assertFalse(self.command("verify", proof, *claim, status=1)["accepted"])
+
+    def test_initial_command_line(self):
+        source = TESTS.parent / "examples/argv_bytes.pel"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            proof, prog = root / "proof", root / "argv_bytes"
+            src = root / "argv_bytes.pel"
+            original = source.read_text()
+            src.write_text(original)
+            self.command("build", src, "argv_bytes", "--system", "linux", "--fixed-start", "-o", prog)
+            claim = (src, "argv_bytes", "--process", "--program", prog, "--json")
+            made = self.command("check", *claim, "--out", proof)
+            got = self.command("verify", proof, *claim, "--python")
+            self.assertTrue(got["receipt"]["Python"])
+            elf = prog.read_bytes()
+            end = int.from_bytes(elf[96:104], "little")
+            for r in (made, got):
+                self.assertEqual(r["entry"]["arguments"], "linux-initial-stack-through-last-nul")
+                self.assertEqual(r["entry"]["rooms"], [])
+                self.assertEqual(r["entry"]["application"], 4198512)
+                self.assertEqual(r["receipt"]["Room"], 1)
+                self.assertEqual(r["receipt"]["Image"], digest(elf[4120:end]))
+                self.assertEqual(r["receipt"]["Text"], digest(elf[4096:end]))
+                self.assertEqual(r["receipt"]["Linked"], digest(elf))
+            for name, at in (("jump", 4096), ("first pointer", 4124), ("last pointer", 4140),
+                             ("scan", 4160), ("application", 4208)):
+                with self.subTest(name):
+                    other = bytearray(elf)
+                    other[at] ^= 1
+                    prog.write_bytes(other)
+                    self.assertFalse(self.command("verify", proof, *claim, status=1)["accepted"])
+            prog.write_bytes(elf)
+            src.write_text(original.replace("OUTPUT", "ERRORS"))
+            self.assertFalse(self.command("verify", proof, *claim, status=1)["accepted"])
+            src.write_text(original.replace("with io {", "with io requires args.len() > 0 {"))
+            self.assertFalse(self.command("check", *claim, status=1)["accepted"])
+
+    def test_disjoint_rooms_after_arguments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, prog, proof = root / "send.pel", root / "send", root / "proof"
+            original = """use system;
+
+pub fn send(args: &[u8], a: &mut [u8], b: &mut [u8]) -> usize with io
+    requires a.len() == 17, b.len() == 65540, a[0] == 0, b[65539] == 0
+{
+    if args.len() == 0 { return 1; }
+    a[0] = args[0];
+    b[0] = args[args.len() - 1];
+    let (_, x) = write(OUTPUT, a[0..1]);
+    if x != 0 { return 2; }
+    let (_, y) = write(OUTPUT, b[0..1]);
+    if y != 0 { return 3; }
+    return 0;
+}
+"""
+            src.write_text(original)
+            self.command("build", src, "send", "--system", "linux", "--fixed-start", "-o", prog)
+            claim = (src, "send", "--process", "--prefixes", "--program", prog, "--json")
+            made = self.command("check", *claim, "--out", proof)
+            got = self.command("verify", proof, *claim, "--python")
+            self.assertTrue(got["receipt"]["Python"])
+            for r in (made, got):
+                self.assertEqual(r["scope"], "process-prefixes")
+                self.assertEqual(r["entry"]["rooms"], [17, 65540])
+                self.assertEqual(r["receipt"]["Room"], 65557)
+            elf = prog.read_bytes()
+            for name, at in (("partition", 4100), ("room register", 4180), ("length", 4192)):
+                with self.subTest(name):
+                    changed = bytearray(elf)
+                    changed[at] ^= 1
+                    prog.write_bytes(changed)
+                    self.assertFalse(self.command("verify", proof, *claim, status=1)["accepted"])
+            prog.write_bytes(elf)
+            src.write_text(original.replace("b[65539] == 0", "b[65539] == 1"))
+            self.assertFalse(self.command("check", *claim, status=1)["accepted"])
 
     def test_initial_room_conditions(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -58,7 +58,7 @@ class ExecutionEvents(unittest.TestCase):
             program = Path(folder) / "run"
             self.command("build", src, "run", "--isolate", "relay", "-o", program)
             claim = (src, "relay", "--events", "--entry", "run", "--program", program, "--json")
-            made = self.command("check", *claim, "--out", proof)
+            made = self.command("check", *claim, "--without", "haste", "--out", proof)
             got = self.command("verify", proof, *claim, "--python")
             self.assertTrue(got["receipt"]["Python"])
             self.assertEqual(got["program_status"], "open")

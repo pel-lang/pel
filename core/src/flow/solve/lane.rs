@@ -1,4 +1,5 @@
 use super::super::act::Act;
+use super::super::ratio::Step;
 use super::super::{plain, Fact, Flow, Logic, Node, Slot, Term};
 use super::{Solver, State, ARITH};
 use crate::model::{Cmp, Region, Size};
@@ -730,6 +731,28 @@ impl Solver<'_> {
         {
             return false;
         }
+        if let Some(&Step::Divide {
+            input,
+            plan,
+            remainder,
+        }) = self.flow.lane_steps.get(&value)
+        {
+            if plan.size == size {
+                let part = self.flow.term(Node::Lane(Act::At, size, [input, d, zero]));
+                let by = self.flow.constant(plan.divisor);
+                let q = self.flow.term(Node::Div(part, by));
+                let y = if remainder {
+                    let whole = self.flow.term(Node::Mul(q, by));
+                    self.flow.term(Node::Sub(part, whole))
+                } else {
+                    q
+                };
+                s.opened.insert(x);
+                self.inherit(s, x, y);
+                self.learn(s, Fact(x, Cmp::Eq, y), &plan.proof(remainder));
+                return true;
+            }
+        }
         if act == Act::And && self.kept(s, x, size, [a, b, d]) {
             return true;
         }
@@ -1144,6 +1167,101 @@ impl Solver<'_> {
         }
     }
 
+    fn reduced_mask(&self, s: &State, x: Term, zero: Term) -> Option<Term> {
+        let Node::Lane(Act::At, Size::Byte, [joined, i, _]) = self.flow.node(x) else {
+            return None;
+        };
+        let Node::Lane(Act::Join, Size::Double, [low, high, _]) = self.flow.node(joined) else {
+            return None;
+        };
+        let Node::Lane(Act::Largest, Size::Byte, [mask, ..]) = self.flow.node(low) else {
+            return None;
+        };
+        (i == zero && high == zero && self.value(s, x) == Some(0)).then_some(mask)
+    }
+
+    fn clear_parts(&self, mask: Term) -> Vec<(Term, String)> {
+        let mut open = vec![(mask, format!("apply max_clear; {ARITH}"))];
+        let mut seen = BTreeSet::new();
+        let mut parts = Vec::new();
+        while let Some((x, proof)) = open.pop() {
+            if !seen.insert(x) {
+                continue;
+            }
+            let Node::Lane(Act::Or, size, [a, b, _]) = self.flow.node(x) else {
+                parts.push((x, proof));
+                continue;
+            };
+            let [left, right] = [a, b].map(|x| self.flow.show(x, &plain));
+            let (t, k) = (size as u8, size.bytes());
+            let next = match size {
+                Size::Byte => proof,
+                _ => format!("apply clear_or \"{t}\" \"{k}\" \"{}\" {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ {proof} }}",16/k),
+            };
+            for (y, side) in [(b, "right"), (a, "left")] {
+                open.push((
+                    y,
+                    format!("apply clear_{side} \"{left}\" \"{right}\" {{ {next} }}"),
+                ));
+            }
+        }
+        parts
+    }
+
+    fn clear_group(
+        &mut self,
+        s: &mut State,
+        mask: Term,
+        atoms: &[Term],
+        pending: &mut Vec<Fact>,
+    ) -> bool {
+        let zero = self.flow.constant(0);
+        for (value, proof) in self.clear_parts(mask) {
+            let mut reads = Vec::new();
+            self.reads(value, 0, &mut reads);
+            for &x in atoms {
+                let Node::Load(_, region, j, size) = self.flow.node(x) else {
+                    continue;
+                };
+                if size == Size::Quad {
+                    continue;
+                }
+                let k = size.bytes();
+                let Some(to) = self.part(j, k) else { continue };
+                for seen in reads
+                    .iter()
+                    .filter(|r| r.region == region && r.bytes == 16 && r.from == 0)
+                {
+                    let Some(from) = self.part(seen.index, k) else {
+                        continue;
+                    };
+                    if !self.flow.entails(&s.facts, Fact(from, Cmp::Le, to)) {
+                        continue;
+                    }
+                    let lanes = self.flow.constant(16 / k);
+                    let end = self.flow.term(Node::Add(from, lanes));
+                    let inside = Fact(to, Cmp::Lt, end);
+                    if !self.flow.entails(&s.facts, inside) {
+                        if !self.flow.entails(&s.facts, inside.invert()) {
+                            pending.push(inside);
+                        }
+                        continue;
+                    }
+                    let d = self.flow.onward(to, from);
+                    let part = self.flow.term(Node::Lane(Act::At, size, [value, d, zero]));
+                    let fact = Fact(part, Cmp::Eq, zero);
+                    if s.facts.contains(&fact) {
+                        continue;
+                    }
+                    let t = size as u8;
+                    self.learn(s,fact,&format!("apply clear_lane \"{t}\" \"{k}\" {{ simp [pow2_num] }} {ARITH} {{ {proof} }}"));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn cleared(
         &mut self,
         s: &mut State,
@@ -1152,6 +1270,11 @@ impl Solver<'_> {
     ) -> bool {
         let zero = self.flow.constant(0);
         for &first in atoms {
+            if let Some(mask) = self.reduced_mask(s, first, zero) {
+                if self.clear_group(s, mask, atoms, pending) {
+                    return true;
+                }
+            }
             let Node::Lane(Act::First, size, [mask, ..]) = self.flow.node(first) else {
                 continue;
             };

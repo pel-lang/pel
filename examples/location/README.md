@@ -1,0 +1,44 @@
+# Map byte offsets to line and column
+
+A diagnostic tool often needs the positions of many tokens from the same source file. Build the line index once. Later batches can arrive in any order, and repeated offsets keep their original positions in the output.
+
+Build from the repository root. This example asks for the start of the second line, the first byte, a newline, the end of the file and the start of the second line again.
+
+```sh
+pel build examples/location -o locate
+printf 'alpha\nbeta\n' > sample.txt
+./locate --index sample.txt > sample.lix
+python3 -c 'import struct, sys
+sys.stdout.buffer.write(struct.pack("<5Q", 6, 0, 5, 11, 6))' > offsets
+./locate sample.lix offsets > positions
+python3 -c 'import struct
+print(list(struct.iter_unpack("<QQ", open("positions","rb").read())))'
+```
+
+The result is `[(2, 1), (1, 1), (1, 6), (3, 1), (2, 1)]`.
+
+## File formats
+
+Every integer is an unsigned 64-bit word in little-endian byte order. Offsets start at zero. The request file is a sequence of offsets. The answer has one pair of words per request, first the line and then the column. Both start at one. Columns count bytes, including individual bytes of a multibyte character.
+
+Only LF starts a new line. The LF itself belongs to the preceding line. End of file is a valid offset. An empty file and a file ending in LF both have a final empty line. CR counts like any other byte.
+
+The index begins with `LIX1`, four zero bytes, the source size in bytes, then the line starts. The first start is zero, followed by the offset immediately after every LF. The resolver accepts nondecreasing starts up to the source size. If an imported index repeats a start, the last equal entry wins. The application checks the index structure on each batch. It does not retain a copy or hash of the source, so regenerate the index after editing that file.
+
+The resolver finds the first start strictly greater than the requested offset. Its position is the one-based line number. The preceding start gives the beginning of that line. A checked pass establishes the order required by `after` before processing requests.
+
+Invalid index data, a partial offset word or an offset beyond EOF rejects the entire batch before any output is written. The tool reports these errors on stderr and exits with status 1. Input or output failures also return a nonzero status. An output device failure can leave a written prefix. Input, index and result bytes are buffered in memory.
+
+## Check the search
+
+```sh
+pel check examples/location after --exact-result --keep-call after
+```
+
+Build with `--keep-call after` to use this same executable. Its caller
+validates the index once and calls `pel_body_after` for each offset.
+The exported `after` retains its own validation. The proof of
+`pel_body_after` assumes ordered starts. It identifies the first start greater
+than the offset, including when starts repeat. The check covers the
+linked function. The code that validates the index, processes batches
+and handles files remains open.

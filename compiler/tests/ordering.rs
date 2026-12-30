@@ -59,3 +59,54 @@ fn stable_sort_preserves_ties_and_survives_allocation_failure() {
         support::run(&image, include_str!("ordering.c"));
     }
 }
+
+#[test]
+fn stable_key_sort_reuses_storage_and_checks_capacity_before_writing() {
+    let mut workspace = Workspace::default();
+    workspace
+        .set(0, "ordering", include_str!("../../lib/ordering.pel"))
+        .unwrap();
+    workspace
+        .set(
+            workspace.revision(),
+            "client",
+            r#"
+        use ordering: stable_sort_by_key, stable_sort_by_key_with;
+
+        struct Row { key: usize, tag: usize }
+
+        fn lookup(rank: &[usize], row: Row) -> usize {
+            return rank[row.key + 1];
+        }
+
+        pub fn order(rank: &[usize], rows: &mut [Row],
+            scratch: &mut [Row], offsets: &mut [usize]) -> error with alloc {
+            if rank[0] < 2 {
+                stable_sort_by_key[Row, usize, fn lookup](rank, rows, rank[0] == 1)?;
+            } else {
+                stable_sort_by_key_with[Row, usize, fn lookup](
+                    rank, rows, rank[0] == 3, scratch, offsets)?;
+            }
+            return 0;
+        }
+    "#,
+        )
+        .unwrap();
+    let module = workspace
+        .snapshot("client", "order")
+        .unwrap()
+        .compile(false)
+        .unwrap();
+    for ranges in [false, true] {
+        let image = arm64::compile(
+            &module,
+            &arm64::Options {
+                hooks: true,
+                ranges,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        support::run(&image, include_str!("ordering_keys.c"));
+    }
+}

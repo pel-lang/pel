@@ -43,6 +43,12 @@ impl ProjectLoader {
             .map(PathBuf::as_path)
     }
 
+    pub fn loaded(&self) -> impl Iterator<Item = (&Path, &[u8])> {
+        self.reads
+            .iter()
+            .filter_map(|(path, data)| Some((path.as_path(), data.as_ref().ok()?.as_slice())))
+    }
+
     pub fn current(&self) -> bool {
         !self.reads.is_empty()
             && self.reads.iter().all(|(p, v)| read(p) == *v)

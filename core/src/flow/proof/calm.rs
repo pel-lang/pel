@@ -442,26 +442,24 @@ qed"#,
         }
         let met = "apply implements >> { assumption | { apply install_image >> assumption } }";
         let text = exact(
-            self.code.size,
+            &self.data.image_claim(self.code.size),
             self.flow.answers,
             bound,
             "",
             met,
             false,
-            self.data.length_proof(),
         );
         self.out.push_str(&text);
     }
 }
 
 pub(in crate::flow) fn exact(
-    n: usize,
+    claim: &str,
     answers: usize,
     bound: u64,
     steps: &str,
     met: &str,
     beside: bool,
-    length: &str,
 ) -> String {
     let (asked, at, whole) = match beside {
         true => (
@@ -481,9 +479,7 @@ pub(in crate::flow) fn exact(
     };
     format!(
         r#"
-theorem exact_image: request body
-proof
-  have len "extent body = {n}" {{ {length} }}
+{claim}
   {opened}have wanted "{asked} expected {law} {bound} body"
   {{ apply calm_covered{at}
   {{ unfold [calm_image{at}_def]; rewrite [len]; intro

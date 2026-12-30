@@ -1,12 +1,14 @@
 import json
+import shutil
 
 import stack_plan
-from verify import CONTRACT, OUTPUT, SCRIPTS, Rejected, Session, digest
+from verify import CONTRACT, OUTPUT, SCRIPTS, OpenCondition, Refused, Rejected, Session, digest, left_out
 
 STATEMENT = ("symbol.txt", "reference.thy", "demands.thy")
 
 
 class Execution(Session):
+    classify = ()
     parameters = ()
     statement = "behavior"
     goal = "execution"
@@ -15,10 +17,10 @@ class Execution(Session):
     python_mode = "--serve-execution"
 
     def behavior(self, source):
-        return self.compiler.render(STATEMENT, self.statement, source, OUTPUT, *self.parameters)
+        return self.compiler.render(STATEMENT, *self.classify, self.statement, source, OUTPUT, *self.parameters)
 
     def outline(self, source, folder):
-        self.compiler.emit(folder, STATEMENT, self.statement, source, OUTPUT, *self.parameters)
+        self.compiler.emit(folder, STATEMENT, *self.classify, self.statement, source, OUTPUT, *self.parameters)
 
     def arguments(self, source, image):
         return self.goal, source, OUTPUT, *self.parameters
@@ -28,7 +30,9 @@ class Execution(Session):
             *CONTRACT, *SCRIPTS, "body.bin", "body.txt",
             "reasons.txt", "found.tsv", "origins.tsv", "search.txt",
         )
-        self.compiler.emit(destination, names, *self.arguments(source, image))
+        self.compiler.emit(
+            destination, names, *self.classify, *left_out(self.without, ""), *self.arguments(source, image)
+        )
         _, reference, demands = self.behavior(source)
         if (destination / "reference.thy").read_bytes() != reference or (
             destination / "demands.thy"
@@ -70,6 +74,10 @@ class Execution(Session):
             receipt = self.check(source, image, bundle, linked=linked)
         else:
             receipt = self.receive(source, bundle, image=image, linked=linked)
+        return self.confirm_execution(report, image, bundle, checking, receipt)
+
+    @staticmethod
+    def confirm_execution(report, image, bundle, checking, receipt):
         expected = report.get("effective", report["selected"])
         if not receipt["OK"] or receipt["Input"] != expected or receipt["Image"] != digest(image):
             raise Rejected("the receipt differs from the selected source or image")
@@ -85,8 +93,83 @@ class Execution(Session):
 
 
 class RetainedExecution(Execution):
+    classify = ("--report-open",)
+
+    def ordinary(self, source):
+        image, = self.compiler.render(("body.bin",), *self.classify, "compile", source, OUTPUT)
+        return image
+
+    def placement(self, source, image):
+        try:
+            inputs, = self.compiler.render(("inputs.bin",), "placed-inputs", source, OUTPUT, image)
+        except (OSError, Rejected):
+            return None
+        return digest(inputs) if inputs else None
+
     def arguments(self, source, image):
-        ordinary, = self.compiler.render(("body.bin",), "compile", source, OUTPUT)
-        if image == ordinary:
+        if image == self.ordinary(source):
             return super().arguments(source, image)
         return "placed-execution", source, OUTPUT, image
+
+
+class RepeatedCondition(OpenCondition):
+    pass
+
+
+class WatchedEntry:
+    def __init__(self, scratch):
+        self.bundle = scratch
+        self.selection = self.inspected = None
+        self.pending = self.previous = self.place = None
+        self.layout = False
+
+    def inspect(self, session, source, name):
+        selected = digest(source)
+        if self.selection != selected:
+            try:
+                report = session.selected(source, name)
+                self.inspected = report, session.ordinary(source)
+            except OpenCondition as error:
+                self.selection, self.inspected = selected, str(error)
+                raise
+            self.selection = selected
+        if isinstance(self.inspected, str):
+            raise RepeatedCondition(self.inspected)
+        report, image = self.inspected
+        return report.copy(), image
+
+    def prove(self, session, report, source, image, linked):
+        key = report["selected"], digest(image)
+        placed = image != self.inspected[1]
+        if self.pending is not None:
+            old, reason, inputs = self.pending
+            if old == key:
+                raise RepeatedCondition(reason)
+            if placed and old[0] == key[0] and inputs is not None and session.placement(source, image) == inputs:
+                self.pending = key, reason, inputs
+                raise RepeatedCondition(reason)
+        report["proof_reused"] = False
+        if key == self.previous or self.layout and key[0] == self.previous[0]:
+            try:
+                receipt = self.place(source, linked, image)
+            except Refused:
+                if key == self.previous:
+                    raise
+            else:
+                self.previous = key
+                report["proof_reused"] = True
+                return session.confirm_execution(report, image, self.bundle, False, receipt)
+        self.previous = self.place = None
+        self.layout = False
+        if self.bundle.exists():
+            shutil.rmtree(self.bundle)
+        try:
+            receipt = session.verify_execution(report, source, image, linked, self.bundle, True)
+        except OpenCondition as error:
+            self.pending = key, str(error), session.placement(source, image) if placed else None
+            raise
+        self.place = session.linked_execution(self.bundle, source, image)
+        self.previous = key
+        self.layout = receipt.get("Layout", False)
+        self.pending = None
+        return receipt

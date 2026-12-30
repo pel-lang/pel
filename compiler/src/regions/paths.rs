@@ -172,6 +172,7 @@ impl<'g> Paths<'g> {
                     }
                 }
                 Live::Temp(v) => match self.definitions[v] {
+                    Some(Op::LeView(base)) => next = Some(Live::Temp(*base)),
                     Some(Op::Part(base, lo, hi)) => {
                         let base = self.base(*base);
                         next = Some(base);
@@ -192,6 +193,15 @@ impl<'g> Paths<'g> {
                 },
             }
         })
+    }
+
+    pub(super) fn temporary_view(&self, loan: Live) -> bool {
+        let Live::Temp(v) = loan else {
+            return false;
+        };
+        let reg = &self.graph.regs[v];
+        matches!(reg.ty, Type::View(..))
+            && !(reg.assignment_base && matches!(self.definitions[v], Some(Op::Load(_))))
     }
 
     pub(super) fn overlap(&self, a: Live, b: Live) -> bool {

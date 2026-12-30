@@ -240,3 +240,34 @@ fn rounded(room: &mut [u8], v: usize) -> usize stack 128
     let altered = src.replace("save(room, byte)", "save(room, 0)");
     assert_ne!(selected, behavior(&altered).unwrap().reference);
 }
+
+#[test]
+fn short_circuit_returns_keep_the_order_of_the_guards() {
+    let src = r"inline fn choose(x: usize, v: usize) -> usize {
+    if v > 8 { return 1; }
+    if x == 4 && v == 3 { return 7; }
+    return x;
+}
+
+fn run(data: &[u8], flag: usize) -> usize {
+    let mut sum = 0;
+    for i in 0..data.len() {
+        let x = data[i];
+        let y = choose(x, flag);
+        sum = sum ^ y;
+    }
+    return sum;
+}";
+    let selected = check(src);
+    for guard in ["x == 4 || v == 3", "x == 4 && v == 3 && x > 1"] {
+        let changed = src.replace("x == 4 && v == 3", guard);
+        assert_ne!(selected, check(&changed));
+    }
+    for changed in [
+        src.replace("return 1;", "return 2;"),
+        src.replace("return x;", "return 0;"),
+        src.replace("x == 4 && v == 3", "v == 3 && x == 4"),
+    ] {
+        assert_ne!(selected, behavior(&changed).unwrap().reference);
+    }
+}

@@ -1,4 +1,4 @@
-use pel_core::flow::{compile, events, Goal};
+use pel_core::flow::{compile, events, prefixes, Goal};
 
 fn ordinary(src: &str) -> String {
     let selected = events(src).unwrap();
@@ -84,4 +84,82 @@ fn run(room: &mut [u8]) -> usize with io {
     }
     let changed = src.replace("return 1;", "return 2;");
     assert_ne!(rules, events(&changed).unwrap().reference);
+}
+
+#[test]
+fn inlining_a_pure_helper_preserves_the_system_ordinal_and_journal() {
+    let src = r#"const WORDS: [u8; 6] = b"redblu";
+
+inline fn choose(color: usize) -> usize
+    ensures result <= 3
+{
+    if color == 0 { return 0; }
+    return 3;
+}
+
+system fn write(file: usize, data: &[u8]) -> (usize, error) with io
+    requires file < 4294967296
+    ensures result.0 <= data.len(), result.1 != 0 ==> result.0 == 0
+    = linux 64(file, data, data.len());
+
+fn emit(color: usize) -> usize with io
+    ensures result <= 4
+{
+    let at = choose(color);
+    let (n, code) = write(1, WORDS[at..at + 3]);
+    if code != 0 { return 4; }
+    return n;
+}
+
+fn run(args: &[u8], room: &mut [u8]) -> usize with io {
+    if room.len() < 2 { return 2; }
+    let first = emit(0);
+    room[0] = first;
+    let second = emit(first);
+    room[1] = second;
+    if second == 3 { return 0; }
+    return 1;
+}"#;
+    let rules = ordinary(src);
+    for part in [
+        "conforms_events_data credited waiting",
+        "readable_image R p image",
+        "untouched W p (p + extent image)",
+        "follow_1 sent h",
+        "emitted2 log sent h",
+        "waiting_2 sent",
+        "waiting_3 sent",
+        "literal_exit_3",
+        "put (put h (r 2)",
+    ] {
+        assert!(rules.contains(part), "{part}");
+    }
+    let admitted = rules
+        .lines()
+        .find(|l| l.starts_with("define admitted "))
+        .unwrap();
+    assert!(!admitted.contains("table0"));
+    let request = prefixes(src, None).unwrap();
+    assert!(request
+        .reference
+        .contains("conforms_events_data monitored waiting"));
+    let made = compile(src, Goal::Prefixes(None)).unwrap();
+    assert_eq!(made.reference, request.reference);
+    assert_eq!(made.demands, request.demands);
+    assert_eq!(made.image, compile(src, Goal::Image).unwrap().image);
+    for changed in [
+        src.replace("redblu", "redtan"),
+        src.replace("return 3;", "return 2;"),
+        src.replace("write(1,", "write(2,"),
+        src.replace("room[1] = second", "room[1] = first"),
+    ] {
+        assert_ne!(rules, events(&changed).unwrap().reference);
+    }
+    let wide = src.replace("inline fn choose(", "fn choose(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, i: usize, j: usize, k: usize, l: usize, ")
+        .replace("choose(color);", "choose(0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, color);");
+    assert_ne!(rules, ordinary(&wide));
+    let narrow = src
+        .replace("inline fn choose(color: usize)", "fn choose(color: u8)")
+        .replace("choose(color);", "choose(1);");
+    assert_ne!(rules, ordinary(&narrow));
 }

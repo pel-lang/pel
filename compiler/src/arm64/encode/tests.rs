@@ -1,0 +1,266 @@
+use super::*;
+
+fn emit(image: &mut Object) -> Emit<'_> {
+    Emit {
+        image,
+        state: State::default(),
+        search: true,
+        jumps: vec![],
+        frame: Frame {
+            homes: (0..8).map(|i| Some(Home::Cpu(i))).collect(),
+            saved: vec![],
+            outgoing: 0,
+            bytes: 0,
+        },
+    }
+}
+
+fn needs_compare(change: impl FnOnce(&mut Emit<'_>)) -> bool {
+    let mut image = Object::default();
+    let mut out = emit(&mut image);
+    let test = Test(Cc::Lo, Var(0), Var(1));
+    out.expr(2, Expr::Flag(test, 75));
+    change(&mut out);
+    let start = out.image.text.len();
+    out.conditional(Test(Cc::Hs, Var(0), Var(1)), 3);
+    let words = out.image.text[start..].as_chunks::<4>().0;
+    assert_eq!(words.last(), Some(&0x54000002u32.to_le_bytes()));
+    match words.len() {
+        1 => false,
+        2 => {
+            assert_eq!(words[0], 0xeb01001fu32.to_le_bytes());
+            true
+        }
+        _ => panic!("unexpected branch sequence"),
+    }
+}
+
+#[test]
+fn allocated_writes_and_new_flags_invalidate_the_previous_comparison() {
+    assert!(!needs_compare(|out| out.maths(3, Alu::Sub, Var(0), Var(1))));
+    for op in [Alu::And, Alu::Or, Alu::Xor] {
+        assert!(!needs_compare(|out| out.maths(3, op, Var(0), Num(32))));
+        assert!(needs_compare(|out| out.maths(1, op, Num(32), Var(0))));
+    }
+    assert!(needs_compare(|out| out.mov(0, 2)));
+    assert!(needs_compare(|out| {
+        out.frame.homes[5] = Some(Home::Cpu(1));
+        out.step(&Inst::Set(5, Expr::Copy(Num(3))));
+    }));
+    assert!(needs_compare(|out| out.maths(
+        3,
+        Alu::Carry,
+        Var(0),
+        Var(1)
+    )));
+    assert!(needs_compare(|out| {
+        out.subtract_flags(0, Test(Cc::Hs, Var(0), Var(1)));
+    }));
+    assert!(!needs_compare(|out| {
+        out.subtract_flags(3, Test(Cc::Hs, Var(0), Var(1)));
+    }));
+    assert!(needs_compare(|out| out.step(&Inst::Call(
+        "callee".into(),
+        vec![],
+        vec![],
+        8,
+        None
+    ))));
+}
+
+#[test]
+fn memory_keeps_stores_and_tracks_both_load_destinations() {
+    assert!(!needs_compare(|out| {
+        let pos = out.image.text.len();
+        out.sequence(&[
+            Inst::Store(Offset(Var(3), 0), 8, Var(0)),
+            Inst::Store(Offset(Var(3), 8), 8, Var(1)),
+        ]);
+        assert_eq!(out.image.text.len(), pos + 4);
+    }));
+    for (x, y) in [(0, 4), (4, 1)] {
+        assert!(needs_compare(|out| {
+            let pos = out.image.text.len();
+            out.sequence(&[
+                Inst::Set(x, Expr::Load(Offset(Var(3), 0), 4)),
+                Inst::Set(y, Expr::Load(Offset(Var(3), 4), 4)),
+            ]);
+            assert_eq!(out.image.text.len(), pos + 4);
+        }));
+    }
+    assert!(needs_compare(|out| out.access(
+        Index(Var(2), Var(3), 0),
+        1,
+        1,
+        true
+    )));
+    assert!(!needs_compare(|out| out.access(
+        Offset(Var(2), 0),
+        8,
+        4,
+        true
+    )));
+    let mut image = Object::default();
+    let mut out = emit(&mut image);
+    out.frame.homes[0] = Some(Home::Spill(0));
+    for step in 1..=2 {
+        out.subtract_flags(ZERO, Test(Cc::Eq, Var(0), Var(1)));
+        assert_eq!(out.image.text.len(), step * 8);
+    }
+}
+
+#[test]
+fn only_unambiguous_fallthrough_preserves_state() {
+    for (fallthrough, incoming) in [(true, 1), (true, 2), (false, 1), (true, 0)] {
+        let needs = needs_compare(|out| out.state.enter(fallthrough, incoming, false));
+        assert_eq!(needs, !fallthrough || incoming != 1);
+    }
+}
+
+#[test]
+fn operand_order_and_shift_are_part_of_the_comparison() {
+    let mut image = Object::default();
+    let mut out = emit(&mut image);
+    use Cc::*;
+    for cc in [Eq, Ne, Lo, Hs, Hi, Ls] {
+        let forward = out.subtract_flags(ZERO, Test(cc, Var(0), Var(1)));
+        let reverse = out.subtract_flags(ZERO, Test(cc, Var(1), Var(0)));
+        for (a, b) in [(0, u64::MAX), (3, 3), (1 << 63, 1)] {
+            assert_eq!(forward.test(a, b), cc.test(a, b));
+            assert_eq!(reverse.test(a, b), cc.test(b, a));
+        }
+    }
+    assert_eq!(out.image.text.len(), 4);
+    for n in [1, 4096, 4096, 1] {
+        out.subtract_flags(ZERO, Test(Lo, Var(0), Num(n)));
+    }
+    assert_eq!(out.image.text.len(), 16);
+    let large = Test(Lo, Var(0), Num(u32::MAX.into()));
+    out.conditional(large, 1);
+    out.state.enter(true, 1, true);
+    let pos = out.image.text.len();
+    out.conditional(large, 2);
+    assert_eq!(out.image.text.len(), pos + 4);
+}
+
+#[test]
+fn spill_facts_require_an_unchanged_stack_and_empty_successor() {
+    let mut image = Object::default();
+    let mut out = emit(&mut image);
+    out.frame.homes[0] = Some(Home::Spill(8));
+    let compare = |out: &mut Emit<'_>, empty| {
+        out.state.enter(true, 1, empty);
+        let start = out.image.text.len();
+        out.conditional(Test(Cc::Lo, Var(0), Var(1)), 2);
+        (out.image.text.len() - start) / 4
+    };
+    assert_eq!(compare(&mut out, false), 3);
+    assert_eq!(compare(&mut out, true), 1);
+    assert_eq!(compare(&mut out, false), 3);
+    out.spill(3, 8);
+    assert_eq!(compare(&mut out, true), 3);
+    out.adjust(SP, SP, 16, true);
+    assert_eq!(compare(&mut out, true), 3);
+}
+
+#[test]
+fn logical_masks_cover_each_rotation_and_repeating_element_size() {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut image = Object::default();
+    let mut out = emit(&mut image);
+    for (width, prefix) in [(2, 60), (4, 56), (8, 48), (16, 32), (32, 0), (64, 0)] {
+        let repeat = u64::MAX / (u64::MAX >> (64 - width));
+        for len in 1..width {
+            let pattern = ((1u64 << len) - 1) * repeat;
+            for turn in 0..width {
+                let mask = pattern.rotate_right(turn);
+                assert!(seen.insert(mask));
+                let fields = u32::from(width == 64) << 22 | turn << 16 | (prefix + len - 1) << 10;
+                for (op, base) in [
+                    (Alu::And, 0x92000000u32),
+                    (Alu::Or, 0xb2000000),
+                    (Alu::Xor, 0xd2000000),
+                ] {
+                    let word = base | fields | 2 << 5 | 3;
+                    for (x, y) in [(Var(2), Num(mask)), (Num(mask), Var(2))] {
+                        out.image.text.clear();
+                        out.maths(3, op, x, y);
+                        assert_eq!(out.image.text, word.to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(seen.len(), 5334);
+    for n in (0..=u64::from(u16::MAX)).chain([u64::MAX, 0x5555555555555554, 0x1234123412341234]) {
+        assert_eq!(
+            logical_immediate(1, Alu::Or, Var(2), Num(n)).is_some(),
+            seen.contains(&n)
+        );
+    }
+    assert!(logical_immediate(SP, Alu::And, Var(2), Num(1)).is_none());
+    assert!(logical_immediate(3, Alu::Sub, Num(1), Var(2)).is_none());
+}
+
+#[test]
+fn only_direct_stack_indices_can_use_sp() {
+    let words = |search, outgoing, base, shift| {
+        let mut image = Object::default();
+        let mut out = emit(&mut image);
+        out.search = search;
+        out.frame.outgoing = outgoing;
+        let address = Index(base, Var(1), shift);
+        out.expr(3, Expr::Pointer(address));
+        if shift == 3 {
+            out.access(address, 8, 2, true);
+            out.access(address, 8, 4, false);
+        }
+        image
+            .text
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        words(true, 0, Stack(0), 3),
+        [0x8b216fe3, 0xf8617be2, 0xf8217be4]
+    );
+    for (outgoing, base, shift) in [
+        (16, Stack(0), 3),
+        (0, Stack(8), 3),
+        (0, Stack(0), 5),
+        (0, Var(0), 3),
+    ] {
+        assert_eq!(
+            words(true, outgoing, base, shift),
+            words(false, outgoing, base, shift)
+        );
+    }
+    assert_eq!(words(false, 0, Stack(0), 3).len(), 6);
+}
+
+#[test]
+fn local_frame_limit_includes_outgoing_arguments_and_retries_without_search() {
+    let emit = |extra| {
+        let mut body = Body::new("scratch", true);
+        body.local_arrays = true;
+        body.space(2048);
+        body.space(extra);
+        body.call("sink", vec![Num(0); 262], &[]);
+        body.end(Exit::Return(vec![Num(0)]));
+        let mut image = Object::default();
+        function(&mut image, body).map(|()| image.text)
+    };
+    let plain = emit(0).unwrap();
+    assert!(emit(32).unwrap_err().contains("4096"));
+    let mut modes = Vec::new();
+    let code = super::super::attempt(true, |search| {
+        modes.push(search);
+        emit(if search { 32 } else { 0 })
+    })
+    .unwrap();
+    assert_eq!(modes, [true, false]);
+    assert_eq!(code, plain);
+}

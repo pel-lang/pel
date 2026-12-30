@@ -1,5 +1,6 @@
 import functools
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = (("pel-core", "switches"), ("pel-prover", "--switches"))
+BINARIES = ("pel-compiler", "pel-core", "pel-prover", "pel-accept", "pel-receive")
 SOURCES = ("compiler/src", "compiler/Cargo.toml", "lib", "core/src", "core/proof", "core/check", "prover", "hol", "digest", "logic", "Cargo.toml", "Cargo.lock")
 PASSED = {"PEL_CACHE_SIZE", "PEL_WORKERS"}
 SETTINGS = PASSED | {
@@ -139,7 +141,7 @@ def begin(folder, stored):
 
 def record(folder):
     found = os.environ.get("PEL_COMMIT", "")
-    if not found:
+    if not found and (ROOT / ".git").exists():
         git = ["git", "-C", ROOT]
         try:
             head = subprocess.run([*git, "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True)
@@ -151,8 +153,43 @@ def record(folder):
     made = Path(folder) / f"built.{os.getpid()}"
     made.write_text(f"{found} {stamp(folder)}\n")
     made.replace(Path(folder) / "built.txt")
+    return found
+
+
+def binary_hashes(folder):
+    return {name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in BINARIES}
+
+
+def record_toolchain(folder):
+    version = (ROOT / "Cargo.toml").read_text().split("[workspace.package]", 1)[1].split("[", 1)[0]
+    version = re.search(r'^version\s*=\s*"([^"]+)"', version, re.MULTILINE)[1]
+    identity = dict(version=version, revision=record(folder), tools=binary_hashes(folder))
+    temp = folder / f"toolchain.{os.getpid()}"
+    temp.write_text(json.dumps(identity, indent=2, sort_keys=True) + "\n")
+    temp.replace(folder / "toolchain.json")
+
+
+def version(folder):
+    if any(not (folder / name).is_file() for name in BINARIES):
+        return "pel, tools missing. Reinstall Pel or run sh core/build.sh"
+    try:
+        info = json.loads((folder / "toolchain.json").read_bytes())
+        number = info["version"]
+        revision = info["revision"]
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?", number):
+            raise ValueError
+        if not re.fullmatch(r"(?:unknown|[0-9a-f]{7,40}\+?)", revision):
+            raise ValueError
+        tools = binary_hashes(folder)
+        if info["tools"] != tools:
+            return "pel, tools changed since build. Reinstall Pel or run sh core/build.sh"
+    except (KeyError, ValueError, TypeError, OSError):
+        return "pel, build metadata unavailable. Reinstall Pel or run sh core/build.sh"
+    identity = hashlib.sha256("".join(tools.values()).encode()).hexdigest()[:16]
+    source = f", commit {revision}" if revision != "unknown" else ""
+    return f"pel {number} (build {identity}{source})"
 
 
 if __name__ == "__main__":
     folder = ROOT / "target/release"
-    record(folder) if sys.argv[1:] == ["--built"] else begin(folder, True)
+    record_toolchain(folder) if sys.argv[1:] == ["--built"] else begin(folder, True)

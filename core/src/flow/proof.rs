@@ -37,7 +37,9 @@ use super::rounds::{Board, Left};
 use super::signed::up;
 use super::solve::{touched, Known, Solver, TRY};
 use super::spec::{Proved, Reasoning, FORMAL};
-use super::{plain, Claim, End, Fact, Flow, Goal, Item, Names, Node, Part, Slot, Term, Unit};
+use super::{
+    plain, Claim, End, Fact, Flow, Goal, Item, Names, Node, Part, Slot, Term, Unit, CLOSE,
+};
 use crate::arm::{
     cell, input, mask, state_index, word, Gate, Insn, Lanes, Reg, FRAME, FUEL, HIGH, SLOT, TOP,
 };
@@ -948,9 +950,20 @@ pub(super) fn unit(
         Goal::Prefixes(entry) => entry,
         _ => None,
     };
-    let mut event_proof = recorded
-        .then(|| events::select(probe.src, Some(parts), launch, goal.prefixes()))
-        .transpose()?;
+    let (event_proof, mut paths, retained) = if recorded {
+        let (proof, paths, retained) =
+            events::select(probe.src, Some(parts), launch, goal.prefixes())?;
+        (Some(proof), paths, retained)
+    } else {
+        (None, Vec::new(), Vec::new())
+    };
+    let number = |index: usize| {
+        if recorded {
+            retained[index] + 1
+        } else {
+            index + 1
+        }
+    };
     let mut source = if goal == Goal::Execution {
         let selected = super::prefix::source(probe.src)?;
         Some(behavior::Source::new(&selected)?)
@@ -1018,7 +1031,7 @@ pub(super) fn unit(
     let bare = match data.blocks.is_empty() {
         true => None,
         false => {
-            let mut law = if goal == Goal::Execution {
+            let mut law = if goal == Goal::Execution || recorded {
                 behavior::literals::public(function, &parts[last].law)?
             } else {
                 crate::model::declare(&function.bare())?
@@ -1050,9 +1063,20 @@ pub(super) fn unit(
     if laned {
         out.push('\n');
         out.push_str(vector::RULES);
+        let ratios = parts.iter().any(|p| !p.flow.lane_steps.is_empty());
         if parts.iter().any(|p| !p.code.flat.is_empty()) {
             out.push('\n');
             out.push_str(foreign::vector::RULES);
+        } else if ratios {
+            out.push('\n');
+            out.push_str(&library::imports(
+                &[foreign::vector::RULES],
+                ["step_long_mul spread_grown lane_high"],
+            ));
+        }
+        if ratios {
+            out.push('\n');
+            out.push_str(include_str!("../../proof/ratios.thy"));
         }
     }
     let front = data.front();
@@ -1183,15 +1207,15 @@ pub(super) fn unit(
             w.behavior.events = recorded;
             w.behavior.prefixes = goal.prefixes();
             mark(&mut w.out, Place::Common);
-            w.contract(index + 1);
+            w.contract(index + 1, number(index));
             w.meets();
             mark(&mut w.out, Place::Own(tags[index]));
             w.out.push_str(&codes[index].0);
-            w.stub(index + 1, system, stubs)?;
+            w.stub(index + 1, number(index), system, stubs)?;
             w.unit(&codes[index].1, &tags);
         } else if let Some(shape) = crews[index] {
             mark(&mut w.out, Place::Common);
-            w.contract(index + 1);
+            w.contract(index + 1, number(index));
             w.meets();
             mark(&mut w.out, Place::Own(tags[index]));
             w.out.push_str(&codes[index].0);
@@ -1199,7 +1223,7 @@ pub(super) fn unit(
             w.unit(&codes[index].1, &tags);
         } else {
             mark(&mut w.out, Place::Common);
-            if let Some((_, paths)) = &mut event_proof {
+            if recorded {
                 if !w.code.raw.is_empty() {
                     return Err("an event proof needs direct inputs".into());
                 }
@@ -1217,7 +1241,7 @@ pub(super) fn unit(
                 }
             }
             if let Some(tag) = w.private {
-                w.contract(tag);
+                w.contract(tag, number(index));
             }
             w.meets();
             mark(&mut w.out, Place::Own(tags[index]));
@@ -1291,7 +1315,7 @@ pub(super) fn unit(
         if let (Manner::Acting, Some(kernel)) = (manner, kernel) {
             let watch = recorded.then(|| {
                 let pay = events::payment(goal.prefixes());
-                let tag = index + 1;
+                let tag = number(index);
                 if index == last {
                     format!("{pay} (waiting r h)")
                 } else if system.is_some() {
@@ -1400,6 +1424,13 @@ pub(super) fn unit(
         let imports = library::imports(&[FOREIGN, batches, DIGITS], [out.as_str()]);
         out.insert_str(0, &imports);
     }
+    let arguments = launch.and_then(|entry| entry.arguments);
+    if let Some(args) = arguments {
+        args.wrap(&mut out);
+    }
+    if event_proof.is_some() {
+        out.insert_str(0, events::proofs(!data.blocks.is_empty()));
+    }
     let (files, out) = split::split(out, parts.len(), apart);
     let count = parts[last].flow.answers;
     let pair = count > 1;
@@ -1460,16 +1491,21 @@ pub(super) fn unit(
         given = "request image".into();
         valid = "assumption".into();
         let rows;
-        (replies, rows) = system::answers(parts, kernel, (parts.len() + 1) * NUMBERS);
+        (replies, rows) = system::answers(parts, number, kernel, (parts.len() + 1) * NUMBERS);
         if recorded {
             replies.push_str(&events::ready(
                 kernel,
                 parts,
+                number,
                 events::payment(goal.prefixes()),
             ));
             valid = if let Some(entry) = launch {
-                replies.push_str(&process::proofs(entry, events::payment(goal.prefixes())));
-                "split { apply h1; apply event_ready } { apply processes; apply h1; apply event_ready }"
+                replies.push_str(&process::proofs(entry, events::payment(goal.prefixes()), function));
+                if arguments.is_some() {
+                    "exists \"tail\"; split { assumption }; unfold_at h2 [application_def]; split { apply h2; apply event_ready } { apply processes; apply h2; apply event_ready }"
+                } else {
+                    "split { apply h1; apply event_ready } { apply processes; apply h1; apply event_ready }"
+                }
             } else {
                 "apply h1; apply event_ready"
             }.into();
@@ -1531,10 +1567,9 @@ proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid{sound}] q
         left: String::new(),
         facts: String::new(),
     };
-    if let Some((statement, _)) = event_proof {
+    if let Some(statement) = event_proof {
         unit.reference = statement.reference;
         unit.demands = statement.demands;
-        unit.candidate.insert_str(0, events::proofs());
     }
     if parts.iter().any(|p| p.flow.signs()) {
         super::signed::named(&mut unit);
@@ -2163,10 +2198,26 @@ qed"#,
 
     fn tagged(&self, tag: usize) -> String {
         let mut names = HashMap::new();
+        names.insert("prefix_store".into(), format!("prefix_store{tag}"));
         for k in 0..self.flow.blocks.len() {
             for stem in [
-                "at", "arrive", "go", "step", "cross", "part", "pick", "sift", "slide", "climb",
-                "primea", "primeb", "primec", "primed", "primee", "span",
+                "at",
+                "arrive",
+                "go",
+                "step",
+                "cross",
+                "part",
+                "pick",
+                "sift",
+                "slide",
+                "climb",
+                "primea",
+                "primeb",
+                "primec",
+                "primed",
+                "primee",
+                "span",
+                "span_path",
             ] {
                 names.insert(format!("{stem}{k}"), format!("{stem}{tag}_{k}"));
             }
@@ -3510,7 +3561,12 @@ qed"#,
         let x = m.read(n);
         let rules = m.rules();
         m.flags = Some((x.clone(), k.to_string()));
-        self.line(format!("apply compare_small \"{k}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {TRY} {{ arith }} {{ {} }}\n  intro", self.positions.address(at + 4), self.positions.travel(at, at + 4)));
+        let bound = if x.starts_with("(BAND ") {
+            "{ apply band_word }"
+        } else {
+            TRY
+        };
+        self.line(format!("apply compare_small \"{k}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {bound} {{ arith }} {{ {} }}\n  intro", self.positions.address(at + 4), self.positions.travel(at, at + 4)));
     }
 
     fn run(
@@ -3612,7 +3668,7 @@ qed"#,
                     let choice = segment.choice.ok_or("missing choice")?;
                     return self.favored(k, m, i, choice);
                 }
-                Insn::Load(..) | Insn::Store(..) if self.strays(m, op) => {
+                _ if self.strays(m, op) => {
                     self.general(k, m, i, at)?;
                 }
                 Insn::Plain(_) if i + 1 == code.len() && segment.jumped.is_some() => {
@@ -3972,7 +4028,7 @@ qed"#,
         for b in self.law.signature.placed() {
             let (base, len) = (word(b.region.0), self.law.signature.room(b.region));
             if sum.contains(&base) {
-                write!(out, " | {{ have room \"{base} + {len} < WORD\" {{ apply span_end \"{base}\" \"{len}\" \"h\"; assumption }}; arith }}").unwrap();
+                write!(out, " | {{ have room \"{base} + {len} < WORD\" {{ apply span_end \"{base}\" \"{len}\" \"h\"; assumption }}; {{ {CLOSE} }} }}").unwrap();
             }
         }
         out + " }"
@@ -5454,7 +5510,7 @@ qed"#,
         ends
     }
 
-    fn contract(&mut self, tag: usize) {
+    fn contract(&mut self, tag: usize, source: usize) {
         let replies = self.flow.replies();
         let ends = self.ends();
         let names = replies.iter().map(|&k| answer(k));
@@ -5464,7 +5520,7 @@ qed"#,
             .map(|k| format!("({}:num) ", plain(Slot::Answer(k))))
             .collect::<String>();
         if self.behavior.events {
-            self.event_contract(tag, &formals, &names, &ends);
+            self.event_contract(tag, source, &formals, &names, &ends);
             return;
         }
         if self.tall {
@@ -5584,7 +5640,7 @@ qed"#,
 
     fn implement(&mut self) {
         let installation = self.data.installation();
-        let length = self.data.length_proof();
+        let claim = self.data.image_claim(self.code.size);
         let n = self.code.size;
         if !self.data.blocks.is_empty() {
             let text = self.data.entry(n);
@@ -5619,9 +5675,7 @@ proof
   unfold_last [meets0_def]; apply all >> assumption
 qed
 
-theorem exact_image: request body
-proof
-  have len "extent body = {n}" {{ {length} }}
+{claim}
   unfold [request_def, conforms_def]; rewrite [len]; intro
   apply from_returns
   {{ assumption }}
