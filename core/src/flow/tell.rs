@@ -648,6 +648,7 @@ impl<'a> Voice<'a> {
             Node::Mul(a, b) => join(a, "*", b, true),
             Node::Div(a, b) => join(a, "/", b, true),
             Node::Mod(a, b) => join(a, "%", b, true),
+            Node::Bits(Logic::Mirror, a, _) => format!("reverse bits of {}", self.term(a, true)),
             Node::Bits(Logic::Leading, a, _) => {
                 format!("{}.leading_zeros()", self.term(a, true))
             }

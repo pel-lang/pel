@@ -500,3 +500,204 @@ fn every_caller_must_establish_the_same_fact_even_after_a_cache_hit() {
         }
     }
 }
+
+#[test]
+fn ordered_local_view_survives_independent_output_and_fallible_diagnostics() {
+    let source = r#"
+        fn locate(levels:&[u16], limit:usize) -> usize
+            requires forall p in 1..levels.len(): levels[p] <= levels[p-1]
+        {
+            for i in 0..levels.len() {
+                if levels[i] <= limit { return i; }
+            }
+            return levels.len();
+        }
+
+        fn put(out:&mut [usize], index:usize, value:usize) -> error {
+            out[index]=value;
+            return 0;
+        }
+
+        pub fn classify(raw:&[u8], limits:&[usize], out:&mut [usize]) -> error with io {
+            let levels=le_view[u16](raw)?;
+            for k in 1..levels.len() {
+                if levels[k-1] < levels[k] {
+                    put(out,0,k)?;
+                    return 51;
+                }
+            }
+            for j in 0..limits.len() {
+                let index=locate(levels,limits[j]);
+                put(out,j,index)?;
+            }
+            return 0;
+        }
+    "#;
+    let module = build(source).unwrap();
+    let fast = arm64::compile(&module, &options()).unwrap();
+    let plain = arm64::compile_without_search(&module, &options()).unwrap();
+    assert!(!words(&fast, "classify").any(|op| op == 0xd4200000));
+    assert!(words(&fast, "classify").any(|op| op & 0xfffffc00 == 0xd341fc00));
+    for image in [plain, fast] {
+        support::run(
+            &image,
+            r#"
+W classify(const uint16_t*,W,const W*,W,W*,W);
+int main(void) {
+    uint16_t levels[197];
+    W keys[]={0,UINT64_MAX,65536,65535,65534,65534,65530,65500,1};
+    W count=sizeof keys/sizeof keys[0], out[9];
+    for(W n=0;n<=197;n++) {
+        if(n) levels[n-1]=65535-(n-1)/3;
+        if(classify(levels,2*n,keys,count,out,count)) return 1;
+        for(W i=0;i<count;i++) {
+            W j=0;
+            while(j<n && levels[j]>keys[i]) j++;
+            if(out[i]!=j) return 2;
+        }
+        if(classify(levels,2*n,keys,count,out,4)!=34) return 3;
+    }
+    if(classify(levels,393,keys,count,out,count)!=22) return 4;
+    for(W k=1;k<197;k++) {
+        uint16_t old=levels[k-1];
+        levels[k-1]=0;
+        out[0]=out[1]=777;
+        if(classify(levels,394,keys,count,out,count)!=51 || out[0]!=k || out[1]!=777) return 5;
+        if(classify(levels,394,keys,count,out,0)!=34) return 6;
+        levels[k-1]=old;
+    }
+    return 0;
+}
+"#,
+        );
+    }
+}
+
+fn worker(source: &str) -> bool {
+    let module = build(source).unwrap();
+    arm64::program(&module, &retained(), false)
+        .unwrap()
+        .entries
+        .contains_key("rank")
+}
+
+#[test]
+fn only_a_completed_order_check_can_establish_the_fact() {
+    let source = RETAINED
+        .replace(
+            "for j in 1..x.len()",
+            "let table=x[..]; for j in 1..table.len()",
+        )
+        .replace("x[j] < x[j-1]", "table[j-1] > table[j]")
+        .replace("rank(x,key)", "rank(table,key)");
+    let failure = "return 901;";
+    assert!(worker(&source));
+    assert!(worker(
+        &source.replace(failure, "if key==1 {return 22;} return 901;")
+    ));
+    for action in [
+        "break;",
+        "if key!=0 {return 22;} break;",
+        "let ignored=key.wrapping_add(j); continue;",
+        "if key==0 {continue;} return 22;",
+    ] {
+        let altered = source.replace(failure, action);
+        assert!(!worker(&altered), "{altered}");
+    }
+    for altered in [
+        source.replace("1..table.len()", "2..table.len()"),
+        source.replace("table[j-1] > table[j]", "table[j-1] < table[j]"),
+        source.replace("rank(table,key)", "rank(x,key)"),
+        source
+            .replace("for j", "if key>0 { for j")
+            .replace("return rank", "} return rank"),
+    ] {
+        assert!(!worker(&altered), "{altered}");
+    }
+}
+
+#[test]
+fn storage_changes_on_backedges_invalidate_local_order() {
+    let source = RETAINED
+        .replace("lookup(x:&[usize]", "lookup(x:&mut [usize]")
+        .replace(
+            "for j in 1..x.len()",
+            "let a=x[..2]; let mut b=x[2..]; for j in 1..a.len()",
+        )
+        .replace("x[j] < x[j-1]", "a[j] < a[j-1]")
+        .replace(
+            "return rank(x,key);",
+            "let mut n=0; for i in 0..2 {n=n.wrapping_add(rank(a,key));} return n;",
+        );
+    assert!(worker(&source));
+    assert!(worker(&source.replace("for j", "b[0]=0; for j")));
+    assert!(!worker(&source.replace("let mut n", "b[0]=0; let mut n")));
+    assert!(!worker(
+        &source.replace("rank(a,key));", "rank(a,key)); b[0]=0;")
+    ));
+    let alias = source.replace("let mut n", "x[0]=99; let mut n");
+    let message = build(&alias).unwrap_err();
+    assert!(message.contains("conflicts with live view"), "{message}");
+}
+
+#[test]
+fn public_reader_specialization_preserves_the_export_and_the_failure_path() {
+    let source = r#"
+        pub fn rank(x:&[u32], key:usize) -> usize
+            requires forall j in 1..x.len(): x[j-1]<=x[j]
+        {
+            for j in 0..x.len() { if x[j]>=key {return j;} }
+            return x.len();
+        }
+        fn main() -> error {
+            let mut store=local_array[u32](5);
+            store[1]=6;
+            store[2]=6;
+            store[3]=7;
+            store[4]=9;
+            let values=store[..];
+            for i in 1..values.len() {
+                if values[i]<values[i-1] {return 37;}
+            }
+            if rank(values,6)!=1 {return 38;}
+            return 0;
+        }
+    "#;
+    let opts = arm64::Options {
+        entry: Some("main"),
+        ..options()
+    };
+    let bad = source.replace("store[4]=9", "store[4]=1");
+    for (text, trap, result) in [
+        (source.to_owned(), false, 0),
+        (bad.clone(), false, 1),
+        (bad.replace("return 37;", "break;"), true, 0),
+    ] {
+        let module = build(&text).unwrap();
+        let main = module.graphs[module.entry("main").unwrap()].symbol();
+        let mut fast = arm64::compile(&module, &opts).unwrap();
+        support::function(&fast, "rank", true, &[]);
+        assert!(!fast.relocations.iter().any(|r| r.name == "rank"));
+        assert_eq!(words(&fast, main).any(|op| op == 0xd4200000), trap);
+        fast.functions
+            .iter_mut()
+            .find(|f| f.name == "main")
+            .unwrap()
+            .name = "app_entry".into();
+        support::run(
+            &fast,
+            &format!(
+                r#"
+W app_entry(void);
+int main(void) {{
+    if ({}) signal(SIGTRAP,trapped);
+    W actual=app_entry();
+    return {} || actual!={result};
+}}
+"#,
+                u8::from(trap),
+                u8::from(trap)
+            ),
+        );
+    }
+}

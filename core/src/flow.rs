@@ -138,6 +138,7 @@ pub enum Logic {
     Xor,
     Leading,
     Trailing,
+    Mirror,
     Minus,
     Swap,
     Carry,
@@ -155,7 +156,7 @@ impl Logic {
     fn single(self) -> bool {
         matches!(
             self,
-            Self::Leading | Self::Trailing | Self::Swap | Self::Flip | Self::Extend
+            Self::Leading | Self::Trailing | Self::Mirror | Self::Swap | Self::Flip | Self::Extend
         )
     }
 
@@ -602,6 +603,7 @@ impl Flow {
                 Logic::Trailing => u64::from(a.trailing_zeros()),
                 Logic::Minus => a.wrapping_sub(b),
                 Logic::Swap => a.swap_bytes(),
+                Logic::Mirror => a.reverse_bits(),
                 Logic::Carry => u64::from(a.checked_add(b).is_none()),
                 Logic::Flip => a ^ TOP,
                 Logic::Extend => extended(a, b),
@@ -1329,6 +1331,12 @@ impl Flow {
                         ),
                         _ => "arith".into(),
                     };
+                    if self.known_word(a) {
+                        let most = self.constant(63);
+                        let proof =
+                            format!("apply trailing_some \"{text}\" {{ {small} }} {POSITIVE}");
+                        add(Some(Fact(zero, Cmp::Lt, a)), Fact(x, Cmp::Le, most), proof);
+                    }
                     for bits in (8..=64).step_by(8) {
                         let size = 1u128 << bits;
                         let count = self.constant(bits);
@@ -1652,7 +1660,9 @@ impl Flow {
             return true;
         }
         self.ids.keys().any(|n| match n {
-            Node::Bits(op, ..) => !op.joins() && !matches!(op, Logic::Leading | Logic::Trailing),
+            Node::Bits(op, ..) => {
+                !op.joins() && !matches!(op, Logic::Leading | Logic::Trailing | Logic::Mirror)
+            }
             Node::Sub(a, _) => self.turned && self.number(*a) == Some(u64::MAX),
             _ => false,
         })

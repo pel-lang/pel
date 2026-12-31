@@ -79,6 +79,7 @@ pub enum Expr {
         wide: bool,
     },
     Trailing(Arg),
+    Leading(Arg),
     Copy(Arg),
     Static(usize),
     Math(Alu, Arg, Arg),
@@ -162,7 +163,7 @@ impl Expr {
                 f(base);
                 f(key);
             }
-            Self::Copy(a) | Self::Reverse(a, _) | Self::Trailing(a) => f(a),
+            Self::Copy(a) | Self::Reverse(a, _) | Self::Trailing(a) | Self::Leading(a) => f(a),
             Self::Math(_, a, b) | Self::Flag(Test(_, a, b), _) => {
                 f(a);
                 f(b);

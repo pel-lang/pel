@@ -78,6 +78,29 @@ fn argument(it: &mut impl Iterator<Item = String>) -> Result<String, String> {
     it.next().ok_or_else(|| "missing project argument".into())
 }
 
+pub(super) fn ordered_guide(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let linux = target(&argument(&mut args)?)?;
+    let path = PathBuf::from(argument(&mut args)?);
+    let library = PathBuf::from(argument(&mut args)?);
+    let name = argument(&mut args)?;
+    let folder = PathBuf::from(argument(&mut args)?);
+    if args.next().is_some() {
+        return Err("expected ordered-guide TARGET MAIN LIB FUNCTION OUT".into());
+    }
+    let project = ProjectLoader::for_target(linux).program(&path, &library, &BTreeMap::new())?;
+    let request = &project.request;
+    let graph = request
+        .compile(true)
+        .map_err(|e| project.diagnostic(request, e))?;
+    let guide = pel_compiler::contracts::ordered_guide(&graph, &name, 0)?;
+    let tail = pel_compiler::contracts::ordered_guide(&graph, &name, 1)?;
+    fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    write(&folder.join("guide.pel"), guide.source)?;
+    write(&folder.join("guide.peli"), guide.declaration)?;
+    write(&folder.join("tail.pel"), tail.source)?;
+    write(&folder.join("tail.peli"), tail.declaration)
+}
+
 pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let linux = target(&argument(&mut args)?)?;
     let path = PathBuf::from(argument(&mut args)?);

@@ -1,19 +1,12 @@
-import contextlib
 from dataclasses import dataclass
-import json
-from pathlib import Path
 import re
 import shutil
 import struct
-import sys
-import tempfile
 
 import component
-from author import packed_read
+from author import linked, packed_read
 from author.retained_code import Proof, decode, pc
-from check.submission import request
-from composition import invoke
-from verify import Compiler, MODEL, OUTPUT, Prover, ROOT, Rejected, Worker, basis, digest
+from verify import OUTPUT, ROOT, Rejected
 
 RULES = ROOT / "core/proof"
 
@@ -68,30 +61,22 @@ class Interval:
                 f"Try --keep-call {self.helper} on both build and check"
             )
 
-    def replay(self, binaries, profile, package, program, python):
-        readers = [[binaries / "pel-accept"]]
-        if python:
-            readers.append([sys.executable, "-IB", ROOT / "core/check/submission.py"])
-        pin = json.loads(invoke([*readers[0], "--identify", profile]))["Claim"]
-        selected = request(package)
+    predicate = "retained"
+
+    def link(self, program):
         first, second = (self.caller, self.helper) if self.entry == 0 else (self.helper, self.caller)
         split = max(self.entry, self.callee)
-        expected = dict(Accepted=True, Claim=pin, Predicate="retained",
-                        Image=digest(self.image), Bytes=len(self.image), Evidence=selected["Evidence"],
-                        Linked=self.placement["sha256"], Platform=self.placement["platform"],
-                        FirstSymbol=first, SecondSymbol=second, Split=split)
-        if selected["Image"] != expected["Image"]:
-            raise Rejected("the submitted interval differs from the selected executable")
-        args = ["--verify", profile, pin, package, "--interval", program, first, second, str(split)]
-        receipts = []
-        for reader in readers:
-            receipt = json.loads(invoke([*reader, *args]))
-            if any(receipt.get(k) != v for k, v in expected.items()):
-                raise Rejected("the receipt does not match the selected claim and interval")
-            if receipts and receipt != receipts[0]:
-                raise Rejected("the two interval receipts disagree")
-            receipts.append(receipt)
-        return receipts[0]
+        return (["--interval", program, first, second, str(split)],
+                dict(FirstSymbol=first, SecondSymbol=second, Split=split))
+
+    def statement(self, compiler, text):
+        source, room, effect = declaration(compiler, text, self.entry)
+
+        def submit(prover, model, policy, package):
+            proof = Proof(self.image, self.entry, room, effect, self.callee)
+            submission(prover, model, policy, proof, package)
+
+        return source, submit
 
 
 def declaration(compiler, source, entry):
@@ -159,7 +144,7 @@ def submission(prover, model, policy, proof, out):
     pieces = []
     rules = ["transfer", "retained", "calm/runs", "retained_stack"]
     if proof.effect == "shown" or any(
-        i.op in ("Movw", "Mov", "AddR", "Csel", "Ldst", "Ldsr")
+        i.op in ("Movw", "Mov", "AddR", "Csel", "Bfm", "Ldst", "Ldsr")
         or (i.op == "Bcond" and i.args[0] in (8, 9))
         for i in proof.inst.values()
     ):
@@ -193,29 +178,6 @@ def check(binaries, bundle, text, interval, executable, python, *, produce=False
         raise Rejected(f"the declaration must name '{interval.caller}'")
     if chosen.macos and interval.placement["platform"] != "macos-arm64":
         raise Rejected("this declaration requires macOS")
-    package = bundle / "submission"
-    with tempfile.TemporaryDirectory() as tmp:
-        store = Path(tmp)
-        path = store / "executable"
-        path.write_bytes(executable)
-        source, room, effect = declaration(Compiler(binaries / "pel-core", store), text, interval.entry)
-        profile = store / "claim"
-        profile.mkdir()
-        with contextlib.closing(Worker(binaries / "pel-prover", "--worker")) as worker:
-            prover = Prover(worker, store)
-            model = basis(prover, ROOT / "prover/theories", MODEL if produce else MODEL[:3])
-            policy, _ = prover.build("policy", model[:3], [source])
-            for part in [*model[:3], policy]:
-                shutil.copyfile(part.path, profile / part.path.name)
-            (profile / "predicate").write_bytes(b"retained\n")
-            if produce:
-                proof = Proof(interval.image, interval.entry, room, effect, interval.callee)
-                package.mkdir()
-                submission(prover, model, policy, proof, package)
-                (bundle / "contract.peli").write_bytes(text)
-                (bundle / "policy.thy").write_bytes(source)
-                (bundle / "program").write_bytes(executable)
-        receipt = interval.replay(binaries, profile, package, path, python)
-    return dict(accepted=True, receipt=receipt, interface=digest(text), python=python,
-                program=interval.placement, policy_source=digest(source),
-                caller=interval.caller, entry=interval.entry, helper=interval.helper, callee=interval.callee)
+    result = linked.check(binaries, bundle, text, interval, executable, python, produce)
+    result.update(caller=interval.caller, entry=interval.entry, helper=interval.helper, callee=interval.callee)
+    return result

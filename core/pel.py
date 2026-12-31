@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import tempfile
@@ -33,7 +34,7 @@ import program
 import switches
 from contract import CHANGES, NUMBERS, STACK, Unsaid, declaration_rows, declarations, functions
 from check import linked as locations, still
-from verify import ROOT, SYSTEM, InstalledCompiler, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
+from verify import DAMAGED, ROOT, SYSTEM, InstalledCompiler, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
 from activity import Activity
 from verify import public as public_names
 from workplace import workplace
@@ -48,6 +49,7 @@ ABOUT = """Pel builds ARM64 programs and checks proofs about machine code.
   pel run FILE -- ARGS      build and run a program
   pel define FILE [NAME]    show a proposed contract or standalone definition
   pel goals FILE NAME       list open obligations or search a standalone function
+  pel sites PATH [NAME]     find possible inlined instructions or loops in an executable
   pel check --types FILE    check types and ownership for a program with fn main()
   pel check FILE            check machine obligations and report open claims
   pel check FILE NAME...    prove functions in the linked executable
@@ -440,6 +442,186 @@ def verify_call(args):
 def check_helper_name(name):
     if not name.isascii() or not name.isidentifier():
         raise Told("--through expects a public helper name")
+
+
+def ordered_guide(path, name, executable):
+    if path.is_dir():
+        path = path / "main.pel"
+    if path.suffix != ".pel" or not path.is_file():
+        raise Told("give a Pel program directory or its main.pel file")
+    if not name.isascii() or not name.isidentifier():
+        raise Told("choose a public function by name")
+    target = "linux" if executable.startswith(objects.ELF) else "macos"
+    with tempfile.TemporaryDirectory() as work:
+        out = Path(work) / "proposal"
+        subprocess.run([application.compiler(), "ordered-guide", target, path, ROOT / "lib", name, out],
+                       check=True, capture_output=True)
+        return (read(out / "guide.peli"), read(out / "guide.pel"),
+                read(out / "tail.peli"), read(out / "tail.pel"))
+
+
+def sites(args):
+    from author import discover, expression_sites, loop_sites, window
+    import offer
+
+    ready()
+    executable = read(args.program)
+    if args.name is not None:
+        if args.expressions:
+            raise Told("--expressions takes a .peli declaration without a function name")
+        text, guide, tail_text, tail_guide = ordered_guide(args.file, args.name, executable)
+    else:
+        if args.file.suffix != ".peli":
+            raise Told("give a .peli declaration or a program and function name")
+        text, guide = read(args.file), None
+    page = component.declared(text)
+    results = len(page.row["results"])
+    after_probe = []
+    if args.expressions:
+        found = expression_sites.proposals(executable, page, args.within)
+    elif guide is not None or args.loops:
+        found, extra = loop_sites.candidates(executable, page, args.within)
+        after_probe = list(range(len(found), len(found) + len(extra)))
+        found.extend(extra)
+    else:
+        found = discover.proposals(executable, page.name, window.parameters(page), args.within, results=results)
+    if read(args.program) != executable or guide is None and read(args.file) != text:
+        raise Rejected("inputs changed while finding instruction ranges")
+    if args.out and found:
+        if args.out.is_symlink():
+            raise Told(f"choose a new directory for the sites: {args.out}")
+        with offer.publish(args.out) as out:
+            if guide is not None:
+                (out / "guide.peli").write_bytes(text)
+                (out / "guide.pel").write_bytes(guide)
+                if after_probe:
+                    (out / "tail.peli").write_bytes(tail_text)
+                    (out / "tail.pel").write_bytes(tail_guide)
+            for i, site in enumerate(found):
+                (out / f"{i}.json").write_text(json.dumps(site, indent=2) + "\n")
+    if args.json:
+        report = dict(reference=page.name, proposals=found)
+        if after_probe:
+            report["after_probe"] = dict(indices=after_probe)
+        if guide is not None:
+            report.update(declaration=text.decode(), guide=guide.decode())
+            if after_probe:
+                report["after_probe"].update(declaration=tail_text.decode(), guide=tail_guide.decode())
+        print(json.dumps(report, indent=2))
+    elif found:
+        print("Possible instruction ranges. Each requires a separate proof.")
+        for i, site in enumerate(found):
+            offset = site["offset"]
+            registers = ", ".join(f"x{n}" for n in site["inputs"])
+            outputs = site["output"] if results == 2 else [site["output"]]
+            returned = ", ".join(f"x{n}" for n in outputs)
+            path = args.out / f"{i}.json" if args.out else i
+            print(f"{path}  {site['symbol']} [{offset}, {offset + site['bytes']})  {registers} -> {returned}")
+            if i in after_probe:
+                print("  the loop starts at index 1. Check that the first element exists and was skipped.")
+        if not args.out:
+            print("use --out DIR to write each proposal to a JSON file")
+        elif guide is None and args.loops:
+            print("review each mapping and supply a loop proof with --guide FILE.pel")
+        else:
+            for i in sorted({0, *after_probe[:1]}):
+                stem = "tail" if i in after_probe else "guide"
+                page_path = args.file if guide is None else args.out / f"{stem}.peli"
+                words = ["pel", "check", str(page_path), "--program", str(args.program), "--site", str(args.out / f"{i}.json")]
+                if guide is not None:
+                    words.extend(("--guide", str(args.out / f"{stem}.pel")))
+                print(f"review the declaration and mapping before checking with {shlex.join(words)}")
+    else:
+        print("no matching instruction ranges found")
+    return 0
+
+
+def linked_site(args):
+    from author import linked, window
+    import offer
+
+    ready()
+    produce = args.command == "check"
+    if not args.program or args.file.suffix != ".peli":
+        raise Told("--site requires a .peli declaration and --program FILE")
+    allowed = {"work", "command", "file", "site", "program", "python", "json", "verbose"}
+    allowed.update(("out", "seconds", "guide") if produce else ("bundle",))
+    for name, value in vars(args).items():
+        if name not in allowed and (value or name in ("stack_bytes", "find", "jobs") and value is not None):
+            raise Told(f"--site cannot be combined with --{name.replace('_', '-')}")
+    if produce and args.seconds is not None and args.seconds < 0:
+        raise Told("--seconds takes a number from 0 on")
+    if produce and args.out and (args.out.exists() or args.out.is_symlink()):
+        raise Told(f"choose a new directory for the proof: {args.out}")
+    multiple = len(args.site) > 1
+    report = dict(scope="linked-sites" if multiple else "linked-site", program_status="open", entry_status="assumed")
+    try:
+        text = read(args.file)
+        page = component.declared(text)
+        executable = read(args.program)
+        guide = read(args.guide) if produce and args.guide is not None else None
+        mappings = [read(file) for file in args.site]
+        sites = [window.Site.select(executable, page, data, guide=guide) for data in mappings]
+        if multiple:
+            if len({(s.symbol, s.offset, s.size, s.inputs, s.outputs) for s in sites}) != len(sites):
+                raise Rejected("each --site must select a distinct instruction range or register mapping")
+            report["sites"] = [json.loads(data) for data in mappings]
+        else:
+            report["site"] = json.loads(mappings[0])
+        if produce:
+            target = offer.publish(args.out) if args.out else tempfile.TemporaryDirectory()
+            timing = limited(3600 if args.seconds is None else args.seconds, args.file)
+        else:
+            target = contextlib.nullcontext(args.bundle)
+            timing = contextlib.nullcontext()
+        with timing, target as directory:
+            directory = Path(directory)
+            if multiple:
+                ranges = linked.check_sites(BIN, directory, text, sites, executable, args.python, produce)
+                result = dict(accepted=True, ranges=ranges)
+            else:
+                result = linked.check(BIN, directory, text, sites[0], executable, args.python, produce)
+            if guide is not None and read(args.guide) != guide:
+                raise Rejected("the proof guide changed during the instruction check")
+            if [read(file) for file in args.site] != mappings or read(args.file) != text or read(args.program) != executable:
+                raise Rejected("inputs changed during the instruction check")
+            if produce:
+                for i, data in enumerate(mappings):
+                    folder = directory / str(i) if multiple else directory
+                    (folder / "site.json").write_bytes(data)
+    except (OSError, ValueError, Rejected, Unsaid) as error:
+        reason = shorten(error, args.verbose) if isinstance(error, Rejected) else str(error)
+        if not produce and isinstance(error, Rejected) and ".holproof: line " in reason:
+            if "site" in report:
+                reason += declaration_hint(args.bundle, text)
+            elif "sites" in report and (match := re.match(r"site ([0-9]{1,8}):", reason)):
+                reason += declaration_hint(args.bundle, text, int(match[1]))
+        result = dict(accepted=False, reason=reason)
+    if produce:
+        report["component"] = result
+    else:
+        report.update(result)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif result["accepted"]:
+        entries = result["ranges"] if multiple else [result]
+        for site, entry in zip(sites, entries, strict=True):
+            r = entry["receipt"]
+            before = ", ".join(f"x{x}" for x in site.inputs)
+            print(f"verified bytes [{site.offset}, {site.offset + site.size}) in {site.symbol} ({r['Bytes']} bytes)")
+            after = ", ".join(f"x{x}" for x in site.outputs)
+            print(f"inputs {before}, result {after}, memory unchanged")
+            print(f"claim {r['Claim']}")
+        print(f"program {entries[0]['receipt']['Linked']}")
+        if produce and args.out:
+            print(f"wrote {args.out} with {len(sites)} separate proofs" if multiple else
+                  f"wrote {args.out} with the declaration, site, program, policy and proof")
+        print("assumes entry at each selected offset with the declared inputs" if multiple else
+              "assumes entry at the selected offset with the declared inputs")
+        print("reachability and the rest of the program remain open")
+    else:
+        print(f"instruction range not proved\n{result['reason']}", file=sys.stderr)
+    return 0 if result["accepted"] else 1
 
 
 def direct_call(args):
@@ -949,6 +1131,58 @@ def page_tokens(text):
     for found in re.finditer(r"""//[^\n]*|b"(?:\\.|[^"\\])*"|b'(?:\\.|[^'\\])*'|\w+|\S""", text):
         if not found[0].startswith("//"):
             yield found
+
+
+def saved_declaration(bundle, site, limit):
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    with contextlib.ExitStack() as stack:
+        folder = os.open(bundle, flags | os.O_DIRECTORY)
+        stack.callback(os.close, folder)
+        if site is not None:
+            folder = os.open(str(site), flags | os.O_DIRECTORY, dir_fd=folder)
+            stack.callback(os.close, folder)
+        info = os.stat("contract.peli", dir_fd=folder, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit:
+            return None
+        file = os.open("contract.peli", flags, dir_fd=folder)
+        stack.callback(os.close, file)
+        if os.path.samestat(info, os.fstat(file)):
+            data = os.read(file, limit + 1)
+            if len(data) == info.st_size and re.fullmatch(rb"[\t\n\r -~]+", data):
+                return data
+
+
+def declaration_hint(bundle, text, site=None):
+    limit = 16384
+    if len(text) > limit or not text.isascii():
+        return ""
+    try:
+        saved = saved_declaration(bundle, site, limit)
+    except OSError:
+        return ""
+    if not saved or saved == text:
+        return ""
+    source = text.decode("ascii")
+    local = list(page_tokens(source))
+    other = list(page_tokens(saved.decode("ascii")))
+    if not local or not other or other[0][0] not in ("fn", "pub") or other[-1][0] != ";":
+        return ""
+    start = 0
+    while start < min(len(local), len(other)) and local[start][0] == other[start][0]:
+        start += 1
+    if start == len(local) == len(other):
+        return ""
+    at = local[start].start() if start < len(local) else len(source.rstrip())
+    while min(len(local), len(other)) > start and local[-1][0] == other[-1][0]:
+        local.pop()
+        other.pop()
+    line = source.count("\n", 0, at) + 1
+    last = source.count("\n", 0, local[-1].start()) + 1 if len(local) > start else line
+    column = at - source.rfind("\n", 0, at)
+    where = f"on lines {line} to {last}" if last > line else f"near line {line}, column {column}"
+    section = next((t[0] for t in reversed(local[:start]) if t[0] in ("requires", "ensures")), None)
+    part = f" ({section})" if section else ""
+    return f"\nYour declaration differs in text from the untrusted contract.peli {where}{part}."
 
 
 def declared(text):
@@ -1815,12 +2049,16 @@ def verify_component(args):
         raise Told("--object needs one .peli file without --image or a separate function name")
     with Session(BIN, ROOT / "prover/theories", ROOT / "hol/check.py" if args.python else None, proved_native(BIN) if args.records else None) as session:
         try:
-            result = component.receive(session, args.bundle, read(args.file), read(args.object), read(args.program) if args.program else None)
+            text = read(args.file)
+            result = component.receive(session, args.bundle, text, read(args.object), read(args.program) if args.program else None)
         except (Rejected, Unsaid) as error:
+            reason = str(error)
+            if reason == DAMAGED:
+                reason += declaration_hint(args.bundle, text)
             if args.json:
-                print(json.dumps({"accepted": False, "reason": str(error)}, indent=2))
+                print(json.dumps({"accepted": False, "reason": reason}, indent=2))
             else:
-                print(f"refused: {error}")
+                print(f"refused: {reason}")
             return 1
     if args.json:
         print(json.dumps(result, indent=2))
@@ -2061,7 +2299,10 @@ def parser():
         made = commands.add_parser(name, prog="pel " + name, description=about,
                                    epilog=intro + "\n\n" + "\n".join("  " + e for e in example),
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
+        if name == "check":
+            made.add_argument("--guide", type=Path, metavar="FILE.pel", help="supply loop invariants and control flow to the prover for --site")
         if name in ("check", "verify"):
+            made.add_argument("--site", action="append", type=Path, metavar="FILE.json", help="check an instruction range and register mapping in --program, repeat for more ranges against the same declaration")
             made.add_argument("--infer-stack", action="store_true", help="with --execution, compute a missing stack bound from your local source and keep a declared bound")
             made.add_argument("--stack-bytes", type=int, metavar="N", help="with --infer-stack, require exactly N stack bytes for each selected function")
         if name in ("build", "run", "check"):
@@ -2154,6 +2395,25 @@ def parser():
     p.add_argument("--seconds", type=float, metavar="N", help="stop each standalone search after N seconds, 10 by default, 0 for no deadline")
     inspection_options(p)
     p.add_argument("--json", action="store_true", help="report open obligations or gaps and input hashes as JSON")
+
+    p = command("sites", sites, "Find possible instruction ranges for a leaf, a result expression or an ordered loop. Review each mapping before proving it.", [
+        "pel build examples/size_diff -o report",
+        "pel sites examples/size_diff/difference.peli --program report --out matches",
+        "pel check examples/size_diff/difference.peli --program report --site matches/0.json --out proof",
+        "pel build examples/location -o locations",
+        "pel sites examples/location after --program locations --out searches",
+        "pel build examples/records -o records",
+        "pel sites examples/records/pop.peli --expressions --program records --out counts",
+    ])
+    p.add_argument("file", type=Path, metavar="PATH")
+    p.add_argument("name", nargs="?", metavar="NAME", help="propose a loop proof from this public function in a program")
+    kind = p.add_mutually_exclusive_group()
+    kind.add_argument("--loops", action="store_true", help="look for loops using the input types in a .peli declaration")
+    kind.add_argument("--expressions", action="store_true", help="look for arithmetic from the result equations in a .peli declaration")
+    p.add_argument("--program", type=Path, required=True, metavar="FILE", help="search this linked executable")
+    p.add_argument("--within", metavar="SYMBOL", help="restrict the search to one containing symbol")
+    p.add_argument("--out", type=Path, metavar="DIR", help="write proposals to a new directory if any are found")
+    p.add_argument("--json", action="store_true")
 
     p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", [
         "pel check --types examples/cat",
@@ -2254,8 +2514,14 @@ def main():
         args.args = rest
     with workplace() as folder:
         tempfile.tempdir = str(folder)
+        if args.command == "sites":
+            return sites(args)
         if args.command in ("define", "goals"):
             return inspect_source(args)
+        if args.command == "check" and args.guide is not None and args.site is None:
+            raise Told("--guide requires --site")
+        if args.command in ("check", "verify") and args.site is not None:
+            return linked_site(args)
         if args.command in ("check", "verify") and args.through is not None:
             return direct_call(args)
         if args.command == "check" and args.requests:

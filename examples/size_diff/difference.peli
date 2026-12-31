@@ -1,0 +1,4 @@
+fn difference(a: usize, b: usize) -> usize
+    stack 0
+    ensures a >= b ==> result == a - b,
+            a < b ==> result == b - a;

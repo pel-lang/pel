@@ -84,6 +84,34 @@ fn status_propagation_and_handlers_consume_only_the_call_that_failed() {
 }
 
 #[test]
+fn narrowing_precedes_the_call_and_only_the_outer_call_reports_a_partial_value() {
+    let source = "pub fn part(x:u8,stop:bool)->(u8,error) {
+        if stop {return (x,501);}
+        return (x,0);
+    }
+    pub fn project(n:usize,first:usize,last:usize)->(usize,error) {
+        match try part(part(n,first!=0)?,last!=0) {
+            ok(x) {return (x,0);}
+            error(x,status) {return (x,status);}
+        }
+    }";
+    for (ty, max) in [("u8", 255_u64), ("u16", 65535), ("u32", 4294967295)] {
+        let module = build(&source.replace("u8", ty)).unwrap();
+        let page = |name| contracts::program_page(&module, module.find(name).unwrap(), 0);
+        assert!(page("part").is_err());
+        let actual = page("project").unwrap();
+        for result in [
+            format!("n > {max} ==> result.0 == 0 && result.1 == 34"),
+            format!("n <= {max} && first != 0 ==> result.0 == 0 && result.1 == 501"),
+            format!("n <= {max} && first == 0 && last != 0 ==> result.0 == n && result.1 == 501"),
+            format!("n <= {max} && first == 0 && last == 0 ==> result.0 == n && result.1 == 0"),
+        ] {
+            assert!(actual.contains(&result), "{actual}");
+        }
+    }
+}
+
+#[test]
 fn an_inlined_return_keeps_its_source_path_and_its_checked_value() {
     let source = "fn sum(a:usize,b:usize)->(usize,error) {return (a+b,0);}
         pub fn project(x:usize,n:usize)->usize {

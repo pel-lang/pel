@@ -103,6 +103,40 @@ struct Node {
     copies: Vec<Reg>,
 }
 
+impl Node {
+    fn unavailable(&self, homes: &[Option<Home>]) -> u32 {
+        let mut mask = if self.across { (1u32 << 19) - 1 } else { 0 };
+        for &other in &self.neighbors {
+            if let Some(Home::Cpu(k)) = homes[other] {
+                mask |= 1u32 << k;
+            }
+        }
+        mask
+    }
+
+    fn coalesce(&self, current: u32, homes: &[Option<Home>]) -> u32 {
+        if self.preferred.is_some() || self.copies.is_empty() {
+            return current;
+        }
+        let mut votes = [0usize; 32];
+        for &other in &self.copies {
+            if let Some(Home::Cpu(k)) = homes[other] {
+                votes[k as usize] += 1;
+            }
+        }
+        let mut best = current as usize;
+        if votes[best] < self.copies.len().div_ceil(2) {
+            let mask = self.unavailable(homes);
+            for k in 0..votes.len() {
+                if votes[k] > votes[best] && mask & (1 << k) == 0 {
+                    best = k;
+                }
+            }
+        }
+        best as u32
+    }
+}
+
 fn define(nodes: &mut [Node], d: Reg, live: &BTreeSet<Reg>) {
     nodes[d].weight += 1;
     for &r in live {
@@ -138,7 +172,7 @@ fn results(nodes: &mut [Node], values: &mut [Option<Reg>], live: &mut BTreeSet<R
 }
 
 impl Frame {
-    pub fn allocate(body: &mut Body, order: &[Label]) -> Self {
+    pub fn allocate(body: &mut Body, order: &[Label], search: bool) -> Self {
         let ins = liveness(body, order);
         let mut nodes: Vec<Node> = (0..body.registers).map(|_| Node::default()).collect();
         let mut outgoing = 0;
@@ -192,10 +226,10 @@ impl Frame {
             "{} reads undefined registers {inputs:?}",
             body.name
         );
-        Self::assign(nodes, outgoing, body.frame, calls)
+        Self::assign(nodes, outgoing, body.frame, calls, search)
     }
 
-    fn assign(nodes: Vec<Node>, outgoing: usize, locals: usize, calls: bool) -> Self {
+    fn assign(nodes: Vec<Node>, outgoing: usize, locals: usize, calls: bool, search: bool) -> Self {
         let mut regs = (0..nodes.len())
             .filter(|&r| nodes[r].weight != 0)
             .collect::<Vec<_>>();
@@ -211,12 +245,7 @@ impl Frame {
         let mut size = outgoing + locals;
         for r in regs {
             let node = &nodes[r];
-            let mut mask = if node.across { (1u32 << 19) - 1 } else { 0 };
-            for &other in &node.neighbors {
-                if let Some(Home::Cpu(k)) = homes[other] {
-                    mask |= 1u32 << k;
-                }
-            }
+            let mask = node.unavailable(&homes);
             let related = node.copies.iter().filter_map(|&q| match homes[q] {
                 Some(Home::Cpu(k)) => Some(k),
                 _ => None,
@@ -238,6 +267,13 @@ impl Frame {
                 Home::Spill(size - 8)
             });
         }
+        if search {
+            for (r, node) in nodes.iter().enumerate().rev() {
+                if let Some(Home::Cpu(k)) = homes[r] {
+                    homes[r] = Some(Home::Cpu(node.coalesce(k, &homes)));
+                }
+            }
+        }
         let mut saved: Vec<_> = saved.into_iter().collect();
         if saved.len() % 2 != 0 {
             saved.push(31);
@@ -253,4 +289,32 @@ impl Frame {
             bytes,
         }
     }
+}
+
+#[test]
+fn a_join_prefers_the_loop_register_when_it_is_available() {
+    use Home::*;
+    let homes = [
+        Some(Cpu(2)),
+        Some(Cpu(4)),
+        Some(Cpu(4)),
+        Some(Cpu(4)),
+        Some(Spill(0)),
+    ];
+    let mut join = Node {
+        copies: vec![0, 1, 2, 4],
+        ..Node::default()
+    };
+    assert_eq!(join.coalesce(2, &homes), 4);
+    join.neighbors.insert(3);
+    assert_eq!(join.coalesce(2, &homes), 2);
+    join.neighbors.clear();
+    join.preferred = Some(1);
+    assert_eq!(join.coalesce(2, &homes), 2);
+    join.preferred = None;
+    join.copies = vec![0, 1];
+    assert_eq!(join.coalesce(2, &homes), 2);
+    join.across = true;
+    assert_eq!(join.coalesce(19, &homes), 19);
+    assert_eq!(join.coalesce(19, &[Some(Cpu(0)), Some(Cpu(20))]), 20);
 }

@@ -31,6 +31,20 @@ Invalid index data, a partial offset word or an offset beyond EOF rejects the en
 
 ## Check the search
 
+The default build inlines a binary search. To see the loop and its
+proposed contract in the executable you just ran, use a fresh directory.
+
+```sh
+pel sites examples/location after --program locate --out search
+cat search/guide.peli search/0.json
+```
+
+[Check the loop](../../docs/programming.md#checking-an-inlined-loop)
+against the [rule for duplicate starts](after.peli). This assumes the input is ordered
+at the start of the loop.
+
+To check a separate function instead, keep the call when building.
+
 ```sh
 pel check examples/location after --exact-result --keep-call after
 ```

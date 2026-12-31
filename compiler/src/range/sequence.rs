@@ -1,22 +1,24 @@
 use super::scan::{Index, Other, Scan};
 use super::transfer::Scalar;
-use crate::ir::{Comparison, End, Graph, Iteration, Label, Op, Slot, Value};
-use crate::tree::Unit;
+use crate::ir::{Comparison, End, Graph, Iteration, Label, Module, Op, Slot, Value, WORD};
+use crate::tree::{ResultType, Unit};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Lookup {
+    pub order: Label,
     pub table: Slot,
     pub unit: Unit,
     pub needle: Scalar,
     pub skip: Comparison,
     pub exact: bool,
+    pub returns_index: bool,
     pub full: bool,
     pub start: Option<u64>,
 }
 
-fn definition(g: &Graph, it: Iteration, value: Value) -> Option<&Op> {
-    g.blocks[it.enter]
+fn definition(g: &Graph, at: Label, value: Value) -> Option<&Op> {
+    g.blocks[at]
         .steps
         .iter()
         .find(|s| s.value == Some(value))
@@ -24,37 +26,72 @@ fn definition(g: &Graph, it: Iteration, value: Value) -> Option<&Op> {
 }
 
 fn full_length(g: &Graph, it: Iteration, table: Slot) -> bool {
-    let Some(&Op::Len(v)) = definition(g, it, it.high) else {
+    let Some(&Op::Len(v)) = definition(g, it.enter, it.high) else {
         return false;
     };
-    matches!(definition(g, it, v), Some(&Op::Load(p)) if p == table)
+    matches!(definition(g, it.enter, v), Some(&Op::Load(p)) if p == table)
+}
+
+fn returned(g: &Graph, at: Label) -> Option<&Op> {
+    let block = &g.blocks[at];
+    let End::Return(Some(v), None) = block.end else {
+        return None;
+    };
+    if block.unwind.is_some()
+        || !block
+            .steps
+            .iter()
+            .all(|s| matches!(s.op, Op::Load(_) | Op::Len(_)) && s.error.is_none())
+    {
+        return None;
+    }
+    definition(g, at, v)
+}
+
+fn returns_index(g: &Graph, scan: &Scan, table: Slot) -> bool {
+    let it = scan.iteration;
+    if g.sig.result != ResultType::Value(WORD) || !super::inputs::immutable(g, table) {
+        return false;
+    }
+    let Some(hit) = scan.action else {
+        return false;
+    };
+    let End::Jump(head) = g.blocks[it.enter].end else {
+        return false;
+    };
+    let End::Branch(_, first, miss) = g.blocks[head].end else {
+        return false;
+    };
+    let Some(&Op::Len(v)) = returned(g, miss) else {
+        return false;
+    };
+    first == it.first
+        && matches!(returned(g, hit), Some(&Op::Load(p)) if p == it.cursor)
+        && matches!(definition(g, miss, v), Some(&Op::Load(p)) if p == table)
+}
+
+fn reaches(g: &Graph, mut work: Vec<Label>, target: Label, omit_exit: Option<Label>) -> bool {
+    let mut seen = vec![false; g.blocks.len()];
+    while let Some(at) = work.pop() {
+        if at == target {
+            return true;
+        }
+        if std::mem::replace(&mut seen[at], true) {
+            continue;
+        }
+        match g.blocks[at].end {
+            End::Branch(_, yes, _) if Some(at) == omit_exit => work.push(yes),
+            end => work.extend(end.targets()),
+        }
+    }
+    false
 }
 
 fn dominates(g: &Graph, it: Iteration, lookup: Label) -> bool {
     let End::Jump(head) = g.blocks[it.enter].end else {
         return false;
     };
-    let mut work = vec![0];
-    let mut seen = vec![false; g.blocks.len()];
-    while let Some(at) = work.pop() {
-        if at == lookup {
-            return false;
-        }
-        if std::mem::replace(&mut seen[at], true) {
-            continue;
-        }
-        match g.blocks[at].end {
-            End::Jump(to) => work.push(to),
-            End::Branch(_, yes, no) => {
-                work.push(yes);
-                if at != head {
-                    work.push(no);
-                }
-            }
-            _ => {}
-        }
-    }
-    true
+    !reaches(g, vec![0], lookup, Some(head))
 }
 
 #[derive(Clone, Copy)]
@@ -62,23 +99,20 @@ struct Order {
     table: Slot,
     failure: Comparison,
     iteration: Iteration,
+    action: Option<Label>,
 }
 
 impl Order {
-    fn checked(g: &Graph, scan: &Scan) -> Option<Self> {
+    fn adjacent(g: &Graph, scan: &Scan) -> Option<Self> {
         let it = scan.iteration;
         let Other::Stream(other) = scan.right else {
             return None;
         };
         let table = scan.left.at.storage;
         if table != other.at.storage
-            || table >= g.sig.inputs.len()
             || g.places[table].mutable
-            || !matches!(definition(g, it, it.low), Some(Op::Constant(1)))
+            || !matches!(definition(g, it.enter, it.low), Some(Op::Constant(1)))
             || !full_length(g, it, table)
-            || scan
-                .action
-                .is_some_and(|to| !matches!(g.blocks[to].end, End::Fail(_) | End::Return(..)))
         {
             return None;
         }
@@ -94,7 +128,46 @@ impl Order {
             table,
             failure,
             iteration: it,
+            action: scan.action,
         })
+    }
+
+    fn checked(g: &Graph, scan: &Scan) -> Option<Self> {
+        let order = Self::adjacent(g, scan)?;
+        if order.table >= g.sig.inputs.len()
+            || order
+                .action
+                .is_some_and(|to| !matches!(g.blocks[to].end, End::Fail(_) | End::Return(..)))
+        {
+            return None;
+        }
+        Some(order)
+    }
+
+    fn holds(self, module: &Module, g: &Graph, at: (Label, usize)) -> bool {
+        let End::Jump(head) = g.blocks[self.iteration.enter].end else {
+            return false;
+        };
+        if self
+            .action
+            .is_some_and(|to| reaches(g, vec![to], head, None))
+        {
+            return false;
+        }
+        let mut unchecked = vec![0];
+        for (label, block) in g.blocks.iter().enumerate() {
+            if let Some(i) = block
+                .steps
+                .iter()
+                .position(|step| crate::regions::invalidates_view(module, g, step, self.table))
+            {
+                if label == at.0 && i < at.1 {
+                    return false;
+                }
+                unchecked.extend(block.end.targets());
+            }
+        }
+        !reaches(g, unchecked, at.0, Some(head))
     }
 
     fn covers(self, needed: Self) -> bool {
@@ -113,8 +186,9 @@ impl Order {
 }
 
 pub(super) fn reuse(
+    module: &Module,
     caller: &Graph,
-    at: Label,
+    at: (Label, usize),
     callee: &Graph,
     inputs: &[Option<Slot>],
     skipped: &mut BTreeSet<Label>,
@@ -122,7 +196,7 @@ pub(super) fn reuse(
     let source = super::scan::collect(caller);
     let facts = source
         .values()
-        .filter_map(|s| Order::checked(caller, s))
+        .filter_map(|s| Order::adjacent(caller, s))
         .collect::<Vec<_>>();
     if facts.is_empty() {
         return;
@@ -138,7 +212,7 @@ pub(super) fn reuse(
         if facts.iter().any(|&p| {
             inputs[required.table] == Some(p.table)
                 && p.covers(required)
-                && dominates(caller, p.iteration, at)
+                && p.holds(module, caller, at)
         }) {
             skipped.insert(entry);
         }
@@ -177,19 +251,23 @@ pub(crate) fn lookups(g: &Graph, scans: &BTreeMap<Label, Scan>) -> BTreeMap<Labe
             (Lo, Hs | Hi) | (Hi, Ls | Lo) => s.active.invert(),
             _ => continue,
         };
+        let full = full_length(g, it, table);
+        let start = match definition(g, it.enter, it.low) {
+            Some(&Op::Constant(x)) => Some(x),
+            _ => None,
+        };
         result.insert(
             it.enter,
             Lookup {
+                order: order.iteration.enter,
                 table,
                 unit: s.left.at.unit,
                 needle,
                 skip,
                 exact: s.active == Eq,
-                full: full_length(g, it, table),
-                start: match definition(g, it, it.low) {
-                    Some(&Op::Constant(x)) => Some(x),
-                    _ => None,
-                },
+                returns_index: full && start == Some(0) && returns_index(g, s, table),
+                full,
+                start,
             },
         );
     }

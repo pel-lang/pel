@@ -165,7 +165,7 @@ func (i *intervalRequest) match(r *judgment, image []byte) {
 	platform, locations := linkedLocations(data, []exportCode{
 		{name: i.first, body: image[:split]},
 		{name: i.second, body: image[split:]},
-	}, nil, true)
+	}, nil)
 	a, b := locations[0], locations[1]
 	need(b.address >= a.address && b.address-a.address == uint64(split) &&
 		b.offset >= a.offset && b.offset-a.offset == uint64(split),
@@ -273,7 +273,7 @@ func (a *recipient) verify(q candidate, opt []string, hits int) response {
 	if q.interval != nil {
 		q.interval.match(&r, image)
 	} else if len(opt) == 3 {
-		need(symbolName.MatchString(opt[2]), "invalid symbol name")
+		need(linkedName(opt[2]), "invalid symbol name")
 		data, err := os.ReadFile(opt[1])
 		must(err)
 		r.Linked = fmt.Sprintf("%x", sha256.Sum256(data))

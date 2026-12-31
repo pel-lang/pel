@@ -610,7 +610,8 @@ impl<'a> Builder<'a> {
                 self.flow.ensures.push(claim);
             } else {
                 self.flow.rich |= c.range.is_some() || !c.guards.is_empty();
-                if c.range.is_some() && super::prefix::clauses(c).is_none() {
+                let endpoint = super::adopt::alone() && super::order::endpoint(c);
+                if endpoint || c.range.is_some() && super::prefix::clauses(c).is_none() {
                     if let Ok(claim) = self.flow.claim(&env, c) {
                         self.flow.asked.push(claim);
                     }

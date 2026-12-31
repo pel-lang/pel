@@ -4739,6 +4739,19 @@ use value;
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new))
 
+    def test_bit_counts_in_preconditions(self):
+        source = b"""fn free(mask: usize, occupied: usize) -> usize
+    requires occupied.trailing_zeros() <= 64, occupied.leading_zeros() <= 64
+    ensures result == (occupied ^ mask).trailing_zeros()
+{
+    return (occupied ^ mask).trailing_zeros();
+}
+"""
+        self.assertTrue(self.session.check(source)["OK"])
+        for count in [b"trailing_zeros()", b"leading_zeros()"]:
+            with self.subTest(count=count), self.assertRaises(Rejected):
+                self.session.check(source.replace(count + b" <= 64", count + b" > 64"))
+
     def test_trailing_zeros(self):
         source = """fn below(x: usize) -> usize
     ensures result <= 8, result > 0 ==> x % 256 == 0, result > 1 ==> x % 65536 == 0,

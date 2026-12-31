@@ -136,6 +136,10 @@ fn positions(data: &[u8], marker: u8) -> (Vector[usize], error) with alloc {
   64 bits. `x.add_high(y)` returns the carry bit and `x.mul_high(y)` returns the
   upper 64 bits of a full product. These operations also work in constants and
   contracts.
+- `x.leading_zeros()` counts zeros from the high end of a 64-bit word.
+  `x.trailing_zeros()` counts from the low end. Both return a `usize` and give
+  64 for zero. A byte with value 1 has 63 leading zeros. Use the same
+  methods in contracts.
 - An element or field of type `bool` takes one byte. New storage starts at
   `false`. Use `u8` when every bit of a byte matters.
 - `"text"` is a byte slice with static lifetime. Use `\n`, `\0` or `\xFF` to
@@ -285,10 +289,12 @@ comes from that argument. Use `error(code)` to ignore the value.
 The built-in `read` and `write` return a count of zero on failure. A
 successful short transfer reports its actual count in the `ok` arm.
 
-For automatic result proofs of fallible calls, the supported pair is
-`(usize, error)`. A function returning `(u8, error)` or `(bool, error)`
-can run and expose both values even when `pel define --exact-result`
-cannot derive a declaration.
+For automatic result proofs of pairs, select a caller returning
+`(usize, error)`. It can use `match try` to keep both values from a helper
+returning `(u8, error)`, `(u16, error)` or `(u32, error)`. Passing a
+`usize` that exceeds the helper's input range takes the error arm with
+`(0, 34)` before the call. Selecting a narrow or boolean pair itself
+with `pel define --exact-result` remains unsupported.
 
 The [line filter](../examples/reverse_lines/main.pel) uses a vector, a borrowed
 byte slice and a [separate module](../examples/reverse_lines/lines.pel).
@@ -548,6 +554,149 @@ relocations. A bounds check and its trap stay in the proof. The prover
 must show that the trap is unreachable under the stated conditions.
 The caller and the rest of the program remain open.
 
+### Checking an inlined calculation
+
+You can check part of an existing executable without changing its
+optimization settings. Build the size comparison tool with the defaults.
+Use the declaration above and ask Pel to find copies of the calculation.
+
+```sh
+pel build examples/size_diff -o "$work/report"
+pel sites "$work/expected.peli" --program "$work/report" --out "$work/sites"
+cat "$work/sites/0.json"
+```
+
+`pel sites` looks for the same instructions as the named leaf function
+up to its final return. It follows values across register changes.
+It can follow one or two word results. Each input must be used and at least
+one result must be computed in the range. If the program has no copy of
+the leaf, you can supply a site file directly.
+A match suggests a location. It says nothing about how execution gets
+there or which source expression produced the instructions.
+
+Review the symbol, byte range and registers. The offset starts at the
+first byte of the symbol. Inputs are in declaration order. For example,
+`"inputs": [4, 7]` means the two arguments are in x4 and x7 at entry.
+The output register may overlap an input. For a pair, give both output
+registers in declaration order, for example `"output": [0, 4]`. The program digest pins the
+selection to this executable.
+
+```sh
+pel check "$work/expected.peli" --program "$work/report" --site "$work/sites/0.json" --out "$work/calculation"
+pel verify "$work/calculation" "$work/expected.peli" --program "$work/report" --site "$work/sites/0.json" --python
+```
+
+Both commands check the full containing symbol against the executable.
+The behavioral claim starts at the chosen offset, assuming the inputs
+satisfy the declaration. It covers the result, unchanged memory and
+arrival at the end of that range. It leaves reachability, the caller's
+use of the result and all other instructions open. The receipt's
+`Bytes` counts the containing symbol. The site's `bytes` counts the
+instructions covered by the claim.
+
+If the same calculation appears several times, review each site and
+repeat `--site` in the same order on both commands. For two sites, use
+
+```sh
+pel check "$work/expected.peli" --program "$work/report" --site "$work/sites/0.json" --site "$work/sites/1.json" --out "$work/calculations"
+pel verify "$work/calculations" "$work/expected.peli" --program "$work/report" --site "$work/sites/0.json" --site "$work/sites/1.json" --python
+```
+
+Each reader can reuse the common part of the proofs within that command.
+It checks each final theorem against the selected range and executable.
+All sites must pass. Each numbered folder is also a complete proof that
+you can verify on its own with the corresponding single `--site`.
+
+You can also provide your own site for a straight-line computation
+with no matching leaf. Use a read-only declaration with `stack 0`.
+A slice takes two input registers for its address and length.
+Specify the exact symbol name, including any dots. Use up to eight
+input words in x0 through x15 or x19 through x28. The latter are
+read-only. Results must be in x0 through x15. Choose an aligned offset
+and one to 128 instructions in a symbol of at most 16 KiB. Omit the final return.
+A straight-line calculation cannot include a branch.
+
+### Finding code from a result
+
+The [record counter](../examples/records/README.md) can scan for newlines in
+blocks of 64 bytes. Bit `i` of a word marks a newline at byte `i`.
+For a nonzero word, the number of trailing zeros gives the first such
+position. The next step returns the offset just past that byte and
+clears the lowest set bit.
+
+There is no separate function for this step. Use the
+[result equations](../examples/records/pop.peli) to find the instructions.
+
+```sh
+work=$(mktemp -d)
+pel build examples/records -o "$work/records"
+pel sites examples/records/pop.peli --expressions --program "$work/records" --out "$work/masks"
+cat "$work/masks/0.json"
+pel check examples/records/pop.peli --program "$work/records" --site "$work/masks/0.json" --out "$work/step"
+pel verify "$work/step" examples/records/pop.peli --program "$work/records" --site "$work/masks/0.json" --python
+```
+
+The proof assumes a nonzero mask and enough room to advance by 64
+without overflow. It leaves the construction of the mask open.
+
+`--expressions` looks for short chains of unsigned operations with up to
+three inputs and two results. Write a direct equality for each result.
+Use `u32` throughout or use 64-bit words. The search can miss a valid
+implementation or propose a range that fails to satisfy the declaration.
+Only the check uses the preconditions to prove the claim.
+
+### Checking an inlined loop
+
+The [location resolver](../examples/location) scans an ordered slice
+for the first line start greater than a byte offset. The compiler can
+replace the scan with binary search. Ask Pel for a proposed declaration,
+an instruction range and a guide for proving the loop.
+
+```sh
+work=$(mktemp -d)
+pel build examples/location -o "$work/locate"
+pel sites examples/location after --program "$work/locate" --out "$work/search"
+cat "$work/search/guide.peli" "$work/search/0.json"
+```
+
+Choose the declaration you expect. This one allows duplicate line starts.
+Every start before the result must be at most the requested offset.
+If none is greater, the result must equal the slice length.
+
+```sh
+cat > "$work/after.peli" <<'EOF'
+fn after(starts: &[u64], pos: usize) -> usize
+    stack 0
+    requires forall k in 1..starts.len(): starts[k - 1] <= starts[k]
+    ensures result <= starts.len(),
+        result < starts.len() ==> starts[result] > pos,
+        forall j in 0..result: starts[j] <= pos;
+EOF
+pel check "$work/after.peli" --program "$work/locate" --site "$work/search/0.json" --guide "$work/search/guide.pel" --out "$work/loop"
+pel verify "$work/loop" "$work/after.peli" --program "$work/locate" --site "$work/search/0.json" --python
+```
+
+Only the prover uses the guide. The receiver checks the original declaration
+on the selected instructions, including initialization, all iterations and
+exit. The claim assumes a readable ordered slice at entry. Validation of
+the index and the caller's use of the answer remain open.
+
+With your own declaration, use `pel sites FILE.peli --loops --program PATH`
+to look for loops without generating a guide. By default the search
+skips the function with the declaration's name. Use `--within SYMBOL`
+to inspect a particular function, including that one.
+
+A loop that starts at index one may follow a separate comparison of the
+first element. For these ranges the project command writes `tail.peli`
+and `tail.pel`. The extra precondition requires a nonempty slice and a
+first element the scan would skip. Review it before using these files
+in place of `guide.peli` and `guide.pel`. The JSON field
+`after_probe.indices` lists the affected proposals. A proof of the
+loop leaves the first comparison and the path into the loop open.
+
+Branches may target an instruction inside the range or its end. Discovery and proof support a
+subset of loops. A missing match leaves the claim open.
+
 ### Checking a caller and its helper
 
 [The ELF reader](../examples/phnum) uses one function to choose a byte
@@ -574,6 +723,12 @@ in all. On each path it can follow a read from the input slice when the
 byte offset is known. This includes 16-, 32- and 64-bit fields in either
 byte order. For example, a helper can inspect a file signature and tell
 the caller how to interpret the next four bytes.
+
+A word caller can also check that an argument fits a narrower unsigned
+integer before the call. For the helper's low-bit extraction the prover
+must show that the input fits on the path reaching that instruction.
+The proof starts at the caller. It gives no guarantee for independent
+calls to the helper with arbitrary register contents.
 
 If the compiler inlines the helper, use `--keep-call HELPER` on
 build, inspection and check, then check the resulting executable. A missed

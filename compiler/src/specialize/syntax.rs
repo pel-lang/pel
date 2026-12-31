@@ -70,7 +70,7 @@ pub(super) trait Visit {
                 );
             }
             Kind::Name(_) | Kind::Truth(_) | Kind::Number(..) | Kind::Bytes(_) => {}
-            Kind::Field(a, _) | Kind::Length(a) | Kind::Not(a) => {
+            Kind::Field(a, _) | Kind::Length(a) | Kind::Not(a) | Kind::Zeros(_, a) => {
                 base = self.expression(a, nested)?
             }
             Kind::Index(a, index, encoding) => {

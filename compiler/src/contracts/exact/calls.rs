@@ -37,7 +37,7 @@ impl Walk<'_> {
         };
         let target = self.functions.get(*id).ok_or(UNSUPPORTED)?;
         let sig = &target.sig;
-        if !target.word_signature()
+        if !target.exact_signature(out.checks.is_none())
             || target.require_plain_image().is_err()
             || target.contract.selected.is_some()
             || !target.iterations.is_empty()

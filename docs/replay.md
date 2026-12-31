@@ -113,6 +113,45 @@ use your declaration and the chosen files. This command starts
 bin/pel verify proof after.peli --object proof/component.o --program location
 ```
 
+## Check an inlined loop
+
+The [location resolver](../examples/location) also contains an inlined
+binary search. A proof of the exported `after` function leaves this copy
+open. To check the copy, first [produce the loop proof](programming.md#checking-an-inlined-loop).
+Send `loop/submission` and the executable `locate`.
+
+As the recipient, use a fresh directory. Choose your own declaration
+and select the instructions in the executable. For the example, start
+with [after.peli](../examples/location/after.peli).
+
+```sh
+bin/pel sites examples/location/after.peli --loops --program locate --out ranges
+cat ranges/0.json
+python3 -IB core/offer.py claim examples/location/after.peli approved-loop --program locate --site ranges/0.json
+python3 -IB core/check/submission.py --identify approved-loop --show > loop.json
+python3 -IB -m json.tool loop.json
+```
+
+Check the symbol and executable digest, then the offset, length and
+registers against the code you want to check. Review `sliced` in the
+statement. It assumes a sorted input slice at the selected entry and
+requires the first greater index or the slice length at the end of the
+range. Save your chosen `Claim` in `loop.pin`.
+
+On the checking host, use your own readers and approved statement.
+The compiler, prover and loop guide are no longer needed.
+
+```sh
+read -r pin < loop.pin
+./pel-accept --verify approved-loop "$pin" submission --linked locate pel_local_resolve
+python3 -IB core/check/submission.py --verify approved-loop "$pin" submission --linked locate pel_local_resolve
+```
+
+Require both readers to accept and agree. Check `Linked` against the
+digest you selected. The receipt gives the size of the complete symbol
+in `Bytes`. The claim covers the instruction range you reviewed. The
+path into the loop, the next branch and the other lookup paths remain open.
+
 ## Check a linked interval
 
 [The ELF reader](../examples/phnum) calls `count_offset` from `phnum`.

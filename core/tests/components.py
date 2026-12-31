@@ -480,7 +480,10 @@ fn main() -> error {
         self.assertEqual(receipt["Linked"], digest(program))
         self.assertEqual(receipt["Image"], digest(image))
         self.page.write_text(self.page.read_text().replace("== table[i]", "== 0"))
-        self.assertNotIn("receipt", json.loads(self.pel(*replay, status=1)))
+        refused = json.loads(self.pel(*replay, status=1))
+        self.assertNotIn("receipt", refused)
+        self.assertIn("does not prove this contract", refused["reason"])
+        self.assertIn("untrusted contract.peli near line 4", refused["reason"])
         self.page.write_text(report["declaration"])
         damaged = original[:offset] + (0xd4200020).to_bytes(4, "little") + original[offset+4:]
         obj.write_bytes(damaged)

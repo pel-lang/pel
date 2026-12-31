@@ -485,10 +485,13 @@ impl Emit<'_> {
                 cc,
                 wide,
             } => self.events(d, base, key, None, cc, wide),
-            Expr::Trailing(a) => {
-                let x = self.read(a, 12);
-                self.put(0xdac00000 | x << 5 | d, Effect::Register);
-                self.put(0xdac01000 | d << 5 | d, Effect::Register);
+            Expr::Trailing(a) | Expr::Leading(a) => {
+                let mut x = self.read(a, 12);
+                if matches!(op, Expr::Trailing(_)) {
+                    self.put(0xdac00000 | x << 5 | d, Effect::Register);
+                    x = d;
+                }
+                self.put(0xdac01000 | x << 5 | d, Effect::Register);
             }
             Expr::Load(addr, width) => self.access(addr, width, d, true),
             Expr::Reverse(a, width) => {
@@ -815,7 +818,7 @@ fn encode(
         .map(|_| checked::pairs(&mut body))
         .unwrap_or_default();
     let order = body.order();
-    let frame = Frame::allocate(&mut body, &order);
+    let frame = Frame::allocate(&mut body, &order, search.is_some());
     if body.local_arrays && frame.bytes > 4096 {
         return Err(format!(
             "local_array frame for '{}' exceeds 4096 bytes after register allocation",

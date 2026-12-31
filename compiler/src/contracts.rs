@@ -1,5 +1,7 @@
 mod exact;
+mod ordered;
 pub(crate) use exact::{covered, Coverage};
+pub use ordered::{ordered_guide, OrderedGuide};
 
 use crate::ir::{Graph, Module, Signature, WORD};
 use crate::tree::*;
@@ -43,6 +45,7 @@ pub enum Node {
     Packed(Box<Term>, Box<Term>, Endian, usize),
     Old(Box<Term>),
     Not(Box<Term>),
+    Zeros(ZeroCount, Box<Term>),
     Binary(Binary, Box<Term>, Box<Term>),
     Forall(String, Box<Term>, Box<Term>, Box<Term>),
 }
@@ -320,6 +323,13 @@ impl<'a> Scope<'a> {
                 }
                 (u.value_type(), Node::Index(Box::new(v), Box::new(i)))
             }
+            Kind::Zeros(op, child) => {
+                let word = self.term(child, entry)?;
+                if !word.ty.number() {
+                    return Err(error(&format!("{} needs an unsigned integer", op.name())));
+                }
+                (WORD, Node::Zeros(*op, Box::new(word)))
+            }
             Kind::Not(child) => {
                 let a = self.term(child, entry)?;
                 if a.ty != Type::Bool {
@@ -393,6 +403,7 @@ pub(crate) fn same(a: &Term, b: &Term) -> bool {
         (Node::Literal(i), Node::Literal(j)) => i == j,
         (Node::Input(i), Node::Input(j)) => i == j,
         (Node::Length(a), Node::Length(b)) => same(a, b),
+        (Node::Zeros(op, x), Node::Zeros(other, y)) => op == other && same(x, y),
         (Node::Index(v, i), Node::Index(w, j)) => same(v, w) && same(i, j),
         (Node::Packed(a, i, order, width), Node::Packed(b, j, other, size)) => {
             order == other && width == size && same(a, b) && same(i, j)
@@ -553,6 +564,7 @@ impl Term {
                 )
             }
             Node::Length(v) => format!("{}.len()", v.render(g, bindings, 11)),
+            Node::Zeros(op, v) => format!("{}.{}()", v.render(g, bindings, 11), op.name()),
             Node::Not(v) => format!("!{}", v.render(g, bindings, 10)),
             Node::Old(v) => format!("old({})", v.render(g, bindings, 0)),
             Node::Binary(op, l, r) => {

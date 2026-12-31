@@ -115,9 +115,11 @@ of 128 bits is `low.wrapping_add(x)` and `high + low.add_high(x)`.
 [space](../core/examples/space.pel) classifies white space with a bit mask. `//` starts
 a comment.
 
-`x.leading_zeros()` and `x.trailing_zeros()` count zero bits from either end
-and give 64 for zero. They work in code only. If a proof knows that the count
-is at least 8, 16 and so on, it knows that the low bytes of `x` are zero.
+`x.leading_zeros()` counts zero bits from the high end of a 64-bit word.
+`x.trailing_zeros()` counts from the low end. Both return a `usize` and
+give 64 for zero. Smaller unsigned values are zero-extended, so the byte
+1 has 63 leading zeros. The same rules apply in contracts. For example,
+`x.trailing_zeros() >= 8` implies that the low byte of `x` is zero.
 
 ### The high half of a product
 

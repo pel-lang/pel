@@ -30,6 +30,8 @@ impl Arithmetic {
             Expr::Binary(Op::Shl, a, b) => (a, Shl, b),
             Expr::Binary(Op::Shr, a, b) => (a, Shr, b),
             Expr::Binary(Op::Swap, a, b) => (a, Swap, b),
+            Expr::Binary(Op::Leading, a, b) => (a, Leading, b),
+            Expr::Binary(Op::Trailing, a, b) => (a, Trailing, b),
             Expr::Binary(Op::Spin, a, b) => (a, Rotate, b),
             _ => return None,
         })
@@ -58,6 +60,7 @@ impl Arithmetic {
             Div | Rem if x > MAX || y > MAX => return Err(DIVISION.into()),
             Div | Sub | Shr => x,
             Rem => x.min(y.saturating_sub(1)),
+            Leading | Trailing => 64,
             _ => MAX,
         })
     }

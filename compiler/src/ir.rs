@@ -1,4 +1,4 @@
-use crate::tree::{Binary, Effects, Endian, ResultType, Type, Unit};
+use crate::tree::{Binary, Effects, Endian, ResultType, Type, Unit, ZeroCount};
 use std::fmt::Write;
 
 pub type Value = usize;
@@ -207,6 +207,7 @@ pub enum Op {
     Fits(Value),
     Binary(Binary, Value, Value),
     Not(Value),
+    Zeros(ZeroCount, Value),
     Guard(Value),
     Assert(Value),
     Input(Value, Value),
@@ -370,20 +371,25 @@ impl Graph {
     }
 
     pub(crate) fn word_signature(&self) -> bool {
+        self.exact_signature(false)
+    }
+
+    pub(crate) fn exact_signature(&self, narrow: bool) -> bool {
         let sig = &self.sig;
+        let numeric = |ty: Type| ty == WORD || narrow && ty.number();
         self.interface.is_none()
             && sig.effects == Effects::Pure
-            && matches!(
-                sig.result,
-                ResultType::Value(WORD) | ResultType::Fallible(WORD) | ResultType::Status
-            )
+            && sig.result.value().is_none_or(numeric)
             && sig.output.is_none()
             && sig.cleanup.is_none()
             && self.cleanup.is_empty()
             && !sig.by_address.contains(&true)
             && sig.inputs.len() == sig.parameters.len()
             && sig.inputs.iter().zip(&sig.parameters).all(|(&ty, p)| {
-                ty == p.ty && (ty == WORD || matches!(ty, Type::View(u, _) if u.integer()))
+                ty == p.ty
+                    && (numeric(ty)
+                        || narrow && ty == Type::Bool
+                        || matches!(ty, Type::View(u, _) if u.integer()))
             })
     }
 

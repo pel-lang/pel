@@ -153,6 +153,7 @@ impl Plan {
                     | Op::Locate(..)
                     | Op::Fits(..)
                     | Op::Not(..)
+                    | Op::Zeros(..)
                     | Op::Binary(..)
                     | Op::Project(..) => {}
                     _ => loads.clear(),

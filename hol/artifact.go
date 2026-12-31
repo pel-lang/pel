@@ -214,11 +214,11 @@ func textMatch(file []byte, code exportCode, address, base, length, offset uint6
 }
 
 func checkLinkedImage(image []byte, arm, x86 []exportCode) string {
-	platform, _ := linkedLocations(image, arm, x86, false)
+	platform, _ := linkedLocations(image, arm, x86)
 	return platform
 }
 
-func linkedLocations(image []byte, arm, x86 []exportCode, interval bool) (string, []linkedLocation) {
+func linkedLocations(image []byte, arm, x86 []exportCode) (string, []linkedLocation) {
 	var locations []linkedLocation
 	codes, arch := arm, "arm64"
 	if bytes.HasPrefix(image, []byte{0x7f, 'E', 'L', 'F'}) {
@@ -279,7 +279,7 @@ func linkedLocations(image []byte, arm, x86 []exportCode, interval bool) (string
 	var segments []*macho.Segment
 	var before, sections int
 	for _, load := range f.Loads {
-		if table, ok := load.(*macho.Symtab); ok && interval {
+		if table, ok := load.(*macho.Symtab); ok {
 			need(table == f.Symtab, "ambiguous Mach-O symbol table")
 		}
 		if s, ok := load.(*macho.Segment); ok {
@@ -292,10 +292,24 @@ func linkedLocations(image []byte, arm, x86 []exportCode, interval bool) (string
 		}
 	}
 	need(text != nil && text.Prot&6 == 4 && text.Filesz <= text.Memsz, "expected executable Mach-O text")
+	var table macho.SymtabCmd
+	must(binary.Read(bytes.NewReader(f.Symtab.Raw()), f.ByteOrder, &table))
+	need(table.Len == 24 && uint64(table.Nsyms) == uint64(len(f.Symtab.Syms)), "invalid Mach-O symbol table")
+	need(uint64(table.Symoff)+16*uint64(table.Nsyms) <= uint64(len(image)), "missing Mach-O symbol")
+	base := uint64(table.Stroff)
+	limit := base + uint64(table.Strsize)
+	need(limit <= uint64(len(image)), "missing Mach-O string table")
 	for _, c := range codes {
 		hits := 0
-		for _, s := range f.Symtab.Syms {
-			if s.Name != "_"+c.name || s.Type&0xe != 0xe {
+		wanted := []byte("_" + c.name + "\x00")
+		for j, s := range f.Symtab.Syms {
+			if s.Type&0xe != 0xe {
+				continue
+			}
+			pos := uint64(table.Symoff) + 16*uint64(j)
+			key := f.ByteOrder.Uint32(image[pos:])
+			need(key < table.Strsize, "invalid Mach-O symbol name")
+			if !bytes.HasPrefix(image[base+uint64(key):limit], wanted) {
 				continue
 			}
 			need(int(s.Sect) > before && int(s.Sect) <= before+int(text.Nsect) && int(s.Sect) <= len(f.Sections), "missing Mach-O function section")

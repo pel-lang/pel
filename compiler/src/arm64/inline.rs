@@ -162,6 +162,8 @@ fn arithmetic(body: &Body) -> Option<Body> {
                         | Expr::Flag(..)
                         | Expr::SubProduct(..)
                         | Expr::Reverse(..)
+                        | Expr::Leading(_)
+                        | Expr::Trailing(_)
                 )
             )
         }))
@@ -275,22 +277,18 @@ pub fn run(
                     if size > budget[i] {
                         continue;
                     }
-                    if let Some(local) = &readers[id] {
-                        if site.is_none() || bodies[i].public {
-                            continue;
-                        }
-                        expanded.insert(local.name.clone());
-                        expand(&mut bodies[i], block, at, local, project.is_some());
-                        budget[i] -= size;
-                        changed = true;
+                    let public_reader = readers[id].as_ref();
+                    if public_reader.is_some() && (site.is_none() || bodies[i].public) {
                         continue;
                     }
                     let mut chosen = match site {
                         Some(site) => specialize(i, *site, id)?,
                         None => None,
                     };
-                    let [caller, callee] = bodies.get_disjoint_mut([i, id]).unwrap();
-                    if let Some(local) = &mut chosen {
+                    let [caller, original] = bodies.get_disjoint_mut([i, id]).unwrap();
+                    if public_reader.is_some() {
+                        chosen = chosen.as_ref().and_then(reader);
+                    } else if let Some(local) = &mut chosen {
                         prepare(local);
                         compact(local);
                     }
@@ -300,11 +298,11 @@ pub fn run(
                             let charge = cost(local)?;
                             (charge <= size).then_some((local, charge))
                         })
-                        .unwrap_or((callee, size));
+                        .unwrap_or((public_reader.unwrap_or(original), size));
                     expanded.insert(callee.name.clone());
                     expand(caller, block, at, callee, project.is_some());
                     budget[i] -= charge;
-                    inlined[id] = true;
+                    inlined[id] = public_reader.is_none();
                     changed = true;
                 }
             }

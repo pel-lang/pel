@@ -337,12 +337,7 @@ impl Encoding {
             let id = ids[callee];
             let contextual = choices.specialized(module, ids[caller], at, id);
             let inherited = if search && !assumes_inputs(ids[caller]) {
-                crate::range::inputs::reusable(
-                    &module.graphs[ids[caller]],
-                    at,
-                    &module.graphs[id],
-                    id,
-                )
+                crate::range::inputs::reusable(module, &module.graphs[ids[caller]], at, id)
             } else {
                 BTreeSet::new()
             };

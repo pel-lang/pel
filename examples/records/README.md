@@ -27,6 +27,10 @@ pel check examples/records delimiter --exact-result
 
 The check identifies the first newline at or after the starting offset.
 If there is none, the result equals the length of the block. The proof
-covers the linked function. Counting, formatting and I/O remain open.
+covers the named function. The default executable can also process
+64 bytes at once. It records the position of each newline with a bit.
+You can [check the mask update](../../docs/programming.md#finding-code-from-a-result)
+against a [separate declaration](pop.peli). This assumes a nonzero
+mask. Construction of the mask, counting, formatting and I/O remain open.
 The formatter uses a fixed 96-byte local array for four decimal words
 and their separators.

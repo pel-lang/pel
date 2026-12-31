@@ -2,7 +2,7 @@ use super::inputs::{immutable, reusable};
 use super::sequence::{lookups, Lookup};
 use super::transfer::Scalar;
 use crate::ir::*;
-use crate::tree::{Binary, Endian, ResultType, Type};
+use crate::tree::{Binary, Endian, Type};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Queries {
@@ -127,28 +127,11 @@ pub(crate) fn nested(g: &Graph, op: Lookup) -> Option<Queries> {
     values.queries(values.bind(p)?)
 }
 
-fn returned(g: &Graph, at: Label) -> Option<Value> {
-    let b = &g.blocks[at];
-    let End::Return(Some(v), None) = b.end else {
-        return None;
-    };
-    if b.unwind.is_some()
-        || !b
-            .steps
-            .iter()
-            .all(|s| matches!(s.op, Op::Load(_) | Op::Len(_)) && s.error.is_none())
-    {
-        return None;
-    }
-    Some(v)
-}
-
 fn projection(g: &Graph) -> Option<Lookup> {
     let [it] = g.iterations[..] else {
         return None;
     };
     if g.body != (it.enter, 0)
-        || g.sig.result != ResultType::Value(WORD)
         || g.input_checks.is_empty()
         || g.contract.pre.len() != g.input_checks.len()
     {
@@ -159,7 +142,7 @@ fn projection(g: &Graph) -> Option<Lookup> {
     let Scalar::Slot(p) = op.needle else {
         return None;
     };
-    if !op.full || op.start != Some(0) || !immutable(g, p) || !immutable(g, op.table) {
+    if !op.returns_index || !immutable(g, p) {
         return None;
     }
     let init = &g.blocks[it.enter];
@@ -173,20 +156,7 @@ fn projection(g: &Graph) -> Option<Lookup> {
     }) {
         return None;
     }
-    let End::Jump(head) = init.end else {
-        return None;
-    };
-    let End::Branch(_, _, end) = g.blocks[head].end else {
-        return None;
-    };
-    let values = Values::new(g);
-    let &Op::Load(q) = values.op(returned(g, scans[&it.enter].action?)?)? else {
-        return None;
-    };
-    let &Op::Len(v) = values.op(returned(g, end)?)? else {
-        return None;
-    };
-    (q == it.cursor && values.input(v)? == op.table).then_some(op)
+    Some(op)
 }
 
 pub(crate) fn call(m: &Module, g: &Graph, at: (Label, usize)) -> Option<(Lookup, Queries, Value)> {
@@ -210,6 +180,9 @@ pub(crate) fn call(m: &Module, g: &Graph, at: (Label, usize)) -> Option<(Lookup,
     let values = Values::new(g);
     let queries = values.queries(key)?;
     op.table = values.input(table)?;
-    let known = reusable(g, at, callee, *id);
+    if !super::inputs::stable(g, Some(*id)) {
+        return None;
+    }
+    let known = reusable(m, g, at, *id);
     (known.len() == callee.input_checks.len()).then_some((op, queries, key))
 }

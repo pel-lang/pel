@@ -14,11 +14,6 @@ impl Writer<'_, '_> {
         let Location::Local([base, length]) = self.locations[op.table] else {
             return false;
         };
-        if let Location::Local([Var(dest), _]) = self.locations[it.cursor] {
-            if let Some(q) = crate::range::batch::nested(self.g, op) {
-                self.batch(op, q, dest, fallback);
-            }
-        }
         let key = match op.needle {
             Scalar::Slot(p) => {
                 let Location::Local([value, _]) = self.locations[p] else {
@@ -28,6 +23,28 @@ impl Writer<'_, '_> {
             }
             Scalar::Literal(n) => Num(n),
         };
+        if op.returns_index && !op.exact {
+            let first = self.b.block();
+            let found = self.b.block();
+            let search = self.b.block();
+            self.b
+                .end(Exit::If(Test(Cc::Eq, length, Num(0)), found, first));
+            self.b.at = first;
+            let value = self.b.load(base, 0, op.unit.width());
+            self.b
+                .end(Exit::If(Test(op.skip, value, key), search, found));
+            self.b.at = found;
+            self.complete(single(Num(0)));
+            self.b.at = search;
+            let rank = self.partition(op, base, key, Num(0), length);
+            self.complete(single(rank));
+            return true;
+        }
+        if let Location::Local([Var(dest), _]) = self.locations[it.cursor] {
+            if let Some(q) = crate::range::batch::nested(self.g, op) {
+                self.batch(op, q, dest, fallback);
+            }
+        }
         let (start, end) = (self.v(it.low), self.v(it.high));
         let require = |b: &mut Body, test| {
             let valid = b.block();

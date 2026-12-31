@@ -764,9 +764,6 @@ impl<'a> Parser<'a> {
             self.expect("(")?;
             let mark = self.mark();
             let alone = matches!(op, Op::Leading | Op::Trailing | Op::Swap);
-            if self.ghost && matches!(op, Op::Leading | Op::Trailing) {
-                return Err("a specification cannot use this method yet".into());
-            }
             let y = match alone {
                 true => Expr::Num(0),
                 false => self.expr(depth + 1)?,
