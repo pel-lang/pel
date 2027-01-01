@@ -1,0 +1,54 @@
+fn pass[T](v: T) -> T {
+    return v;
+}
+
+pub fn arithmetic(op: usize, a: i64, b: i64) -> (i64, error) {
+    if op == 0 { return (a + b, 0); }
+    if op == 1 { return (a - b, 0); }
+    if op == 2 { return (a * b, 0); }
+    if op == 3 { return (a / b, 0); }
+    if op == 4 { return (a % b, 0); }
+    if op == 5 { return (-a, 0); }
+    if op == 6 { return (a >> (b as usize), 0); }
+    if op == 7 { return (a << (b as usize), 0); }
+    if op == 8 { return (a.wrapping_add(b), 0); }
+    if op == 9 { return (a.wrapping_sub(b), 0); }
+    if op == 10 { return (a.wrapping_mul(b), 0); }
+    if op == 11 { return (!(a & b) ^ (a | b), 0); }
+    if op == 12 { return (pass(1 + a), 0); }
+    if op == 13 { return (a + 1, 0); }
+    if op == 14 { return ((a as i8) + (b as i16), 0); }
+    if op == 15 { return ((a as i32) - (b as i32), 0); }
+    if op == 16 { return (a.leading_zeros() as i64, 0); }
+    if op == 17 { return (a.trailing_zeros() as i64, 0); }
+    if op == 18 { return (-9223372036854775808, 0); }
+    if a < b && b > a && !(b <= a) && a != b { return (-1, 0); }
+    if a > b && b < a && !(b >= a) && a != b { return (1, 0); }
+    if a == b && a <= b && b >= a { return (0, 0); }
+    fail 9;
+}
+
+pub fn narrow(a: i64) -> (i8, error) {
+    return (a, 0);
+}
+
+pub fn unsigned_word(a: i64) -> (u64, error) {
+    return (a, 0);
+}
+
+pub fn signed_word(a: u64) -> (i64, error) {
+    return (a, 0);
+}
+
+pub fn signed_byte(a: u64) -> (i8, error) {
+    return (a, 0);
+}
+
+pub fn widen(a: i16, b: i32) -> i64 {
+    return a - b;
+}
+
+pub fn guarded(a: i64, b: i64) -> (i64, error) {
+    if b == 0 || a / b > 0 { return (-1, 0); }
+    return (a, 0);
+}

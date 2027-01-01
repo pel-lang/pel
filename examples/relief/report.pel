@@ -1,0 +1,62 @@
+use digits: format_uint;
+use io: write_all, IO_BLOCK;
+use best: Pick, pick_cell, pick_relief;
+
+const HEADER: &[u8] = "kind\trow\tcolumn\televation\tsaddle\trelief\troot\n";
+const ROW_SPACE: usize = 40;
+
+fn put(out: &mut [u8], text: &[u8]) -> (usize, error) {
+    for i in 0..text.len() { out[i] = text[i]; }
+    return (text.len(), 0);
+}
+
+fn field(out: &mut [u8], value: usize) -> (usize, error) {
+    let n = format_uint(out, value, 10)?;
+    out[n] = "\t"[0];
+    return (n + 1, 0);
+}
+
+fn elevation(out: &mut [u8], value: i16, pit: bool) -> (usize, error) {
+    let mut n: i64 = value;
+    if pit { n = 0 - n; }
+    if n < 0 {
+        out[0] = "-"[0];
+        return (1 + field(out[1..], (0 - n) as usize)?, 0);
+    }
+    return (field(out, n as usize)?, 0);
+}
+
+fn row(out: &mut [u8], pick: Pick, pit: bool, stride: usize) -> (usize, error) {
+    let mut n = 0;
+    if pit { n = put(out, "pit\t")?; } else { n = put(out, "peak\t")?; }
+    let cell = pick_cell(pick);
+    n = n + field(out[n..], cell / stride - 1)?;
+    n = n + field(out[n..], cell % stride - 1)?;
+    n = n + elevation(out[n..], pick.height, pit)?;
+    n = n + elevation(out[n..], pick.saddle, pit)?;
+    n = n + field(out[n..], pick_relief(pick))?;
+    if pick.root { out[n] = "1"[0]; } else { out[n] = "0"[0]; }
+    out[n + 1] = "\n"[0];
+    return (n + 2, 0);
+}
+
+fn emit(peaks: &[Pick], pits: &[Pick], stride: usize, limit: usize) -> error with io {
+    let mut out = allocate[u8](IO_BLOCK)?;
+    let mut at = put(out, HEADER)?;
+    let mut i = 0;
+    let mut j = 0;
+    while i + j < limit && (i < peaks.len() || j < pits.len()) {
+        if out.len() - at < ROW_SPACE {
+            write_all(1, out[..at])?;
+            at = 0;
+        }
+        if i == peaks.len() || j < pits.len() && pits[j].key > peaks[i].key {
+            at = at + row(out[at..], pits[j], true, stride)?;
+            j = j + 1;
+        } else {
+            at = at + row(out[at..], peaks[i], false, stride)?;
+            i = i + 1;
+        }
+    }
+    return write_all(1, out[..at]);
+}

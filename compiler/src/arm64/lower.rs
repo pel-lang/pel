@@ -3,6 +3,7 @@ mod division;
 mod native;
 mod ordered;
 mod scan;
+mod signed;
 mod transfer;
 use super::machine::*;
 use super::Support;
@@ -19,7 +20,7 @@ fn single(value: Arg) -> Words {
     [value, Num(0)]
 }
 
-fn pair(ty: Type) -> bool {
+pub(super) fn pair(ty: Type) -> bool {
     matches!(ty, Type::View(..) | Type::Buffer(_) | Type::Edit(_))
 }
 
@@ -195,7 +196,12 @@ impl Writer<'_, '_> {
                     } else {
                         width(sig.inputs[i])
                     };
-                    inputs[i][0] = self.b.parameter(bytes);
+                    inputs[i][0] = if !sig.by_address[i] && sig.inputs[i].signed() {
+                        let value = self.b.argument();
+                        self.extend(value, bytes)
+                    } else {
+                        self.b.parameter(bytes)
+                    };
                     if !sig.by_address[i] && pair(sig.inputs[i]) {
                         inputs[i][1] = self.b.argument();
                     }
@@ -282,6 +288,8 @@ impl Writer<'_, '_> {
     fn scalar_read(&mut self, x: Arg, ty: Type) -> Arg {
         if ty == Type::Bool {
             self.b.value(Expr::Flag(Test(Cc::Ne, x, Num(0)), 1))
+        } else if ty.signed() {
+            self.extend(x, width(ty))
         } else {
             x
         }
@@ -478,7 +486,7 @@ impl Writer<'_, '_> {
     }
 
     fn ordered(&mut self, value: Arg, lane: Lane) -> Arg {
-        if lane.order == Some(Endian::Big) && lane.unit != Unit::BYTE {
+        if lane.order == Some(Endian::Big) && lane.unit.width() > 1 {
             self.b.value(Expr::Reverse(value, lane.unit.width()))
         } else {
             value
@@ -667,14 +675,19 @@ impl Writer<'_, '_> {
             Op::Read(cell, lane) => {
                 let (base, off) = self.field(cell, lane.offset);
                 let x = self.b.load(base, off, lane.unit.width());
-                let x = self.scalar_read(x, lane.unit.value_type());
-                let y = self.ordered(x, lane);
+                let x = self.ordered(x, lane);
+                let y = self.scalar_read(x, lane.unit.value_type());
                 self.b.set(d(), Expr::Copy(y));
             }
             Op::Write(cell, lane, v) => {
                 let val = self.ordered(self.v(v), lane);
                 let (base, off) = self.field(cell, lane.offset);
                 self.b.store(base, off, lane.unit.width(), val);
+            }
+            Op::Signed(op, x, y) => self.signed(op, self.v(x), self.v(y), d(), err),
+            Op::Convert(v) => {
+                let output = self.g.regs[s.value.unwrap()].ty;
+                self.convert(self.v(v), self.g.regs[v].ty, output, d(), err);
             }
             Op::Fits(v) => {
                 if let Some(e) = err {

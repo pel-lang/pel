@@ -50,9 +50,9 @@ fn reject(source: &str, needle: &str) {
 #[test]
 fn type_and_propagation_are_explicit() {
     for (body, msg) in [
-        ("let v=le_view[bool](a)?;", "unsigned integer"),
-        ("let v=le_view[Buffer[u8]](a)?;", "unsigned integer"),
-        ("let v=le_view(a)?;", "unsigned integer"),
+        ("let v=le_view[bool](a)?;", "integer"),
+        ("let v=le_view[Buffer[u8]](a)?;", "integer"),
+        ("let v=le_view(a)?;", "integer"),
         ("let v=le_view[u32](b)?;", "byte slice"),
         ("let v=le_view[u32](a,a)?;", "one byte slice"),
         ("let v=le_view[u32](a);", "fallible"),

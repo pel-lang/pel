@@ -1,0 +1,4 @@
+fn candidate_key(relief: usize, cell: usize) -> usize
+    stack 0
+    requires relief <= 65534, cell < 33554432
+    ensures result == relief * 33554432 + (33554431 - cell);

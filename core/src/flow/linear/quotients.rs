@@ -1,5 +1,5 @@
 use super::{Cmp, Fact, Flow, Node, Row, Term};
-use crate::flow::plain;
+use crate::flow::{plain, CLOSE};
 
 fn reciprocal(scale: u128, factor: u64, limit: u128) -> Option<(u64, u128, u128)> {
     let m = u128::from(factor);
@@ -139,7 +139,7 @@ impl Flow {
         let q = self.term(Node::Div(input, by));
         let v = self.show(arg, &plain);
         let proof = format!(
-            "have scaled \"DIV ({v} * {m}) {scale} = DIV {v} {d}\" {{ apply quotient_scale \"{v}\" \"{d}\" \"{m}\" \"{scale}\" \"{excess}\" \"{blocks}\" {{ simp }} {{ simp }} {{ simp }} {{ simp }} {{ arith }} }}; note flip arith_mult_comm \"{m}\" \"{v}\"; simp [flip, table_divide, scaled]"
+            "have scaled \"DIV ({v} * {m}) {scale} = DIV {v} {d}\" {{ apply quotient_scale \"{v}\" \"{d}\" \"{m}\" \"{scale}\" \"{excess}\" \"{blocks}\" {{ simp }} {{ simp }} {{ simp }} {{ simp }} {{ {CLOSE} }} }}; note flip arith_mult_comm \"{m}\" \"{v}\"; simp [flip, table_divide, scaled]"
         );
         Some((q, proof))
     }

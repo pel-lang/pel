@@ -65,11 +65,8 @@ are byte strings, including empty strings and embedded zero bytes.
 | `SET key value` | `+OK` after publishing the snapshot |
 | `DEL key` | `:1` after deletion or `:0` for a missing key |
 
-The [connection loop](main.pel) handles short reads and consumes one
-complete frame at a time. It retains any following requests in a bounded
-input buffer. A frame can contain 132,224 bytes including headers, a
-bulk string 131,072 bytes and a key 1,024 bytes. The buffer reserves
-twice its logical capacity to keep unread bytes contiguous.
+The limits are 132,224 bytes per frame including headers, 131,072
+bytes per bulk string and 1,024 bytes per key.
 
 Invalid framing or an oversized request ends the session with an error.
 A write-side EOF with a partial request also reports an error. Earlier
@@ -78,9 +75,30 @@ within the array limit, overlong key, full database or failed update
 returns an error and leaves the connection usable. A disconnected peer
 may miss its reply.
 
-There is one blocking client at a time. An idle client or one that stops
-reading can stall the service. Only use this example with trusted local
-clients. It has no authentication, encryption, timeouts or file locking.
+## Concurrent clients
+
+The [connection loop](main.pel) serves up to 16 local clients. Each
+has a 132,224-byte input buffer and a reply buffer of the same size.
+One turn handles a nonblocking read or write and at most one command.
+While a reply is pending, the server waits for that socket to become
+writable and continues serving other clients. It resumes at the first
+unsent byte. After the reply it checks for another buffered request
+before reading again.
+
+Commands run one at a time against the shared store. Requests on one
+connection keep their order. Requests from different clients can
+interleave, even within a pipeline. A GET reply keeps the value it
+read if another client changes the key before the reply finishes.
+Snapshot publication is synchronous and can delay all clients.
+
+When all slots are busy, new connections wait in the OS backlog until
+a slot opens. A full backlog can prevent a connection. Use trusted local
+clients only. Idle clients can hold slots indefinitely. There is no
+authentication, encryption, timeout or file locking.
+
+From a source checkout, `python3 -IB core/tests/kv_clients.py -v` tests
+stalled readers and writers, slot reuse, failed updates and recovery
+in the default and `--without-search` builds.
 
 ## Snapshot behavior
 
@@ -161,6 +179,34 @@ splits the key from the value and checks the file signature, entry count,
 duplicate keys and trailing bytes. Those checks, map updates and file
 operations remain outside the proof.
 
+## Check the command reader
+
+The [`verb` function](resp.pel) returns `false` when the lengths
+differ. Otherwise it tests `(data[i] | 32) == name[i]` at every
+position. Only the command byte changes. For example, `A` matches
+`a`, but `a` does not match `A`. The same bit is set on nonletters.
+
+Keep the function as a call so that its complete body has a symbol
+in the executable.
+
+```sh
+verb_work=$(mktemp -d)
+pel define examples/kv resp.verb --exact-result --keep-call resp.verb > "$verb_work/verb.peli"
+pel build examples/kv --keep-call resp.verb --objects "$verb_work/objects" -o "$verb_work/kv"
+pel check examples/kv resp.verb --exact-result --keep-call resp.verb --out "$verb_work/proof"
+```
+
+Read the declaration before accepting it. Then check the proof
+against the object and executable from the separate build.
+
+```sh
+pel verify "$verb_work/proof" "$verb_work/verb.peli" --object "$verb_work/objects/pel.program.o" --program "$verb_work/kv"
+```
+
+This covers the result from the start of `verb` through its return.
+The caller chooses the two slices. Parsing, dispatch and the server's
+response remain open.
+
 ## Check the PING comparison
 
 In [`execute`](main.pel), the call `verb(command, "ping")` compares four
@@ -179,9 +225,9 @@ pel sites examples/kv/ping.peli --program "$ping_work/kv" --expressions --out "$
 ```
 
 Review the mapping before using it. In the AArch64 build with one
-match in `pel_local_execute`, the six instructions start at byte 92
-and end just before byte 116. The inputs `[4, null, 0]` place the
-slice address in `x4` and the byte position in `x0`. The length is
+match in `pel_local_execute`, the six instructions start at byte 100
+and end just before byte 124. The inputs `[5, null, 0]` place the
+slice address in `x5` and the byte position in `x0`. The length is
 quantified because the comparison reads no length register.
 The result goes in `x10`. If the layout changes, use the site
 selected for your executable.

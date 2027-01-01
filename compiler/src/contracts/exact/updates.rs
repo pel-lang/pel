@@ -3,7 +3,7 @@ use crate::contracts::{forward_offset, same};
 use crate::ir::{checked_success, Block, Comparison, Iteration, Label, Value};
 use crate::tree::Unit;
 
-fn ordered(test: &Term, pair: &impl Fn(&Term, &Term) -> bool) -> bool {
+pub(super) fn ordered(test: &Term, pair: &impl Fn(&Term, &Term) -> bool) -> bool {
     use Binary::*;
     match &test.node {
         Node::Binary(And, a, b) => ordered(a, pair) || ordered(b, pair),
@@ -45,6 +45,19 @@ fn possible_bits(term: &Term) -> u64 {
         Node::Binary(Binary::Bor | Binary::Xor, x, y) => possible_bits(x) | possible_bits(y),
         _ => term.ty.maximum(),
     }
+}
+
+pub(super) fn fill_input(g: &Graph, dest: usize, value: &Term) -> bool {
+    let (Type::View(unit, true), Node::Input(position)) = (g.sig.inputs[dest], &value.node) else {
+        return false;
+    };
+    g.sig.inputs.iter().enumerate().all(|(i, &ty)| {
+        if i == *position {
+            ty == unit.value_type()
+        } else {
+            ty == WORD || matches!(ty, Type::View(..))
+        }
+    })
 }
 
 pub(super) fn byte_adjustment(g: &Graph, extent: &Term, value: &Term) -> bool {

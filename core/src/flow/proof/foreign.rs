@@ -154,6 +154,22 @@ fn turned(low: bool, x: &str) -> String {
 
 const SIGNED: std::ops::Range<u8> = 10..14;
 
+pub(super) fn reads_signed_flags(code: &[Insn]) -> bool {
+    for op in code {
+        match op.scalar() {
+            Some(Scalar::Choice(.., test) | Scalar::Test(test, _)) if SIGNED.contains(&test) => {
+                return true;
+            }
+            Some(Scalar::Also(_, _, _, test, _)) => return SIGNED.contains(&test),
+            Some(
+                Scalar::Sum(_, _, true, ..) | Scalar::Logic(_, 3, ..) | Scalar::Ret | Scalar::Break,
+            ) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn condition(test: u8, low: bool, a: &str, b: &str) -> Result<(String, bool), String> {
     if SIGNED.contains(&test) {
         let (a, b) = (turned(low, a), turned(low, b));
@@ -1596,7 +1612,7 @@ impl Writer<'_> {
                     parts.push(show(value));
                 }
                 let proof = match size {
-                    3 if halves == 8 => super::batches::transfer(
+                    3 if matches!(halves, 4 | 8) => super::batches::transfer(
                         self.flow,
                         &self.law.signature,
                         own,

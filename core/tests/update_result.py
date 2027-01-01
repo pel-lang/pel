@@ -295,6 +295,172 @@ fn main() -> error {
             expected.write_text(expected.read_text().replace(change, wrong))
             self.assertFalse(self.invoke(*verify, status=1)["accepted"])
 
+    def test_wide_constant_stores_preserve_the_suffix(self):
+        for kind, value, flags in (("u8", 0, ()), ("u16", 49734, ("--without-search",))):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as home:
+                root = Path(home)
+                (root / "main.pel").write_text(f"""pub fn mark(data: &mut [{kind}], span: &[u8]) -> usize
+    requires span.len() <= data.len()
+{{
+    for i in 0..span.len() {{ data[i] = {value}; }}
+    return span.len();
+}}
+
+fn main() -> error {{
+    let mut data = local_array[{kind}](67);
+    let mut span = local_array[u8](67);
+    for i in 0..67 {{ span[i] = 123; }}
+    for n in 0..68 {{
+        for i in 0..67 {{ data[i] = i + 1; }}
+        if mark(data, span[..n]) != n {{ return 1; }}
+        for i in 0..n {{ if data[i] != {value} {{ return 2; }} }}
+        for i in n..67 {{ if data[i] != i + 1 {{ return 3; }} }}
+    }}
+    return 0;
+}}
+""")
+                program, image, proof = root / "run", root / "objects" / "pel.program.o", root / "proof"
+                self.invoke(PEL, "build", root, *flags, "--objects", image.parent, "-o", program)
+                self.invoke(program)
+                report = self.invoke(PEL, "check", root, "mark", *flags, "--exact-result", "--json", "--out", proof)
+                page = root / "expected.peli"
+                policy = f"""fn mark(data: &mut [{kind}], span: &[u8]) -> usize
+    stack 0
+    requires span.len() <= data.len()
+    ensures result == span.len(),
+        forall j in 0..span.len(): data[j] == {value},
+        forall j in span.len()..data.len(): data[j] == old(data[j]);
+"""
+                self.assertEqual(report["declaration"], policy)
+                page.write_text(policy)
+                verify = (PEL, "verify", proof, page, "--object", image, "--program", program, "--json")
+                result = self.invoke(*verify)
+                self.assertTrue(result["accepted"])
+                self.assertEqual(result["receipt"]["Image"], report["component"]["receipt"]["Image"])
+                page.write_text(policy.replace(f"== {value},", "== 7,"))
+                self.assertFalse(self.invoke(*verify, status=1)["accepted"])
+
+    def test_runtime_fills_cover_blocks_and_tails(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / "main.pel").write_text("""pub fn paint(data: &mut [u8], n: usize, tone: u8) -> usize
+    requires n <= data.len()
+{
+    for i in 0..n { data[i] = tone; }
+    return n;
+}
+
+pub fn reset(level: u16, pixels: &mut [u16]) -> usize {
+    for i in 0..pixels.len() { pixels[i] = level; }
+    return pixels.len();
+}
+
+fn main() -> error {
+    let mut data = local_array[u8](67);
+    let mut pixels = local_array[u16](67);
+    for n in 0..68 {
+        for i in 0..67 { data[i] = i; pixels[i] = i; }
+        let tone = 255 - n;
+        let level = 65535 - 257 * n;
+        if paint(data, n, tone) != n { return 1; }
+        if reset(level, pixels[..n]) != n { return 2; }
+        for i in 0..n { if data[i] != tone || pixels[i] != level { return 3; } }
+        for i in n..67 { if data[i] != i || pixels[i] != i { return 4; } }
+    }
+    return 0;
+}
+""")
+            for mode, flags in (("default", ()), ("ordinary", ("--without-search",))):
+                with self.subTest(mode=mode):
+                    program = root / mode
+                    image = root / (mode + "-objects") / "pel.program.o"
+                    proof = root / (mode + "-proof")
+                    self.invoke(PEL, "build", root, *flags, "--objects", image.parent, "-o", program)
+                    self.invoke(program)
+                    report = self.invoke(PEL, "check", root, "paint", "reset", *flags,
+                                         "--exact-result", "--json", "--out", proof)
+                    paint, reset = report["components"]
+                    self.assertIn("ensures result == n,", paint["declaration"])
+                    self.assertIn("forall j in 0..n: data[j] == tone,", paint["declaration"])
+                    self.assertIn("forall j in n..data.len(): data[j] == old(data[j])", paint["declaration"])
+                    self.assertIn("ensures result == pixels.len(),", reset["declaration"])
+                    self.assertIn("forall j in 0..pixels.len(): pixels[j] == level,", reset["declaration"])
+                    first, second = [proof / "symbols" / name / "contract.peli" for name in ("paint", "reset")]
+                    files = ["--object", image, "--program", program, "--json"]
+                    self.assertTrue(self.invoke(PEL, "verify", proof, first, second, *files)["accepted"])
+                    wrong = root / "wrong.peli"
+                    wrong.write_text(paint["declaration"].replace("== tone,", "== 0,"))
+                    refused = self.invoke(PEL, "verify", proof, wrong, second, *files, status=1)
+                    self.assertFalse(refused["components"][0]["component"]["accepted"])
+                    self.assertTrue(refused["components"][1]["component"]["accepted"])
+
+    def test_range_writes_keep_status_and_both_untouched_regions(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / "main.pel").write_text("""fn mark(flags: &mut [u8], low: usize, high: usize) -> error
+    requires low <= high, high <= flags.len()
+{
+    for k in low..high { flags[k] = 250; }
+    return 19;
+}
+
+pub fn tint(samples: &mut [u16], low: usize, high: usize, level: u16) -> error
+    requires low <= high, high <= samples.len()
+{
+    for k in low..high { samples[k] = level; }
+    return 0;
+}
+
+fn main() -> error {
+    let mut flags = local_array[u8](37);
+    let mut samples = local_array[u16](37);
+    for high in 0..38 {
+        for low in 0..high + 1 {
+            for k in 0..37 { flags[k] = k; samples[k] = k; }
+            match try mark(flags, low, high) {
+                ok { return 1; }
+                error(code) { if code != 19 { return 2; } }
+            }
+            let level = 65535 - high;
+            tint(samples, low, high, level)?;
+            for k in 0..37 {
+                if low <= k && k < high {
+                    if flags[k] != 250 || samples[k] != level { return 3; }
+                } else if flags[k] != k || samples[k] != k { return 4; }
+            }
+        }
+    }
+    return 0;
+}
+""")
+            program, image, proof = root / "run", root / "obj/pel.program.o", root / "proof"
+            keep = ("--keep-call", "main.mark")
+            self.invoke(PEL, "build", root, *keep, "-o", program, "--objects", image.parent)
+            self.invoke(program)
+            report = self.invoke(PEL, "check", root, "main.mark", "tint", *keep,
+                                 "--exact-result", "--json", "--out", proof)
+            self.assertEqual(report["program_status"], "open")
+            pages = []
+            for item, data, value, result in zip(report["components"], ("flags", "samples"),
+                                                 ("250", "level"), ("19", "0"), strict=True):
+                self.assertTrue(item["component"]["accepted"])
+                text = item["declaration"]
+                self.assertIn("-> error", text)
+                self.assertIn(f"ensures result == {result},", text)
+                self.assertIn(f"forall j in 0..low: {data}[j] == old({data}[j])", text)
+                self.assertIn(f"forall j in low..high: {data}[j] == {value}", text)
+                self.assertIn(f"forall j in high..{data}.len(): {data}[j] == old({data}[j])", text)
+                pages.append(root / (item["symbol"] + ".peli"))
+                pages[-1].write_text(text)
+            receive = [PEL, "verify", proof, *pages, "--object", image, "--program", program, "--json"]
+            self.assertTrue(self.invoke(*receive)["accepted"])
+            pages[0].write_text(pages[0].read_text().replace("result == 19", "result == 0"))
+            pages[1].write_text(pages[1].read_text().replace("0..low", "0..high"))
+            rejected = self.invoke(*receive, status=1)
+            for item in rejected["components"]:
+                self.assertFalse(item["component"]["accepted"])
+                self.assertNotIn("receipt", item["component"])
+
     def test_grouped_stores_and_scalar_tails(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)

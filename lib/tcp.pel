@@ -1,5 +1,5 @@
 use io: block_end, NO_PROGRESS;
-use tcp_flags: IPV4_HEADER, MSG_NOSIGNAL;
+use tcp_flags: IPV4_HEADER, MSG_NOSIGNAL, O_NONBLOCK, EAGAIN, ECONNABORTED, poll_rows;
 
 const AF_INET: u32 = 2;
 const SOCK_STREAM: u32 = 1;
@@ -7,6 +7,21 @@ const SHUT_WR: u32 = 1;
 const F_SETFD: u32 = 2;
 const FD_CLOEXEC: u32 = 1;
 const IPV4_SIZE: usize = 16;
+const F_SETFL: u32 = 4;
+const WOULD_BLOCK: usize = EAGAIN;
+const MAX_PEERS: usize = 4096;
+const POLLIN: u16 = 1;
+const POLLOUT: u16 = 4;
+const POLLERR: u16 = 8;
+const POLLHUP: u16 = 16;
+const POLLNVAL: u16 = 32;
+
+struct Ready[S] {
+    listener: bool,
+    peer: Peer[S],
+    readable: bool,
+    writable: bool,
+}
 
 seal {
     affine struct Listener { fd: u32 }
@@ -63,36 +78,48 @@ seal {
         return 0;
     }
 
-    fn listen_ipv4(address: usize, port: usize, backlog: usize) -> (Listener, error) with io finally close_listener {
+    private fn bound_socket(address: usize, port: usize, backlog: usize) -> (u32, error) with io {
         if backlog > 0x7fffffff { fail 22; }
         let mut target = local_array[u8](IPV4_SIZE);
         endpoint(target, address, port)?;
         let fd = close_on_exec(socket(AF_INET, SOCK_STREAM, 0)?)?;
         match try bind_and_listen(fd, target, backlog) {
-            ok { return (Listener { fd: fd }, 0); }
+            ok { return (fd, 0); }
             error(code) { fail close_failed(fd, code); }
         }
     }
 
-    fn local_port(listener: &Listener) -> (usize, error) with io {
+    fn listen_ipv4(address: usize, port: usize, backlog: usize) -> (Listener, error) with io finally close_listener {
+        return (Listener { fd: bound_socket(address, port, backlog)? }, 0);
+    }
+
+    private fn bound_port(fd: u32) -> (usize, error) with io {
         let mut address = local_array[u8](IPV4_SIZE);
         let mut length = local_array[u8](4);
         length[0: le u32] = address.len();
-        getsockname(listener.fd, address, length)?;
+        getsockname(fd, address, length)?;
         if length[0: le u32] != address.len() || address[0: le u16] != IPV4_HEADER { fail 5; }
         return (address[2: be u16], 0);
     }
 
-    fn accept_stream(listener: &mut Listener) -> (Stream, error) with io finally close_stream {
+    fn local_port(listener: &Listener) -> (usize, error) with io {
+        return (bound_port(listener.fd)?, 0);
+    }
+
+    private fn accepted_socket(listener: u32) -> (u32, error) with io {
         let mut address = local_array[u8](IPV4_SIZE);
         let mut length = local_array[u8](4);
         while true {
             length[0: le u32] = address.len();
-            match try accept(listener.fd, address, length) {
-                ok(fd) { return (Stream { fd: close_on_exec(fd)? }, 0); }
+            match try accept(listener, address, length) {
+                ok(fd) { return (close_on_exec(fd)?, 0); }
                 error(code) { if code != 4 { fail code; } }
             }
         }
+    }
+
+    fn accept_stream(listener: &mut Listener) -> (Stream, error) with io finally close_stream {
+        return (Stream { fd: accepted_socket(listener.fd)? }, 0);
     }
 
     fn connect_ipv4(address: usize, port: usize) -> (Stream, error) with io finally close_stream {
@@ -106,28 +133,38 @@ seal {
         }
     }
 
-    fn read_stream(stream: &mut Stream, out: &mut [u8]) -> (usize, error) with io {
-        if out.len() == 0 { return (0, 0); }
+    private fn receive_once(fd: u32, out: &mut [u8]) -> (usize, error) with io {
         let end = block_end(0, out.len());
         while true {
-            match try recv(stream.fd, out[..end], 0) {
+            match try recv(fd, out[..end], 0) {
                 ok(n) { return (n, 0); }
                 error(code) { if code != 4 { fail code; } }
             }
         }
     }
 
+    private fn send_once(fd: u32, data: &[u8]) -> (usize, error) with io {
+        let end = block_end(0, data.len());
+        while true {
+            match try send(fd, data[..end], MSG_NOSIGNAL) {
+                ok(n) {
+                    if n == 0 { fail NO_PROGRESS; }
+                    return (n, 0);
+                }
+                error(code) { if code != 4 { fail code; } }
+            }
+        }
+    }
+
+    fn read_stream(stream: &mut Stream, out: &mut [u8]) -> (usize, error) with io {
+        if out.len() == 0 { return (0, 0); }
+        return (receive_once(stream.fd, out)?, 0);
+    }
+
     fn write_stream(stream: &mut Stream, data: &[u8]) -> error with io {
         let mut done = 0;
         while done < data.len() {
-            let end = block_end(done, data.len());
-            match try send(stream.fd, data[done..end], MSG_NOSIGNAL) {
-                ok(n) {
-                    if n == 0 { return NO_PROGRESS; }
-                    done = done + n;
-                }
-                error(code) { if code != 4 { return code; } }
-            }
+            done = done + send_once(stream.fd, data[done..])?;
         }
         return 0;
     }
@@ -135,5 +172,197 @@ seal {
     fn shutdown_write(stream: &mut Stream) -> error with io {
         shutdown(stream.fd, SHUT_WR)?;
         return 0;
+    }
+
+    zero struct Peer[S] {
+        slot: usize,
+        generation: usize,
+    }
+
+    zero struct Client {
+        fd: u32,
+        interest: u16,
+        generation: usize,
+    }
+
+    affine struct Server[S] {
+        listener: u32,
+        clients: Buffer[Client],
+        rows: Buffer[u8],
+        watched: Buffer[Peer[S]],
+        active: usize,
+        issued: usize,
+        next: usize,
+        count: usize,
+    }
+
+    private fn close_server[S](server: &mut Server[S]) -> error with io {
+        let mut first = 0;
+        for i in 0..server.clients.len() {
+            if server.clients[i].generation != 0 {
+                match try socket_close(server.clients[i].fd) {
+                    ok {}
+                    error(code) { if first == 0 { first = code; } }
+                }
+            }
+        }
+        match try socket_close(server.listener) {
+            ok {}
+            error(code) { if first == 0 { first = code; } }
+        }
+        return first;
+    }
+
+    private fn nonblocking(fd: u32) -> (u32, error) with io {
+        match try fcntl(fd, F_SETFL, O_NONBLOCK) {
+            ok { return (fd, 0); }
+            error(code) { fail close_failed(fd, code); }
+        }
+    }
+
+    generative fn serve_ipv4[S](address: usize, port: usize, backlog: usize, capacity: usize) -> (Server[S], error) with io finally close_server[S] {
+        if capacity == 0 || capacity > MAX_PEERS { fail 22; }
+        let clients = allocate[Client](capacity)?;
+        let rows = allocate[u8](8 * capacity)?;
+        let watched = allocate[Peer[S]](capacity)?;
+        let fd = nonblocking(bound_socket(address, port, backlog)?)?;
+        return (Server[S] {
+            listener: fd, clients: move(clients), rows: move(rows), watched: move(watched),
+            active: 0, issued: 0, next: 0, count: 0,
+        }, 0);
+    }
+
+    fn server_port[S](server: &Server[S]) -> (usize, error) with io {
+        return (bound_port(server.listener)?, 0);
+    }
+
+    fn peer_slot[S](peer: &Peer[S]) -> usize {
+        return peer.slot;
+    }
+
+    private fn present[S](server: &Server[S], peer: &Peer[S]) -> bool {
+        return peer.slot < server.clients.len() && peer.generation != 0 &&
+            server.clients[peer.slot].generation == peer.generation;
+    }
+
+    fn accept_ready[S](server: &mut Server[S]) -> (Peer[S], error) with io {
+        if server.active == server.clients.len() { fail WOULD_BLOCK; }
+        let generation = server.issued + 1;
+        for i in 0..server.clients.len() {
+            if server.clients[i].generation == 0 {
+                match try accepted_socket(server.listener) {
+                    ok(fd) {
+                        let handle = nonblocking(fd)?;
+                        server.clients[i].fd = handle;
+                        server.clients[i].interest = POLLIN;
+                        server.clients[i].generation = generation;
+                        server.issued = generation;
+                        server.active = server.active + 1;
+                        return (Peer[S] { slot: i, generation: generation }, 0);
+                    }
+                    error(code) {
+                        if code == ECONNABORTED { fail WOULD_BLOCK; }
+                        fail code;
+                    }
+                }
+            }
+        }
+        fail WOULD_BLOCK;
+    }
+
+    fn set_interest[S](server: &mut Server[S], peer: &Peer[S], reading: bool, writing: bool) -> error {
+        if !present(server, peer) { return 9; }
+        let mut flags = 0;
+        if reading { flags = POLLIN; }
+        if writing { flags = flags | POLLOUT; }
+        server.clients[peer.slot].interest = flags;
+        return 0;
+    }
+
+    fn receive_ready[S](server: &mut Server[S], peer: &Peer[S], out: &mut [u8]) -> (usize, error) with io {
+        if !present(server, peer) { fail 9; }
+        if out.len() == 0 { fail 22; }
+        return (receive_once(server.clients[peer.slot].fd, out)?, 0);
+    }
+
+    fn send_ready[S](server: &mut Server[S], peer: &Peer[S], data: &[u8]) -> (usize, error) with io {
+        if !present(server, peer) { fail 9; }
+        if data.len() == 0 { return (0, 0); }
+        return (send_once(server.clients[peer.slot].fd, data)?, 0);
+    }
+
+    fn retire[S](server: &mut Server[S], peer: &Peer[S]) -> error with io {
+        if !present(server, peer) { return 9; }
+        let fd = server.clients[peer.slot].fd;
+        server.clients[peer.slot].generation = 0;
+        server.active = server.active - 1;
+        socket_close(fd)?;
+        return 0;
+    }
+
+    private fn watch[S](server: &mut Server[S], peer: Peer[S], fd: u32, flags: u16) -> error {
+        let index = server.count;
+        let pos = index * 8;
+        server.rows[pos: le u32] = fd;
+        server.rows[pos + 4: le u16] = flags;
+        server.rows[pos + 6: le u16] = 0;
+        server.watched[index] = peer;
+        server.count = index + 1;
+        return 0;
+    }
+
+    private fn refresh[S](server: &mut Server[S]) -> error with io {
+        server.next = 0;
+        server.count = 0;
+        let n = server.clients.len();
+        if server.active < n {
+            let fd = server.listener;
+            watch(server, Peer[S] { slot: n, generation: 0 }, fd, POLLIN)?;
+        }
+        for i in 0..n {
+            let generation = server.clients[i].generation;
+            let flags = server.clients[i].interest;
+            if generation != 0 && flags != 0 {
+                let fd = server.clients[i].fd;
+                watch(server, Peer[S] { slot: i, generation: generation }, fd, flags)?;
+            }
+        }
+        let count = server.count;
+        server.count = 0;
+        while true {
+            match try poll_rows(server.rows, count) {
+                ok(ready) {
+                    if ready != 0 {
+                        server.count = count;
+                        return 0;
+                    }
+                }
+                error(code) { if code != 4 { return code; } }
+            }
+        }
+    }
+
+    fn wait_ready[S](server: &mut Server[S]) -> (Ready[S], error) with io {
+        while true {
+            if server.next == server.count { refresh(server)?; }
+            let index = server.next;
+            server.next = index + 1;
+            let events = server.rows[index * 8 + 6: le u16];
+            if events == 0 { continue; }
+            let peer = server.watched[index];
+            if peer.generation != 0 && !present(server, peer) { continue; }
+            if (events & POLLNVAL) != 0 { fail 9; }
+            if peer.generation == 0 {
+                if server.active == server.clients.len() { continue; }
+                return (Ready[S] { listener: true, peer: peer, readable: true, writable: false }, 0);
+            }
+            let flags = server.clients[peer.slot].interest;
+            let ended = (events & (POLLERR | POLLHUP)) != 0;
+            let reading = (flags & POLLIN) != 0 && (ended || (events & POLLIN) != 0);
+            let writing = (flags & POLLOUT) != 0 && (ended || (events & POLLOUT) != 0);
+            if reading || writing {
+                return (Ready[S] { listener: false, peer: peer, readable: reading, writable: writing }, 0);
+            }
+        }
     }
 }

@@ -233,6 +233,35 @@ ignores the sender's copies of the declaration, policy and executable.
 As above, review the translation or include the local preparation tools
 in the trust boundary.
 
+### Check two separate regions
+
+The `routed` predicate covers two code regions. The submitted image
+prefixes each region with two little-endian 32-bit words giving its
+offset from the lower address and its length. The receipt's `Bytes`
+includes these headers. Use `Regions` to see how many instruction bytes
+were checked for each symbol.
+
+The claim requires a viable entry, a return from the caller and the
+same stack bound under the disturbance assumptions described below.
+It holds for every sequence of bytes of the intervening length. The
+whole span must be loaded and protected against writes. The return
+address must lie outside it. These conditions do not establish any
+independent property of functions in the gap.
+
+For a local caller declared in `storage.peli` and a helper named
+`pel_local_blocks`, you can prepare the statement without a submission.
+
+```sh
+python3 -IB core/offer.py claim storage.peli approved-call --routed pel_local_blocks --program app
+python3 -IB core/check/submission.py --identify approved-call --show
+```
+
+Check the caller offset, both lengths and the gap. Review the input,
+memory, stack and result conditions in the statement. For offline
+replay use `--regions app SYMBOL1,SYMBOL2` in increasing address order.
+The same proof can apply after a change in the gap. Always match the
+receipt's `Linked` field against the program you intend to use.
+
 ### Prepare an interval claim for offline use
 
 Choose two adjacent symbols in your unstripped executable in increasing

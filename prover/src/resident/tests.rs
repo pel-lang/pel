@@ -203,3 +203,29 @@ fn a_replaced_import_changes_the_simplifier_even_when_its_claims_stay_the_same()
     assert!(Arc::ptr_eq(&saved, &shelf.prior.items["witness"]));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_local_theorem_cannot_supply_a_reference_to_an_import() {
+    let dir = std::env::temp_dir().join(format!("pel-named-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut shelf = Shelf::default();
+    let fact = "theorem supplier: !p q. p ==> q ==> p proof intro; assumption qed";
+    let library = std::thread::spawn(move || {
+        let mut script = Script::new().unwrap();
+        script.load(fact).unwrap();
+        crate::library::save(&script, &Default::default(), &[], &[], &Default::default())
+    })
+    .join()
+    .unwrap();
+    let use_it = r#"theorem witness: !p q. q ==> p ==> p proof intro; apply supplier "p" "q" >> assumption qed"#;
+    let local = format!("{fact}\n{use_it}");
+    let expected = run(&mut shelf, &dir, &local, false).unwrap();
+    let first = in_context(&mut shelf, &dir, use_it, true, Some(&library)).unwrap();
+    assert!(std::str::from_utf8(&first).unwrap().contains("NAMED supplier\n"));
+    assert_ne!(first, expected);
+    let saved = Arc::clone(&shelf.prior.items["witness"]);
+    assert_eq!(in_context(&mut shelf, &dir, use_it, true, Some(&library)), Ok(first));
+    assert!(Arc::ptr_eq(&saved, &shelf.prior.items["witness"]));
+    assert_eq!(run(&mut shelf, &dir, &local, true), Ok(expected));
+    std::fs::remove_dir_all(dir).unwrap();
+}

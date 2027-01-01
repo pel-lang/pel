@@ -54,7 +54,12 @@ impl Instances {
                     ));
                 }
             }
-            indices.insert(f.name.clone(), id);
+            if indices.insert(f.name.clone(), id).is_some() {
+                return Err(format!(
+                    "line {}: duplicate function instance '{}'",
+                    f.line, f.name
+                ));
+            }
             queue.push(Arc::new(Self::layout(f, &source.records)?));
         }
         for (f, sig) in source.functions.iter().zip(&queue) {
@@ -78,8 +83,7 @@ impl Instances {
                 }
                 _ => false,
             };
-            if f.generative
-                || finalizer.cleanup.is_some()
+            if finalizer.cleanup.is_some()
                 || finalizer.effects > f.effects
                 || finalizer.result != ResultType::Status
                 || !compatible

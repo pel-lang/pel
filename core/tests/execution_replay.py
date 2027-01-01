@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from author.execution import Execution
 from author.watch import Dependencies
-from verify import OUTPUT, ROOT, Rejected, Worker, basis, check_again, child, digest
+from verify import OUTPUT, ROOT, Rejected, Session, Worker, basis, check_again, child, digest
 
 
 BIN = ROOT / "target/release"
@@ -192,6 +192,25 @@ class ExecutionReplay(unittest.TestCase):
         self.assertEqual(made[0]["receipt"]["Image"], fresh[0]["receipt"]["Image"])
         self.assertNotEqual(made[0]["reference"], fresh[0]["reference"])
 
+    def test_reciprocal_range_uses_the_ordered_difference(self):
+        source = b"""fn groups(start: usize, stop: usize) -> usize
+    requires start <= stop, stop <= 512
+    ensures result == (stop - start) / 10
+{
+    return (stop - start) / 10;
+}
+"""
+        with patch.dict("os.environ", PEL_SCALE="1"), Execution(
+            BIN, ROOT / "prover/theories", CHECKER, group=True, cache=None
+        ) as session:
+            image, instructions = session.compiler.render(("body.bin", "body.txt"), "compile", source, OUTPUT)
+            self.assertIn(b"Dp3 1 6 0", instructions)
+            self.assertTrue(session.check(source, image, self.work / "groups")["Python"])
+            unordered = source.replace(b"start <= stop, ", b"")
+            unchecked, _ = session.compiler.render(("body.bin", "body.txt"), "compile", unordered, OUTPUT)
+            with self.assertRaisesRegex(Rejected, "cannot prove subtraction"):
+                session.check(unordered, unchecked)
+
     def test_bounded_arithmetic_preserves_the_original_evaluations(self):
         source = b"""fn blend(dst: &mut [u8], left: &[u8], right: &[u8]) -> usize
     requires left.len() <= dst.len(), left.len() <= right.len()
@@ -264,6 +283,18 @@ class ExecutionReplay(unittest.TestCase):
                 session.receive(bad, proof, image=image)
             with self.assertRaises(Rejected):
                 session.check(bad, build(bad)[0])
+
+    def test_direct_and_interface_proofs_keep_separate_workers(self):
+        source = b"fn half(n: usize) -> usize ensures result == n / 2 { return n / 2; }"
+        page = b"fn half(n: usize) -> usize stack 0 ensures result == n / 2;"
+        with Session(BIN, ROOT / "prover/theories", CHECKER, group=True, cache=None) as session:
+            seen = {}
+            for policy, hits in ((None, 0), (page, 0), (None, 5), (page, 5)):
+                receipt = session.check(source, interface=policy)
+                self.assertTrue(receipt["OK"] and receipt["Python"])
+                self.assertEqual(receipt["PythonModelHits"], hits)
+                self.assertEqual(receipt["Files"], 10 if policy is None else 12)
+                self.assertEqual(receipt["Steps"], seen.setdefault(policy, receipt["Steps"]))
 
     def test_worker_pins_roles_and_clears_failed_replays(self):
         with Execution(BIN, ROOT / "prover/theories", CHECKER, group=True, cache=None) as session:

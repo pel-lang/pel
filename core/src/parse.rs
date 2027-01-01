@@ -1312,17 +1312,14 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        if self.tokens.get(self.pos + 1).is_none_or(|t| t.1 != "(") {
+        if !self.follows("(") || !identifier(self.token()) {
             if name.is_some() {
                 return Err(format!("expected a fold, found '{}'", self.token()));
             }
             return Ok(None);
         }
         let Some((fold, _)) = self.folds.iter().find(|(f, _)| f.name == self.token()) else {
-            if name.is_none()
-                && (matches!(self.token(), "old" | "address" | "(" | "!" | "if")
-                    || self.known(self.token()).is_some())
-            {
+            if name.is_none() && (self.token() == "address" || self.known(self.token()).is_some()) {
                 return Ok(None);
             }
             return Err(format!("unknown fold '{}'", self.ident()?));

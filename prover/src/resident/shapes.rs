@@ -154,7 +154,7 @@ impl Shapes {
         }
         let id = match kind {
             'c' => self.ty(&const_type(name)?),
-            'f' => self.fact(facts.get(name)?),
+            'f' => self.fact(facts.get(name).filter(|th| crate::units::imported(name, th))?),
             'd' | 't' => match self.declaration(name)? {
                 Event::Define(_, t) if *kind == 'd' => self.term(&t),
                 Event::TypeDef {

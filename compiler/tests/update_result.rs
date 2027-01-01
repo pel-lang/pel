@@ -130,6 +130,38 @@ fn full_extent_fills_and_checked_lane_widths() {
     assert!(project(&masked.replace("&255", "")).is_err());
 }
 
+#[test]
+fn a_runtime_fill_tracks_its_element_input_and_full_frame() {
+    let source = "pub fn apply(j:u8, dst:&mut[u8], n:usize)->usize
+        requires n <= dst.len()
+        { for i in 0..n {let sample = j; dst[i]=sample;} return n; }";
+    for kind in ["u8", "u16", "u32"] {
+        let page = project(&source.replace("u8", kind)).unwrap();
+        let expected = format!(
+            "fn apply(j: {kind}, dst: &mut [{kind}], n: usize) -> usize
+    stack 0
+    requires n <= dst.len()
+    ensures result == n,
+        forall jj in 0..n: dst[jj] == j,
+        forall jj in n..dst.len(): dst[jj] == old(dst[jj]);
+"
+        );
+        assert_eq!(page, expected);
+        let witness = proposal::from_policy(&page).unwrap();
+        assert!(witness.contains("dst[i] = j;"), "{witness}");
+    }
+    for (from, to) in [
+        ("requires n <= dst.len()", ""),
+        ("return n", "return dst.len()"),
+        ("dst[i]=sample", "dst[i]=sample; dst[i]=0"),
+        ("j:u8", "j:u16"),
+        ("0..n", "1..n"),
+    ] {
+        let changed = source.replace(from, to);
+        assert!(project(&changed).is_err(), "{changed}");
+    }
+}
+
 const SHIFT: &str = "const BASE: usize = 91;
 pub fn apply(samples: &mut [u8]) -> usize
     requires forall p in 0..samples.len(): samples[p] >= BASE

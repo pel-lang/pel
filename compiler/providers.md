@@ -21,6 +21,21 @@ At fallthrough, break, continue, return or propagated failure, close the affecte
 
 The compiler emits ordinary calls and control flow before checking ownership and loans. Failure edges can share a suffix while earlier ownership stays unchanged. A transfer of a preexisting owner disables sharing across that change. An owned result has temporary storage until every required finalizer succeeds.
 
+## A fresh identity for a scoped owner
+
+When each acquisition creates its own handle space, declare a `generative fn acquire[S]` in the seal with result `(Owner[S], error) finally finish[S]`. The finalizer takes `&mut Owner[S]`. Introduce a [local identity](README.md#local-identities-and-sealed-records) at the call.
+
+```pel
+using first = brand A in acquire(left, 1, 0)?;
+using second = brand B in acquire(right, 2, 0)?;
+let key = ticket(first);
+update[A](first, key)?;
+```
+
+The brand supplies the first type argument. Later arguments can be explicit or inferred from inputs. Here `key` has type `Ticket[A]`, so `update(second, key)` fails to type-check. The owner and its brand are scoped to the enclosing block. A function cannot return a handle indexed by that local brand.
+
+Use `affine struct Owner[S]` when copying the owner would duplicate a right or an obligation to release a resource, even if its fields are all integers. The brand distinguishes owners. The affine declaration controls copying. A `using` binding lends the owner exclusively until cleanup.
+
 ## Storage choices
 
 The [breadth-first traversal](programs/breadth.pel) uses a distance table and two alternating frontiers. It calls [push](programs/push.pel) for geometric growth. A parameter such as `P` can be borrowed as `&mut P` when it selects a record. Use `scoped fn` for an acquisition parameter and pass an operation such as `fn claim[B,usize]` with concrete type arguments at the use site. Forwarding an existing operation requires no new type arguments. The checker includes the lifetime mode, nominal types, effects and error channel even for an unused parameter.

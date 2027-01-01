@@ -262,6 +262,111 @@ fn main() -> error {
         refused = self.pel("check", project, "listen_port", *flags, "--contract", expected, status=1)
         self.assertFalse(refused["component"]["accepted"])
 
+    def test_record_predicate_and_nonadjacent_scalar_calls(self):
+        project = self.work / "pages"
+        project.mkdir()
+        source = """fn storage(size: usize, extra: usize) -> usize
+    requires size <= 65535, extra >= 8, extra <= 4096
+{
+    return extra + 512 * blocks(size);
+}
+
+fn prefix(tag: usize) -> usize {
+    if tag == 0 { return 12; }
+    return 20;
+}
+
+struct Packet { bytes: usize, path: usize, height: usize, quota: usize }
+fn fits(packet: Packet) -> bool {
+    return packet.bytes <= 65535 && blocks(packet.bytes) <= packet.quota;
+}
+
+fn blocks(size: usize) -> usize
+    requires size <= 65535
+{
+    return (size + 511) / 512;
+}
+
+fn main() -> error {
+    if storage(4097, prefix(0)) != 4620 { return 1; }
+    if storage(0, prefix(1)) != 20 { return 2; }
+    if !fits(Packet { path: 0, height: 2, bytes: 513, quota: 2 }) { return 3; }
+    if fits(Packet { path: 1, height: 5, bytes: 65536, quota: 200 }) { return 4; }
+    return 0;
+}
+"""
+        entry = project / "main.pel"
+        entry.write_text(source)
+        retained = ("main.blocks", "main.storage", "main.prefix", "main.fits")
+        keep = [arg for name in retained for arg in ("--keep-call", name)]
+
+        def build(name):
+            exe = self.work / name
+            subprocess.run([PEL, "build", project, *keep, "-o", exe], check=True, timeout=90)
+            return exe
+
+        native = build("account")
+        subprocess.run([native], check=True, timeout=10)
+        for name in ("storage", "fits"):
+            args = (project, "main." + name, *keep, "--through", "main.blocks")
+            proof = self.work / (name + "-proof")
+            draft = self.pel("define", *args)
+            goals = self.pel("goals", *args, status=1)
+            self.assertFalse(draft["verified"] or goals["verified"])
+            self.assertEqual(draft["declaration"], goals["declaration"])
+            report = self.pel("check", *args, "--out", proof)
+            self.assertEqual(report["program_status"], "open")
+            self.assertEqual(report["declaration"], draft["declaration"])
+            self.assertEqual((proof / "program").read_bytes(), native.read_bytes())
+            result = report["component"]
+            self.assertTrue(result["accepted"])
+            caller, helper = result["caller"], result["helper"]
+            self.assertEqual((caller, helper), ("pel_local_" + name, "pel_local_blocks"))
+            receipt = result["receipt"]
+            self.assertEqual(receipt["Predicate"], "routed")
+            self.assertEqual({r["Symbol"] for r in receipt["Regions"]}, {caller, helper})
+            if name == "fits":
+                self.assertIn("packet[0]", report["declaration"])
+                continue
+            first, second = receipt["Regions"]
+            self.assertLess(first["Bytes"], second["Offset"])
+            claim = self.work / "storage.peli"
+            claim.write_text(report["declaration"])
+            replay = ("verify", proof, claim, "--through", helper, "--program")
+            answer = self.pel(*replay, native, "--python")
+            self.assertTrue(answer["accepted"] and answer["python"])
+            self.assertEqual(answer["receipt"], receipt)
+            profile = self.work / "regions"
+            subprocess.run([sys.executable, "-IB", ROOT / "core/offer.py", "claim", claim, profile,
+                            "--routed", helper, "--program", native], check=True, timeout=60)
+            reader = ROOT / "target/release/pel-accept"
+            chosen = json.loads(subprocess.check_output([reader, "--identify", profile], timeout=60))
+            self.assertEqual(chosen["Claim"], receipt["Claim"])
+            self.assertFalse(chosen["Accepted"])
+            entry.write_text(source.replace("return 20;", "return 24;").replace("!= 20", "!= 24"))
+            edited = build("new-header")
+            subprocess.run([edited], check=True, timeout=10)
+            updated = self.pel(*replay, edited)
+            self.assertTrue(updated["accepted"])
+            self.assertNotEqual(updated["receipt"]["Linked"], receipt["Linked"])
+            self.assertEqual(updated["receipt"]["Image"], receipt["Image"])
+            for old, new in [("511", "510"), ("extra + 512", "extra + 256")]:
+                entry.write_text(source.replace(old, new))
+                other = build("new-body")
+                self.assertFalse(self.pel(*replay, other, status=1)["accepted"])
+            entry.write_text(source)
+            changed = report["declaration"].replace("511", "500")
+            self.assertNotEqual(changed, report["declaration"])
+            claim.write_text(changed)
+            self.assertFalse(self.pel(*replay, native, status=1)["accepted"])
+            refused = self.work / "refused"
+            failure = self.pel("check", *args, "--contract", claim, "--out", refused, status=1)
+            self.assertFalse(failure["component"]["accepted"] or refused.exists())
+            bad = self.pel("check", project, "main.storage", *keep, "--through", "main.prefix", status=1)
+            self.assertFalse(bad["component"]["accepted"])
+            bad = self.pel("check", project, "main.storage", *keep, "--through", "wrong.blocks", status=1)
+            self.assertFalse(bad["component"]["accepted"])
+
     def test_proposed_stack_and_failed_selection(self):
         suggestion = self.pel("define", PROJECT, "phnum", "--exact-result")
         self.assertIn("--through count_offset", suggestion["object_issue"])

@@ -57,6 +57,10 @@ fn bits(cond: Cc) -> u32 {
         Cc::Lo => 3,
         Cc::Hi => 8,
         Cc::Ls => 9,
+        Cc::Ge => 10,
+        Cc::Lt => 11,
+        Cc::Gt => 12,
+        Cc::Le => 13,
     }
 }
 
@@ -69,6 +73,7 @@ enum Source {
 }
 
 struct Emit<'a> {
+    name: &'a str,
     image: &'a mut Object,
     frame: Frame,
     jumps: Vec<(usize, Label, bool)>,
@@ -90,7 +95,9 @@ impl Emit<'_> {
         });
         match kind {
             Kind::Branch26 => self.put(word, Effect::Boundary),
-            Kind::Page21 | Kind::PageOff12 => self.put(word, Effect::Register),
+            Kind::Page21 | Kind::PageOff12 | Kind::CodePage21 | Kind::CodePageOff12 => {
+                self.put(word, Effect::Register)
+            }
         }
     }
 
@@ -363,10 +370,17 @@ impl Emit<'_> {
                     Effect::Register,
                 );
             }
-            (Alu::Lsr, Num(n)) => self.put(
-                0xd340fc00 | ((n as u32) & 63) << 16 | x << 5 | d,
-                Effect::Register,
-            ),
+            (Alu::Lsr | Alu::Asr, Num(n)) => {
+                let base = if op == Alu::Asr {
+                    0x9340fc00
+                } else {
+                    0xd340fc00
+                };
+                self.put(
+                    base | ((n as u32) & 63) << 16 | x << 5 | d,
+                    Effect::Register,
+                );
+            }
             _ => {
                 let y = self.read(b, 13);
                 let word = match op {
@@ -374,14 +388,17 @@ impl Emit<'_> {
                     Alu::Sub => 0xcb000000,
                     Alu::Mul => 0x9b007c00,
                     Alu::High => 0x9bc07c00,
+                    Alu::SHigh => 0x9b407c00,
                     Alu::Carry => {
                         self.put(0xab00001f | y << 16 | x << 5, Effect::Flags);
                         self.put(0x9a9f37e0 | d, Effect::Register);
                         return;
                     }
                     Alu::Div => 0x9ac00800,
+                    Alu::SDiv => 0x9ac00c00,
                     Alu::Lsl => 0x9ac02000,
                     Alu::Lsr => 0x9ac02400,
+                    Alu::Asr => 0x9ac02800,
                     Alu::And => 0x8a000000,
                     Alu::Or => 0xaa000000,
                     Alu::Xor => 0xca000000,
@@ -435,6 +452,11 @@ impl Emit<'_> {
         match op {
             Expr::Copy(a) => self.assign(d, self.source(a)),
             Expr::Materialize(n) => self.number(d, n),
+            Expr::Sibling(suffix) => {
+                let name = format!("{}{suffix}", self.name);
+                self.relocated(0x90000000 | d, &name, Kind::CodePage21);
+                self.relocated(0x91000000 | d << 5 | d, &name, Kind::CodePageOff12);
+            }
             Expr::Static(id) => {
                 let name = self.image.constants[id].name.clone();
                 self.relocated(0x90000000 | d, &name, Kind::Page21);
@@ -494,6 +516,11 @@ impl Emit<'_> {
                 self.put(0xdac01000 | x << 5 | d, Effect::Register);
             }
             Expr::Load(addr, width) => self.access(addr, width, d, true),
+            Expr::Extend(a, width) => {
+                let r = self.read(a, 12);
+                let end = (width * 8 - 1) as u32;
+                self.put(0x93400000 | end << 10 | r << 5 | d, Effect::Register);
+            }
             Expr::Reverse(a, width) => {
                 let r = self.read(a, 12);
                 let word = match width {
@@ -705,6 +732,14 @@ fn loads(b: &Block) -> impl Iterator<Item = Reg> + '_ {
     })
 }
 
+fn memory_instructions(text: &[u8]) -> usize {
+    text.as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|word| u32::from_le_bytes(**word) & 0x0a00_0000 == 0x0800_0000)
+        .count()
+}
+
 #[derive(Default)]
 struct Cost {
     sizes: Vec<usize>,
@@ -734,29 +769,50 @@ impl Cost {
         Ok(cost)
     }
 
-    fn accepts(&self, candidate: &Self, same_blocks: bool) -> bool {
+    fn accepts(
+        &self,
+        candidate: &Self,
+        same_blocks: bool,
+        forwarded: Option<&std::collections::BTreeSet<(Label, Reg)>>,
+    ) -> bool {
         candidate.stack <= self.stack
-            && candidate.reads == self.reads
+            && match forwarded {
+                Some(removed) => {
+                    candidate.reads.len() + removed.len() == self.reads.len()
+                        && self
+                            .reads
+                            .iter()
+                            .filter(|id| !removed.contains(id))
+                            .eq(&candidate.reads)
+                }
+                None => candidate.reads == self.reads,
+            }
             && (!same_blocks
                 || (candidate.sizes.len() == self.sizes.len()
                     && candidate.sizes.iter().zip(&self.sizes).all(|(a, b)| a <= b)))
     }
 }
 
-pub(super) fn cheaper_projection(image: &mut Object, original: &Body, projected: &Body) -> bool {
-    let mut measure = |body: &Body| {
-        let mut candidate = body.clone();
-        super::ssa::run(&mut candidate, true);
-        let checked = prepare_search(&mut candidate);
-        let mut trial = Object {
-            constants: std::mem::take(&mut image.constants),
-            ..Default::default()
-        };
-        let cost = Cost::measure(&mut trial, candidate, &checked);
-        image.constants = trial.constants;
-        cost.ok().map(|cost| (trial.text.len(), cost.stack))
+fn trial_layout(image: &mut Object, body: &Body) -> Option<(usize, usize)> {
+    let mut candidate = body.clone();
+    super::ssa::run(&mut candidate, true);
+    let checked = prepare_search(&mut candidate);
+    let mut trial = Object {
+        constants: std::mem::take(&mut image.constants),
+        ..Default::default()
     };
-    matches!((measure(original), measure(projected)),
+    let cost = Cost::measure(&mut trial, candidate, &checked);
+    image.constants = trial.constants;
+    cost.ok().map(|cost| (trial.text.len(), cost.stack))
+}
+
+pub(super) fn reduces_frame(image: &mut Object, original: &Body, expanded: &Body) -> bool {
+    matches!((trial_layout(image, original), trial_layout(image, expanded)),
+        (Some((bytes, frame)), Some((size, stack))) if stack < frame && size <= 2 * bytes)
+}
+
+pub(super) fn cheaper_projection(image: &mut Object, original: &Body, projected: &Body) -> bool {
+    matches!((trial_layout(image, original), trial_layout(image, projected)),
         (Some((bytes, frame)), Some((size, stack))) if size < bytes && stack <= frame)
 }
 
@@ -773,13 +829,25 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
     let same_blocks = branches.is_none();
     let addresses =
         super::region::addresses(branches.as_ref().or(linear.as_ref()).unwrap_or(&body));
-    if linear.is_none() && addresses.is_none() && branches.is_none() {
+    let latest = addresses
+        .as_ref()
+        .or(branches.as_ref())
+        .or(linear.as_ref())
+        .unwrap_or(&body);
+    let (forwarded, removed) = super::region::forward(latest).unzip();
+    if linear.is_none() && addresses.is_none() && branches.is_none() && forwarded.is_none() {
         return encode(image, body, Some(&checked), |_, _, _, _, _| {});
     }
     let at = image.text.len();
     let refs = image.relocations.len();
     let baseline = Cost::measure(image, body, &checked)?;
-    for (candidate, same_blocks) in [(linear, true), (branches, false), (addresses, same_blocks)] {
+    let mut stack = baseline.stack;
+    for (candidate, same_blocks, omit) in [
+        (linear, true, None),
+        (branches, false, None),
+        (addresses, same_blocks, None),
+        (forwarded, same_blocks, removed),
+    ] {
         let Some(proposal) = candidate else {
             continue;
         };
@@ -789,11 +857,22 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
         };
         let produced = Cost::measure(&mut trial, proposal, &checked);
         image.constants = trial.constants;
-        if trial.text.len() >= image.text.len() - at
-            || !produced.is_ok_and(|cost| baseline.accepts(&cost, same_blocks))
+        let Ok(cost) = produced else { continue };
+        let current = &image.text[at..];
+        if trial.text.len() > current.len() || !baseline.accepts(&cost, same_blocks, omit.as_ref())
         {
             continue;
         }
+        if omit.is_some() {
+            if cost.stack > stack
+                || memory_instructions(&trial.text) >= memory_instructions(current)
+            {
+                continue;
+            }
+        } else if trial.text.len() == current.len() {
+            continue;
+        }
+        stack = cost.stack;
         image.functions.last_mut().unwrap().size = trial.text.len();
         image.text.truncate(at);
         image.text.extend_from_slice(&trial.text);
@@ -826,7 +905,9 @@ fn encode(
         ));
     }
     let offset = image.text.len();
+    let name = std::mem::take(&mut body.name);
     let mut output = Emit {
+        name: &name,
         image,
         frame,
         jumps: Vec::new(),
@@ -888,7 +969,7 @@ fn encode(
     }
     output.resolve(&labels)?;
     image.functions.push(Symbol {
-        name: body.name,
+        name,
         public: body.public,
         offset,
         size: image.text.len() - offset,

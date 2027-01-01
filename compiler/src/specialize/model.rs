@@ -233,22 +233,32 @@ impl Visit for Elaborate<'_> {
         self.sites[index] = Some(Site { line, usage });
         Ok(output.map(Value::new))
     }
+    fn binary(&self, op: Binary, left: Self::Value, right: Self::Value) -> Self::Value {
+        use Binary::*;
+        let signed =
+            |v: &Option<Value>| matches!(v, Some(Value { ty: Ty::Number(u), .. }) if u.signed());
+        Some(Value::new(match op {
+            Eq | Ne | Le | Lt | Ge | Gt | Or | And => Ty::Bool,
+            _ if signed(&left) || signed(&right) => Ty::Number(Unit::I64),
+            _ => WORD,
+        }))
+    }
     fn value(&self, node: &Kind, base: Self::Value) -> Self::Value {
         let ty = match node {
             Kind::Name(name) => {
                 return self.locals.iter().rev().find(|(n, _)| n == name)?.1.clone()
             }
-            Kind::Truth(_) | Kind::Not(_) | Kind::Forall(..) => Ty::Bool,
-            Kind::Number(_, u, _) => Ty::Number(*u),
+            Kind::Truth(_) | Kind::Forall(..) => Ty::Bool,
+            Kind::Not(_) => match base?.ty {
+                Ty::Number(u) if u.signed() => Ty::Number(Unit::I64),
+                Ty::Number(_) => WORD,
+                _ => Ty::Bool,
+            },
+            Kind::Number(_, u, _) | Kind::Cast(u, _) => Ty::Number(*u),
+            Kind::Neg(_) => Ty::Number(Unit::I64),
             Kind::Bytes(_) => Ty::Number(Unit::BYTE).wrap(Shell::View(false)),
             Kind::Length(_) | Kind::Zeros(..) => WORD,
-            Kind::Binary(op, ..) => {
-                use Binary::*;
-                match op {
-                    Eq | Ne | Le | Lt | Ge | Gt | Or | And => Ty::Bool,
-                    _ => WORD,
-                }
-            }
+            Kind::Binary(..) => unreachable!(),
             Kind::Field(_, name) => return self.member(base?, name, false, false),
             Kind::Index(_, _, Some(field)) => self.read(field.unit.value_type()),
             Kind::Index(_, _, None) => {

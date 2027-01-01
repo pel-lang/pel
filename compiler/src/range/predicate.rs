@@ -139,7 +139,7 @@ impl<'a> Path<'a> {
                     self.slots[p]?
                 }
                 Op::Constant(n)
-                    if matches!(ty, Type::Number(u) if u.integer()) && n <= ty.maximum() =>
+                    if matches!(ty, Type::Number(u) if u.unsigned()) && n <= ty.maximum() =>
                 {
                     self.predicate.number(Word::Literal(n))
                 }
@@ -288,10 +288,9 @@ fn returns(g: &Graph, b: &Block, truth: bool) -> bool {
         && g.regs.get(v).is_some_and(|r| r.ty == Type::Bool)
 }
 
-pub(crate) fn accepts(g: &Graph, fixed: usize, byte: u8) -> Option<[bool; 256]> {
+fn analyze(g: &Graph) -> Option<Predicate> {
     let [it] = g.iterations[..] else { return None };
-    if fixed > 1
-        || g.blocks.len() > 24
+    if g.blocks.len() > 24
         || g.places.len() > 16
         || g.regs.len() > MAX_VALUES
         || g.sig.inputs != [VIEW, VIEW]
@@ -339,5 +338,63 @@ pub(crate) fn accepts(g: &Graph, fixed: usize, byte: u8) -> Option<[bool; 256]> 
     }
     path.length_gate(it)?;
     path.loop_bounds(it)?;
-    Some(path.body(it)?.table(fixed, byte))
+    path.body(it)
+}
+
+pub(crate) fn accepts(g: &Graph, fixed: usize, byte: u8) -> Option<[bool; 256]> {
+    if fixed > 1 {
+        return None;
+    }
+    Some(analyze(g)?.table(fixed, byte))
+}
+
+pub(crate) struct ByteComparison {
+    pub cmp: Comparison,
+    pub masks: [Vec<(Binary, u8)>; 2],
+}
+
+impl Predicate {
+    fn projection(&self, mut value: usize) -> Option<(Slot, Vec<(Binary, u8)>)> {
+        let mut masks = Vec::new();
+        loop {
+            let (op, a, b) = match self.words[value] {
+                Word::Input(p) => {
+                    masks.reverse();
+                    return Some((p, masks));
+                }
+                Word::And(a, b) => (Binary::Band, a, b),
+                Word::Or(a, b) => (Binary::Bor, a, b),
+                Word::Xor(a, b) => (Binary::Xor, a, b),
+                _ => return None,
+            };
+            let (inner, byte) = match (&self.words[a], &self.words[b]) {
+                (Word::Literal(k), _) => (b, *k),
+                (_, Word::Literal(k)) => (a, *k),
+                _ => return None,
+            };
+            let mask = u8::try_from(byte).ok()?;
+            if !matches!(
+                (op, mask),
+                (Binary::Band, 255) | (Binary::Bor | Binary::Xor, 0)
+            ) {
+                masks.push((op, mask));
+            }
+            value = inner;
+        }
+    }
+}
+
+pub(crate) fn comparison(g: &Graph) -> Option<ByteComparison> {
+    let predicate = analyze(g)?;
+    let [(cmp, x, y)] = predicate.tests[..] else {
+        return None;
+    };
+    let (a, left) = predicate.projection(x)?;
+    let (b, right) = predicate.projection(y)?;
+    let (cmp, masks) = match (a, b) {
+        (0, 1) => (cmp, [left, right]),
+        (1, 0) => (cmp.swap(), [right, left]),
+        _ => return None,
+    };
+    Some(ByteComparison { cmp, masks })
 }

@@ -2,6 +2,7 @@ use crate::ir::*;
 use crate::layout::Layout;
 mod index;
 mod instances;
+mod integer;
 mod product;
 mod rights;
 mod scoped;
@@ -26,13 +27,59 @@ pub(crate) fn make(source: &crate::specialize::Concrete) -> Result<(Module, Inst
     for (id, f) in source.functions.iter().enumerate() {
         graphs.push(emit(&source.records, &memory, &instances, id, f)?);
     }
+    for (&id, &workers) in &source.workers {
+        graphs[id].workers = Some(workers);
+        graphs[id].uses_parallel = true;
+    }
+    check_workers(&graphs)?;
     storage_dependencies(&mut graphs)?;
     Ok((Module { graphs, memory }, instances))
 }
 
+fn check_workers(graphs: &[Graph]) -> Result<()> {
+    let mut pending = vec![];
+    for g in graphs {
+        if let Some(workers) = g.workers {
+            if !g.calls().eq(workers) {
+                return Err("inconsistent parallel worker selection".into());
+            }
+            for layout in &g.sig.parameters {
+                if matches!(layout.ty, Type::Record(..))
+                    && layout
+                        .leaves
+                        .iter()
+                        .any(|slot| matches!(slot.ty, Type::View(..)))
+                {
+                    return Err("pass a borrowed view directly to a parallel worker".into());
+                }
+            }
+            pending.extend(workers);
+        }
+    }
+    let mut checked = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !checked.insert(id) {
+            continue;
+        }
+        let target = &graphs[id];
+        if target.interface.is_some() || target.sig.effects == Effects::Io {
+            return Err(format!(
+                "line {}: parallel workers cannot call external or I/O functions",
+                target.file_line
+            ));
+        }
+        pending.extend(target.calls());
+    }
+    Ok(())
+}
+
 fn storage_dependencies(graphs: &mut [Graph]) -> Result<()> {
     let mut pending = (0..graphs.len())
-        .filter(|&i| graphs[i].data != StaticData::Absent || graphs[i].uses_le_view)
+        .filter(|&i| {
+            graphs[i].data != StaticData::Absent
+                || graphs[i].uses_le_view
+                || graphs[i].uses_parallel
+        })
         .collect::<Vec<_>>();
     if pending.is_empty() && graphs.iter().all(|g| g.local_bytes == 0) {
         return Ok(());
@@ -48,13 +95,17 @@ fn storage_dependencies(graphs: &mut [Graph]) -> Result<()> {
             let data = graphs[callee].data != StaticData::Absent
                 && graphs[caller].data == StaticData::Absent;
             let view = graphs[callee].uses_le_view && !graphs[caller].uses_le_view;
+            let concurrent = graphs[callee].uses_parallel && !graphs[caller].uses_parallel;
+            if concurrent {
+                graphs[caller].uses_parallel = true;
+            }
             if data {
                 graphs[caller].data = StaticData::Callee;
             }
             if view {
                 graphs[caller].uses_le_view = true;
             }
-            if data || view {
+            if data || view || concurrent {
                 pending.push(caller);
             }
         }
@@ -106,6 +157,8 @@ pub(crate) fn rebuild(
     if graph.local_bytes != old.local_bytes || graph.uses_le_view != direct {
         return None;
     }
+    graph.workers = old.workers;
+    graph.uses_parallel = old.uses_parallel;
     graph.uses_local_array = old.uses_local_array;
     graph.uses_le_view = old.uses_le_view;
     match (graph.data, old.data) {
@@ -148,7 +201,10 @@ fn emit(
         ));
     }
     let graph = Graph {
+        workers: None,
+        uses_parallel: false,
         iterations: Vec::new(),
+        short_circuits: BTreeMap::new(),
         input_checks: BTreeMap::new(),
         data: StaticData::Absent,
         local_bytes: 0,
@@ -495,11 +551,8 @@ impl Build<'_, '_> {
         if actual == to {
             return Ok(v);
         }
-        if actual.number() && to.number() {
-            if to.maximum() >= actual.maximum() {
-                return Ok(v);
-            }
-            return self.checked(Op::Fits(v), to, None);
+        if let (Type::Number(from), Type::Number(to)) = (actual, to) {
+            return self.fit_integer(v, from, to);
         }
         if let (Type::View(a, true), Type::View(b, false)) = (actual, to) {
             if a == b {
@@ -544,6 +597,8 @@ impl Build<'_, '_> {
             Kind::Forall(..) => {
                 Err(self.error("use forall in ensures or as a complete requires clause"))
             }
+            Kind::Neg(arg) => self.negative(arg),
+            Kind::Cast(to, arg) => self.cast(*to, arg),
             Kind::Truth(b) => Ok(self.raw(Op::Constant(u64::from(*b)), Type::Bool, None)),
             Kind::Name(_) | Kind::Field(..) => {
                 let p = self.operand(x)?;
@@ -573,18 +628,21 @@ impl Build<'_, '_> {
                 self.checked(Op::Part(v, lo, hi), self.ty(v), self.graph.regs[v].from)
             }
             Kind::Zeros(op, e) => {
-                let v = self.word(e)?;
+                let v = self.eval(e)?;
+                if !self.ty(v).number() {
+                    return Err(self.error("zero count needs an integer"));
+                }
                 Ok(self.raw(Op::Zeros(*op, v), WORD, None))
             }
-            Kind::Not(e) => {
-                let a = self.truth(e)?;
-                Ok(self.raw(Op::Not(a), Type::Bool, None))
-            }
-            Kind::Binary(Binary::And | Binary::Or, l, r) => {
-                let or = matches!(x.kind, Kind::Binary(Binary::Or, ..));
+            Kind::Not(e) => self.complement(e),
+            Kind::Binary(op @ (Binary::And | Binary::Or), l, r) => {
+                let or = *op == Binary::Or;
                 let a = self.truth(l)?;
                 let dest = self.bind("", Type::Bool, true, None)?;
                 self.push(Op::Bind(dest, a), None, None);
+                self.graph
+                    .short_circuits
+                    .insert(self.at.unwrap(), (*op, dest));
                 let right = self.block();
                 let join = self.block();
                 self.close(if or {
@@ -599,25 +657,7 @@ impl Build<'_, '_> {
                 self.at = Some(join);
                 Ok(self.load(dest))
             }
-            Kind::Binary(op, l, r) => {
-                use Binary::*;
-                let a = self.eval(l)?;
-                let b = self.eval(r)?;
-                let numeric = self.ty(a).number() && self.ty(b).number();
-                if !numeric
-                    && !(matches!(op, Eq | Ne)
-                        && self.ty(a) == Type::Bool
-                        && self.ty(b) == Type::Bool)
-                {
-                    return Err(self.error("incompatible operands"));
-                }
-                let node = Op::Binary(*op, a, b);
-                match op {
-                    Eq | Ne | Lt | Gt | Le | Ge => Ok(self.raw(node, Type::Bool, None)),
-                    Word(_) | Xor | Band | Bor => Ok(self.raw(node, WORD, None)),
-                    _ => self.checked(node, WORD, None),
-                }
-            }
+            Kind::Binary(op, l, r) => self.binary(*op, l, r),
             Kind::Call(n, _, _, false) if n == "take" => {
                 let p = self.operand(x)?;
                 if matches!(self.graph.places[p].ty, Type::Record(..)) {
@@ -632,10 +672,10 @@ impl Build<'_, '_> {
     }
     fn le_view(&mut self, types: &[Type], args: &[Expr]) -> Result<Value> {
         let ([Type::Number(unit)], [source]) = (types, args) else {
-            return Err(self.error("le_view needs one unsigned integer type and one byte slice"));
+            return Err(self.error("le_view needs one integer type and one byte slice"));
         };
         if !unit.integer() {
-            return Err(self.error("le_view needs an unsigned integer type"));
+            return Err(self.error("le_view needs an integer type"));
         }
         let (v, element, _) = self.slice(source)?;
         if element != Unit::BYTE {
@@ -971,7 +1011,7 @@ impl Build<'_, '_> {
             return Err(self.error("local_array needs let mut without error propagation"));
         }
         let [Type::Number(unit)] = types else {
-            return Err(self.error("local_array needs an unsigned integer element type"));
+            return Err(self.error("local_array needs an integer element type"));
         };
         let [Expr {
             kind: Kind::Number(count, _, _),
@@ -1001,7 +1041,7 @@ impl Build<'_, '_> {
     fn stmt(&mut self, action: &Action) -> Result<()> {
         match action {
             Action::Match(kind, subject, arms) => self.matching(*kind, subject, arms)?,
-            Action::Using(name, acquisition) => self.acquire(name, acquisition)?,
+            Action::Using(name, acquisition, _) => self.acquire(name, acquisition)?,
             Action::Let {
                 name,
                 mutable,

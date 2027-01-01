@@ -10,6 +10,7 @@ mod inline;
 mod literals;
 mod lower;
 mod machine;
+mod parallel;
 mod partition;
 mod platform;
 mod process;
@@ -317,9 +318,19 @@ impl Encoding {
         let mut fusion = fusion::Fusion::default();
         let mut literals = literals::Literals::default();
         let mut inlined = BTreeSet::new();
+        let mut retained = BTreeSet::new();
+        let mut starts = vec![];
         let mut bodies = Vec::with_capacity(range.len());
         for i in selected {
             let g = &module.graphs[i];
+            if let Some([left, right]) = g.workers.filter(|_| options.abi != Abi::Fields) {
+                let first = parallel::worker(&module.graphs[left], &self.params[left]);
+                let second = parallel::worker(&module.graphs[right], &self.params[right]);
+                retained.extend([g.symbol(), first.name, second.name]);
+                bodies.push(parallel::join(g.symbol(), first, second));
+                starts.push(parallel::start(g.symbol(), first));
+                continue;
+            }
             let assume = assumes_inputs(i);
             if search && !assume {
                 let plan = crate::range::retain::leaf(g)
@@ -416,7 +427,11 @@ impl Encoding {
             shared,
             root,
             project,
-            |name| filters.contains_key(name) || options.keep_calls.iter().any(|v| v == name),
+            |name| {
+                retained.contains(name)
+                    || filters.contains_key(name)
+                    || options.keep_calls.iter().any(|v| v == name)
+            },
             &mut inlined,
             specialize,
         )? {
@@ -424,6 +439,9 @@ impl Encoding {
             let start = image.relocations.len();
             emit(&mut image, body, strategy)?;
             fusion.emitted(&image, start);
+        }
+        for body in starts {
+            emit(&mut image, body, Pipeline::Native)?;
         }
         for (name, worker) in fusion.workers {
             emit(

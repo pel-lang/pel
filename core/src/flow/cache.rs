@@ -54,11 +54,13 @@ const SEARCH: &[(&str, &str)] = &[
 ];
 const REST: &[(&str, &str)] = &[
     ("adopt.rs", include_str!("adopt.rs")),
+    ("adopt/agreement.rs", include_str!("adopt/agreement.rs")),
     ("adopt/batches.rs", include_str!("adopt/batches.rs")),
     ("adopt/cycles.rs", include_str!("adopt/cycles.rs")),
     ("adopt/guards.rs", include_str!("adopt/guards.rs")),
     ("adopt/interval.rs", include_str!("adopt/interval.rs")),
     ("adopt/sure.rs", include_str!("adopt/sure.rs")),
+    ("adopt/through.rs", include_str!("adopt/through.rs")),
     ("adopt/vector.rs", include_str!("adopt/vector.rs")),
     ("adopt/versions.rs", include_str!("adopt/versions.rs")),
     ("blocks.rs", include_str!("blocks.rs")),

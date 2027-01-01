@@ -1,4 +1,7 @@
+mod memory;
+
 use super::machine::*;
+pub(super) use memory::forward;
 use std::collections::{BTreeMap, BTreeSet};
 
 const AVAILABLE: usize = 40;
@@ -225,7 +228,11 @@ pub(super) fn addresses(body: &Body) -> Option<Body> {
     changed
 }
 
-pub(super) fn rewrite(body: &Body) -> Option<Body> {
+fn paths<State: Clone + Default>(
+    body: &Body,
+    mut visit: impl FnMut(&mut State, Label, &mut Block, &[bool]) -> bool,
+    mut edge: impl FnMut(&mut State, &Exit, Label, &[bool]),
+) -> Option<Body> {
     if body.registers > 2048 || body.blocks.len() > 384 {
         return None;
     }
@@ -254,30 +261,40 @@ pub(super) fn rewrite(body: &Body) -> Option<Body> {
     let mut facts = vec![None; body.blocks.len()];
     let mut changed = false;
     for i in order {
-        let mut state: Available = facts[i].take().unwrap_or_default();
+        let mut state: State = facts[i].take().unwrap_or_default();
         let block = &mut proposed.blocks[i];
-        for op in &mut block.ops {
-            changed |= state.update(op, &stable);
-        }
-        let equality = match block.end {
-            Exit::If(Test(Cc::Eq, a, b), yes, _) => Some((yes, a, b)),
-            Exit::If(Test(Cc::Ne, a, b), _, no) => Some((no, a, b)),
-            _ => None,
-        };
+        changed |= visit(&mut state, i, block, &stable);
         for target in block.end.targets() {
             if target == 0 || incoming[target] != 1 {
                 continue;
             }
             let mut next = state.clone();
-            if let Some((to, a, b)) = equality {
-                if to == target {
-                    next.equate(a, b, &stable);
-                }
-            }
+            edge(&mut next, &block.end, target, &stable);
             facts[target] = Some(next);
         }
     }
     changed.then_some(proposed)
+}
+
+pub(super) fn rewrite(body: &Body) -> Option<Body> {
+    paths(
+        body,
+        |state: &mut Available, _, block, stable| {
+            let mut changed = false;
+            for op in &mut block.ops {
+                changed |= state.update(op, stable);
+            }
+            changed
+        },
+        |state, end, target, stable| {
+            if let Exit::If(Test(Cc::Eq, a, b), to, _) | Exit::If(Test(Cc::Ne, a, b), _, to) = *end
+            {
+                if to == target {
+                    state.equate(a, b, stable);
+                }
+            }
+        },
+    )
 }
 
 #[test]

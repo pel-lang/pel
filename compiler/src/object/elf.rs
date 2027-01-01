@@ -49,8 +49,8 @@ pub(super) fn encode(object: &Object, table: &Table<'_>, writable: bool) -> Resu
         let kind = match r.kind {
             Kind::Branch26 if object.text[r.offset + 3] == 0x14 => 282,
             Kind::Branch26 => 283,
-            Kind::Page21 => 275,
-            Kind::PageOff12 => 277,
+            Kind::Page21 | Kind::CodePage21 => 275,
+            Kind::PageOff12 | Kind::CodePageOff12 => 277,
         };
         out.wide(&[r.offset]);
         out.words(&[kind, narrow(first + target)?]);

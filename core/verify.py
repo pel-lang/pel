@@ -324,8 +324,9 @@ def allowed():
 
 
 class Worker:
-    def __init__(self, *args, env=None):
+    def __init__(self, *args, env=None, stderr=None):
         self.env = env
+        self.stderr = stderr
         self.program = Path(args[0])
         self.args = args
         self.start()
@@ -338,6 +339,7 @@ class Worker:
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=self.stderr,
         )
         self.stopped = self.used = False
         self.last = None
@@ -1161,12 +1163,81 @@ OUTPUT = object()
 LEAF, CALLER = "16", "18"
 
 
+class CompilerRequests:
+    def __init__(self, binary):
+        self.binary = binary
+        self.lock = threading.Lock()
+        self.worker = None
+        self.closed = False
+
+    def start(self, env):
+        self.directory = os.getcwd()
+        self.errors = tempfile.TemporaryFile()
+        try:
+            self.worker = Worker(self.binary, "revisions", env=env.copy(), stderr=self.errors)
+        except BaseException:
+            self.errors.close()
+            raise
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.retire()
+
+    def retire(self):
+        if self.worker:
+            worker, self.worker = self.worker, None
+            try:
+                worker.close()
+            finally:
+                self.errors.close()
+
+    def run(self, command, env):
+        args = tuple(map(os.fsencode, (self.binary, *command)))
+        frame = b"\0".join(args)
+        if len(frame) > 128 * 1024 or any(b"\0" in arg for arg in args):
+            return invoke(self.binary, *command, env=env)
+        with self.lock:
+            if self.closed:
+                return invoke(self.binary, *command, env=env)
+            if self.worker and (env != self.worker.env or self.directory != os.getcwd()):
+                self.retire()
+            if not self.worker:
+                self.start(env)
+            worker = self.worker
+            try:
+                worker.process.stdin.write(word(len(frame)) + frame)
+                worker.process.stdin.flush()
+                done, status = worker.read(2)
+                if done > 1 or status > 3:
+                    raise RuntimeError("invalid compiler response")
+                reply = worker.read(worker.count())
+            except BaseException as e:
+                worker.stop()
+                self.errors.seek(0)
+                message = self.errors.read().decode(errors="replace").rstrip()
+                self.retire()
+                if isinstance(e, (OSError, RuntimeError)):
+                    raise Rejected(message or str(e)) from None
+                raise
+            if done:
+                self.retire()
+                with contextlib.suppress(OSError):
+                    self.start(env)
+        if status == 2:
+            return invoke(self.binary, *command, env=env)
+        if status:
+            raise Rejected(reply.decode(errors="replace").rstrip() or f"{self.binary} stopped with {status}")
+        return reply
+
+
 class InstalledCompiler:
     def __init__(self, binary, store):
         self.store = store
         self.binary = Path(binary).resolve()
         self.home = self.binary.parent
         self.early = None
+        self.requests = None
 
     def render(self, outputs, *args):
         return self.produce(outputs, args, child(self.home))
@@ -1182,16 +1253,23 @@ class InstalledCompiler:
                     command.append(path)
                 else:
                     command.append(folder if arg is OUTPUT else arg)
-            invoke(self.binary, *command, env=env, early=self.early)
+            if self.requests and not self.early:
+                reply = self.requests.run(command, env)
+            else:
+                reply = invoke(self.binary, *command, env=env, early=self.early)
+            if outputs is None:
+                return reply
             return tuple((folder / path).read_bytes() for path in outputs)
 
 
 class Compiler(InstalledCompiler):
-    def __init__(self, binary, store, budget=32 << 20):
+    def __init__(self, binary, store, budget=32 << 20, *, revisions=False):
         super().__init__(binary, store)
         self.binary = store / "pel-core"
         shutil.copyfile(binary, self.binary)
         self.binary.chmod(0o500)
+        if revisions:
+            self.requests = CompilerRequests(self.binary)
         self.budget = budget
         self.used = 0
         self.entries = OrderedDict()
@@ -1205,6 +1283,17 @@ class Compiler(InstalledCompiler):
             )
             for mode, theory in (("prefix", "partition"), ("fold", "reduction"))
         }
+
+    def read_contract(self, action, text, *rest, used=()):
+        import contract
+
+        if not self.requests:
+            return contract.ask(action, text, *rest, used=used)
+        args = (action, text.encode(), *rest, *(part.encode() for part in used))
+        try:
+            return json.loads(self.produce(None, args, self.env or child(self.home)))
+        except Rejected as e:
+            raise contract.Unsaid(str(e).strip()) from None
 
     def relation(self, selected, source=None):
         mode, rule = selected
@@ -1370,12 +1459,9 @@ class Session(contextlib.ExitStack):
             self.replay = self.enter_context(ThreadPoolExecutor(max_workers=1))
             self.read_theory = read_theory
             self.base = basis(Prover(left, self.store), theories, read=read_theory)
+            self.replayers = {}
             if group and checker is not None:
-                self.python = Worker(
-                    sys.executable, "-IB", HERE / "check/replay.py", checker, self.python_mode,
-                    *(p.sha for p in self.base), env=child(self.bin),
-                )
-                self.callback(self.python.close)
+                self.python = self.python_worker(self.python_mode)
             self.reference = Prover(left, self.store)
             self.demands = Prover(left, self.store)
             self.source = Prover(left, self.store)
@@ -1392,7 +1478,9 @@ class Session(contextlib.ExitStack):
             self.assemblies = Prover(left, self.store)
             self.linker = read_theory(HERE / "proof/deliver.thy")
             self.layout_linker = read_theory(HERE / "proof/deliver_layout.thy")
-            self.compiler = Compiler(self.bin / "pel-core", self.store)
+            self.compiler = Compiler(self.bin / "pel-core", self.store, revisions=revisions)
+            if revisions:
+                self.callback(self.compiler.requests.close)
             self.selector = None
             self.watching = None
             self.callback(self.close_selector)
@@ -1427,6 +1515,16 @@ class Session(contextlib.ExitStack):
         if self.watching is None:
             self.watching = switches.Watch(self.bin, self.compiler.binary, self.hashes)
         self.watching.observe((self.reference.worker, self.candidate.worker, self.receiver), opening)
+
+    def python_worker(self, mode):
+        if mode not in self.replayers:
+            worker = Worker(
+                sys.executable, "-IB", HERE / "check/replay.py", self.checker, mode,
+                *(p.sha for p in self.base), env=child(self.bin),
+            )
+            self.callback(worker.close)
+            self.replayers[mode] = worker
+        return self.replayers[mode]
 
     def worker(self, *cmd):
         child = Worker(self.bin / cmd[0], *cmd[1:])
@@ -1785,12 +1883,18 @@ class Session(contextlib.ExitStack):
             before = time.perf_counter()
             try:
                 process = request.get("Linked") if self.process else None
-                hits = check_again(self.checker, proofs, *image, worker=self.python, process=process)
+                worker = self.python
+                if worker is not None:
+                    if len(proofs) == 10:
+                        worker = self.python_worker("--serve-execution")
+                    elif len(proofs) > 12:
+                        worker = None
+                hits = check_again(self.checker, proofs, *image, worker=worker, process=process)
             except Rejected as e:
                 raise Disagreement(f"Go accepts, Python refuses: {e.whole}") from e
             receipt.update(Python=True, PythonMs=measure(before))
             if self.python is not None:
-                receipt["PythonModelHits"] = hits
+                receipt["PythonModelHits"] = hits if worker is not None else 0
         if self.native is not None:
             before = time.perf_counter()
             try:

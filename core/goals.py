@@ -324,7 +324,7 @@ def proposal(args, project, name, state):
         text, data = state.claim(0, True, name)
         if args.through:
             from author import retained
-            interval = retained.Interval.select(state.executable, name, args.through)
+            interval = retained.source_call(state, name, args.through)
             text = interval.propose(text)
             result["program"] = interval.placement
         page = component.declared(text)
@@ -341,14 +341,16 @@ def proposal(args, project, name, state):
         return result | unavailable("the proposed declaration names another function")
     selection = [name]
     if args.through:
-        linkage = f"Check the linked interval from the entry of '{symbol}' through its direct call to '{args.through}'"
+        linkage = f"Check '{symbol}' from entry to return through its direct call to '{args.through}'"
     else:
         linkage = f"Match the complete object symbol '{symbol}' to the linked function"
         try:
             at, image = component.selected(data, page)
             result["object"] = dict(name=symbol, sha256=digest(data), at=at, bytes=len(image))
         except Rejected as error:
-            result["object_issue"] = application.symbol_issue(error, name, unit)
+            result["object_issue"] = application.symbol_issue(error, name, unit, args)
+            if isinstance(error, component.MissingSymbol) and "loop" in unit and name not in args.keep_call:
+                flags.extend(["--keep-call", name])
             if args.exact_result and isinstance(error, component.Relocation):
                 from author.classifier import LengthCase
 

@@ -143,7 +143,7 @@ fn analyze(g: &Graph, it: Iteration, entry: &State) -> Option<Scan> {
                 Op::Load(p) if p == it.cursor => Term::Index(Index::Current),
                 Op::Load(p) if g.places[p].address.is_none() && g.places[p].home.is_none() => {
                     match g.places[p].ty {
-                        Type::View(u, false) if u.integer() => Term::View(p),
+                        Type::View(u, false) if u.unsigned() => Term::View(p),
                         Type::Number(_) => Term::Scalar(Scalar::Slot(p)),
                         _ => return None,
                     }

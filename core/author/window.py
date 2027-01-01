@@ -221,20 +221,11 @@ def lengths(inputs):
     return [f"len{i}" for i, n in enumerate(inputs) if n is None]
 
 
-def declaration(typed, offsets, span, inputs, outputs, clobbers, checked):
-    guard = "callable /\\ " if checked else ""
-    extra = lengths(inputs)
-    variables = "".join(f" {name}" for name in extra)
-    witness = "?" + variables.lstrip() + ". " if extra else ""
+def outcome_rules(typed, span, outputs, clobbers):
     exclusions = "".join(f"~(i = {n}) ==> " for n in clobbers)
-    args = "r"
-    for i, n in enumerate(inputs):
-        value = f"len{i}" if n is None else f"(r {n})"
-        args = f"(UPDATE {args} {i} {value})"
     values = "v" if len(outputs) == 1 else "v w"
     bindings = " /\\ ".join(f"u {n} = {v}" for n, v in zip(outputs, values.split()))
-    text = typed + rf"""
-define input_registers (r:num -> num){variables} = {args};
+    return typed + rf"""
 
 primrec window_at:
   (!u z c pc m nf vf p (r:num -> num) h {values}.
@@ -246,6 +237,19 @@ define window_end p (r:num -> num) (h:num -> num) t =
   ?{values}. window_at t p r h {values} /\ agreed r h {values} h;
 
 """
+
+
+def declaration(typed, offsets, span, inputs, outputs, clobbers, checked):
+    guard = "callable /\\ " if checked else ""
+    extra = lengths(inputs)
+    variables = "".join(f" {name}" for name in extra)
+    witness = "?" + variables.lstrip() + ". " if extra else ""
+    args = "r"
+    for i, n in enumerate(inputs):
+        value = f"len{i}" if n is None else f"(r {n})"
+        args = f"(UPDATE {args} {i} {value})"
+    head = typed + f"\ndefine input_registers (r:num -> num){variables} = {args};\n"
+    text = outcome_rules(head, span, outputs, clobbers)
     membership = rf"{guard}viable (\R W r h. {witness}admitted R W (input_registers r{variables}) h)"
     if len(offsets) > 1:
         clauses = " /\\\n  ".join(f"copy_at image {i}" for i in offsets)

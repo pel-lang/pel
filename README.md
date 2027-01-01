@@ -47,6 +47,9 @@ A recipient can [replay the proof](docs/replay.md) without the compiler or prove
 The [key-value server](examples/kv/README.md) combines TCP, a byte map and
 file snapshots. Try it with a Python client or `redis-cli`.
 
+[Relief](examples/relief/README.md) ranks peaks and basins in parallel.
+It includes a sample elevation grid.
+
 For a whole-program proof, try [json_check](core/examples/json_check.pel).
 
 ```sh

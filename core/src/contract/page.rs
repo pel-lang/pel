@@ -56,6 +56,13 @@ impl Declaration {
         whole.iter().any(|text| signed::ordered(text))
     }
 
+    pub(crate) fn frame_entry(&self, room: u64) -> Result<String, String> {
+        let mut law = self.clone();
+        law.signature.stack = Some(room);
+        law.signature.cleared = true;
+        law.frame_witness().map(|script| law.own(&script))
+    }
+
     fn own(&self, text: &str) -> String {
         let names = crate::module::declared(&self.library.definitions)
             .map(|name| (name, format!("policy_{name}")))

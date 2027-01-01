@@ -18,13 +18,16 @@ pub enum Alu {
     Sub,
     Mul,
     High,
+    SHigh,
     Carry,
     Div,
+    SDiv,
     And,
     Or,
     Xor,
     Lsl,
     Lsr,
+    Asr,
 }
 
 pub(crate) use crate::ir::Comparison as Cc;
@@ -89,6 +92,7 @@ pub enum Expr {
     Copy(Arg),
     Materialize(u64),
     Static(usize),
+    Sibling(&'static str),
     Math(Alu, Arg, Arg),
     Flag(Test, u64),
     Select(Test, Arg, Arg, Alternative),
@@ -96,6 +100,7 @@ pub enum Expr {
     Pointer(Address),
     Load(Address, usize),
     Reverse(Arg, usize),
+    Extend(Arg, usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,7 +159,7 @@ impl Address {
 impl Expr {
     pub fn visit(&mut self, f: &mut impl FnMut(&mut Arg)) {
         match self {
-            Self::Static(_) | Self::Materialize(_) => {}
+            Self::Static(_) | Self::Sibling(_) | Self::Materialize(_) => {}
             Self::Probe(probe) => {
                 f(&mut probe.a);
                 f(&mut probe.b);
@@ -172,7 +177,11 @@ impl Expr {
                     f(key);
                 }
             }
-            Self::Copy(a) | Self::Reverse(a, _) | Self::Trailing(a) | Self::Leading(a) => f(a),
+            Self::Copy(a)
+            | Self::Extend(a, _)
+            | Self::Reverse(a, _)
+            | Self::Trailing(a)
+            | Self::Leading(a) => f(a),
             Self::Math(_, a, b) | Self::Flag(Test(_, a, b), _) => {
                 f(a);
                 f(b);

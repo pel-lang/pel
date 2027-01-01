@@ -86,10 +86,10 @@ proof
   { intro; have a "get q j = get m j" { apply right; arith }; rewrite [a]; apply far; arith }
 qed
 
-theorem chunk_front: !get value low high h m.
+theorem chunk_front: !get value low high h m start.
   chunk get value low high h m ==>
-  (!j. 0 <= j ==> j < low ==> get h j = value j) ==>
-  !j. 0 <= j ==> j < high ==> get m j = value j
+  (!j. start <= j ==> j < low ==> get h j = value j) ==>
+  !j. start <= j ==> j < high ==> get m j = value j
 proof
   intro; unfold_at h1 [chunk_def]
   have before "!i. i < low ==> get m i = get h i" { assumption }
@@ -149,6 +149,34 @@ proof
   { intro; apply put_put_below; arith }
   { intro; have same "j' = i" { arith }; rewrite [same, h3]; apply put_put_same; arith }
   { intro; apply put_put_above; arith }
+qed
+
+theorem chunk_store_byte: !k d x w m a v out.
+  w = SUC k ==> a = d ==> MOD v 256 = x ==>
+  store k (put m d x) (a + 1) (DIV v 256) = out ==>
+  store w m a v = out
+proof
+  intro
+  unfold_at h4 [put_def, h2]
+  rewrite [h1, h2, store_def, h3]; assumption
+qed
+
+theorem chunk_store_half: !k d x w m a v out.
+  w = SUC (SUC k) ==> a = d ==> MOD v 65536 = x ==>
+  store k (store 2 m d x) (a + 2) (DIV v 65536) = out ==>
+  store w m a v = out
+proof
+  intro
+  have low "store 2 m d v = store 2 m d x" { apply store_low_2; arith }
+  have step "store w m a v = store k (store 2 m d v) (a + 2) (DIV (DIV v 256) 256)"
+  { have two "store 2 m d v = put (put m d (MOD v 256)) (d + 1) (MOD (DIV v 256) 256)"
+    { apply chunk_store_byte "1" "d" "MOD v 256" { arith } { arith } { arith }
+      apply chunk_store_byte "0" "d + 1" "MOD (DIV v 256) 256" { arith } { arith } { arith }
+      rewrite [store_def] }
+    have there "d + 1 + 1 = d + 2" { arith }
+    rewrite [h1, h2, two, store_def, put_def, there] }
+  have rest "DIV (DIV v 256) 256 = DIV v 65536" { arith }
+  rewrite [step, low, rest]; assumption
 qed
 
 theorem transfer_octet: !k d s w m a h b out.

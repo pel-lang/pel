@@ -16,7 +16,7 @@ pub(super) enum Binding<'a> {
 pub(super) struct Call<'a> {
     pub name: &'a mut String,
     pub arguments: &'a mut Arguments,
-    pub operands: &'a [Expr],
+    pub operands: &'a mut Vec<Expr>,
     pub line: usize,
     pub context: Context,
 }
@@ -34,6 +34,9 @@ pub(super) trait Visit {
     ) -> Result<Self::Value>;
 
     fn value(&self, _: &Kind, _: Self::Value) -> Self::Value {
+        Self::Value::default()
+    }
+    fn binary(&self, _: Binary, _: Self::Value, _: Self::Value) -> Self::Value {
         Self::Value::default()
     }
     fn bind(&mut self, _: &str, _: Binding<'_>, _: Self::Value) {}
@@ -70,9 +73,12 @@ pub(super) trait Visit {
                 );
             }
             Kind::Name(_) | Kind::Truth(_) | Kind::Number(..) | Kind::Bytes(_) => {}
-            Kind::Field(a, _) | Kind::Length(a) | Kind::Not(a) | Kind::Zeros(_, a) => {
-                base = self.expression(a, nested)?
-            }
+            Kind::Field(a, _)
+            | Kind::Length(a)
+            | Kind::Not(a)
+            | Kind::Neg(a)
+            | Kind::Cast(_, a)
+            | Kind::Zeros(_, a) => base = self.expression(a, nested)?,
             Kind::Index(a, index, encoding) => {
                 base = self.expression(a, nested)?;
                 self.expression(index, nested)?;
@@ -81,9 +87,7 @@ pub(super) trait Visit {
                     self.annotation(&mut ty, line)?;
                     field.unit = ty.element()?;
                     if !field.unit.integer() && !matches!(field.unit.atom, Atom::Param(_)) {
-                        return Err(format!(
-                            "line {line}: byte access needs an unsigned integer"
-                        ));
+                        return Err(format!("line {line}: byte access needs an integer"));
                     }
                 }
             }
@@ -93,9 +97,10 @@ pub(super) trait Visit {
                     self.expression(v, nested)?;
                 }
             }
-            Kind::Binary(_, a, b) => {
-                self.expression(a, nested)?;
-                self.expression(b, nested)?;
+            Kind::Binary(op, a, b) => {
+                let left = self.expression(a, nested)?;
+                let right = self.expression(b, nested)?;
+                return Ok(self.binary(*op, left, right));
             }
             Kind::Forall(name, lo, hi, expr) => {
                 self.expression(lo, nested)?;
@@ -121,6 +126,15 @@ pub(super) trait Visit {
         Ok(self.value(&x.kind, base))
     }
 
+    fn initializer(&mut self, init: &mut Expr, introduces: bool) -> Result<Self::Value> {
+        let context = if introduces {
+            Context::Fresh
+        } else {
+            Context::Body
+        };
+        self.expression(init, context)
+    }
+
     fn block(&mut self, body: &mut [Stmt]) -> Result<()> {
         let depth = self.depth();
         for stmt in body {
@@ -135,12 +149,7 @@ pub(super) trait Visit {
                     if let Some(t) = annotation {
                         self.annotation(t, stmt.line)?;
                     }
-                    let context = if *introduces {
-                        Context::Fresh
-                    } else {
-                        Context::Body
-                    };
-                    let value = self.expression(init, context)?;
+                    let value = self.initializer(init, *introduces)?;
                     self.bind(
                         name,
                         Binding::Local {
@@ -151,8 +160,8 @@ pub(super) trait Visit {
                         value,
                     );
                 }
-                Action::Using(name, acquire) => {
-                    let value = self.expression(acquire, Context::Body)?;
+                Action::Using(name, init, introduces) => {
+                    let value = self.initializer(init, *introduces)?;
                     self.bind(name, Binding::Scoped, value);
                 }
                 Action::Do(x) | Action::Fail(x) => {
@@ -225,7 +234,7 @@ pub(super) trait Visit {
                 Call {
                     name: &mut cleanup.name,
                     arguments: &mut arguments,
-                    operands: &[],
+                    operands: &mut Vec::new(),
                     context: Context::Cleanup,
                     line: f.line,
                 },

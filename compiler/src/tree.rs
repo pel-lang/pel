@@ -5,6 +5,10 @@ pub(crate) enum Atom {
     Half,
     Int,
     Word,
+    I8,
+    I16,
+    I32,
+    I64,
     Row(usize),
     Param(usize),
 }
@@ -21,6 +25,10 @@ impl Unit {
     pub const HALF: Self = Self::leaf(Atom::Half);
     pub const INT: Self = Self::leaf(Atom::Int);
     pub const WORD: Self = Self::leaf(Atom::Word);
+    pub const I8: Self = Self::leaf(Atom::I8);
+    pub const I16: Self = Self::leaf(Atom::I16);
+    pub const I32: Self = Self::leaf(Atom::I32);
+    pub const I64: Self = Self::leaf(Atom::I64);
 
     pub(crate) const fn leaf(atom: Atom) -> Self {
         Self { atom, layers: 0 }
@@ -58,8 +66,24 @@ impl Unit {
             .map(|layers| Self { layers, ..self })
     }
 
+    pub(crate) fn signed(self) -> bool {
+        matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
+    }
+
     pub(crate) fn integer(self) -> bool {
+        self.unsigned() || self.signed()
+    }
+
+    pub(crate) fn unsigned(self) -> bool {
         matches!(self, Self::BYTE | Self::HALF | Self::INT | Self::WORD)
+    }
+
+    pub(crate) fn scalar_symbol(self) -> String {
+        match self {
+            Self::BOOL => "bool".into(),
+            _ if self.signed() => format!("i{}", self.width() * 8),
+            _ => (self.width() * 8).to_string(),
+        }
     }
 }
 
@@ -93,6 +117,10 @@ pub enum Type {
 }
 
 impl Type {
+    pub(crate) fn signed(self) -> bool {
+        matches!(self, Self::Number(u) if u.signed())
+    }
+
     pub(crate) fn scalar_unit(self) -> Option<Unit> {
         match self {
             Self::Bool => Some(Unit::BOOL),
@@ -316,6 +344,8 @@ pub enum Kind {
     Index(Box<Expr>, Box<Expr>, Option<ByteField>),
     Range(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
     Not(Box<Expr>),
+    Neg(Box<Expr>),
+    Cast(Unit, Box<Expr>),
     Forall(String, Box<Expr>, Box<Expr>, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     Call(String, Arguments, Vec<Expr>, bool),
@@ -353,7 +383,7 @@ pub enum Action {
         init: Expr,
         introduces: bool,
     },
-    Using(String, Expr),
+    Using(String, Expr, bool),
     Put(Expr, Expr),
     Do(Expr),
     Return(Vec<Expr>),

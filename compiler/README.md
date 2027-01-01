@@ -36,7 +36,7 @@ cc tests/faults.c faults.o -o faults
 
 By default the input is an ordered list of ASCII files forming one module. Keep declarations and complete seal blocks within a file. For a named project use the selection mode below. All functions are checked. Private code has concrete instances for the types it uses. Loops iterate over half-open ranges with the endpoints evaluated once. The language evaluates operands from left to right, including the receiver and index before the right side of an indexed store. Boolean operators short circuit. A function has pure computation with access to argument slices, allocation authority or allocation and descriptor I/O authority. There is no hidden operator overloading.
 
-Scalar integers are unsigned. Numeric arithmetic promotes to a 64-bit word. Overflow, underflow, lossy left shift and shift distances over 63 produce status 75. Zero divisor produces 33. Bounds and narrowing conversion failures produce 34. A fallible signature propagates checked failures along explicit graph edges and clears the value on propagation. Explicit returns may supply their own pair. Other signatures trap on a failed check. Termination, stack use and absence of traps are open obligations.
+A fallible signature propagates checked failures along explicit graph edges and clears the value on propagation. Explicit returns may supply their own pair. Other signatures trap on a failed check. Termination, stack use and absence of traps are open obligations.
 
 Use `return f(args);` when both functions return `error` or the same `(T, error)` for an integer or Boolean `T`. If `f` returns `(n, 34)`, the caller returns both words unchanged. Writing `return (f(args)?, 0);` would propagate `(0, 34)`. Argument checks and `using` cleanup still run as usual. The first error wins. A cleanup error after success clears the value. For buffers, views and records, return an explicit success pair or use `fail`. Scoped acquisitions require `using`.
 
@@ -48,9 +48,27 @@ For a counted loop over complete records, checked range analysis can use a succe
 
 Optional search can skip the initial zero stores for a fresh integer buffer when the next counted loop writes every element before any read of its contents or another observable operation. The loop must start at zero, reach the allocation length and write one complete element at the current index on each iteration. An unresolved check, call, early exit, view of the contents or read from the destination keeps the initial stores. Allocation requests, failure behavior and later growth are unchanged. Use `--without-search` to retain ordinary initialization. This optimization has no machine proof.
 
+## Integers
+
+The signed types `i8`, `i16`, `i32` and `i64` use two's complement. The unsigned types are `u8`, `u16`, `u32` and `u64`. On these targets `usize` is `u64`. Arithmetic and bitwise operators extend operands to 64 bits, preserving their values. For example, adding two `i8` values gives an `i64`.
+
+Use operands of the same signedness for arithmetic, comparisons, `&`, `|` and `^`. A plain unsigned literal that fits `i64` can appear on either side of a signed operand. An unsigned constant or an expression such as `1 + 2` needs an explicit conversion. A literal with a minus sign is signed. Unary minus requires a signed operand.
+
+An implicit conversion preserves the value. An assignment, argument, return or store that would change it fails with status 34. An explicit integer cast with `as` takes the low bits of the extended word and interprets them in the target type. For example, `255 as i8` gives `-1` and `-1 as u16` gives `65535`. A cast cannot undo an earlier failure.
+
+In a function body, indices, slice endpoints, loop bounds and allocation counts convert to `usize`. Negative values in these positions and out-of-bounds accesses fail with 34. Contract indices and quantifier bounds must have unsigned types.
+
+Addition, subtraction, multiplication and negation fail with status 75 on overflow. Signed division rounds toward zero. A nonzero remainder has the sign of the dividend. Division and remainder both fail with 33 for a zero divisor and with 75 for `-9223372036854775808` divided by `-1`.
+
+Shift counts must be unsigned. A count of 64 or more fails with 75. Signed `>>` copies the sign bit and unsigned `>>` fills with zeros. Signed `<<` keeps the low 64 bits. Unsigned `<<` fails with 75 if it discards a set bit.
+
+`wrapping_add`, `wrapping_sub` and `wrapping_mul` keep the low 64 bits with the same signedness as the arithmetic operation. Only unsigned operands support `add_high` and `mul_high`. They return the upper half of the 128-bit sum or product. For positive `n`, `x.mul_high(n)` is below `n`. The optimizer uses this bound only when the positivity condition holds. The producer can prove the bound for the receiver from natural-number arithmetic.
+
+`x.leading_zeros()` and `x.trailing_zeros()` count consecutive zero bits from the high and low ends of the extended word. Both return a `usize` and give 64 for zero. For a negative `x`, `x.leading_zeros()` gives 0. The word methods also work in constants and source contracts.
+
 ## Local arrays
 
-Use `let mut bins = local_array[usize](256);` to bind a fresh exclusive slice of 256 zeroed words. The length must be a positive integer literal or a named integer constant. The element type must be `u8`, `u16`, `u32`, `u64` or `usize` after specialization. Functions and operation parameters cannot be named `local_array`. Local bindings can. Use the call as the complete initializer of a mutable binding. It needs no effect annotation and has no allocation or recoverable failure. Every access follows the usual slice bounds, conversion and borrowing rules. A helper may return a loan to the enclosing function. No loan into this storage may escape the declaring function.
+Use `let mut bins = local_array[usize](256);` to bind a fresh exclusive slice of 256 zeroed words. Use a positive integer literal or a named positive integer constant for the length. The element type must be an integer after specialization. Functions and operation parameters cannot be named `local_array`. Local bindings can. Use the call as the complete initializer of a mutable binding. It needs no effect annotation and has no allocation or recoverable failure. Every access follows the usual slice bounds, conversion and borrowing rules. A helper may return a loan to the enclosing function. No loan into this storage may escape the declaring function.
 
 The compiler reserves fixed space in the function frame and initializes the slice where its declaration executes. An unused declaration can disappear. Put declarations outside loop bodies. A helper called from a loop can use a fresh array on each invocation. The compiler rejects declarations in directly or indirectly recursive functions. It counts each declaration, even in different branches, rounded up separately to eight bytes. The total per function may be at most 2,048 bytes.
 
@@ -58,11 +76,9 @@ A function that emits local arrays has a 4,096-byte frame limit including outgoi
 
 ## Scalar constants
 
-Declare a value at module scope with `const MASK: u32 = (1 << 31) | 0x400;`. Use `use flags: MASK as ACTIVE;` in a named project. The declared scalar type may be `bool`, `u8`, `u16`, `u32`, `u64` or `usize`. A decimal or hexadecimal numeral must fit a 64-bit word. Hexadecimal uses `0x` or `0X` followed by digits without separators. An initializer may use other constants in any order, grouping, logical negation and scalar binary operators. Arithmetic promotes to a word and the result must fit the declaration. Both sides of a logical initializer must be well defined. Cycles, calls, reads from runtime storage and failed arithmetic reject the selected program.
+Declare a value at module scope with `const MASK: u32 = (1 << 31) | 0x400;`. Use `use flags: MASK as ACTIVE;` in a named project. A scalar constant may be `bool` or any integer type. A decimal or hexadecimal numeral must fit a 64-bit word. The smallest negative literal is `-9223372036854775808`. Hexadecimal uses `0x` or `0X` followed by digits without separators. An initializer may use other constants in any order, grouping, unary and binary operators, word methods and integer casts. The result must fit the declared type. The declaration does not change the arithmetic in the initializer. For example, `const LOW: i16 = -1;` is valid, but `0 - 1` overflows before conversion. Both sides of a logical initializer must be well defined. Cycles, calls, reads from runtime storage and failed arithmetic reject the selected program.
 
 Scalar constants need no storage. They retain their declared type in a function, including inferred local types. A local binding hides a same-named constant for the binding's scope, starting after initialization. Contracts resolve names in the same way. The exported page prints literal values in decimal or as truth values. A standalone receiver declaration has no ambient constant scope and still uses decimal numbers. See `tests/values.pel` for an example.
-
-The five word methods accept two unsigned integers and return a 64-bit word. The wrapping methods keep the low 64 bits of a sum, difference or product. `add_high` and `mul_high` divide the full sum or product by 2⁶⁴ and round down. This lets `x.mul_high(n)` select an index below any positive `n`. The optimizer uses this bound only when the positivity condition holds. The producer can prove the bound for the receiver from natural-number arithmetic.
 
 ## Static byte views
 
@@ -81,7 +97,7 @@ fn label(known: bool) -> &[u8] {
 
 Static initializers may use other byte constants, ranges, lengths, indexing and explicit byte fields. Invalid bounds or widths reject the declaration. Operations inside functions use the usual slice checks. A view can travel through a generic function or a field of a private result. It grants no mutation, transfer or release rights. If the same result can also come from an argument, the caller keeps that argument loan for the lifetime of the result. Two different argument origins remain an error.
 
-A generated unit keeps its own read-only data. Literal roots start at eight-byte boundaries. A constant subrange keeps the same alignment as a runtime slice of the same bytes, including through nested ranges. Equal byte sequences may share storage when their start offsets agree modulo eight. A body edit replaces the data with its unit. Changing a selected constant rebuilds the selection. Contracts and receiver declarations cannot refer to static byte views. A scalar computed in a constant initializer still projects as its value. The machine page and proposal commands refuse functions that use static byte storage directly or through another call. See `tests/literals.pel` for a hexadecimal formatter and binary field checks.
+A generated unit keeps its own read-only data. Literal roots start at eight-byte boundaries. A constant subrange keeps the same alignment as a runtime slice of the same bytes, including through nested ranges. Equal byte sequences may share storage when their start offsets agree modulo eight. A body edit replaces the data with its unit. Changing a selected constant rebuilds the selection. Contracts and receiver declarations cannot refer to static byte views. A scalar computed in a constant initializer still projects as its value. Ordinary page export and the `proposal` command reject direct or indirect uses of static byte storage. Exact result inference can handle some [classifiers with literal keys](../docs/programming.md#checking-a-classifier-from-entry-to-return). See `tests/literals.pel` for a hexadecimal formatter and binary field checks.
 
 ### Comparing short byte strings
 
@@ -109,15 +125,17 @@ take the compiler's choice of mask, slot or multiplier on trust.
 
 ## Machine boundary
 
-Views enter as a pointer and a count of naturally aligned elements in valid storage with fewer than 2^63 bytes. A mutable view grants exclusive access. Inputs to public functions must satisfy their type and separation rules. A public entry takes `u8`, `u16` and `u32` from the low 8, 16 and 32 bits of each argument word. A `bool` uses the low byte, which must be 0 or 1. The entry discards the upper bits before checking any precondition. Private calls pass values already in their declared domains. A pair of words carries a fallible result. The program adapter maps nonzero status to process exit 1. I/O retries an interrupted transfer. The target is little-endian AArch64 with a 64-bit libc ABI. Use the host target or `--target aarch64-linux-gnu` and link an object on that system.
+Views enter as a pointer and a count of naturally aligned elements in valid storage with fewer than 2^63 bytes. A mutable view grants exclusive access. Inputs to public functions must satisfy their type and separation rules. A public entry takes narrow integer arguments from the low 8, 16 or 32 bits of each argument word. It sign-extends signed values and zero-extends unsigned values before checking preconditions. A `bool` uses the low byte, which must be 0 or 1. Private calls pass values already in their declared domains. Signed scalar results are sign-extended to a word. A pair of words carries a fallible result. The program adapter maps nonzero status to process exit 1. I/O retries an interrupted transfer. The target is little-endian AArch64 with a 64-bit libc ABI. Use the host target or `--target aarch64-linux-gnu` and link an object on that system.
 
 Preconditions are checked on entry by default. `--assume-inputs` permits the backend to rely on declared preconditions at external boundaries with no internal callers. It is unsuitable for an unchecked call. Internal guards remain. Typed postconditions store intended obligations, including entry snapshots and bounded quantifiers. None is fed to the optimizer as an assumption. The `page` command projects a small pure fragment with an explicit stack claim. A receiver must choose and understand the resulting proposition. An accepted proof speaks about the supplied machine bytes under that proposition. It does not certify the compiler, the source translation, library calls, the linker, unproved callers or the rest of an executable.
 
 For a public function in a program, [check the linked symbol](../docs/programming.md#checking-a-linked-function) by name. The compiler proposes a declaration from the same typed terms it used to build the program. It writes a pair of cases with complementary tests as two implications. Each condition stays with the expression whose arithmetic or memory accesses depend on it. A selected external declaration keeps its original bytes.
 
+For a narrow signed scalar input the generated declaration uses a `u32` parameter and casts it to the source type where it occurs. For example, an `i8` parameter `x` appears as `(x as i8)`. An `i64` parameter keeps its type. Review the proposed declaration and its input domain before accepting a machine proof.
+
 ## One declaration and a separate implementation
 
-Use `--contract` with one or more ordered source files. In a named project use `--bind MODULE FUNCTION FILE` with `--select`. Each declaration supplies the name, parameters, return type and contract of one public function. Its body has the form `impl load16 { return data[i: le u16]; }`. Every supplied declaration must have exactly one implementation. Use `--import` for declarations implemented elsewhere. The current machine interface for this form takes word or slice arguments and returns one word.
+Use `--contract` with one or more ordered source files. In a named project use `--bind MODULE FUNCTION FILE` with `--select`. Each declaration supplies the name, parameters, return type and contract of one public function. Its body has the form `impl load16 { return data[i: le u16]; }`. Every supplied declaration must have exactly one implementation. Use `--import` for declarations implemented elsewhere. The current machine interface for this form takes `usize` arguments or slices of unsigned integers and returns a `usize`.
 
 ```sh
 p=../target/release/pel-compiler
@@ -162,6 +180,13 @@ follow from the code at every normal return before the caller uses it.
 The compiler drops recursive dependencies and revisits affected callers
 after an edit. See [slice views](../lib/slice.pel) and their use in the
 [frame decoder](../examples/deframe/main.pel).
+
+In an application, a loop can keep many live values across a single
+remaining call. When partial inlining leaves only calls inside loops,
+the compiler can try expanding them together. It compares the two
+layouts after register allocation. The extra expansion needs a
+smaller stack frame and may at most double the caller's code size in
+this comparison. A request to keep a call always takes precedence.
 
 ### Preserving behavior
 
@@ -229,12 +254,28 @@ postconditions. The output uses the ordinary component interface, so
 a recipient can inspect or supply the expected equations and replay
 the linked proof without running the search. This translation handles
 bounded scalar computations, checked reads from immutable integer
-slice parameters, a single counted first-match search or a prefix
-update. A packed read keeps its offset, width and byte order.
+slice parameters, a single counted first-match search or a slice range
+update. Where supported, signed arithmetic and conversions retain
+their checks. For example, a checked return from `i64` to `(i16, error)`
+has a failure case with status 34. A cast `as i16` takes the low bits
+directly. A packed read keeps its offset, width and byte order. For
+a signed field such as `x[0: be i32]` the inferred expression is
+`(x[0: be u32] as i32)`.
 The receiver checks the submitted declaration. An older declaration
 that expands a field into arithmetic on individual bytes can have
 a different policy even when both expressions give the same value.
 Review any change before accepting a new policy.
+
+For a pure Boolean test on unsigned integers or records, the compiler
+uses the argument layout of the selected entry. Fields passed separately
+become scalar arguments. For indirect records, it emits fixed read-only
+spans and selects fields at their layout offsets. Nested names, padding
+and little-endian widths come from the same layout used to lower calls.
+The result equation follows short-circuit evaluation and branches in
+the typed body. A guarded helper calculation needs its input bounds on
+the path that calls it. The recipient still chooses the declaration
+and checks only this entry under its stated assumptions. Mutable and
+opaque records, arbitrary calls and loops remain outside this projection.
 
 For loop-free fallible functions the projection distinguishes an
 explicit or forwarded pair, a propagated error and a trap. A pair
@@ -269,10 +310,13 @@ evaluate the test. The declaration states the bounds, the predicate at a
 hit and its negation over the preceding range. The pass runs independently
 of the optimizer’s choice of search algorithm.
 
-For a prefix update, each iteration writes one integer at its own
+For a range update, each iteration writes one integer at its own
 index. A read of that cell before the write uses its entry value.
-The declaration relates the updated prefix to the inputs and states
-that every cell outside the prefix is unchanged. A condition on
+The compiler checks the order of the bounds, the extent of each
+access and the exit from the loop. The declaration relates the
+updated cells to the inputs and preserves both untouched regions.
+A `usize` result gives the upper bound. An `error` result gives
+the status at the exit, independently of the bounds. A condition on
 entry never discharges a condition on exit, even when the two look
 identical. See the
 [programming guide](../docs/programming.md#checking-the-result-of-the-body)
@@ -286,15 +330,15 @@ At each exit the checker records the owners that may remain in that scope. Slots
 
 ## Memory access
 
-Unsigned scalar storage now admits 8, 16, 32 and 64 bits. In this version, generic code is still specialized at all four widths. Addressable inputs and storage retain the natural alignment of the element. A wider value must fit the destination before a narrowing write.
+Integer elements and record fields occupy 1, 2, 4 or 8 bytes with natural alignment. Signed reads extend the stored sign bit. A write checks that the value fits the destination type.
 
-A byte slice also admits an unsigned field with a byte offset and explicit byte order. Read `src[i: be u32]` to decode four bytes in big-endian order. Use `dst[j: le u32] = v` for the reverse operation in little-endian order. A generic body can write `dst[j: le T]` when instantiated with an unsigned width. A `take` reads the old field and zeros exactly those bytes. No wider alignment is required. Each access needs all its bytes in the current slice and each write needs exclusive access to all of them. No atomicity is implied. On assignment, evaluate the destination view, byte offset and value, check conversion and finally check the byte range before writing. No write is issued if these checks fail. Earlier expression effects stand.
+A byte slice also admits a signed or unsigned integer field with a byte offset and explicit byte order. Read `src[i: be u32]` to decode four bytes in big-endian order. Use `dst[j: le u32] = v` for the reverse operation in little-endian order. A generic body can write `dst[j: le T]` for any integer type `T`. Signed reads interpret the sign bit after assembling the bytes in the specified order. A `take` reads the old field and zeros exactly those bytes. No wider alignment is required. Each access needs all its bytes in the current slice and each write needs exclusive access to all of them. No atomicity is implied. On assignment, evaluate the destination view, convert the byte offset to `usize`, evaluate and convert the value, then check the byte range before writing. No write is issued if these checks fail. Earlier expression effects stand.
 
-Use the same form in a contract. A field expression denotes its constituent unsigned bytes combined with shifts and bitwise union. Page export expands the expression using ordinary byte indices. A separately selected machine contract must still be proved on the final bytes. See `programs/bytes.pel` for ordering unaligned binary keys of arbitrary length.
+Use the same form in a contract. When exporting a source contract, the compiler expands a field into byte indices, shifts and bitwise union, followed by a cast for a signed field. An inferred exact result can keep the packed read. A separately selected machine contract must still be proved on the final bytes. See `programs/bytes.pel` for ordering unaligned binary keys of arbitrary length.
 
 ### Little-endian views
 
-`le_view[T](bytes)?` borrows a byte slice as a shared `&[T]` on the little-endian AArch64 targets. Choose `u8`, `u16`, `u32`, `u64` or `usize`. For an element of width `w`, the view has `bytes.len() / w` elements. Reading element `i` gives the same value as `bytes[w * i: le T]`. Creating the view needs no allocation or data access.
+`le_view[T](bytes)?` borrows a byte slice as a shared `&[T]` on the little-endian AArch64 targets. Choose any signed or unsigned integer type. For an element of width `w`, the view has `bytes.len() / w` elements. Reading element `i` gives the same value as `bytes[w * i: le T]`. Creating the view needs no allocation or data access.
 
 A nonempty slice needs both a start address and a byte count divisible by `w`. Either mismatch returns status 22. An empty slice always succeeds and uses a null pointer with count zero at call boundaries. Ordinary checks on the argument run first. For example, an invalid subrange fails with status 34 before the layout check.
 
@@ -316,23 +360,25 @@ The backend can replace short branches that yield one value with a conditional s
 
 With `--ranges`, a counted loop that copies or fills consecutive integers can process 32 bytes per iteration. Before the first wide access, the generated code checks that the full span fits and that no write can change an upcoming read in the same group. Otherwise it enters the original loop, preserving the order of writes and failures. The original loop also handles the tail.
 
+With search enabled, the backend can reuse a value read from a slice or record, or the low bytes written by a store. It matches the address and width along a single path. A call or control-flow join clears the saved values. A write invalidates every entry that might overlap it. Bounds and conversion checks stay in place, and signed reads still extend from the stored width. The encoder selects this change only if it emits fewer memory instructions without increasing the function size or stack frame. Use `--without-search` to compare the ordinary build.
+
 These choices do not discharge a machine-code obligation. A proof for one object applies to its exact instructions. Recheck the selected function after changing optimization or linking.
 
 ## Record elements
 
-Boolean fields and slice elements use one byte with alignment one. A memory read interprets zero as false and any nonzero byte as true. A write stores zero or one. This applies to typed field updates, whole-record copies and mutable loans. A boolean has its own type in generic instances. A byte field with an explicit byte order must use an unsigned integer. The component interface currently excludes boolean slices.
+Boolean fields and slice elements use one byte with alignment one. A memory read interprets zero as false and any nonzero byte as true. A write stores zero or one. This applies to typed field updates, whole-record copies and mutable loans. A boolean has its own type in generic instances. A byte field with an explicit byte order must use an integer. The component interface currently excludes boolean slices.
 
-An element type can name a concrete record containing unsigned integers, booleans and nested plain records. Field order is declaration order. The offset of each field is aligned to its own alignment. The alignment of a record is the maximum of these alignments. The stride includes tail padding, including that of each nested record. A public slice uses aligned storage with a count in whole elements. The caller supplies valid memory of that size, disjoint from any other argument if writable. Integer widths are 1, 2, 4 and 8 bytes. Newly allocated and grown storage is zeroed. A typed read or update observes only the declared fields. Padding remains outside the value and writes preserve its original bytes.
+An element type can name a concrete record containing integers, booleans and nested plain records. Field order is declaration order. The offset of each field is aligned to its own alignment. The alignment of a record is the maximum of these alignments. The stride includes tail padding, including that of each nested record. A public slice uses aligned storage with a count in whole elements. The caller supplies valid memory of that size, disjoint from any other argument if writable. Integer widths are 1, 2, 4 and 8 bytes. Newly allocated and grown storage is zeroed. A typed read or update observes only the declared fields. Padding remains outside the value and writes preserve its original bytes.
 
 An indexed assignment captures the destination view and index exactly once in that order. Evaluate and convert the right side before the bounds check on the destination. Materialize all source fields before the first store. A mutation that would relocate an active view is rejected. For a fallible operation, earlier successful statements are still visible on later failure. The compiler emits a single checked address per accessed element, with field operations using displacements from that address. An invalid index reaches the error exit without dereferencing a pointer. Plain elements can be passed by value or through shared arguments. A mutable record parameter currently needs a named editable place.
 
-The compiler discovers generic instances from actual calls, including transitively and recursively. Non-generic function declarations are still checked even when private. A generic body that has no uses is parsed but does not undergo instance checks. A family may depend on several concrete or parameterized types and on operations. Interior references, boolean elements and cyclic value layouts are outside this storage model. The machine receiver has no record representation on the new path yet. This is execution coverage only.
+The compiler discovers generic instances from actual calls, including transitively and recursively. Non-generic function declarations are still checked even when private. A generic body that has no uses is parsed but does not undergo instance checks. A family may depend on several concrete or parameterized types and on operations. Interior references and cyclic value layouts are outside this storage model. The machine receiver has no record representation on the new path yet. This is execution coverage only.
 
 `programs/vector.pel`, `programs/stable.pel` and `programs/sort.pel` form a line sorter. Select either `sort_all` or `sort_unique` as the entry point. Both read arbitrary bytes from a pipe, store payload and line descriptors in separate vectors, sort with a stable bottom-up merge and batch output. The two modes share the complete program. The public `sort_spans` also supports internal differential testing. Its caller must supply spans within the referenced input. The client does not yet have a machine receipt.
 
 ## Separately implemented functions
 
-Add one `--import interface.peli` per external symbol. Each declaration accepts word or integer slice arguments, a word result and pure computation on those inputs. At most one slice is exclusive and it needs an explicit writable prefix. Views lower to a pointer and an element count. The caller must supply the correct ABI, live storage and separation. Requirements run at the wrapper even under `--assume-inputs`. The wrapper traps on failure. A frame or postcondition is a claim to check separately and never enables the optimizer to assume a result.
+Add one `--import interface.peli` per external symbol. The declared function must be pure, take `usize` arguments or slices of unsigned integers and return a `usize`. At most one slice is exclusive and it needs an explicit writable prefix. Views lower to a pointer and an element count. The caller must supply the correct ABI, live storage and separation. Requirements run at the wrapper even under `--assume-inputs`. The wrapper traps on failure. A frame or postcondition is a claim to check separately and never enables the optimizer to assume a result.
 
 ```sh
 p=../target/release/pel-compiler
@@ -350,7 +396,7 @@ The example supplies a C test double. Link a separate implementation in its plac
 
 `take(rows[i])` produces the stored value and replaces every field with its zero value. A buffer's zero value owns no allocation. The same operation works on an individual field. `rows[i] = move(item)` releases previous contents, installs the new value and consumes the source owners. A whole row with an owner has no implicit copy. The library implements exchange and unordered removal in terms of these operations. The compiler has no operation specific to either algorithm.
 
-A buffer can hold unsigned values, records or other buffers. For example, `allocate[Buffer[u8]](n)?` creates `n` empty buffers. Owning elements stay private. A public slice cannot bring borrowed storage that purports to contain live owned allocations. Other options such as a view into a neighboring field, a nonzero default or a user destructor are outside the current model. A user-defined invariant must separately account for the default state. Types that refer to themselves through a buffer have a finite descriptor layout.
+A buffer can hold integers, booleans, records or other buffers. For example, `allocate[Buffer[u8]](n)?` creates `n` empty buffers. Owning elements stay private. A public slice cannot bring borrowed storage that purports to contain live owned allocations. Other options such as a view into a neighboring field, a nonzero default or a user destructor are outside the current model. A user-defined invariant must separately account for the default state. Types that refer to themselves through a buffer have a finite descriptor layout.
 
 On a shrinking resize, owned elements are destroyed from the end and their buffers in reverse field order. A nonempty parent may retain its physical storage. Emptying it releases the allocation. Later regrowth zeros the newly visible range. Expanding a buffer transfers existing descriptors without moving their payloads. Failure to acquire a larger parent leaves the previous ownership tree intact. Stored owners use a [bounded-stack traversal](destruction.md) through recursive fields. Its call depth depends on the static ownership graph. The machine claims for this storage, its users, the nested release code and the allocator remain open.
 
@@ -368,11 +414,64 @@ The recursive sort in `programs/arrange.pel` divides its input and scratch stora
 
 Type formation precedes physical layout. An application such as `Vector[Pair[u8,u32]]` gets one concrete nominal instance. Repeated uses share it, including `usize` and `u64` on the current target. The collector starts at concrete declarations and follows referenced applications. Templates without a concrete use are parsed and checked for declaration errors. The bodies are checked at their concrete uses. An explicit concrete function supplies the public ABI.
 
-A generic call can omit its type arguments when the input expressions determine them. The caller's type variables stay distinct even when a particular use would happen to assign them the same width. The compiler checks the selected operation signatures and the inferred type arguments together. A direct integer literal can take its width from a typed argument or a selected operation regardless of argument order. An unconstrained literal defaults to `usize`. Named constants keep their declared type. Conflicting typed arguments are rejected. Give explicit types for an ambiguous call or a constructor whose element type has no input. An explicit parameterized operation can still be passed with `fn` inside the brackets.
+A generic call can omit its type arguments when the input expressions determine them. The caller's type variables stay distinct even when a particular use would happen to assign them the same width. The compiler checks the selected operation signatures and the inferred type arguments together. A direct integer literal can take its type from another argument or a selected operation regardless of argument order. If only integer literals constrain a type parameter, it defaults to `i64` when any has a minus sign and to `usize` otherwise. Named constants keep their declared type. Conflicting typed arguments are rejected. Give explicit types for an ambiguous call or a constructor whose element type has no input. An explicit parameterized operation can still be passed with `fn` inside the brackets.
 
 A type parameter can reach a parameter of another definition unchanged or under one or more type constructors. A cycle containing a growing edge would generate infinitely many concrete applications. The collector rejects such a cycle before expanding the family. Permutations, arguments fixed to closed types and recursion at a fixed element type remain possible. Directly recursive value layouts are a separate error. The parser and emitter retain finite input and symbol size budgets.
 
 `tests/families.pel` constructs rows of typed pairs with two independent parameters, grows nested vectors and borrows a row at a time. The generic operations have no special code in the emitter.
+
+## Function values
+
+Write `fn name` to make a value from a concrete Pel function. It can be passed,
+returned or stored in a record. Call the value with the usual parentheses.
+The definition may appear later in the file or come from another module.
+
+```pel
+fn first(x: usize, y: usize) -> usize { return x; }
+fn last(x: usize, y: usize) -> usize { return y; }
+
+fn pick(replace: bool) -> fn(usize, usize) -> usize {
+    if replace { return fn last; }
+    return fn first;
+}
+
+fn merge[T](combine: fn(T, T) -> T, a: T, b: T) -> T {
+    return combine(a, b);
+}
+```
+
+`merge(pick(replace), 10, 20)` returns 20 when `replace` is true and 10 otherwise.
+Use a [compile-time operation](#function-parameters-at-compile-time) when the
+selection is fixed at the call site.
+
+The type includes parameter order, access modes, result, error channel and
+effects. A callback of type `fn(&mut Counter) -> error with io` can update
+the counter and perform I/O. Invoking it requires `with io`. A caller that
+returns an effectful function can be pure. Write
+`-> (fn(usize) -> usize) with io` when the caller performs I/O and the
+returned function is pure. Assignment requires the same signature and
+effects. Calls enforce the usual rules for `move`, exclusive access, returned
+loans and `?`. All possible targets must agree on the source of a returned
+loan. Pass any context explicitly. A function value captures no local state.
+
+Reading a callback from a borrowed record or a matched table entry copies
+the selected function. Replacing the original field requires editable access
+and leaves the copy unchanged.
+
+The value occupies one word. The compiler assigns each possible target of
+a concrete signature a private index and lowers selection to branches and
+direct calls. Each signature invoked this way needs a matching `fn name`
+target in the selected code, even for a call in an unused helper. An index
+has no stable meaning between builds. A function value
+has no zero initializer and cannot be created by a cast, imported through the
+C ABI or exported as a code pointer. To store optional callbacks in an
+allocated table, use a [zero-initializable enum](tests/function_values.pel)
+whose first case is empty. A function value cannot name an entry point,
+host function, generic definition, scope guard, private or generative
+function. Use an ordinary concrete wrapper for a specialized operation.
+
+A proof about a target covers its stated inputs and bytes. Proving the
+caller also requires checking target selection and the arguments at the call.
 
 ## Function parameters at compile time
 
@@ -402,7 +501,9 @@ See `programs/stable.pel` and `programs/reorder.pel` for a stable sort parameter
 
 A private function with allocation authority can accept owned storage by value. Use `move(x)` for a named owner. A new value from a constructor, an evaluated call or `take` can be passed directly. For a copyable numeric input `move` simply supplies the value. One generic append now handles both plain and owning elements.
 
-A named, owned record copies when all its leaf fields are scalar and no part is affine. A borrowed record cannot become an owner by copying it. Assignment to a mutable record, an editable record parameter or an owned buffer evaluates the right side before installing the new fields. The destination must still be live. A successful replacement releases the previous buffers and transfers new ownership. A failed right side unwinds any temporary owners and skips the installation. Previous side effects remain observable. Whole-record replacement excludes affine records and embedded views.
+A named, owned record copies when all its leaf fields are scalar and no part is affine. In a value context, a shared or exclusive borrow can supply an independent copy of a plain record, including a nested field. A plain record has only open records and scalar leaves throughout, with no affine parts. Each field is read when the argument is evaluated. Parameters of type `&T` and `&mut T` still borrow the original place. A borrow never permits `move`.
+
+Assignment to a mutable record, an editable record parameter or an owned buffer evaluates the right side before installing the new fields. The destination must still be live. A successful replacement releases the previous buffers and transfers new ownership. A failed right side unwinds any temporary owners and skips the installation. Previous side effects remain observable. Whole-record replacement excludes affine records and embedded views.
 
 Evaluate the arguments in source order. During evaluation each consumed owner belongs to a temporary of the caller. If a later argument fails, ordinary unwinding releases it. At entry the callee adopts the arguments in order. It releases them in reverse order on every ordinary or propagated exit unless they were transferred further. A callee may return ownership. It may return a loan from a borrowed parameter, subject to provenance and separation checks. It cannot return a loan from an input that it must release.
 
@@ -441,6 +542,38 @@ Pass a named value with `move` when a function takes it by value. A later use mu
 Consumption composes through generic products and alternatives. To store tickets in a buffer, give the element an empty state such as `zero enum Cell[T] { vacant, ready(T) }`. Borrow a stored value for observation. Use `take(cells[i])` to obtain the value and leave the empty state behind. An affine record has no implicit zero constructor.
 
 The rule consumes no bytes, generates no destructor and needs no allocation permission. It permits discarding a value. Use `using` when cleanup is mandatory. Put construction behind a seal if callers must obtain tickets through a library. The library defines when two tickets can denote the same resource. A source-level ownership check grants no machine receipt.
+
+## Scoped parallel calls
+
+`parallel(first(...), second(...))` needs allocation or I/O authority.
+The compiler specializes the two calls, then checks both sets of
+arguments as one call. Each worker returns `error`, optionally uses
+`alloc` and accepts numbers, booleans and shared or exclusive loans
+of records and slices. Records passed to workers cannot contain
+borrowed slices. Both workers can borrow the same read-only input.
+Writes need disjoint storage. The checker follows subranges whose
+offsets it can express relative to the same slice. Separate leaf
+fields in one array of records remain disjoint even with dynamic indices.
+
+Arguments are evaluated once in source order before either worker
+starts. The operation returns the first nonzero status in source order
+after both workers finish. See the [example](../docs/programming.md#running-two-workers).
+
+The field ABI runs both calls sequentially. In the mixed and indirect
+ABIs the calling frame holds the first worker's argument words and
+status. The thread entry loads these words and makes an ordinary call,
+including any stack arguments. Successful thread creation publishes
+the arguments. Successful join makes the status and worker updates
+available before any loan ends. A failed start
+takes the sequential path. Failure to join stops the process, since
+returning could leave a worker using storage after its lifetime.
+
+Scheduling, allocation outcomes and completion time can vary. The
+operation provides no shared mutable state, cancellation or detached
+execution. Running a worker takes another stack and nesting pairs can
+start more threads. The behavior of the thread library, the allocator
+and interactions between threads remain outside the sequential machine
+model. The compiler lists worker pairs with their unresolved obligations.
 
 ## Private calls
 

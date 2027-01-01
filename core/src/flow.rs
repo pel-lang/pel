@@ -961,6 +961,9 @@ impl Flow {
     fn ceiling(&self, x: Term) -> u64 {
         match self.node(x) {
             Node::Num(n) => n,
+            Node::Load(memory, _, _, _) if matches!(self.node(memory), Node::Arg(i) if i >= spec::FORMAL) => {
+                u64::MAX
+            }
             Node::Load(_, _, _, size) if size.bytes() < 8 => u64::MAX >> (64 - 8 * size.bytes()),
             Node::Mod(a, m) => match self.number(m) {
                 Some(m) if m > 0 => self.ceiling(a).min(m - 1),

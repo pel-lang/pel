@@ -1,0 +1,31 @@
+struct Reading { value: usize, code: usize }
+struct Tally { total: usize, code: usize, visits: usize }
+
+fn measure(item: &mut Reading) -> error {
+    item.value = item.value + 1;
+    return item.code;
+}
+
+fn record(item: &mut Tally) -> error {
+    item.total = item.total + 7;
+    item.visits = item.visits + 1;
+    return item.code;
+}
+
+fn both[A, B, x: fn(&mut A) -> error with alloc, y: fn(&mut B) -> error with alloc](
+    a: &mut A, b: &mut B
+) -> error with alloc {
+    return parallel(x(a), y(b));
+}
+
+pub fn paired(first: usize, second: usize) -> usize with alloc {
+    let mut left = Reading { value: 7, code: first };
+    let mut right = Tally { total: 30, code: second, visits: 0 };
+    let mut status = 0;
+    match try both[Reading, Tally, fn measure, fn record](left, right) {
+        ok {}
+        error(n) { status = n; }
+    }
+    if left.value != 8 || right.total != 37 || right.visits != 1 { return 99; }
+    return status;
+}

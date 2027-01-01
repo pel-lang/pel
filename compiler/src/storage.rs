@@ -183,11 +183,12 @@ impl Memory {
                 }
             }
         }
-        let names = records
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.name.clone(), i))
-            .collect();
+        let mut names = std::collections::BTreeMap::new();
+        for (id, record) in records.iter().enumerate() {
+            if names.insert(record.name.clone(), id).is_some() {
+                return Err(format!("duplicate record instance '{}'", record.name));
+            }
+        }
         Ok(Self {
             rows,
             drops,
@@ -235,12 +236,13 @@ impl Memory {
 
     pub(crate) fn release_name(&self, unit: Unit) -> Option<Cow<'_, str>> {
         if unit.inner().is_some() {
-            let tail = if let Some(row) = unit.base_record() {
+            let leaf = Unit::leaf(unit.atom);
+            let tail = if let Some(row) = leaf.base_record() {
                 format!("r{row}")
-            } else if Unit::leaf(unit.atom) == Unit::BOOL {
-                "bool".into()
+            } else if leaf.unsigned() {
+                leaf.width().to_string()
             } else {
-                Unit::leaf(unit.atom).width().to_string()
+                leaf.scalar_symbol()
             };
             Some(format!("buffer.{}.{tail}", unit.layers).into())
         } else {
@@ -248,6 +250,10 @@ impl Memory {
                 .get(&unit.base_record()?)
                 .map(|d| d.name.as_str().into())
         }
+    }
+
+    pub(crate) fn plain_record(&self, id: usize) -> bool {
+        !self.sealed[id] && self.frames[id].fields.iter().all(|(_, ty, _)| ty.scalar())
     }
 
     pub(crate) fn sealed(&self, unit: Unit) -> bool {

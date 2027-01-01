@@ -1,4 +1,4 @@
-use super::{page_type, program_page, Module, Result, ResultType, Type, WORD};
+use super::{entry, page_type, Module, Result, ResultType, Type, WORD};
 use crate::ir::Comparison;
 use crate::range::{scan, sequence, transfer::Scalar};
 use std::collections::BTreeSet;
@@ -12,12 +12,17 @@ pub fn ordered_guide(module: &Module, name: &str, start: u16) -> Result<OrderedG
     let id = module
         .find(name)
         .ok_or_else(|| format!("no public function '{name}'"))?;
-    let g = &module.graphs[id];
+    ordered_entry(module, id, name, start)
+}
+
+pub fn ordered_entry(module: &Module, id: usize, symbol: &str, start: u16) -> Result<OrderedGuide> {
+    let g = module.graphs.get(id).ok_or("unknown function")?;
     let unsupported = "expected a full-range first-hit scan with an ordered input";
     let [it] = g.iterations.as_slice() else {
         return Err(unsupported.into());
     };
-    if g.sig.result != ResultType::Value(WORD)
+    if g.input_checks.is_empty()
+        || g.sig.result != ResultType::Value(WORD)
         || g.sig
             .inputs
             .iter()
@@ -25,7 +30,7 @@ pub fn ordered_guide(module: &Module, name: &str, start: u16) -> Result<OrderedG
     {
         return Err(unsupported.into());
     }
-    let mut declaration = program_page(module, id, 0)?;
+    let mut declaration = entry(module, id, symbol, true)?;
     let scans = scan::collect(g);
     let lookup = sequence::lookups(g, &scans)
         .remove(&it.enter)

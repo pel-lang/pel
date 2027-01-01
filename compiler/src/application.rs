@@ -92,8 +92,25 @@ pub(super) fn ordered_guide(mut args: impl Iterator<Item = String>) -> Result<()
     let graph = request
         .compile(true)
         .map_err(|e| project.diagnostic(request, e))?;
-    let guide = pel_compiler::contracts::ordered_guide(&graph, &name, 0)?;
-    let tail = pel_compiler::contracts::ordered_guide(&graph, &name, 1)?;
+    let locals = Locals::select(Unit::Program, request, &graph);
+    let (id, symbol) = match locals.0.get(&name) {
+        Some((id, label)) => (*id, label.as_str()),
+        None => (
+            graph.find(&name).ok_or_else(|| locals.missing(&name))?,
+            name.as_str(),
+        ),
+    };
+    let propose = |start| {
+        pel_compiler::contracts::ordered_entry(&graph, id, symbol, start).map_err(|reason| {
+            format!(
+                "{reason}. To check a separate entry, use --keep-call {name} in both pel build \
+                 and pel check --exact-result. To search the existing executable with a declaration, \
+                 use pel sites FILE.peli --loops --program PATH"
+            )
+        })
+    };
+    let guide = propose(0)?;
+    let tail = propose(1)?;
     fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     write(&folder.join("guide.pel"), guide.source)?;
     write(&folder.join("guide.peli"), guide.declaration)?;
@@ -180,7 +197,7 @@ fn target(name: &str) -> Result<bool, String> {
 struct Locals(BTreeMap<String, (usize, String)>);
 
 impl Locals {
-    fn select(unit: Unit, request: &Snapshot, graph: &Module, keep: &[String]) -> Self {
+    fn select(unit: Unit, request: &Snapshot, graph: &Module) -> Self {
         if !matches!(unit, Unit::Program) {
             return Self::default();
         }
@@ -200,12 +217,7 @@ impl Locals {
                 .filter_map(|b| {
                     let id = entries.remove(b.resolved.as_str())?;
                     let source = format!("{}.{}", b.module, b.name);
-                    let function = &graph.graphs[id];
-                    let label = if keep.contains(&source) {
-                        function.retained_entry()?
-                    } else {
-                        function.local_entry()?
-                    };
+                    let label = graph.graphs[id].retained_entry()?;
                     Some((source, (id, label)))
                 })
                 .collect(),
@@ -454,6 +466,11 @@ impl Unit<'_> {
                 }
                 _ => writeln!(listing, "body\t{name}").unwrap(),
             }
+            if let Some([left, right]) = g.parallel_workers() {
+                let a = self.symbol(&graph.graphs[left]);
+                let b = self.symbol(&graph.graphs[right]);
+                writeln!(listing, "parallel\t{name}\t{a}\t{b}").unwrap();
+            }
             for step in g.blocks.iter().flat_map(|b| &b.steps) {
                 if let Op::Call(to, _) = step.op {
                     let target = self.symbol(&graph.graphs[to]);
@@ -484,7 +501,7 @@ impl Settings {
             if let Some(host) = host {
                 host.save(project, &graph, folder, self.linux)?;
             }
-            let locals = Locals::select(unit, request, &graph, &self.keep_calls);
+            let locals = Locals::select(unit, request, &graph);
             let keep = if matches!(unit, Unit::Program) {
                 locals.calls(&graph, &self.keep_calls)?
             } else {

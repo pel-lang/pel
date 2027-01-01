@@ -1,4 +1,4 @@
-use super::{compact, cost, expand, prepare, public_shape};
+use super::{compact, cost, expand, prepare, public_shape, repeated};
 use crate::arm64::{machine::*, simplify, ssa};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,21 +7,6 @@ const MAX_TRIALS: usize = 4;
 struct Loop {
     body: Body,
     inputs: [bool; 8],
-}
-
-fn repeated(body: &Body, at: Label) -> bool {
-    let mut seen = vec![false; body.blocks.len()];
-    let mut next = body.blocks[at].end.targets().collect::<Vec<_>>();
-    while let Some(i) = next.pop() {
-        if i == at {
-            return true;
-        }
-        if !seen[i] {
-            seen[i] = true;
-            next.extend(body.blocks[i].end.targets());
-        }
-    }
-    false
 }
 
 impl Loop {
@@ -281,4 +266,37 @@ fn rounded_reciprocals_are_exact_near_division_boundaries() {
             }
         }
     }
+}
+
+#[test]
+fn unsigned_quotients_and_remainders_do_not_replace_signed_operations() {
+    let mut b = Body::new("mixed", false);
+    let x = b.argument();
+    let ten = Num(10);
+    let uq = b.math(Alu::Div, x, ten);
+    let sq = b.math(Alu::SDiv, x, ten);
+    let r = b.value(Expr::SubProduct(x, sq, ten));
+    let high = b.math(Alu::SHigh, x, Num(1));
+    let half = b.math(Alu::SDiv, x, Num(2));
+    let yes = b.block();
+    let no = b.block();
+    let end = Exit::If(Test(Cc::Lo, r, ten), yes, no);
+    b.end(end.clone());
+    b.blocks[yes].end = Exit::Return(vec![uq, sq]);
+    b.blocks[no].end = Exit::Return(vec![high, half]);
+    simplify::run(&mut b);
+    reduce(&mut b, &[ten, Num(1), Num(2)]);
+    let block = &b.blocks[0];
+    assert_eq!(block.end, end);
+    let has = |value, op| {
+        block
+            .ops
+            .iter()
+            .any(|i| matches!(i, Inst::Set(d, expr) if Var(*d) == value && *expr == op))
+    };
+    assert!(!has(uq, Expr::Math(Alu::Div, x, ten)));
+    assert!(has(sq, Expr::Math(Alu::SDiv, x, ten)));
+    assert!(has(r, Expr::SubProduct(x, sq, ten)));
+    assert!(has(high, Expr::Math(Alu::SHigh, x, Num(1))));
+    assert!(has(half, Expr::Math(Alu::SDiv, x, Num(2))));
 }

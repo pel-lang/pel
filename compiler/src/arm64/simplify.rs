@@ -7,12 +7,16 @@ fn literal(op: Alu, a: u64, b: u64) -> u64 {
         Alu::Mul => a.wrapping_mul(b),
         Alu::Carry => u64::from(a.overflowing_add(b).1),
         Alu::High => ((u128::from(a) * u128::from(b)) >> 64) as u64,
+        Alu::SHigh => ((i128::from(a as i64) * i128::from(b as i64)) >> 64) as u64,
         Alu::Div => a.checked_div(b).unwrap_or(0),
+        Alu::SDiv if b == 0 => 0,
+        Alu::SDiv => (a as i64).wrapping_div(b as i64) as u64,
         Alu::And => a & b,
         Alu::Or => a | b,
         Alu::Xor => a ^ b,
         Alu::Lsl => a.wrapping_shl(b as u32),
         Alu::Lsr => a.wrapping_shr(b as u32),
+        Alu::Asr => (a as i64).wrapping_shr(b as u32) as u64,
     }
 }
 
@@ -126,11 +130,11 @@ impl Defs {
         use Expr::*;
         match op {
             Math(kind, Num(a), Num(b)) => Copy(Num(literal(kind, a, b))),
-            Math(Add | Sub | Or | Xor | Lsl | Lsr, a, Num(0)) | Math(Mul | Div, a, Num(1)) => {
-                Copy(a)
-            }
-            Math(And | Mul | High | Carry, _, Num(0)) => Copy(Num(0)),
-            Math(kind @ (Add | Mul | High | Carry | And | Or | Xor), Num(a), b) => {
+            Math(Add | Sub | Or | Xor | Lsl | Lsr, a, Num(0))
+            | Math(Mul | Div | SDiv, a, Num(1)) => Copy(a),
+            Math(Asr, a, Num(n)) if n & 63 == 0 => Copy(a),
+            Math(And | Mul | High | SHigh | Carry | SDiv, _, Num(0)) => Copy(Num(0)),
+            Math(kind @ (Add | Mul | High | SHigh | Carry | And | Or | Xor), Num(a), b) => {
                 Math(kind, b, Num(a))
             }
             Math(Mul, a, Num(n)) if n.is_power_of_two() => {
@@ -206,6 +210,36 @@ pub fn run(body: &mut Body) {
         }
         if !changed {
             break;
+        }
+    }
+}
+
+#[test]
+fn signed_constant_folds_preserve_twos_complement_edges() {
+    let defs = Defs::new(&Body::new("signed", false), &[]);
+    let sign = 1u64 << 63;
+    let cases = [0, 1, 2, 3, 63, 64, 65, sign - 1, sign, sign + 1, !2, !1, !0];
+    for a in cases {
+        for b in cases {
+            let shift = b % 64;
+            let shifted = if a < sign { a >> shift } else { !(!a >> shift) };
+            let quotient = i128::from(a as i64)
+                .checked_div(i128::from(b as i64))
+                .unwrap_or(0);
+            let high = (((u128::from(a) * u128::from(b)) >> 64) as u64)
+                .wrapping_sub(if a >= sign { b } else { 0 })
+                .wrapping_sub(if b >= sign { a } else { 0 });
+            for (op, expected) in [
+                (Alu::Asr, shifted),
+                (Alu::SDiv, quotient as u64),
+                (Alu::SHigh, high),
+            ] {
+                assert_eq!(
+                    defs.fold(Expr::Math(op, Num(a), Num(b))),
+                    Expr::Copy(Num(expected)),
+                    "{op:?} {a} {b}"
+                );
+            }
         }
     }
 }

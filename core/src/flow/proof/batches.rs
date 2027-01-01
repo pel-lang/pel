@@ -32,13 +32,9 @@ pub(super) fn paired(
 }
 
 fn prove(flow: &Flow, front: &Claim, tail: &Claim) -> Option<String> {
-    let (p, zero, high) = front.bound?;
+    let (p, start, high) = front.bound?;
     let (t, from, cap) = tail.bound?;
-    if !front.guards.is_empty()
-        || !tail.guards.is_empty()
-        || from != high
-        || flow.number(zero) != Some(0)
-    {
+    if !front.guards.is_empty() || !tail.guards.is_empty() || from != high {
         return None;
     }
     let (low, by) = match flow.node(high) {
@@ -82,7 +78,7 @@ fn prove(flow: &Flow, front: &Claim, tail: &Claim) -> Option<String> {
     let base = plain(Slot::Arg(region.0));
     let binder = plain(Slot::Param(p));
     let value = format!("(\\{binder}. {})", flow.show(rhs, &plain));
-    let [a, b, cap] = [low, high, cap].map(|x| flow.show(x, &plain));
+    let [start, a, b, cap] = [start, low, high, cap].map(|x| flow.show(x, &plain));
     let [old, new] = [before, after].map(|m| flow.heap(m, region, &plain));
     let (read, rule, limit, def) = if size == Size::Byte {
         (
@@ -148,8 +144,8 @@ fn prove(flow: &Flow, front: &Claim, tail: &Claim) -> Option<String> {
     write!(
         proof,
         r#"    apply chunk_start }}
-  have front "!j. 0 <= j ==> j < {b} ==> {read} {new} j = {value} j"
-  {{ apply chunk_front {params} {{ assumption }} {{ unfold [{def}]; assumption }} }}
+  have front "!j. {start} <= j ==> j < {b} ==> {read} {new} j = {value} j"
+  {{ apply chunk_front {params} "{start}" {{ assumption }} {{ unfold [{def}]; assumption }} }}
   have tail "!j. {b} <= j ==> j < {cap} ==> {read} {new} j = {read} h j"
   {{ apply chunk_tail {params} "{cap}" "h" {{ assumption }} {{ unfold [{def}]; assumption }} }}
   unfold_at front [{def}]; unfold_at tail [{def}]
@@ -210,14 +206,35 @@ pub(super) fn transfer(
     let mut mapped = None;
     let mut small = String::from("assumption | arith");
     let mut close = "rewrite [store_def] }";
+    let mut word = raw.to_string();
     for (k, (&x, (_, dst))) in stores.iter().zip(spots).enumerate() {
-        let Node::Store(_, _, _, value, Size::Byte) = flow.node(x) else {
+        let Node::Store(_, _, _, value, size) = flow.node(x) else {
             return None;
         };
-        let (source, operation) = Map::read(flow, value)?;
-        let Node::Load(memory, region, offset, Size::Byte) = flow.node(source) else {
-            return None;
+        let Some((Node::Load(memory, region, offset, Size::Byte), operation)) =
+            Map::read(flow, value).map(|(source, op)| (flow.node(source), op))
+        else {
+            let literal = flow.number(value).is_some();
+            let value = flow.show(value, &plain);
+            let rule = match size {
+                Size::Byte => "chunk_store_byte",
+                Size::Half => "chunk_store_half",
+                _ => return None,
+            };
+            let rest = (stores.len() - k - 1) as u64 * size.bytes();
+            write!(steps, "apply {rule} \"{rest}\" \"{dst}\" \"{value}\" {{ arith }} {{ arith }} {{ arith }} ").ok()?;
+            if !literal && rest != 0 {
+                let base = 1_u64 << (8 * size.bytes());
+                let factor = ((1_u64 << (8 * rest)) - 1) / (base - 1);
+                let next = format!("({value} * {factor})");
+                write!(steps, "have rest{k} \"DIV {word} {base} = {next}\" {{ apply arith_div \"{word}\" \"{base}\" \"{next}\" \"{value}\" >> arith }}; rewrite [rest{k}]; ").ok()?;
+                word = next;
+            }
+            continue;
         };
+        if size != Size::Byte {
+            return None;
+        }
         if k == 0 {
             mapped = operation;
             if let Some(Map {

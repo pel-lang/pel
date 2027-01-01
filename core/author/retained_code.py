@@ -107,9 +107,9 @@ class Registers(dict):
 
 
 class Proof:
-    def __init__(self, data, entry, room, effect, callee=0):
+    def __init__(self, data, entry, room, effect, callee=0, *, frame=None):
         self.data = data
-        self.inst = instructions(data, entry, callee)
+        self.inst = instructions(data, entry, callee) if frame is None else frame
         self.widths = {
             1 << i.args[0]
             for i in self.inst.values()
@@ -500,8 +500,8 @@ class Proof:
         self.z = self.c = self.hi = None
         self.path.update([pos + 4, pos + 8])
 
-    def walk(self, pos):
-        while True:
+    def walk(self, pos, *, stop=None):
+        while pos != stop:
             if pos not in self.inst:
                 raise ValueError(
                     f"execution leaves the submitted interval at byte {pos}"

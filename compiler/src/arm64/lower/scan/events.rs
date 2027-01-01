@@ -154,7 +154,7 @@ impl Writer<'_, '_> {
             match (place.ty, self.locations[p]) {
                 (Type::View(u, true), Location::Local(_))
                 | (Type::Buffer(u), Location::Memory(_))
-                    if u.integer() => {}
+                    if u.unsigned() => {}
                 _ => return None,
             }
             outputs.insert(p);

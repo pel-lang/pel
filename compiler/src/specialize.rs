@@ -1,4 +1,5 @@
 mod model;
+mod parallel;
 mod recipe;
 mod solve;
 mod syntax;
@@ -14,6 +15,7 @@ type Result<T> = std::result::Result<T, String>;
 pub(crate) struct Concrete {
     pub records: Vec<Record>,
     pub functions: Vec<Function>,
+    pub workers: BTreeMap<usize, [usize; 2]>,
 }
 pub(crate) fn reserved(name: &str) -> bool {
     name.starts_with("pel_")
@@ -26,11 +28,14 @@ pub(crate) fn reserved(name: &str) -> bool {
                 | "local_array"
                 | "le_view"
                 | "resize"
+                | "parallel"
                 | "read"
                 | "write"
                 | "drop"
                 | "free"
                 | "memset"
+                | "pthread_create"
+                | "pthread_join"
                 | "malloc"
                 | "calloc"
                 | "memcpy"
@@ -57,6 +62,7 @@ struct Instance(Item, Vec<Type>, Vec<usize>);
 fn part(argument: Type) -> Option<Unit> {
     match argument {
         Type::Number(u) | Type::Buffer(u) | Type::View(u, _) => Some(u),
+        Type::Bool => Some(Unit::BOOL),
         Type::Record(id, _) => Some(Unit::row(id)),
         _ => None,
     }
@@ -118,6 +124,7 @@ struct Family<'a> {
     captured: Vec<BTreeSet<usize>>,
     edges: Relations,
     jobs: Vec<Instance>,
+    pairs: parallel::Pairs,
 }
 
 impl Family<'_> {
@@ -170,7 +177,6 @@ impl Family<'_> {
                 Type::Buffer(_) => symbol.push_str("buf."),
                 Type::View(_, true) => symbol.push_str("mut."),
                 Type::View(_, false) => symbol.push_str("view."),
-                Type::Bool => symbol.push_str("bool"),
                 _ => {}
             }
             if let Some(unit) = part(ty) {
@@ -180,10 +186,8 @@ impl Family<'_> {
                 if let Some(r) = unit.base_record() {
                     symbol.push_str(&self.rows[r].name);
                     brands.extend(&self.rows[r].brands);
-                } else if unit.atom == Atom::Bool {
-                    symbol.push_str("bool");
                 } else {
-                    symbol.push_str(&(Unit::leaf(unit.atom).width() * 8).to_string());
+                    symbol.push_str(&Unit::leaf(unit.atom).scalar_symbol());
                 }
             }
             if symbol.len() > 65535 {
@@ -338,7 +342,7 @@ impl Family<'_> {
                     name: self.names[target].clone(),
                     steps,
                 };
-                render.apply(&mut f)?;
+                render.apply(&mut f, &mut self.pairs)?;
                 if let Some(archive) = archive {
                     archive[id].push(render);
                 }
@@ -409,6 +413,7 @@ fn instantiate(
         captured: Vec::new(),
         edges: Relations::default(),
         jobs: Vec::new(),
+        pairs: parallel::Pairs::default(),
     };
     let mut add = |item| {
         family
@@ -428,6 +433,7 @@ fn instantiate(
     let mut output = Concrete {
         records: vec![],
         functions: vec![],
+        workers: BTreeMap::new(),
     };
     let mut next = 0;
     while let Some(job) = family.jobs.get(next).cloned() {
@@ -448,5 +454,7 @@ fn instantiate(
             variants::share(id, &mut output.records, template)?;
         }
     }
+    crate::parse::callable::dispatch(&mut output.functions)?;
+    family.pairs.emit(&mut output)?;
     Ok(output)
 }

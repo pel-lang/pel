@@ -1,0 +1,139 @@
+struct Hook[T] {
+    run: fn(T) -> T,
+}
+
+fn increase(n: usize) -> usize { return n + 1; }
+fn decrease(n: usize) -> usize { return n - 1; }
+fn double(n: usize) -> usize { return n * 2; }
+fn half(n: usize) -> usize { return n / 2; }
+pub fn keep(n: usize) -> usize { return n; }
+
+fn pick(mode: usize) -> fn(usize) -> usize {
+    if mode == 0 { return fn increase; }
+    if mode == 1 { return fn decrease; }
+    if mode == 2 { return fn double; }
+    if mode == 3 { return fn half; }
+    return fn keep;
+}
+
+fn apply[T, U](op: fn(T) -> U, x: T) -> U {
+    return op(x);
+}
+
+fn run(h: &Hook[usize], n: usize) -> usize {
+    return h.run(n);
+}
+
+pub fn compute(n: usize, first: usize, next: usize) -> usize {
+    let h = Hook[usize] { run: pick(next) };
+    let op = pick(first);
+    let a = apply(op, n);
+    let b = run(h, a);
+    let mut finish = fn keep;
+    if n % 2 == 0 { finish = pick(next); }
+    return finish(b) + pick(first)(n);
+}
+
+fn leading(s: &[u8]) -> (usize, error) {
+    if s.len() == 0 { return (7, 11); }
+    return (s[0], 0);
+}
+
+fn trailing(s: &[u8]) -> (usize, error) {
+    if s.len() == 0 { return (3, 17); }
+    return (s[s.len() - 1], 0);
+}
+
+pub fn end(s: &[u8], n: usize) -> (usize, error) {
+    let mut which = fn leading;
+    if n == 1 { which = fn trailing; }
+    return which(s);
+}
+
+fn clear(s: &mut[u8]) -> error {
+    if s.len() == 0 { return 6; }
+    s[0] = 0;
+    return 0;
+}
+
+fn swap(s: &mut[u8]) -> error {
+    if s.len() < 2 { return 2; }
+    let x = s[0];
+    s[0] = s[1];
+    s[1] = x;
+    return 0;
+}
+
+pub fn update(s: &mut[u8], n: usize) -> error {
+    let mut action: fn(&mut[u8]) -> error = fn clear;
+    if n != 0 { action = fn swap; }
+    return action(s);
+}
+
+zero enum Entry[T] { empty, ready(T) }
+struct Counter { total: usize }
+
+fn tick(c: &mut Counter) -> error {
+    c.total = c.total + 1;
+    return 0;
+}
+
+fn reset(c: &mut Counter) -> error {
+    c.total = 0;
+    return 0;
+}
+
+fn register(table: &mut[Entry[fn(&mut Counter) -> error]], n: usize, op: fn(&mut Counter) -> error) -> error {
+    table[n] = Entry[fn(&mut Counter) -> error]::ready(op);
+    return 0;
+}
+
+pub fn replay(commands: &[u8]) -> (usize, error) with alloc {
+    let mut table = allocate[Entry[fn(&mut Counter) -> error]](4)?;
+    register(table, 0, fn tick)?;
+    register(table, 1, fn reset)?;
+    let mut counter = Counter { total: 0 };
+    for i in 0..commands.len() {
+        if commands[i] >= table.len() { fail 34; }
+        match &table[commands[i]] {
+            empty { fail 22; }
+            ready(op) { op(counter)?; }
+        }
+    }
+    return (counter.total, 0);
+}
+
+fn replace[T](hook: &mut Hook[T], next: &Hook[T]) -> fn(T) -> T {
+    let original = hook.run;
+    hook.run = next.run;
+    return original;
+}
+
+fn invoke(hook: &Hook[usize], n: usize) -> usize {
+    return apply(hook.run, n);
+}
+
+fn install(table: &mut [Entry[fn(usize) -> usize]], hook: &Hook[usize]) -> error {
+    table[0] = Entry[fn(usize) -> usize]::ready(hook.run);
+    return 0;
+}
+
+fn snapshot(table: &[Entry[fn(usize) -> usize]]) -> (fn(usize) -> usize, error) {
+    match &table[0] {
+        empty { fail 34; }
+        ready(op) { return (op, 0); }
+    }
+}
+
+pub fn copies(n: usize) -> (usize, error) with alloc {
+    let mut current = Hook[usize] { run: fn increase };
+    let next = Hook[usize] { run: fn double };
+    let mut table = allocate[Entry[fn(usize) -> usize]](1)?;
+    install(table, current)?;
+    let first = snapshot(table)?;
+    let saved = replace(current, next);
+    install(table, current)?;
+    let last = snapshot(table)?;
+    resize(table, 0)?;
+    return (first(n) + 2 * saved(n) + 4 * invoke(current, n) + 8 * last(n), 0);
+}

@@ -27,7 +27,7 @@ pub(super) fn select(
             let Type::Buffer(unit) = g.places[p].ty else {
                 return None;
             };
-            if !unit.integer() || g.root(p) != p || !fresh.contains(&status) {
+            if !unit.unsigned() || g.root(p) != p || !fresh.contains(&status) {
                 return None;
             }
             let [before @ .., new, _, _, _] = b.steps.as_slice() else {
@@ -114,7 +114,7 @@ fn body(g: &Graph, it: Iteration, p: Slot, unit: Unit, safe: &BTreeSet<Value>) -
                         sources.insert(s.value?);
                     }
                 }
-                Op::Read(place, lane) if sources.contains(&place) && lane.unit.integer() => {}
+                Op::Read(place, lane) if sources.contains(&place) && lane.unit.unsigned() => {}
                 Op::Write(place, lane, _)
                     if target == Some(place)
                         && lane.unit == unit

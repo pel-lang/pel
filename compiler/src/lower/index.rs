@@ -57,7 +57,7 @@ impl Build<'_, '_> {
         let index = self.word(at)?;
         let unit = if let Some(field) = encoding {
             if unit != Unit::BYTE || !field.unit.integer() {
-                return Err(self.error("byte access needs a byte slice and an unsigned integer"));
+                return Err(self.error("byte access needs a byte slice and an integer"));
             }
             field.unit
         } else {

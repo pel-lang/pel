@@ -11,6 +11,7 @@ mod images;
 mod launch;
 mod obligations;
 mod projections;
+mod revisions;
 
 #[path = "../../prover/src/pool.rs"]
 mod pool;
@@ -339,8 +340,13 @@ fn focus(name: &str, action: &str) -> std::io::Result<()> {
     }
 }
 
-fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
-    let mut argv = env::args().collect::<Vec<_>>();
+fn run(
+    args: &[String],
+    reply: &mut String,
+    mapped: &mut bool,
+    open: &mut bool,
+) -> Result<(), String> {
+    let mut argv = args.to_vec();
     let classify = argv.get(1).is_some_and(|a| a == "--report-open");
     if classify {
         argv.remove(1);
@@ -459,6 +465,12 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
         }
     }
     if let [_, action, image, source, out, inputs, result, extra @ ..] = argv.as_slice() {
+        if action == "call-window" && extra.is_empty() {
+            let bytes = fs::read(image).map_err(|e| e.to_string())?;
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let unit = pel_core::flow::adopt::call_window(&source, bytes, inputs, result)?;
+            return certificate(&unit, Path::new(out), mapped);
+        }
         if matches!(action.as_str(), "window" | "guided-window") {
             let bytes = fs::read(image).map_err(|e| e.to_string())?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
@@ -647,10 +659,8 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             let read = |path: &String| fs::read_to_string(path).map_err(|e| e.to_string());
             let used = used.iter().map(read).collect::<Result<Vec<_>, _>>()?;
             let used = used.iter().map(String::as_str).collect::<Vec<_>>();
-            println!(
-                "{}",
-                pel_core::parse::module::told(&read(source)?, name, &used)?
-            );
+            *reply = pel_core::parse::module::told(&read(source)?, name, &used)?;
+            reply.push('\n');
             return Ok(());
         }
     }
@@ -813,7 +823,8 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
         }
         if action == "names" {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
-            println!("{}", pel_core::parse::module::names(&source)?);
+            *reply = pel_core::parse::module::names(&source)?;
+            reply.push('\n');
             return Ok(());
         }
         if action == "sizes" {
@@ -1061,22 +1072,23 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
     );
     Ok(())
 }
-fn main() -> ExitCode {
-    pel_digest::parent::follow();
+fn execute(argv: &[String]) -> Result<String, (u8, String)> {
     let mut mapped = false;
     let mut open = false;
-    match run(&mut mapped, &mut open) {
-        Ok(()) => ExitCode::SUCCESS,
+    let mut reply = String::new();
+    match run(argv, &mut reply, &mut mapped, &mut open) {
+        Ok(()) => Ok(reply),
         Err(e) => {
-            let texts = env::args()
+            let texts = argv
+                .iter()
                 .skip(2)
                 .filter_map(|p| fs::read_to_string(p).ok());
             let texts = texts.collect::<Vec<_>>();
             let marked = texts.iter().find(|text| text.starts_with(MARK));
             let places = Places::of(marked.map_or("", String::as_str));
-            let whole = env::args().nth(1).is_some_and(|a| {
+            let whole = argv.get(1).is_some_and(|a| {
                 matches!(
-                    &*a,
+                    a.as_str(),
                     "select"
                         | "project"
                         | "entries"
@@ -1091,19 +1103,35 @@ fn main() -> ExitCode {
             });
             let e = if whole { e } else { placed(&texts, e) };
             let told = if mapped { e } else { places.told(&e) };
-            eprintln!(
-                "{}",
-                if heap::gave() {
-                    heap::cause(&told)
-                } else {
-                    told
-                }
-            );
-            if open && !heap::gave() {
-                ExitCode::from(3)
+            if heap::gave() {
+                Err((1, heap::cause(&told)))
             } else {
-                ExitCode::FAILURE
+                Err((if open { 3 } else { 1 }, told))
             }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    pel_digest::parent::follow();
+    let argv = env::args().collect::<Vec<_>>();
+    if matches!(argv.as_slice(), [_, action] if action == "revisions") {
+        if let Err(e) = revisions::serve() {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+    match execute(&argv) {
+        Ok(reply) => {
+            if !reply.is_empty() {
+                print!("{reply}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err((code, message)) => {
+            eprintln!("{message}");
+            ExitCode::from(code)
         }
     }
 }

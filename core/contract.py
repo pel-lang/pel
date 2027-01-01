@@ -200,7 +200,9 @@ class Contract:
         return {name: each["parts"] for name, each in self.known.items() if each["kind"] == "enum"}
 
     def sure(self, *, reader=None):
-        return self.checked(reader) if reader else self.row
+        if reader:
+            self.answer = self.checked(reader), ""
+        return self.row
 
     @property
     def aside(self):

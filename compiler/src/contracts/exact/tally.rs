@@ -268,14 +268,6 @@ fn membership(members: &[u64; 4], value: &str) -> Option<String> {
     Some(condition)
 }
 
-fn fresh(g: &Graph, stem: &str) -> String {
-    let mut name = stem.to_owned();
-    while g.contract.names.contains(&name) || g.symbol() == name {
-        name.push('_');
-    }
-    name
-}
-
 fn weighted_definition(name: &str, increments: &[u8; 256]) -> Result<String> {
     let mut arms = Vec::new();
     let mut gap = false;
@@ -363,13 +355,13 @@ fn comparison<'a>(test: &'a Term, hi: &Term) -> Result<(&'a Term, &'static str, 
     Ok((data, operator(cmp), key))
 }
 
-fn operator(cmp: Comparison) -> &'static str {
+pub(super) fn operator(cmp: Comparison) -> &'static str {
     match cmp {
         Comparison::Eq => "==",
         Comparison::Ne => "!=",
-        Comparison::Lo => "<",
-        Comparison::Ls => "<=",
-        Comparison::Hi => ">",
-        Comparison::Hs => ">=",
+        Comparison::Lo | Comparison::Lt => "<",
+        Comparison::Ls | Comparison::Le => "<=",
+        Comparison::Hi | Comparison::Gt => ">",
+        Comparison::Hs | Comparison::Ge => ">=",
     }
 }

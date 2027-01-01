@@ -60,6 +60,13 @@ impl Cell {
         }
         match self {
             Self::Element(value)
+                if cell == Type::Cell(Unit::BYTE, false)
+                    && lane.unit == Unit::I8
+                    && lane.order.is_some() =>
+            {
+                value.cast(ty)
+            }
+            Self::Element(value)
                 if cell == Type::Cell(lane.unit, false)
                     && (lane.order.is_none() || lane.unit == Unit::BYTE) =>
             {
@@ -69,7 +76,14 @@ impl Cell {
                 if cell == Type::Cell(Unit::BYTE, false) && lane.unit.width() == *width =>
             {
                 let order = lane.order.ok_or(UNSUPPORTED)?;
-                view.pair(index, ty, |data, at| Node::Packed(data, at, order, *width))
+                let raw = if ty.signed() { WORD } else { ty };
+                let value =
+                    view.pair(index, raw, |data, at| Node::Packed(data, at, order, *width))?;
+                if ty.signed() {
+                    value.cast(ty)
+                } else {
+                    Ok(value)
+                }
             }
             _ => Err(UNSUPPORTED),
         }

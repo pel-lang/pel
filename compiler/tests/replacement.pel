@@ -9,12 +9,47 @@ fn swap(span: &mut Span) -> error {
     return 0;
 }
 
+fn value(span: &Span) -> Span {
+    return span;
+}
+
+fn save[T](entry: &T) -> T {
+    return entry;
+}
+
+fn flip(window: &Window[Span]) -> Span {
+    let mut item = window.span;
+    item.start = window.span.end;
+    item.end = window.span.start;
+    return item;
+}
+
+fn held(old: Span, live: &mut Span) -> error {
+    swap(live)?;
+    if old.start != live.end || old.end != live.start { return 5; }
+    return 0;
+}
+
+fn snapshots(page: &mut Window[Span]) -> error {
+    let before = page;
+    let copied = save(page.span);
+    let old = value(page.span);
+    let after = flip(page);
+    held(page.span, page.span)?;
+    if page.span.start != after.start || page.span.end != after.end { return 6; }
+    if copied.start != old.start || copied.end != old.end { return 8; }
+    if old.start != before.span.start || old.end != before.span.end { return 7; }
+    page.span = old;
+    return 0;
+}
+
 pub fn copy_rows(left: usize, right: usize) -> error with alloc {
     let mut span = Span { start: left, end: right };
     let saved = span;
     swap(span)?;
     if span.start != right || span.end != left { return 1; }
     let mut page = Window[Span] { span: saved, valid: true };
+    snapshots(page)?;
     let old = keep(page);
     page.span = Span { end: page.span.start, start: page.span.end };
     if old.span.start != left || page.span.end != left { return 2; }

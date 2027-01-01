@@ -1,5 +1,5 @@
 use super::syntax::Call;
-use super::types::{Declarations, Invocation, Selection, Shell, Symbol, Ty, WORD};
+use super::types::{Declarations, Invocation, Selection, Shell, Symbol, Ty};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -203,6 +203,29 @@ impl Declarations {
         let context = call.context;
         let fresh = context == Context::Fresh;
         let infer = matches!(context, Context::Body | Context::Fresh);
+        if name == crate::parse::callable::INVOKE {
+            if context != Context::Body || !arguments.is_empty() {
+                return Err("a function value needs an ordinary call".into());
+            }
+            let Some(Ty::Record(id, parameters)) =
+                inputs.first().and_then(Option::as_ref).map(Ty::value)
+            else {
+                return Err("expected a function value".into());
+            };
+            let Some(symbol) = self.lookup(caller, &format!("{name}{id}"))? else {
+                return Err("expected a function value".into());
+            };
+            if inputs.len() != self.signature(symbol).inputs.len() {
+                return Err("wrong number of inputs to function value".into());
+            }
+            return Ok(Some(Invocation {
+                callee: Selection {
+                    symbol,
+                    parameters: parameters.to_vec(),
+                },
+                operations: Vec::new(),
+            }));
+        }
         let Some(symbol) = self.lookup(caller, name)? else {
             return Ok(None);
         };
@@ -256,13 +279,10 @@ impl Declarations {
             let signature = callee.signature(self);
             for (i, (formal, actual)) in signature.inputs.iter().zip(inputs).enumerate() {
                 if let Some(ty) = actual {
-                    if matches!(formal, Ty::Hole(_))
-                        && matches!(
-                            call.operands[i].kind,
-                            Kind::Number(_, _, NumberSource::Literal)
-                        )
+                    if let (Ty::Hole(_), Kind::Number(_, unit, NumberSource::Literal)) =
+                        (formal, &call.operands[i].kind)
                     {
-                        literals.push((formal.clone(), Site::Input(i)));
+                        literals.push((formal.clone(), Site::Input(i), *unit));
                     } else {
                         eq.input(formal, ty, Site::Input(i))?;
                     }
@@ -316,9 +336,10 @@ impl Declarations {
             }
             operations.push(selection);
         }
-        for (formal, site) in literals {
+        literals.sort_by_key(|(_, _, unit)| !unit.signed());
+        for (formal, site, unit) in literals {
             if !matches!(eq.root(&formal).0, Ty::Number(_) | Ty::Param(_)) {
-                eq.equal(&formal, &WORD, site)?;
+                eq.equal(&formal, &Ty::Number(unit), site)?;
             }
         }
         eq.finish(&mut callee)?;

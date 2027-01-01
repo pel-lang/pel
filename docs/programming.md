@@ -109,8 +109,8 @@ fn positions(data: &[u8], marker: u8) -> (Vector[usize], error) with alloc {
   `resize(buffer, n)?` preserves the common prefix. An allocation failure leaves
   the old buffer intact. `move(value)` transfers a named owner.
 - `let mut bins = local_array[usize](256);` creates a zeroed exclusive slice
-  in the current function without calling the allocator. Use an unsigned
-  integer type and a positive literal or named constant as the length.
+  in the current function without calling the allocator. Choose any integer
+  element type and a positive length given by a literal or named constant.
   Declare it outside loops and recursive functions. You may lend it to a
   helper. A view into it cannot leave the function. The
   [local storage limits](../compiler/README.md#local-arrays) apply to each
@@ -122,24 +122,12 @@ fn positions(data: &[u8], marker: u8) -> (Vector[usize], error) with alloc {
   are evaluated. Finish overlapping writes before taking the view.
 - `with alloc` permits allocation and release. `with io` also permits I/O.
   A function without either effect can still modify exclusive inputs.
-- `u8`, `u16`, `u32`, `u64` and `usize` are unsigned. Arithmetic uses 64-bit words.
-  Out-of-range narrowing and indexing fail with status 34. Overflow fails with 75.
-  In an infallible function a failed check traps. `data[i: le u16]` reads two
-  little-endian bytes at byte offset `i`. Use `be` for big-endian.
 - `let words = le_view[u32](data[8..])?;` borrows little-endian integers
   directly from a byte slice. The result is a read-only `&[u32]`. No data is
   copied. The start address and byte count must be multiples of four unless
   the slice is empty. Invalid layouts return status 22. Use `match try` to
-  handle that error locally. Other [unsigned widths](../compiler/README.md#little-endian-views)
+  handle that error locally. Other [integer types](../compiler/README.md#little-endian-views)
   follow the same rule. For unaligned data, use a byte field instead.
-- Use `x.wrapping_add(y)`, `x.wrapping_sub(y)` or `x.wrapping_mul(y)` for the low
-  64 bits. `x.add_high(y)` returns the carry bit and `x.mul_high(y)` returns the
-  upper 64 bits of a full product. These operations also work in constants and
-  contracts.
-- `x.leading_zeros()` counts zeros from the high end of a 64-bit word.
-  `x.trailing_zeros()` counts from the low end. Both return a `usize` and give
-  64 for zero. A byte with value 1 has 63 leading zeros. Use the same
-  methods in contracts.
 - An element or field of type `bool` takes one byte. New storage starts at
   `false`. Use `u8` when every bit of a byte matters.
 - `"text"` is a byte slice with static lifetime. Use `\n`, `\0` or `\xFF` to
@@ -164,14 +152,101 @@ For an owned buffer or a record containing buffers, use a fresh value or
 `move(source)` to replace a mutable destination. The replacement must be
 ready before Pel releases the old storage. Side effects during evaluation
 still take effect. You cannot replace storage while a live view depends on
-it. Borrowed records stay borrowed. Affine records and records containing
-views do not support whole-record replacement.
+it. Affine records and records containing views do not support
+whole-record replacement.
+
+You can copy a plain record out of a borrow. All its fields must be
+numbers, booleans or other plain records. A plain record has no sealed
+or affine parts. Editing the copy leaves the original alone.
+
+```pel
+struct Range { first: usize, last: usize }
+struct Page { rows: Range, count: usize }
+
+fn suffix(page: &Page, first: usize) -> Range {
+    let mut rows = page.rows;
+    rows.first = first;
+    return rows;
+}
+```
+
+A parameter of type `Range` receives a copy. A parameter of type
+`&mut Range` can edit the original when its caller has exclusive access.
+Calling `move` on a borrowed record is always an error.
 
 A generic function gets a concrete implementation for each type it uses. Supply
 the type when constructing an empty vector. Calls such as `append(bytes, 3)?`
 infer the width of the literal from the other argument. The compiler still
 checks that the value fits. See [generic operations](../compiler/README.md#function-parameters-at-compile-time)
 for passing implementations to a generic function.
+
+### Choosing a function at run time
+
+A function can be an ordinary value. Here the caller chooses whether a
+new reading replaces a previous one.
+
+```pel
+fn retain(old_value: usize, reading: usize) -> usize { return old_value; }
+fn replace(old_value: usize, reading: usize) -> usize { return reading; }
+
+fn update(current: usize, reading: usize, accept: bool) -> usize {
+    let mut combine: fn(usize, usize) -> usize = fn retain;
+    if accept { combine = fn replace; }
+    return combine(current, reading);
+}
+```
+
+The same value can be passed to a generic function or stored in a record.
+Pass any state the function needs as an argument. See
+[function values](../compiler/README.md#function-values) for access,
+effects and storage.
+
+### Signed and unsigned integers
+
+Use `i8`, `i16`, `i32` or `i64` for signed values and `u8`, `u16`, `u32`
+or `u64` for unsigned values. `usize` is an alias for `u64`. You can
+use either kind in constants, arrays, buffers, records and byte fields.
+
+For example, save this as `main.pel` to flag a negative reading from
+the first two bytes of standard input.
+
+```pel
+use io: read_all, write_all;
+
+fn main() -> error with io {
+    let data = read_all(0)?;
+    let sample = data[0: le i16];
+    if sample < 0 { write_all(1, "below zero\n")?; }
+    return 0;
+}
+```
+
+```sh
+printf '\366\377' | pel run .
+```
+
+The bytes encode `-10` in little-endian order, so this prints `below zero`.
+Use `be` for big-endian. The offset counts bytes and needs no alignment.
+If the field extends beyond the input, the read fails with status 34.
+
+Arithmetic uses 64 bits. Use operands of the same signedness in arithmetic
+and comparisons. A plain unsigned literal such as `0` can also go with a
+signed value if the literal fits `i64`.
+
+Implicit conversions preserve the value. Assigning `255` to an `i8` fails
+with status 34. An explicit cast keeps the low bits, so `255 as i8` gives
+`-1`. A negative index fails with 34.
+
+Overflow fails with 75 and a zero divisor with 33. An infallible function
+traps on a failed check. Shift counts must be unsigned and below 64.
+Signed `>>` copies the sign bit. Signed `<<` drops high bits, while unsigned
+`<<` fails if it loses a set bit.
+
+Use `wrapping_add`, `wrapping_sub` or `wrapping_mul` for the low 64 bits.
+For unsigned values `x.add_high(y)` returns the carry and `x.mul_high(y)`
+returns the upper 64 bits of a product. `x.leading_zeros()` and
+`x.trailing_zeros()` count bits after extension to 64 bits and give 64 for
+zero. See [integer operations](../compiler/README.md#integers) for details.
 
 ## Collections and errors
 
@@ -214,10 +289,17 @@ value and leaves existing entries intact. `remove` transfers the stored value
 or returns status 2. The table retains capacity and reuses vacated slots.
 Its deterministic hash can give linear lookup time for adversarial inputs.
 
+For keys such as grid coordinates, use [`HashMap[K, V]`](collections.md).
+Supply hash and equality functions once when you create the map.
+Values can own buffers and other collections.
+
 [Stable sorting](../lib/ordering.pel) takes a context slice, a mutable slice of
 copyable values and a strict ordering function. A call such as
 `stable_sort[Row, u8, fn earlier](data, rows)?` keeps ties in their input order.
 Allocation failure leaves the rows untouched.
+For a large input, `parallel_stable_sort[Row, u8, fn earlier](data, rows)?`
+sorts the two halves [concurrently](#running-two-workers) and merges them.
+It has the same signature and preserves the order of ties across the split.
 
 For a numeric order, supply a pure function of type `fn(&[C], T) -> usize`.
 For example, `stable_sort_by_key[Row, u8, fn change](data, rows, true)?`
@@ -304,6 +386,54 @@ Run these commands from the repository root.
 printf 'one\ntwo\n' | pel run examples/reverse_lines
 pel run examples/cat -- README.md
 ```
+
+## Running two workers
+
+Use `parallel` for independent pieces of work. Both workers can read the
+same data. To let them write to a single array, split it at a common
+boundary. Each worker borrows its own part until both calls finish.
+
+```pel
+fn adjust(values: &mut [usize], amount: usize) -> error {
+    for i in 0..values.len() {
+        values[i] = values[i] + amount;
+    }
+    return 0;
+}
+
+fn main() -> error with alloc {
+    let mut values = allocate[usize](100000)?;
+    let mid = values.len() / 2;
+    parallel(adjust(values[..mid], 1), adjust(values[mid..], 2))?;
+    if values[mid - 1] != 1 || values[mid] != 2 { return 1; }
+    return 0;
+}
+```
+
+The caller evaluates the arguments of the first call and then the
+second, from left to right. If an argument fails with `?`, neither
+worker starts. Once started, both calls run even if one returns an
+error. If both fail, the first call in the source supplies the error.
+Use `match try parallel(...)` to inspect the status. Writes made before
+an error are visible after both workers finish.
+
+The workers can be different functions. Each returns `error` and can
+accept numbers, booleans and borrowed records or slices. A worker can
+allocate, resize owned buffers and call other Pel functions. It cannot
+perform I/O or call external code. Pass borrowed slices directly.
+A record containing a borrowed slice cannot be a worker argument.
+
+[Relief](../examples/relief/README.md) uses two workers to find peaks
+and basins in the same elevation grid. Each worker keeps its own
+scratch space and writes its own ranking. The caller merges the two
+rankings once both workers finish.
+
+The native runtime starts the first worker on another thread and runs
+the second on the calling thread. If creation fails, both run locally.
+Use this for substantial tasks. Thread creation costs time and stack
+space. The program report leaves thread lifetimes, memory visibility
+and the runtime open. A sequential proof of a helper covers only that
+helper under its stated entry conditions.
 
 ## Arguments and files
 
@@ -396,11 +526,9 @@ does not undo earlier effects.
 
 ## TCP streams and buffered input
 
-The [key-value server](../examples/kv/README.md) accepts several requests
-on one connection. A single read can end in the middle of a request or
-bring in the next one. The [connection loop](../examples/kv/main.pel)
-parses the slice returned by `available` and calls `consume` only after
-processing a complete request.
+A TCP read can end in the middle of a request or include the start of
+the next one. Keep incomplete input until you have a full request. On a
+nonblocking connection, keep unsent output as well.
 
 The [tcp module](../lib/tcp.pel) provides blocking IPv4 sockets.
 Open a listener with `using listener = listen_ipv4(0x7f000001, 0, 16)?`
@@ -419,6 +547,42 @@ allocates twice its positive capacity once, so the unread bytes stay
 contiguous. Filling a full buffer returns error 28. A zero count
 means the reader returned no new bytes. The remaining bytes are still
 available. Consuming more than the unread length returns error 34.
+
+### Serving several clients
+
+The [key-value server](../examples/kv/main.pel) uses one thread and an
+event loop. Each client has its own input, reply and position in the
+reply. A slow reader leaves the loop free to serve another client.
+
+```pel
+using server = brand App in serve_ipv4(0x7f000001, 0, 16, 64)?;
+let port = server_port(server)?;
+let event = wait_ready(server)?;
+```
+
+The last two arguments set the listen backlog and the number of active
+peers. A server can hold 1 to 4096 peers. The type `Peer[App]` ties a
+handle to this server. A different server introduces a fresh brand.
+Leaving the scope closes the listener and all remaining peers.
+
+- On `event.listener`, call `accept_ready(server)?`. A new peer starts
+  with read interest. Use `peer_slot(peer)` to index your own client
+  state. Initialize that state on each acceptance.
+- For a peer, check `event.readable` and `event.writable`. A successful
+  `receive_ready(server, event.peer, out)?` fills a prefix of a nonempty
+  buffer. Zero means end of input. `send_ready(server, event.peer, data)?`
+  returns the count actually written.
+- Readiness can change before a call. Handle `WOULD_BLOCK` with
+  `match try` and wait for another event. Use
+  `set_interest(server, event.peer, reading, writing)?` to choose the
+  events to wait for. Setting both flags to false pauses the peer.
+  Waiting with all slots occupied and paused returns error 22.
+- Call `retire(server, event.peer)?` to close a connection. A retired
+  handle returns error 9 on use, even when a later connection has taken
+  the same slot.
+
+Only the sockets are nonblocking. Disk operations and long computations
+can still delay every client. See the [server limits](../examples/kv/README.md#concurrent-clients).
 
 ## What a contract permits
 
@@ -645,6 +809,23 @@ group must keep their entry values. Review this list even when the
 calculation returns the right answer.
 
 ### Finding code from a result
+
+If the compiler inlined a helper, you can check a calculation without
+rebuilding with different optimization settings. For a local function
+`batches` in `frames.pel`, run `pel check . frames.batches --expressions`.
+To require the exact file you intend to run, add `--program ./app`.
+
+Pel derives a declaration from the body. The result equation guides the
+search. Each proposed range must satisfy the entire declaration, including
+the arithmetic bounds. Read the reported offsets and input registers.
+The claim assumes execution arrives there with those inputs. It leaves
+the enclosing function, the origin of the instructions and other copies
+open. For a check of a complete symbol, use `--exact-result` and keep
+the call in both builds if necessary.
+
+With `--json`, a successful report has a `site` or a list of `sites`.
+To replay a saved proof, use your own declaration and the same mappings
+with `--site` or `--site-list` as [above](#checking-an-inlined-calculation).
 
 The [record counter](../examples/records/README.md) scans for newlines in
 blocks of 64 bytes. Bit `i` of the result is set exactly when byte `i`
@@ -895,6 +1076,23 @@ you intended. A change to the declaration requires a new proof.
 
 ### Checking an inlined loop
 
+To check a complete helper after inlining, keep a separate entry in a
+new build. For example, if `stop` in `scan.pel` finds the first matching
+byte, use its defining module name in both commands.
+
+```sh
+pel build . --keep-call scan.stop -o app
+pel check . scan.stop --exact-result --keep-call scan.stop
+```
+
+A proof for that entry covers the retained function. Copies in the
+original executable remain open. To inspect that executable, use
+`pel sites`. The project form accepts a public name or `module.name`
+and proposes a guide for a scan from index zero to the first value that
+meets a threshold in an ordered slice. For other loops, supply a reviewed
+declaration with `--loops`. An expression search can find a calculation
+inside a loop without establishing how the loop iterates.
+
 The [location resolver](../examples/location) scans an ordered slice
 for the first line start greater than a byte offset. The compiler can
 replace the scan with binary search. Ask Pel for a proposed declaration,
@@ -958,15 +1156,21 @@ pel define examples/phnum phnum --through count_offset
 pel check examples/phnum phnum --through count_offset --out call-proof
 ```
 
-`--through` selects two adjacent public functions in the executable. It
-takes the caller's result from its body and the stack bound from its
+`--through` selects the caller and a helper in the executable. Pel
+takes the result from the caller's body and the stack bound from its
 linked frame. You can read the proposal with `pel define` or inspect
 pending obligations with `pel goals`. Pass `--contract FILE.peli` to
-`pel check` to select your own declaration instead. For replay, use the
-declaration you reviewed, the chosen program and the same helper name.
+`pel check` to select your own declaration.
+
+For local functions, pass both source names, such as `main.storage
+--through main.blocks`. If either body disappears during optimization,
+pass `--keep-call main.storage --keep-call main.blocks` on build,
+inspection and check. For replay, use your reviewed declaration, the
+chosen executable and the helper's **linked** name from the check
+report, such as `--through pel_local_blocks`.
 
 The proof covers entry at the caller. The helper can come before or after
-it. The current producer handles small straight-line and branching
+it. For adjacent symbols the producer handles straight-line and branching
 functions with a single direct call in the interval, up to 128 instructions
 in all. On each path it can follow a read from the input slice when the
 byte offset is known. This includes 16-, 32- and 64-bit fields in either
@@ -979,9 +1183,12 @@ must show that the input fits on the path reaching that instruction.
 The proof starts at the caller. It gives no guarantee for independent
 calls to the helper with arbitrary register contents.
 
-If the compiler inlines the helper, use `--keep-call HELPER` on
-build, inspection and check, then check the resulting executable. A missed
-proof leaves the code runnable. Other entries and copies remain open.
+For a single word or boolean result the producer can follow a call
+across other functions in the executable. It handles a fixed stack
+frame, one return in the caller and an inner computation without stack
+changes. It can use fields of a record passed by address. The proof
+covers the saves and restores as well as the call. A missed proof
+leaves the code runnable. Other entries and copies remain open.
 
 See [independent replay](replay.md#check-a-linked-interval) for the machine
 assumptions and how to choose the statement without the author's files.
@@ -1116,6 +1323,65 @@ conditions needed to evaluate the arithmetic, even for an unused value.
 You can omit `ensures`. For `place` above, the new declaration requires
 `result == end - count` as well as the bounds on the block.
 
+A Boolean test can also take a record. For example, a scheduling
+program might decide whether an interval fits in a day.
+
+```pel
+struct Limit { lo: usize, hi: usize, bound: usize }
+
+fn valid(l: Limit) -> bool {
+    return l.lo < l.hi && l.hi <= l.bound;
+}
+```
+
+If `main.pel` calls this function, run
+`pel define . main.valid --keep-call main.valid --exact-result`. Check
+the field order in the output. This three-word record travels by
+address, so the declaration takes `l: &[u64; 3]` and tests
+`l[0] < l[1] && l[1] <= l[2]`. For records passed by address with mixed
+widths, the declaration gives byte offsets and the order of the bytes in
+each field.
+
+Smaller records can travel as separate arguments. For a private function,
+each narrow unsigned argument passed in a register appears as a `usize`
+with a bound. For example, if a record `h` has a field `tag: u8`, the
+declaration gives `h_tag: usize` with `requires h_tag <= 255`. The same
+rule applies to a separate `u8` parameter. The upper bits must already be
+zero at the call. A public entry takes the low bits itself and keeps the
+narrow parameter type in its declaration.
+
+Use `pel check` with the same arguments to check the function. The
+caller still has to meet the register bounds and supply readable memory
+for records passed by address. Pel can infer these tests over unsigned
+integer fields, including nested records. It leaves mutable and sealed
+records out of this inference.
+
+A pure function can also return an unsealed record of unsigned numbers.
+For example, `fn locate(n: usize) -> Cell` might return
+`Cell { row: n >> 6, col: n & 63 }`. On a call that returns the two
+words in separate memory slots, `--exact-result` names both slots.
+
+```pel
+fn pel_local_locate(n: usize, output_row: &mut [u64; 1], output_col: &mut [u64; 1]) -> usize
+    stack 0
+    ensures result == 0,
+        output_row[0] == n >> 6,
+        output_col[0] == n & 63;
+```
+
+Here `result` is the machine return register. The record fields are in
+the caller's writable storage. For a larger record the caller passes a
+single address. Pel gives the position of each field, including nested
+fields, and requires padding bytes to keep their old values. The caller
+must supply disjoint destinations of the declared sizes. This projection
+handles straight-line and branching computations with up to eight
+argument words including output addresses.
+
+A declaration can be available even after inlining. Check the object
+report from `pel define` for a missing symbol. To preserve a call,
+use `--keep-call` on both the build and the check. A proof for that
+entry does not cover copies in other builds.
+
 For a first-match loop, the declaration must say both what the result
 points to and which elements the loop passed over. Try the two file tools
 from the repository root.
@@ -1136,6 +1402,27 @@ The [record reader](../examples/records/main.pel) begins each search at
 an offset. Its proof excludes a newline only from that offset up to the
 result. If the offset is already past the end, the result is the length
 of the block.
+
+The [file index](../examples/indexed_file/main.pel) compares two byte
+slices. Pel can describe the result for every pair of lengths.
+
+```sh
+pel define examples/indexed_file main.equal --exact-result --keep-call main.equal
+pel check examples/indexed_file main.equal --exact-result --keep-call main.equal
+```
+
+Unequal lengths give `false`. Otherwise `agrees(a, b, n)` requires the
+first `n` bytes to match. The empty prefix always matches. The compiler
+can compare 64 bytes at once and finish the scan one byte at a time.
+The proof tracks the prefix across both loops. You do not need to add a
+loop invariant to the program.
+
+The comparison may use `==`, `!=`, `<`, `<=`, `>` or `>=`. It must
+hold at every position. This is a pointwise test. A loop that rejects
+`a[i] == b[i]` succeeds only if every pair differs. You can mask either
+byte with `&`, `|` or `^` and a byte constant. The
+[KV command reader](../examples/kv/README.md#check-the-command-reader)
+sets one bit on each command byte before comparing it with a name.
 
 For a count, the result depends on every matching byte. The
 [stream counter](../examples/count/README.md) uses a plain `for` loop to
@@ -1328,6 +1615,45 @@ that each `bytes[j]` below `count` equals `old(bytes[start + j])` and
 that every later byte is unchanged. Supply bounds for every slice the
 loop visits. Calls, subslices and early exits from an update remain
 outside this inference rule.
+
+A fill can take its value from an argument with the same element type
+as the slice. For example, this function resets the first `n` samples.
+
+```pel
+pub fn reset(samples: &mut [u16], n: usize, level: u16) -> usize
+    requires n <= samples.len()
+{
+    for i in 0..n { samples[i] = level; }
+    return n;
+}
+```
+
+With `--exact-result`, the declaration covers the returned count, the
+new values and the untouched suffix. The proof covers grouped stores
+and any remaining elements. The same form works with `u8` and `u32`.
+For a full fill, use `samples.len()` as the loop bound and return value.
+
+To update part of a slice, state how the bounds are ordered and how
+the upper bound fits the slice. This function sets the level of the
+samples in `first..stop` and returns a status.
+
+```pel
+pub fn envelope(samples: &mut [u16], first: usize, stop: usize, level: u16) -> error
+    requires first <= stop, stop <= samples.len()
+{
+    for k in first..stop { samples[k] = level; }
+    return 0;
+}
+```
+
+The declaration from `--exact-result` says that `result == 0` and every
+sample in `first..stop` equals `level`. Each sample before `first` and
+each sample from `stop` onwards equals its entry value. If the bounds
+are equal, all samples keep their values. A function returning `error`
+can also return a nonzero status after the writes. The declaration
+covers both the status and the writes in that case. Use a literal,
+an input or a slice length for the status. For a `usize` result,
+return the upper bound as in the prefix example.
 
 An [in-place filter](../examples/denul/README.md) can also write to a
 position that depends on earlier bytes. Start a counter at zero. Scan

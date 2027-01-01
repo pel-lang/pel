@@ -1,0 +1,47 @@
+use hash_map: HashMap, hash_map, get, length, insert;
+use ordering: parallel_stable_sort;
+
+fn collision(key: usize) -> usize { return 7; }
+fn equal(a: usize, b: usize) -> bool { return a == b; }
+
+fn add(map: &mut HashMap[usize, Buffer[u8]], key: usize) -> error with alloc {
+    let mut item = allocate[u8](1)?;
+    item[0] = key + 1;
+    return insert(map, key, move(item));
+}
+
+fn check(map: &HashMap[usize, Buffer[u8]], n: usize) -> error {
+    if length(map) != n || get(map, n).len() != 0 { return 22; }
+    for i in 0..n {
+        let hit = get(map, i);
+        if hit.len() != 1 || hit[0].len() != 1 || hit[0][0] != i + 1 { return 22; }
+    }
+    return 0;
+}
+
+pub fn populate(n: usize) -> (usize, error) with alloc {
+    let mut map = hash_map[usize, Buffer[u8]](fn collision, fn equal)?;
+    let mut retried = 0;
+    for i in 0..n {
+        match try add(map, i) {
+            ok {}
+            error(code) {
+                if code != 12 || retried != 0 { fail code; }
+                check(map, i)?;
+                add(map, i)?;
+                retried = i + 1;
+                check(map, retried)?;
+            }
+        }
+    }
+    check(map, n)?;
+    return (retried, 0);
+}
+
+struct Row { key: usize, position: usize }
+
+fn earlier(context: &[u8], a: Row, b: Row) -> bool { return a.key < b.key; }
+
+pub fn arrange(rows: &mut [Row]) -> error with alloc {
+    return parallel_stable_sort[Row, u8, fn earlier]("", rows);
+}

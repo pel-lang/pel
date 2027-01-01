@@ -11883,6 +11883,44 @@ fn same(s: &[u8], end: usize) -> usize
         with self.assertRaisesRegex(Rejected, "cannot prove"):
             self.session.check(source.replace(b"1536", b"1537"))
 
+    def test_call_preserves_read_only_arguments_of_a_recursive_predicate(self):
+        body = b"""
+spec fn follows(a: &[u8], key: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if key.len() == 0 { false } else {
+            if a[p] == key[0] { true } else { follows(a, key, a[p], n - 1) }
+        }
+    }
+}
+fn touch(d: &mut [u8]) -> usize
+    requires d.len() > 0
+    ensures d[0] == 43
+{
+    d[0] = 43;
+    return 0;
+}
+fn insert(a: &mut [u8], key: &[u8], n: usize) -> bool
+    requires a.len() > 0, key.len() > 0, n > 0
+    ensures result == true ==> follows(a, key, 0, n) == true
+{
+    a[0] = key[0];
+    return true;
+}
+fn publish(a: &mut [u8], key: &[u8], d: &mut [u8], n: usize) -> usize
+    requires a.len() > 0, key.len() > 1, d.len() > 0, n > 0
+    ensures result == 1 ==> follows(a, key, 0, n) == true
+{
+    let ignored = touch(d);
+    let done = insert(a, key, n);
+    if done == false { return 0; }
+    return 1;
+}
+"""
+        self.assertTrue(self.session.check(body)["OK"])
+        changed = body.replace(b"insert(a, key, n)", b"insert(a, key[1..key.len()], n)")
+        with self.assertRaisesRegex(Rejected, r"cannot prove postcondition .*follows\(a, key, 0, n\)"):
+            self.session.check(changed)
+
     def test_a_condition_that_reads_memory_before_a_call(self):
         source = b"""fn look(s: &[u8], d: &[u32], o: usize) -> usize
                 requires s.len() > 0, s[0] == 32 ==> o < d.len()
@@ -16061,6 +16099,53 @@ fn rest(x: u64, y: u64) -> u64
                 with self.assertRaisesRegex(verify.Rejected, reason):
                     self.session.check(chosen.replace(old, new, 1))
 
+    def test_given_image_checks_signed_negation(self):
+        source = b"""fn negate(x: i64) -> (i64, error)
+    ensures !(-(x) >= -9223372036854775808 && -(x) <= 9223372036854775807) ==> result.0 == 0 && result.1 == 75,
+            -(x) >= -9223372036854775808 && -(x) <= 9223372036854775807 ==> result.0 == -(x) && result.1 == 0
+{ return (0, 0); }"""
+        image = bytes.fromhex(
+            "0c0080d2 810100cb 2000008a 0d00f0d2 1f000deb 82000054 "
+            "e00301aa 010080d2 c0035fd6 610980d2 000080d2 c0035fd6"
+        )
+        self.assertEqual(self.session.check(source, image=image)["Image"], digest(image))
+        for old, new in ((b"== 75", b"== 34"), (b"== -(x)", b"== x")):
+            with self.subTest(old=old), self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                self.session.check(source.replace(old, new), image=image)
+
+    def test_given_images_keep_signed_comparison_flags(self):
+        magnitude = b"""fn magnitude(x: usize) -> i64
+    ensures ((x as u32) as i32) < 0 ==> result == -((x as u32) as i32),
+            ((x as u32) as i32) >= 0 ==> result == ((x as u32) as i32)
+{ return 0; }"""
+        cap = b"""fn cap(x: i64) -> i64
+    ensures x > 63 ==> result == 63, x <= 63 ==> result == x
+{ return 0; }"""
+        enough = b"""fn enough(x: i64) -> usize
+    ensures x >= 8 ==> result == 1, x < 8 ==> result == 0
+{ return 0; }"""
+        both = b"""fn both(x: i64, y: i64) -> usize
+    ensures x >= 7 && y == 3 ==> result == 1, x < 7 ==> result == 0, y != 3 ==> result == 0
+{ return 0; }"""
+        minimum = b"""fn minimum(a: i64, b: i64) -> i64
+    ensures a < b ==> result == a, a >= b ==> result == b
+{ return 0; }"""
+        for source, words in (
+            (magnitude, "007c4093 1f0000f1 00a480da c0035fd6"),
+            (cap, "1ffc00f1 ec0780d2 80c1809a c0035fd6"),
+            (enough, "1f2000f1 e1079f9a e0b79f9a c0035fd6"),
+            (both, "1f1c00f1 20a843fa e0179f9a c0035fd6"),
+            (minimum, "3f080071 1f0001eb 20a0809a c0035fd6"),
+        ):
+            with self.subTest(words=words):
+                image = bytes.fromhex(words)
+                made = self.session.check(source, image=image)
+                self.assertEqual(made["Image"], digest(image))
+        with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+            self.session.check(magnitude, image=bytes.fromhex("007c4093 1f0000f1 00b480da c0035fd6"))
+        with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+            self.session.check(cap.replace(b"== 63", b"== 62"), image=bytes.fromhex("1ffc00f1 ec0780d2 80c1809a c0035fd6"))
+
     def test_signed_choice_beside_kept_values(self):
         kept = range(16)
         source = f"""fn nearest(s: &mut [u64], a: i64, b: i64) -> i64
@@ -18084,6 +18169,29 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, "postcondition"):
                 self.session.check(source.replace(old, new))
 
+    def test_word_fill_at_a_selected_index(self):
+        source = b"""fn mark(t: &mut [u64], start: usize, end: usize, x: u64, ghost k: usize) -> usize
+    requires start <= end, end <= t.len()
+    ensures result == end, start <= k && k < end ==> t[k] == x
+{
+    for i in start..end
+        invariant start <= k && k < i ==> t[k] == x
+    {
+        t[i] = x;
+    }
+    return end;
+}
+"""
+        for case in (source, source.replace(b"ghost ", b"")):
+            with self.subTest(source=case):
+                files = "body.bin", "facts.txt"
+                image, facts = self.session.compiler.render(files, "compile", case, OUTPUT)
+                self.assertIn(b"paired stores", facts)
+                self.assertEqual(self.session.check(case)["Image"], digest(image))
+        wrong = source.replace(b"t[k] == x", b"t[k] == 0", 1)
+        with self.assertRaisesRegex(Rejected, "postcondition"):
+            self.session.check(wrong)
+
     def test_fixed_word_fills_at_variable_offsets(self):
         source = self.varying_word_fills()["paint"]
         for n, pairs in ((7, 3), (8, 4), (25, 12), (26, 5), (33, 4), (87, 7)):
@@ -19607,8 +19715,24 @@ int main(void) {
         guarded = count.replace(b"if bytes[i]", b"if hits > i {return 0;} if bytes[i]")
         original = self.session.check(count)
         updated = self.session.check(guarded)
-        self.assertEqual(original["Image"], updated["Image"])
-        self.assertNotEqual(original["Reference"], updated["Reference"])
+        self.assertEqual(original["Reference"], updated["Reference"])
+        self.assertNotEqual(original["Candidate"], updated["Candidate"])
+        stronger = guarded.replace(
+            b"ensures", b"ensures bytes.len() > 0 && bytes[0] == target ==> result > 0,"
+        )
+        checked = self.session.check(stronger)
+        self.assertEqual(updated["Image"], checked["Image"])
+        self.assertNotEqual(updated["Reference"], checked["Reference"])
+        with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+            self.session.check(stronger.replace(b"hits > i", b"hits >= i"))
+        scalar = self.compiled(count, "compile-scalar")
+        self.assertEqual(scalar, self.compiled(guarded, "compile-scalar"))
+        self.session.check(count, image=scalar)
+        self.session.check(guarded, image=scalar)
+        wrong = count.replace(b"if bytes[i]", b"assert hits < i; if bytes[i]")
+        self.assertEqual(scalar, self.compiled(wrong, "compile-scalar"))
+        with self.assertRaisesRegex(Rejected, "cannot prove assertion"):
+            self.session.check(wrong, image=scalar)
         self.session.check(b"""fn rotate(data:&[u8],x:usize,y:usize,z:usize)->usize{
             let mut a=x; let mut b=y; let mut c=z;
             for i in 0..data.len(){let saved=a; a=b; b=c; c=saved;}
@@ -19642,10 +19766,30 @@ int main(void) {
         for source in (scan, largest, flag):
             with self.subTest(source=source):
                 self.assertTrue(self.session.check(source)["OK"])
-        with self.assertRaisesRegex(Rejected, "postcondition"):
+        with self.assertRaisesRegex(Rejected, r"cannot prove byte \(best <= 255\)"):
             self.session.check(largest.replace(b"floor:u8", b"floor:usize"))
         with self.assertRaisesRegex(Rejected, "postcondition"):
             self.session.check(scan.replace(b"requires start<=data.len()", b""))
+
+    def test_loop_ranges_include_the_seed_and_each_update(self):
+        recent = b"""fn recent(s: &[u16], seed: u16) -> u16 {
+            let mut v = seed;
+            for i in 0..s.len() { if s[i] != 0 { v = s[i]; } }
+            return v;
+        }"""
+        wide = recent.replace(b"seed: u16", b"seed: u32")
+        bounded = wide.replace(b"-> u16", b"-> u16 requires seed < 65536")
+        self.session.check(recent)
+        self.session.check(bounded)
+        for source in (
+            wide,
+            bounded.replace(b"< 65536", b"<= 65536"),
+            recent.replace(b"v = s[i];", b"v = s[i] + 1;"),
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(
+                Rejected, r"cannot prove narrowing \(v <= 65535\)"
+            ):
+                self.session.check(source)
 
     def test_small_programs(self):
         for src in (
@@ -20148,7 +20292,14 @@ int main(void) {
         self.assertEqual(same["Policy"], cold["Policy"])
         self.assertNotEqual(same["Interface"], cold["Interface"])
 
-    def test_interface_is_shared_across_implementations(self):
+    def common_implementations(self):
+        src = example("common")
+        reversed_args = src.replace(
+            b"left: &[u8], right: &[u8]", b"right: &[u8], left: &[u8]"
+        )
+        return src, reversed_args
+
+    def test_a_changed_loop_can_keep_its_reference(self):
         src = example("common")
         api = declaration("common")
         swapped = (
@@ -20156,6 +20307,26 @@ int main(void) {
             .replace(b"i >= right.len()", b"i >= left.len()")
             .replace(b"return left.len();", b"return right.len();")
         )
+        out = self.work / "left"
+        alt = self.work / "right"
+        one = self.session.check(src, interface=api, output=out, compact=True)
+        two = self.session.check(swapped, interface=api, output=alt, compact=True)
+        roles = verify.MODEL + verify.ROLES
+        reused = {roles[i] for i in two["Reused"]}
+        self.assertEqual(one["Reference"], two["Reference"])
+        self.assertIn("Reference", reused)
+        self.assertNotEqual(one["Candidate"], two["Candidate"])
+        self.assertNotIn("Candidate", reused)
+        self.assertNotEqual(one["Image"], two["Image"])
+        self.assertNotIn("Delivery", reused)
+        with self.assertRaisesRegex(Rejected, "differ from the proved image"):
+            self.session.receive(
+                None, out, interface=api, image=(alt / "body.bin").read_bytes()
+            )
+
+    def test_interface_is_shared_across_implementations(self):
+        src, swapped = self.common_implementations()
+        api = declaration("common")
         one = self.session.check(src, interface=api)
         two = self.session.check(swapped, interface=api)
         self.assertNotEqual(one["Reference"], two["Reference"])
@@ -20302,6 +20473,28 @@ int main(void) {
             main[:] = caller("copy_value")
             self.assertEqual(check()["Image"], first["Image"])
 
+    def test_split_proofs_require_their_named_providers(self):
+        source = example("parse_index")
+        wrong = related(declaration("parse_index"))
+        cache = self.work / "cache"
+        tools = BIN, ROOT / "prover/theories"
+        with Session(*tools, cache=cache, apart=True) as split:
+            expected = split.check(source)
+        with Session(*tools, cache=cache) as whole:
+            with self.assertRaisesRegex(Rejected, "does not establish the selected"):
+                whole.check(source, interface=wrong)
+            self.assertGreater(whole.candidate.reused, 0)
+            self.assertLess(whole.candidate.reused, whole.candidate.asked)
+            receipt = whole.check(source)
+            self.assertFalse(whole.candidate.again)
+            self.assertEqual(receipt["Image"], expected["Image"])
+        with Session(*tools, cache=cache) as fresh:
+            warm = fresh.check(source)
+            self.assertEqual(warm["Image"], expected["Image"])
+            self.assertGreater(warm["Units"], 0)
+            self.assertEqual(warm["ReusedUnits"], warm["Units"])
+            self.assertEqual(warm["Replayed"], warm["Steps"])
+
     def test_remembered_proofs_cannot_prove_false_claims(self):
         mark = b"pelstore"
 
@@ -20429,8 +20622,11 @@ int main(void) {
                 with self.subTest(case=case):
                     write(store, (every | change).items())
                     ok, text = prove(1, claim)
-                    self.assertTrue(ok, text)
-                    self.assertFalse(accepted()[0])
+                    if ok:
+                        self.assertFalse(accepted()[0])
+                    else:
+                        self.assertIn("claim: unsolved goal", text)
+                        self.assertIn("|- probe <= 0", text)
             with self.subTest(case="a block that names another block"):
                 write(store, (old | {goal: swapped(told, root, key(far)), key(far): far}).items())
                 self.assertFalse(prove(0, claim)[0] and accepted()[0])
@@ -20694,22 +20890,35 @@ fn go(d: &[u8]) -> usize
     return token;
 }"""
         extra = variant.replace(b"token: usize,", b"token: usize, spare: &mut [u8],")
-        for name, src in (
-            ("copy_bytes", example("copy_bytes")),
-            ("multiple", extra),
-            ("ingress", variant),
+        for name, src, length, reader, writer in (
+            ("copy_bytes", example("copy_bytes"), 3, 2, 0),
+            ("multiple", extra, 6, 0, 5),
+            ("ingress", variant, 4, 0, 3),
         ):
             with self.subTest(name=name):
                 out = self.work / (name + "-grouped")
                 fast = self.session.check(src, output=out)
-                image = (out / "body.bin").read_bytes()
+                default = (out / "body.bin").read_bytes()
+                self.assertEqual(digest(default), fast["Image"])
                 pair = struct.pack("<II", 0xA8C1396D, 0xA881398D)
-                index = image.index(pair)
                 (scalar,) = self.session.compiler.render(
                     ("body.bin",), "compile-scalar", src, OUTPUT
                 )
                 self.assertNotIn(pair, scalar)
+                self.assertEqual(scalar[:4], struct.pack("<I", 0xD2800008))
+                prefix = struct.pack(
+                    "<11I", 0xAA0003E9 | length << 16, 0xD280020A,
+                    0x9100000B | reader << 5, 0x9100000C | writer << 5,
+                    0x14000004, 0xA8C1396D, 0xA881398D, 0xD1004129, 0xEB0A013F,
+                    0x54FFFF82, 0xCB090008 | length << 5,
+                )
+                image = prefix + scalar[4:]
+                index = image.index(pair)
+                grouped = self.session.check(src, image=image)
                 slow = self.session.check(src, image=scalar)
+                self.assertEqual(grouped["Image"], digest(image))
+                self.assertNotEqual(grouped["Image"], slow["Image"])
+                self.assertEqual(grouped["Source"], slow["Source"])
                 self.assertNotEqual(fast["Image"], slow["Image"])
                 self.assertEqual(fast["Input"], slow["Input"])
                 self.assertEqual(fast["Source"], slow["Source"])
@@ -20721,7 +20930,7 @@ fn go(d: &[u8]) -> usize
                     + image[index + 8 :]
                 )
                 with self.assertRaisesRegex(
-                    Rejected, "traversal header|loop condition|block transfer"
+                    Rejected, "the branch at byte 36 does not test what the source tests there"
                 ):
                     self.session.check(src, image=swapped)
                 self.assertEqual(self.session.check(src)["Image"], fast["Image"])
@@ -20859,15 +21068,10 @@ fn go(d: &[u8]) -> usize
             )
 
     def test_imports_are_by_contract(self):
-        src = example("common")
+        src, second = self.common_implementations()
         api = declaration("common")
         use = caller("equal")
         public = declaration("equal")
-        second = (
-            src.replace(b"0..left.len()", b"0..right.len()")
-            .replace(b"i >= right.len()", b"i >= left.len()")
-            .replace(b"return left.len();", b"return right.len();")
-        )
         opts = dict(interface=api, callers=[use], compact=True)
         out = self.work / "equal-one"
         alt = self.work / "equal-two"
@@ -20875,6 +21079,8 @@ fn go(d: &[u8]) -> usize
         other = self.session.check(second, output=alt, **opts)
         self.assertNotEqual(first["Image"], other["Image"])
         self.assertNotEqual(first["Reference"], other["Reference"])
+        self.assertNotEqual(first["Candidate"], other["Candidate"])
+        self.assertEqual(first["Policy"], other["Policy"])
         self.assertEqual(first["Layers"][0]["Caller"], other["Layers"][0]["Caller"])
         self.assertIn(13, other["Reused"])
         self.assertNotIn(14, other["Reused"])

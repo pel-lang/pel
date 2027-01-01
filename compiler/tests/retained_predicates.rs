@@ -40,9 +40,15 @@ fn retaining_a_predicate_keeps_the_internal_abi_and_invalidates_inlining() {
     let graph = &original.graphs[id];
     assert_eq!(graph.retained_entry().as_deref(), Some("pel_local_same"));
     assert_eq!(graph.local_entry(), None);
-    for exact in [false, true] {
-        assert!(contracts::entry(&original, id, "pel_local_same", exact).is_err());
-    }
+    assert!(contracts::entry(&original, id, "pel_local_same", false).is_err());
+    assert!(contracts::entry(&original, id, "pel_local_other", true).is_err());
+    assert!(contracts::entry(&original, id, SAME, true).is_err());
+    let page = contracts::entry(&original, id, "pel_local_same", true).unwrap();
+    assert!(page.contains("fn pel_local_same(a: &[u8], b: &[u8]) -> bool"));
+    assert!(page.contains("(a[n - 1] | 32) == b[n - 1]"));
+    assert!(!contracts::entry(&edited, id, "pel_local_same", true)
+        .unwrap()
+        .contains("| 32"));
 
     let keep = [SAME.to_owned()];
     for linux in [false, true] {
@@ -112,7 +118,7 @@ fn invalid_or_uncalled_predicates_cannot_satisfy_keep_call() {
 }
 
 #[test]
-fn only_the_requested_local_predicate_is_listed_and_its_claim_stays_open() {
+fn exact_declarations_do_not_change_whether_calls_were_inlined() {
     let dir = env::temp_dir().join(format!(
         "pel-predicate-{}-{:?}",
         process::id(),
@@ -146,7 +152,14 @@ fn only_the_requested_local_predicate_is_listed_and_its_claim_stays_open() {
             command.args(["--keep-call", "tokens.same"]);
         }
         let mut child = command
-            .args(["--claim-result", "tokens.same", "--claim", "main.number"])
+            .args([
+                "--claim-result",
+                "tokens.same",
+                "--claim",
+                "main.number",
+                "--claim",
+                "tokens.same",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -158,22 +171,21 @@ fn only_the_requested_local_predicate_is_listed_and_its_claim_stays_open() {
             output.status.success() && listing.starts_with("built "),
             "{listing}"
         );
-        assert_eq!(
-            listing.contains("local\tpel_local.same\ttokens.same\tpel_local_same\n"),
-            keep
-        );
-        assert_eq!(listing.contains("branches\tpel_local.same\t3\n"), keep);
-        assert!(!listing.contains("inline\tpel_local.same\n"));
-        assert!(!listing.contains("\tmain.valid\t"));
+        assert!(listing.contains("local\tpel_local.same\ttokens.same\tpel_local_same\n"));
+        let count = if keep { 3 } else { 0 };
+        assert!(listing.contains(&format!("branches\tpel_local.same\t{count}\n")));
+        assert_eq!(listing.contains("inline\tpel_local.same\n"), !keep);
+        assert!(listing.contains("\tmain.valid\t"));
         assert!(fs::read_to_string(frame.join("claim-1.peli"))
             .unwrap()
             .contains("fn pel_local_number("));
-        assert!(!frame.join("claim-0.peli").exists());
-        let error = fs::read_to_string(frame.join("claim-0.error")).unwrap();
+        assert!(!frame.join("claim-2.peli").exists());
+        let error = fs::read_to_string(frame.join("claim-2.error")).unwrap();
         assert!(error.contains("tokens.same"), "{error}");
-        if keep {
-            assert!(error.contains("no independent declaration"), "{error}");
-        }
+        assert!(!frame.join("claim-0.error").exists());
+        assert!(error.contains("no independent declaration"), "{error}");
+        let exact = fs::read_to_string(frame.join("claim-0.peli")).unwrap();
+        assert!(exact.contains("fn pel_local_same(a: &[u8], b: &[u8]) -> bool"));
         fs::remove_dir_all(&frame).unwrap();
     }
     fs::remove_dir_all(&dir).unwrap();

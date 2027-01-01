@@ -6,8 +6,10 @@ pub(super) fn compare(cc: Cc, size: u32, masked: bool, d: u32, a: u32, b: u32) -
         Cc::Eq | Cc::Ne => 0x6e208c00 | size << 22,
         Cc::Hi | Cc::Lo => 0x6e203400 | size << 22,
         Cc::Hs | Cc::Ls => 0x6e203c00 | size << 22,
+        Cc::Gt | Cc::Lt => 0x4e203400 | size << 22,
+        Cc::Ge | Cc::Le => 0x4e203c00 | size << 22,
     };
-    let (n, m) = if matches!(cc, Cc::Lo | Cc::Ls) {
+    let (n, m) = if matches!(cc, Cc::Lo | Cc::Ls | Cc::Lt | Cc::Le) {
         (b, a)
     } else {
         (a, b)

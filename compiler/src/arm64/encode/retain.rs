@@ -246,6 +246,7 @@ impl Emit<'_> {
 pub(in crate::arm64) fn encode(image: &mut Object, body: Body, plan: Plan) -> Result<(), String> {
     let offset = image.text.len();
     let mut output = Emit {
+        name: &body.name,
         image,
         frame: Frame {
             homes: (0..16).map(|i| Some(Home::Cpu(i))).collect(),

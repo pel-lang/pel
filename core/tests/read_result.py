@@ -91,6 +91,151 @@ class ReadResult(unittest.TestCase):
             standalone(*verify, refusal=b"linked bytes differ")
             self.assertEqual(list(empty.iterdir()), [])
 
+    def test_equality_accounts_for_each_byte_and_both_lengths(self):
+        examples = PEL.parents[1] / "examples"
+        for project, label, mask in (
+            ("indexed_file", "main.equal", ""),
+            ("kv", "resp.verb", " | 32"),
+        ):
+            with self.subTest(project=project), tempfile.TemporaryDirectory() as home:
+                root = Path(home)
+                image = root / "objects" / "pel.program.o"
+                program, proof = root / "app", root / "proof"
+                app = examples / project
+                keep = ("--keep-call", label)
+                subprocess.run([PEL, "build", app, *keep, "--objects", image.parent, "-o", program],
+                               check=True, timeout=60)
+                result = self.invoke(PEL, "check", app, label, *keep, "--exact-result", "--out", proof, "--json")
+                self.assertEqual(result["program_status"], "open")
+                self.assertGreater(result["direct_branches"], 0)
+                self.assertTrue(result["component"]["accepted"])
+                page = root / "compare.peli"
+                declaration = f"""spec fn agrees(x: &[u8], y: &[u8], k: usize) -> bool {{
+    if k == 0 {{ true }} else {{
+        agrees(x, y, k - 1) && (x[k - 1]{mask}) == y[k - 1]
+    }}
+}}
+
+fn pel_local_{label.split('.')[-1]}(a: &[u8], b: &[u8]) -> bool
+    stack 0
+    ensures a.len() != b.len() ==> result == false,
+        a.len() == b.len() ==> result == agrees(a, b, b.len());
+"""
+                page.write_text(declaration)
+                checked = self.invoke(PEL, "check", page, "--object", image, "--json", "--out", root / "chosen")
+                self.assertTrue(checked[0]["proved"])
+                replay = self.invoke(PEL, "verify", root / "chosen", page, "--object", image, "--program", program, "--json")
+                self.assertTrue(replay["accepted"])
+                self.assertEqual(replay["receipt"]["Image"], result["component"]["receipt"]["Image"])
+                for bad in (
+                    declaration.replace("{ true }", "{ false }"),
+                    declaration.replace("== false", "== true"),
+                    declaration.replace(f"x[k - 1]{mask}", "x[k - 1] | 1"),
+                ):
+                    page.write_text(bad)
+                    refusal, = self.invoke(PEL, "check", page, "--object", image, "--json", status=1)
+                    self.assertFalse(refusal["proved"])
+                    self.assertNotIn("receipt", refusal)
+
+    def test_result_depends_on_the_selected_function(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            source = root / "score.pel"
+            source.write_text("""fn same(n: usize) -> usize { return n; }
+fn bonus(n: usize) -> usize { return n + 1; }
+
+pub fn points(n: usize, kind: usize) -> usize
+    requires n < 100000
+    ensures result == n + (kind & 1)
+{
+    let mut op = fn same;
+    if (kind & 1) != 0 { op = fn bonus; }
+    return op(n);
+}
+
+fn main() -> error {
+    if points(99, 0) != 99 || points(99, 3) != 100 { return 1; }
+    return 0;
+}
+""")
+            law = root / "points.peli"
+            law.write_text("""fn points(n: usize, kind: usize) -> usize
+    stack 0
+    requires n < 100000
+    ensures result == n + (kind & 1);
+""")
+            app, objects, proof = (root / name for name in ("app", "objects", "proof"))
+            keep = ("--keep-call", "points")
+            subprocess.run([PEL, "build", source, *keep, "-o", app, "--objects", objects], check=True, timeout=30)
+            subprocess.run([app], check=True, timeout=5)
+            check = (PEL, "check", source, "points", *keep, "--json", "--out")
+            report = self.invoke(*check, proof)
+            self.assertTrue(report["component"]["accepted"])
+            self.assertEqual(report["program_status"], "open")
+            replay = (PEL, "verify", proof, law, "--program", app, "--object", objects / "pel.program.o", "--json")
+            received = self.invoke(*replay, "--python")
+            self.assertTrue(received["receipt"]["Python"])
+            self.assertEqual(received["receipt"]["Linked"], hashlib.sha256(app.read_bytes()).hexdigest())
+            source.write_text(source.read_text().replace("op = fn bonus", "op = fn same"))
+            bad = self.invoke(*check, root / "bad", status=1)
+            self.assertFalse(bad["component"]["accepted"])
+            self.assertIn("postcondition", bad["component"]["reason"])
+            self.assertFalse((root / "bad").exists())
+
+    def test_signed_inputs_in_the_application_and_its_contract(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / "main.pel").write_text("""use io: read_all, write_all;
+
+pub fn change(from: i32, to: i32) -> i64 {
+    return to - from;
+}
+
+pub fn distance(raw: i32) -> i64 {
+    if raw < 0 { return -raw; }
+    return raw;
+}
+
+fn main() -> error with io {
+    let bytes = read_all(0)?;
+    let mut out = local_array[u8](16);
+    let a = bytes[0: le i32];
+    let b = bytes[4: le i32];
+    out[0: le i64] = change(a, b);
+    out[8: le i64] = distance(b);
+    write_all(1, out)?;
+    return 0;
+}
+""")
+            change, distance = root / "change.peli", root / "distance.peli"
+            change.write_text("""fn change(from: u32, to: u32) -> i64
+    stack 0
+    ensures result == (to as i32) - (from as i32);
+""")
+            distance.write_text("""fn distance(raw: u32) -> i64
+    stack 0
+    ensures (raw as i32) < 0 ==> result == -((raw as i32)),
+        !((raw as i32) < 0) ==> result == (raw as i32);
+""")
+            app, objects, proof = (root / name for name in ("app", "objects", "proof"))
+            subprocess.run([PEL, "build", root, "-o", app, "--objects", objects], check=True, timeout=30)
+            for x, y in ((2**31 - 1, -2**31), (-2**31, 2**31 - 1), (-1, 0), (0, -1)):
+                inputs = x.to_bytes(4, "little", signed=True) + y.to_bytes(4, "little", signed=True)
+                output = subprocess.run([app], input=inputs, capture_output=True, check=True, timeout=5).stdout
+                self.assertEqual(output, (y - x).to_bytes(8, "little", signed=True) + abs(y).to_bytes(8, "little"))
+            result = self.invoke(PEL, "check", root, "change", "distance", "--exact-result", "--out", proof, "--json")
+            self.assertEqual(result["program_status"], "open")
+            image = objects / "pel.program.o"
+            replay = (PEL, "verify", proof, change, distance, "--program", app, "--object", image, "--json")
+            received = self.invoke(*replay, "--python")
+            self.assertTrue(received["accepted"])
+            self.assertEqual([item["component"]["receipt"]["Linked"] for item in received["components"]],
+                             [hashlib.sha256(app.read_bytes()).hexdigest()] * 2)
+            change.write_text(change.read_text().replace(" - ", " + "))
+            refused = self.invoke(*replay, status=1)
+            self.assertFalse(refused["accepted"])
+            self.assertEqual([item["component"]["accepted"] for item in refused["components"]], [False, True])
+
     def test_short_packed_read_keeps_the_error_path(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)

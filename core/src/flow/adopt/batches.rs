@@ -2,6 +2,24 @@ use super::*;
 use crate::model::{Access as Mode, Signature};
 
 impl Flow {
+    pub(super) fn repeated_lane(&self, word: Term, part: Size) -> Option<Term> {
+        if !matches!(part, Size::Byte | Size::Half | Size::Word) {
+            return None;
+        }
+        let product = match self.node(word) {
+            Node::Wrap(x) => x,
+            _ => word,
+        };
+        let Node::Mul(a, b) = self.node(product) else {
+            return None;
+        };
+        let mask = (1_u64 << (8 * part.bytes())) - 1;
+        [(a, b), (b, a)].into_iter().find_map(|(value, factor)| {
+            (self.number(factor) == Some(u64::MAX / mask) && self.ceiling(value) <= mask)
+                .then_some(value)
+        })
+    }
+
     pub(super) fn word_bytes(&self, x: Term) -> Option<(Term, Option<(Logic, u64)>)> {
         let (source, operation) = match self.node(x) {
             Node::Bits(op @ (Logic::And | Logic::Or | Logic::Xor), a, b) => {
@@ -159,10 +177,12 @@ pub(super) fn rates(
 
 pub(super) struct Schedule<'a> {
     pub(super) shape: usize,
+    prefix: &'a [Line],
     width: u64,
     tail_at_head: bool,
     line: usize,
     var: &'a str,
+    low: &'a Expr,
     high: &'a Expr,
     invariant: &'a Line,
     write: &'a Line,
@@ -184,7 +204,7 @@ fn latch(steps: &[Scalar], at: usize) -> Option<(usize, bool)> {
     let (test, (exit, false)) = inside.next()? else {
         return None;
     };
-    if (head..=at).contains(&exit) || inside.next().is_some() {
+    if (head..=at).contains(&exit) || inside.any(|(_, (to, always))| always || to <= at) {
         return None;
     }
     let writes = |part: &[Scalar]| {
@@ -199,7 +219,7 @@ fn latch(steps: &[Scalar], at: usize) -> Option<(usize, bool)> {
 }
 
 pub(super) fn schedule(function: &Function) -> Option<Schedule<'_>> {
-    let [Line(line, Stmt::For(var, Expr::Num(0), high, scalar)), exit @ Line(_, Stmt::Return(_))] =
+    let [prefix @ .., Line(line, Stmt::For(var, low, high, scalar)), exit @ Line(_, Stmt::Return(_))] =
         function.body.as_slice()
     else {
         return None;
@@ -209,7 +229,11 @@ pub(super) fn schedule(function: &Function) -> Option<Schedule<'_>> {
     else {
         return None;
     };
-    if index != var {
+    if index != var
+        || !prefix
+            .iter()
+            .all(|Line(_, step)| matches!(step, Stmt::Let(_, _, false, _)))
+    {
         return None;
     }
     let (words, []) = given()?.as_chunks::<4>() else {
@@ -230,12 +254,17 @@ pub(super) fn schedule(function: &Function) -> Option<Schedule<'_>> {
         matches!(step, Scalar::Logic(true, 0, false, _, _, Second::Const(mask)) if mask.wrapping_neg() == width)
     });
     let shape = if rounded { ALIGNED } else { BATCHED };
+    if rounded && !matches!(low, Expr::Num(0)) {
+        return None;
+    }
     Some(Schedule {
         shape,
+        prefix,
         width,
         tail_at_head,
         line: *line,
         var,
+        low,
         high,
         invariant,
         write,
@@ -276,10 +305,12 @@ impl Schedule<'_> {
         use crate::parse::Op;
         let Self {
             shape,
+            prefix,
             width,
             tail_at_head,
             line,
             var,
+            low,
             high,
             invariant,
             write,
@@ -303,9 +334,19 @@ impl Schedule<'_> {
             foot(line, tail.clone(), tail, body, None)
         };
         let finish = [Line(line, rest), exit.clone()];
-        let mut out = Vec::new();
+        let mut out = prefix.to_vec();
+        let span = if matches!(low, Expr::Num(0)) {
+            high.clone()
+        } else {
+            let empty = Condition(low.clone(), Cmp::Ge, high.clone());
+            out.push(Line(
+                line,
+                Stmt::If(Guard::Test(line, empty), vec![exit.clone()], vec![]),
+            ));
+            Expr::Minus(high.clone().into(), low.clone().into())
+        };
         let mut yes = Vec::new();
-        let mut no = vec![declare(Expr::Num(0))];
+        let mut no = vec![declare(low.clone())];
         let mut body = Vec::new();
         let mut leave = Vec::new();
         let test = if shape == ALIGNED {
@@ -327,7 +368,7 @@ impl Schedule<'_> {
             leave.push(declare(low));
             Condition(q, Cmp::Lt, groups)
         } else {
-            yes.push(declare(Expr::Num(0)));
+            yes.push(declare(low.clone()));
             body.push(invariant.clone());
             let past = Expr::Minus(high.clone().into(), Expr::Num(width - 1).into());
             Condition(i, Cmp::Lt, past)
@@ -375,7 +416,7 @@ impl Schedule<'_> {
         yes.extend(leave);
         yes.extend(finish.clone());
         no.extend(finish);
-        let first = Condition(k, Cmp::Le, high.clone());
+        let first = Condition(k, Cmp::Le, span);
         out.push(Line(line, Stmt::If(Guard::Test(line, first), yes, no)));
         Some(out)
     }
@@ -384,6 +425,30 @@ impl Schedule<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_stores_require_the_whole_multiplier_and_a_bounded_lane() {
+        let mut flow = Flow::default();
+        let input = flow.term(Node::Arg(3));
+        for (size, factor) in [
+            (Size::Byte, 0x0101010101010101),
+            (Size::Half, 0x0001000100010001),
+            (Size::Word, 0x0000000100000001),
+        ] {
+            let radix = flow.constant(1 << (8 * size.bytes()));
+            let lane = flow.term(Node::Mod(input, radix));
+            let right = flow.constant(factor);
+            let wrong = flow.constant(factor ^ (1 << 48));
+            for (a, b) in [(lane, right), (right, lane)] {
+                let word = flow.term(Node::Mul(a, b));
+                assert_eq!(flow.repeated_lane(word, size), Some(lane));
+            }
+            for (a, b) in [(input, right), (lane, wrong)] {
+                let word = flow.term(Node::Mul(a, b));
+                assert_eq!(flow.repeated_lane(word, size), None);
+            }
+        }
+    }
 
     #[test]
     fn branches_straddle_the_transfer_even_with_a_trailing_register_copy() {
@@ -397,6 +462,17 @@ mod tests {
         assert_eq!(
             latch(&[Test(1, 12), store, Jump(-8), Ret], 2),
             Some((0, true))
+        );
+        assert_eq!(
+            latch(
+                &[Test(1, 24), Test(1, 12), store, Jump(-12), copy, Ret, Ret],
+                3
+            ),
+            Some((0, true))
+        );
+        assert_eq!(
+            latch(&[Test(1, 16), Test(1, 8), store, Jump(-12), Ret], 3),
+            None
         );
         assert_eq!(
             latch(

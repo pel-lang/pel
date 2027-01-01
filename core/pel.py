@@ -219,8 +219,6 @@ def inspect_source(args):
             raise Told("examples, equations, executable models and suggested bounds need a standalone Pel source")
         if args.command == "goals" and args.seconds is not None:
             raise Told("--seconds limits standalone proof searches, project inspection lists open obligations")
-        if args.through is not None and "." in names[0]:
-            raise Told("--through needs a public caller in a program")
         project = args.file
         args.file = path
         with contextlib.suppress(KeyboardInterrupt) if args.watch else contextlib.nullcontext():
@@ -332,7 +330,8 @@ def call_result(args, report):
             print(report["declaration"], end="")
         if result["accepted"]:
             r = result["receipt"]
-            print(f"verified {result['caller']} through {result['helper']} in the executable ({size(r['Bytes'])})")
+            total = sum(region["Bytes"] for region in r["Regions"]) if "Regions" in r else r["Bytes"]
+            print(f"verified {result['caller']} through {result['helper']} in the executable ({size(total)})")
             print(f"caller at byte {result['entry']}, helper at byte {result['callee']} of the interval")
             print(f"claim {r['Claim']}")
             print(f"program {r['Linked']}")
@@ -352,8 +351,8 @@ def check_call(args, report):
     if args.watch or args.requests or len(args.function) != 1 or args.function == ["main"]:
         raise Told("--through needs a single function in a program without --watch or --requests")
     caller, = args.function
-    if not caller.isascii() or not caller.isidentifier() or args.file.suffix != ".pel":
-        raise Told("--through needs a public caller in a program")
+    if not application.function_name(caller) or args.file.suffix != ".pel":
+        raise Told("--through needs a caller in a program")
     if not application.main_source(read(args.file)):
         raise Told("--through needs a program with fn main()")
     if args.contract and (args.contract.suffix != ".peli" or args.exact_result):
@@ -371,7 +370,8 @@ def check_call(args, report):
         unit = state.selected(caller)
         report.update({key: unit[key] for key in ("direct_branches", "inlined") if key in unit})
         executable = state.executable
-        interval = retained.Interval.select(executable, caller, args.through)
+        interval = retained.source_call(state, caller, args.through)
+        report.update(function=caller, symbol=unit.get("symbol", caller))
         if args.contract:
             text = read(args.contract)
         else:
@@ -396,7 +396,7 @@ def verify_call(args):
             raise Told(f"--through cannot be combined with --{name.replace('_', '-')}")
     text = read(args.file)
     executable = read(args.program)
-    interval = retained.Interval.select(executable, component.declared(text).name, args.through)
+    interval = retained.select(executable, component.declared(text).name, args.through, args.bundle)
     result = retained.check(BIN, args.bundle, text, interval, executable, args.python)
     if read(args.file) != text or read(args.program) != executable:
         raise Rejected("inputs changed while verifying the call")
@@ -404,8 +404,8 @@ def verify_call(args):
 
 
 def check_helper_name(name):
-    if not name.isascii() or not name.isidentifier():
-        raise Told("--through expects a public helper name")
+    if not application.function_name(name):
+        raise Told("--through expects a function name or module.function")
 
 
 def ordered_guide(path, name, executable):
@@ -413,8 +413,8 @@ def ordered_guide(path, name, executable):
         path = path / "main.pel"
     if path.suffix != ".pel" or not path.is_file():
         raise Told("give a Pel program directory or its main.pel file")
-    if not name.isascii() or not name.isidentifier():
-        raise Told("choose a public function by name")
+    if not application.function_name(name):
+        raise Told("choose a public function or module.name")
     target = "linux" if executable.startswith(objects.ELF) else "macos"
     with tempfile.TemporaryDirectory() as work:
         out = Path(work) / "proposal"
@@ -424,20 +424,25 @@ def ordered_guide(path, name, executable):
                 read(out / "tail.peli"), read(out / "tail.pel"))
 
 
-def write_site_list(path, found, program):
-    from author.window import group
-
+def distinct_ranges(found):
     selected = {}
     for i, site in enumerate(found):
         selected.setdefault((site["symbol"], site["offset"], site["bytes"]), i)
+    return list(selected.values())
+
+
+def write_site_list(path, found, program):
+    from author.window import group
+
+    selected = distinct_ranges(found)
     if not selected:
         raise Rejected("no matching instruction ranges for --site-list")
     if len(selected) > SITE_LIMIT:
         raise Told(f"more than {SITE_LIMIT} ranges, narrow the search with --within or select sites from --out")
-    entries = group(program, (found[i] for i in selected.values()))
+    entries = group(program, (found[i] for i in selected))
     with path.open("x", encoding="ascii") as out:
         out.write(json.dumps(entries, indent=2) + "\n")
-    return list(selected.values())
+    return selected
 
 
 def site_selection(args):
@@ -644,7 +649,7 @@ def linked_symbol(args):
                 selected = Classifier.select_function(executable, component.declared(text), report["symbol"])
             except component.MissingSymbol as error:
                 if source:
-                    raise Rejected(application.symbol_issue(error, args.symbol)) from None
+                    raise Rejected(application.symbol_issue(error, args.symbol, unit, args)) from None
                 raise
             report.update(table=selected.table.name, entry_mod_4096=(selected.residue - selected.offset) % 4096)
             result = linked.check(BIN, directory, text, selected, executable, args.python, produce)
@@ -813,43 +818,89 @@ def linked_chain(args):
     return 0 if result["accepted"] else 1
 
 
+def expression_selection(args, state, report):
+    from author import expression_sites, window
+
+    if isinstance(state, str):
+        raise Rejected(state)
+    name, = args.function
+    text, _ = state.claim(0, True, name)
+    report.update(declaration=text.decode("ascii"))
+    page = component.declared(text)
+    unit = state.selected(name)
+    if page.name != unit.get("symbol", name):
+        raise Rejected("the proposed declaration names another function")
+    executable = state.executable
+    if args.program and read(args.program) != executable:
+        raise Rejected("different executable in --program. Use the same source and build options")
+    found = expression_sites.proposals(executable, page)
+    indices = distinct_ranges(found)
+    if not indices:
+        reason = "no matching instruction ranges for the proposed declaration"
+        if "loop" in unit:
+            reason += ". " + application.loop_guidance(name, args, unit["loop"])
+        raise Rejected(reason)
+    entries = window.group(executable, (found[i] for i in indices))
+    return text, page, executable, site_mappings(json.dumps(entries).encode("ascii"))
+
+
 def linked_site(args):
     from author import linked, window
 
     ready()
     produce = args.command == "check"
-    flag = "--site-list" if args.site_list else "--site"
-    if not args.program or args.file.suffix != ".peli":
-        raise Told(f"{flag} requires a .peli declaration and --program FILE")
-    allowed = {"site", "site_list"}
-    if produce:
-        allowed.add("guide")
-    linked_options(args, flag, allowed)
+    source = produce and args.expressions
+    if source:
+        if args.file.is_dir():
+            args.file = args.file / "main.pel"
+        if args.file.suffix != ".pel" or not application.main_source(read(args.file)):
+            raise Told("use --expressions with a program containing fn main()")
+        names = application.checked_symbols(args)
+        if len(names) != 1 or not application.function_name(names[0]):
+            raise Told("--expressions needs one public function or module.name")
+        linked_options(args, "--expressions", {"expressions", "function", "without_search", "keep_call", "link", "host"})
+        args.exact_result = True
+    else:
+        flag = "--site-list" if args.site_list else "--site"
+        if not args.program or args.file.suffix != ".peli":
+            raise Told(f"{flag} requires a .peli declaration and --program FILE")
+        allowed = {"site", "site_list"}
+        if produce:
+            allowed.add("guide")
+        linked_options(args, flag, allowed)
     if produce and args.out and (args.out.exists() or args.out.is_symlink()):
         raise Told(f"choose a new directory for the proof: {args.out}")
-    multiple = args.site_list is not None or len(args.site) > 1
+    multiple = source or args.site_list is not None or len(args.site) > 1
     report = {}
     try:
-        text = read(args.file)
-        page = component.declared(text)
-        executable = read(args.program)
-        guide = read(args.guide) if produce and args.guide is not None else None
-        selection = site_selection(args)
-        mappings = site_mappings(selection) if args.site_list else selection
-        multiple = len(mappings) > 1
-        sites = [window.Site.select(executable, page, data, guide=guide) for data in mappings]
-        if multiple and any(s.predicate != "sliced" for s in sites):
-            raise Rejected("check one table lookup at a time")
-        points = [(s.symbol, offset, s.size, s.inputs, s.outputs) for s in sites for offset in s.offsets]
-        if args.site_list and len(points) > SITE_LIMIT:
-            raise Rejected(f"--site-list takes at most {SITE_LIMIT} instruction ranges")
-        if len(set(points)) != len(points):
-            raise Rejected("each site must select a distinct instruction range or register mapping")
-        if multiple:
-            report["sites"] = [json.loads(data) for data in mappings]
-        else:
-            report["site"] = json.loads(mappings[0])
-        with linked_directory(args) as (_, directory):
+        with linked_directory(args) as (word, directory), contextlib.ExitStack() as stack:
+            if source:
+                word.start_of(names[0])
+                report.update(function=names[0], exact_result=True, function_status="open")
+                builds = stack.enter_context(contextlib.closing(application.generations(args)))
+                state = next(builds)
+                text, page, executable, mappings = expression_selection(args, state, report)
+                guide = None
+            else:
+                text = read(args.file)
+                page = component.declared(text)
+                executable = read(args.program)
+                guide = read(args.guide) if produce and args.guide is not None else None
+                selection = site_selection(args)
+                mappings = site_mappings(selection) if args.site_list else selection
+            multiple = len(mappings) > 1
+            sites = [window.Site.select(executable, page, data, guide=guide) for data in mappings]
+            if multiple and any(s.predicate != "sliced" for s in sites):
+                raise Rejected("check one table lookup at a time")
+            points = [(s.symbol, offset, s.size, s.inputs, s.outputs) for s in sites for offset in s.offsets]
+            if (source or args.site_list) and len(points) > SITE_LIMIT:
+                raise Rejected(f"--site-list takes at most {SITE_LIMIT} instruction ranges")
+            if len(set(points)) != len(points):
+                raise Rejected("each site must select a distinct instruction range or register mapping")
+            if multiple:
+                report["sites"] = [json.loads(data) for data in mappings]
+            else:
+                report["site"] = json.loads(mappings[0])
             if multiple:
                 ranges = linked.check_sites(BIN, directory, text, sites, executable, args.python, produce)
                 result = dict(accepted=True, ranges=ranges)
@@ -857,7 +908,10 @@ def linked_site(args):
                 result = linked.check(BIN, directory, text, sites[0], executable, args.python, produce)
             if guide is not None and read(args.guide) != guide:
                 raise Rejected("the proof guide changed during the instruction check")
-            if site_selection(args) != selection or read(args.file) != text or read(args.program) != executable:
+            if source:
+                if not state.current() or args.program and read(args.program) != executable:
+                    raise Rejected("inputs changed during the instruction check")
+            elif site_selection(args) != selection or read(args.file) != text or read(args.program) != executable:
                 raise Rejected("inputs changed during the instruction check")
             if produce:
                 for i, data in enumerate(mappings):
@@ -879,6 +933,9 @@ def linked_site(args):
     if args.json:
         print(json.dumps(report, indent=2))
     elif result["accepted"]:
+        if source:
+            print(report["declaration"], end="")
+            print(f"The declaration of {names[0]} matched. The function itself remains open.")
         entries = result["ranges"] if multiple else [result]
         for site, entry in zip(sites, entries, strict=True):
             r = entry["receipt"]
@@ -910,6 +967,8 @@ def linked_site(args):
 def direct_call(args):
     ready()
     check_helper_name(args.through)
+    if args.command == "verify" and "." in args.through:
+        raise Told("verify --through expects the linked helper symbol, as shown by pel check")
     if args.command == "check" and args.file.is_dir():
         args.file = args.file / "main.pel"
     report = dict(scope="linked-call", program_status="open", helper=args.through)
@@ -928,15 +987,18 @@ def direct_call(args):
 
 
 def linked_result(session, state, proof, name, text, data, symbol):
+    finish = prepare_component(session, proof, name, text, data, symbol)
+    return finish(state.executable, state.folder / "program")
+
+
+def prepare_component(session, proof, name, text, data, symbol):
     def produce(page, image, output):
         declaration = text.decode("ascii")
         def fallback():
             return session.choose(hollow(page, declaration), page.name)
         prove_object(session, page, name + ".peli", page, image, text, output, declaration, fallback)
 
-    answer, _ = proof.check(session, text, data, lambda: state.executable, produce,
-                            symbol=symbol, path=state.folder / "program")
-    return answer
+    return proof.prepare(session, text, data, produce, symbol=symbol)
 
 
 def request_ids():
@@ -1012,7 +1074,7 @@ def component_results(args, names, symbols):
             if requested:
                 state, info = state
                 details = {"id": ticket, **info}
-            reports, exports = [], []
+            reports, exports, pending = [], [], []
             observed = False
             for index, (name, proof) in enumerate(zip(names, proofs)):
                 report = {"scope": "component", key: name, "program_status": "open"}
@@ -1048,12 +1110,18 @@ def component_results(args, names, symbols):
                     if args.watch and not observed:
                         session.observe()
                         observed = True
-                    report["component"] = linked_result(session, state, proof, name, text, data, report.get("symbol"))
+                    finish = prepare_component(session, proof, name, text, data, report.get("symbol"))
+                    pending.append((report, finish, name, unit))
                     if args.out:
                         exports.append((report.get("symbol", name), proof.bundle, text if symbols else None))
                 except (Rejected, Unsaid, Told) as error:
-                    report["component"] = {"accepted": False, "reason": application.symbol_issue(error, name, unit)}
+                    report["component"] = {"accepted": False, "reason": application.symbol_issue(error, name, unit, args)}
                 reports.append(report)
+            for report, finish, name, unit in pending:
+                try:
+                    report["component"] = finish(state.executable, state.folder / "program")
+                except (Rejected, Unsaid, Told) as error:
+                    report["component"] = {"accepted": False, "reason": application.symbol_issue(error, name, unit, args)}
             if not isinstance(state, str) and not state.current():
                 if args.watch:
                     continue
@@ -2557,7 +2625,7 @@ def verify(args):
 
 def inspection_options(p):
     cli.call_option(p)
-    p.add_argument("--through", metavar="HELPER", help="use the linked caller and an adjacent helper when proposing a result")
+    p.add_argument("--through", metavar="HELPER", help="use the linked caller and its helper when proposing a result")
     p.set_defaults(link=(), host=())
     p.add_argument("--exact-result", action="store_true", help="include the result derived from a function in a program with fn main()")
     p.add_argument("--without-search", action="store_true", help="inspect the program object built without optimization search")
@@ -2625,7 +2693,7 @@ def parser(argv=()):
         "pel sites examples/records/pop.peli --expressions --program records --out counts",
     ])
     p.add_argument("file", type=Path, metavar="PATH")
-    p.add_argument("name", nargs="?", metavar="NAME", help="propose a loop proof from this public function in a program")
+    p.add_argument("name", nargs="?", metavar="NAME", help="propose a loop proof for an ordered scan by public name or module.name")
     kind = p.add_mutually_exclusive_group()
     kind.add_argument("--loops", action="store_true", help="look for loops using the input types in a .peli declaration")
     kind.add_argument("--expressions", action="store_true", help="find arithmetic, indexed selections or byte counts from the result equations in a .peli declaration")
@@ -2648,7 +2716,7 @@ def parser(argv=()):
     ])
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="*", help="function names, including module.name for local functions in a program")
-    p.add_argument("--through", metavar="HELPER", help="prove an application function through a direct call to an adjacent helper")
+    p.add_argument("--through", metavar="HELPER", help="prove an application function through one direct call to a helper")
     p.add_argument("--pages", metavar="HELPER", help="check allocation and release sites in a helper built with --locate")
     p.add_argument("--program", type=Path, metavar="FILE", help="select an executable for a linked claim or --process")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
@@ -2659,6 +2727,7 @@ def parser(argv=()):
     p.set_defaults(images={})
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="select the combined contract for --chain or prove this additional contract so a recipient needs no source")
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--expressions", action="store_true", help="check instruction ranges that match one program function's result, assuming entry at each range")
     mode.add_argument("--exact-result", action="store_true", help="derive result, status and arithmetic conditions for a function in a program with fn main()")
     mode.add_argument("--definition", action="store_true", help="prove the ordinary machine code against the definition from the source")
     mode.add_argument("--execution", action="store_const", const="execution", help="prove the ordinary code reaches the result and memory of the local source, including loops")
@@ -2736,7 +2805,7 @@ def execute(args):
             return linked_chain(args)
         if args.command in ("check", "verify") and args.symbol is not None:
             return linked_symbol(args)
-        if args.command in ("check", "verify") and (args.site or args.site_list):
+        if (args.command == "check" and args.expressions) or (args.command in ("check", "verify") and (args.site or args.site_list)):
             return linked_site(args)
         if args.command == "check" and args.guide is not None:
             raise Told("--guide requires --site or --site-list")

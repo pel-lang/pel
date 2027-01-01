@@ -1,0 +1,40 @@
+use file: open_file, file_size, read_exact_at;
+use sweep: Survey, MISSING;
+
+const MAX_COLUMNS: usize = 8192;
+const MAX_ROWS: usize = 8192;
+const MAX_SAMPLES: usize = 16777216;
+const BAD_SHAPE: usize = 1001;
+const TOO_LARGE: usize = 1002;
+
+fn load(path: &[u8], peaks: &mut Survey, pits: &mut Survey) -> error with io {
+    using input = open_file(path)?;
+    let size = file_size(input)?;
+    let stride = peaks.stride;
+    let columns = stride - 2;
+    let row_bytes = 2 * columns;
+    if size == 0 || size % row_bytes != 0 { return BAD_SHAPE; }
+    let rows = size / row_bytes;
+    if size > 2 * MAX_SAMPLES || rows > MAX_ROWS { return TOO_LARGE; }
+
+    let mut data = allocate[u8](size)?;
+    read_exact_at(input, 0, data)?;
+    let cells = stride * (rows + 2);
+    resize(peaks.height, cells)?;
+    resize(pits.height, cells)?;
+    for i in 0..cells {
+        peaks.height[i] = MISSING;
+        pits.height[i] = MISSING;
+    }
+    let mut at = 0;
+    for row in 0..rows {
+        let base = (row + 1) * stride + 1;
+        for col in 0..columns {
+            let elevation = data[at: be i16];
+            at = at + 2;
+            peaks.height[base + col] = elevation;
+            if elevation != MISSING { pits.height[base + col] = 0 - elevation; }
+        }
+    }
+    return 0;
+}

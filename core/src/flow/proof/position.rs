@@ -402,6 +402,15 @@ impl Positions {
     }
 
     pub(super) fn instruction(&self, at: usize, op: Insn) -> String {
+        if let Some(t) = super::super::adopt::through() {
+            if at == t.call {
+                let offset = (t.other as u64).wrapping_sub(t.address(at) as u64);
+                return format!("Ext (Bl {offset})");
+            }
+            if t.resumes.contains(&at) {
+                return "Ret".into();
+            }
+        }
         if let Some(b) = self.byte {
             match op {
                 Insn::Movz(d, _) if at == b.broadcast => return format!("Movz {d} a0"),
@@ -449,6 +458,7 @@ impl Positions {
     }
 
     pub(super) fn limit(&self, n: usize) -> String {
+        let n = super::super::adopt::through().map_or(n, |t| t.span);
         match self.sites.is_empty() {
             true => format!("p + {n} < WORD"),
             false => "p + finish_offset < WORD".into(),

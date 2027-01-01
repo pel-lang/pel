@@ -143,6 +143,33 @@ fn literal_width_follows_typed_inputs_then_operations_or_defaults_to_word() {
 }
 
 #[test]
+fn negative_literals_default_per_parameter_after_all_other_constraints() {
+    let sign = "
+    fn id[T](x:T)->T{return x;}
+    fn choose_num[T](a:T,b:T)->T{return a;}
+    fn save[T,U](a:T,b:U)->T{return a;}
+    fn clamp(x:i16)->i16{return x;}
+    fn pipe[T,f:fn(T)->T](x:T)->T{return f(x);}
+    pub fn run(x:i8)->i64{
+        let a=id(-1);
+        let b=choose_num(3,-2);
+        let c=choose_num(-3,2);
+        let d=choose_num(-4,x);
+        let e=save(-5,6);
+        let f=pipe[fn clamp](-6);
+        return a+b+c+d+e+f;
+    }";
+    let explicit = sign
+        .replace("id(-1)", "id[i64](-1)")
+        .replace("choose_num(3,", "choose_num[i64](3,")
+        .replace("choose_num(-3,", "choose_num[i64](-3,")
+        .replace("choose_num(-4,", "choose_num[i8](-4,")
+        .replace("save(-5,6)", "save[i64,usize](-5,6)")
+        .replace("pipe[fn clamp]", "pipe[i16,fn clamp]");
+    same(&explicit, sign);
+}
+
+#[test]
 fn shared_and_mutable_views_owners_and_recovery() {
     let source = "
     enum Message[T] { end, entry(T) }

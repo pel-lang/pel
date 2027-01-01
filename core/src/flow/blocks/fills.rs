@@ -94,7 +94,6 @@ impl Flow {
             };
             return ((x == fill.first && y == own) || (x == own && y == fill.end)).then_some(());
         }
-        let (p, start, end) = c.bound?;
         let Fact(x, Cmp::Eq, value) = c.goal else {
             return None;
         };
@@ -102,10 +101,28 @@ impl Flow {
             return None;
         };
         let index = self.word_index(at)?;
-        let j = *self.ids.get(&Node::Param(p))?;
         if h.memory != Some(mem) || region != fill.region {
             return None;
         }
+        let Some((p, start, end)) = c.bound else {
+            let j = match c.guards[..] {
+                [Fact(j, Cmp::Lt, hi)] if hi == own && self.number(fill.first) == Some(0) => j,
+                [Fact(lo, Cmp::Le, k), Fact(j, Cmp::Lt, hi)]
+                    if lo == fill.first && k == j && hi == own =>
+                {
+                    j
+                }
+                _ => return None,
+            };
+            return (self.lasting(header, j)
+                && !self.read_in(j)
+                && fill
+                    .spans
+                    .iter()
+                    .any(|s| value == s.value && self.displacement(index, j) == Some(s.offset)))
+            .then_some(());
+        };
+        let j = *self.ids.get(&Node::Param(p))?;
         if let Node::Load(old, dest, off, Size::Double) = self.node(value) {
             if self.node(old) != Node::Memory || dest != region || off != at || index != j {
                 return None;

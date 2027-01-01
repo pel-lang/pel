@@ -197,6 +197,7 @@ pub(super) fn escapes(
             | Op::LeView(v)
             | Op::Read(v, _)
             | Op::Fits(v)
+            | Op::Convert(v)
             | Op::Not(v)
             | Op::Zeros(_, v)
             | Op::Guard(v)
@@ -204,6 +205,7 @@ pub(super) fn escapes(
             Op::Input(x, y)
             | Op::Output(x, y)
             | Op::Binary(_, x, y)
+            | Op::Signed(_, x, y)
             | Op::Locate(x, y, _)
             | Op::Write(x, _, y) => value(*x) || value(*y),
             Op::Part(x, y, z) => value(*x) || value(*y) || value(*z),
