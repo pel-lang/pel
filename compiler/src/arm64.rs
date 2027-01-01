@@ -1,8 +1,10 @@
 mod allocate;
+mod byte_plan;
 mod cache;
 mod columns;
 mod conditions;
 mod encode;
+mod fusion;
 mod heap;
 mod inline;
 mod lower;
@@ -28,6 +30,7 @@ use crate::{
     tree::ResultType,
 };
 pub use cache::{Cache, Emitted};
+pub use fusion::Composition;
 use machine::{Body, Cc, Exit, Expr, Num, Test};
 pub use platform::Platform;
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,6 +93,7 @@ struct Assembly {
     image: Object,
     inlined: BTreeSet<String>,
     entries: BTreeMap<String, String>,
+    compositions: Vec<Composition>,
 }
 
 impl Assembly {
@@ -107,6 +111,7 @@ impl Assembly {
             reused,
             inlined: self.inlined,
             entries: self.entries,
+            compositions: self.compositions,
         })
     }
 }
@@ -138,12 +143,12 @@ enum Pipeline {
     Native,
     Ordinary,
     Search,
-    Retain(Cc, u8),
+    Retain(byte_plan::Plan),
 }
 
 fn generate(image: &mut Object, mut body: Body, pipeline: Pipeline) -> Result<(), String> {
-    if let Pipeline::Retain(cc, key) = pipeline {
-        return encode::retain(image, body, cc, key);
+    if let Pipeline::Retain(plan) = pipeline {
+        return encode::retain(image, body, plan);
     }
     if pipeline != Pipeline::Native {
         ssa::run(&mut body, pipeline == Pipeline::Search);
@@ -308,13 +313,17 @@ impl Encoding {
         }
         let choices = self.selection.checked(module, &coverage);
         let mut filters = BTreeMap::new();
+        let mut fusion = fusion::Fusion::default();
         let mut bodies = Vec::with_capacity(range.len());
         for i in selected {
             let g = &module.graphs[i];
             let assume = assumes_inputs(i);
             if search && !assume {
-                if let Some((cc, key)) = crate::range::retain::leaf(g) {
-                    filters.insert(g.symbol(), Pipeline::Retain(cc, key));
+                let plan = crate::range::retain::leaf(g)
+                    .map(|(cc, key)| byte_plan::Plan::filter(cc, key))
+                    .or_else(|| byte_plan::Plan::synthesize(&crate::range::retain::transducer(g)?));
+                if let Some(plan) = plan {
+                    filters.insert(g.symbol(), Pipeline::Retain(plan));
                 }
             }
             let proven = coverage
@@ -337,6 +346,15 @@ impl Encoding {
             )?;
             if let Some(entry) = start.filter(|_| search && !assume) {
                 synthesis::improve(g, &mut body, entry);
+            }
+            if search && range.len() == module.graphs.len() && !options.assume_inputs {
+                fusion.rewrite(
+                    module,
+                    g,
+                    &mut body,
+                    options.keep_calls,
+                    &mut support.expanded,
+                );
             }
             promote::run(&mut body);
             bodies.push(body);
@@ -392,7 +410,16 @@ impl Encoding {
             specialize,
         )? {
             let strategy = filters.get(body.name.as_str()).copied().unwrap_or(pipeline);
+            let start = image.relocations.len();
             emit(&mut image, body, strategy)?;
+            fusion.emitted(&image, start);
+        }
+        for (name, worker) in fusion.workers {
+            emit(
+                &mut image,
+                Body::new(&name, false),
+                Pipeline::Retain(worker.plan),
+            )?;
         }
         for (name, worker) in support.entries.clone() {
             let id = module.find(&name).unwrap();
@@ -458,6 +485,7 @@ impl Encoding {
             image,
             inlined,
             entries: support.entries,
+            compositions: fusion.calls,
         })
     }
 }

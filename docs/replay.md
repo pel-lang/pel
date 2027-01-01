@@ -113,6 +113,18 @@ use your declaration and the chosen files. This command starts
 bin/pel verify proof after.peli --object proof/component.o --program location
 ```
 
+Compact proof directories depend on the local machine model. If a proof
+step fails after an upgrade, the proof may use a different model, be
+damaged or belong to a different contract. Use `--verbose` to see the
+failing step. Check your declaration, object and executable. With the
+intended toolchain, generate a proof in a new directory and check it
+against the original executable.
+
+```sh
+bin/pel check after.peli --object proof/component.o --out renewed
+bin/pel verify renewed after.peli --object proof/component.o --program location --python
+```
+
 ## Check an inlined loop
 
 The [location resolver](../examples/location) also contains an inlined
@@ -222,3 +234,27 @@ Require acceptance, your claim, the expected image and executable
 digests, and the exact physical layout in `FirstSymbol`, `SecondSymbol`
 and `Split`. Only your chosen predicate specifies the initial program
 counter. Calling the helper on its own requires a separate claim.
+
+## Check the caller's setup
+
+For the [digits example](../examples/digits/README.md), choose the
+contract, executable, caller and linked helper. The default build puts
+selection and conversion into one loop.
+
+```sh
+pel verify pair examples/digits/output.peli --program render \
+    --chain pel_local_emit pel_compose_6_digits_ascii --from-entry --python
+```
+
+The readers check execution from the first instruction of
+`pel_local_emit` through the return of the selected helper. Check the
+reported frame size against the writable space below the aligned stack
+pointer. That space must be separate from the input slice. The proof
+covers register saves and argument copies. The subsequent write and
+stack restoration remain open.
+
+For a build with two calls, specify `--chain pel_local_emit digits ascii`.
+This checks the length guard and the shortened slice as well. With two
+calls, omitting `--from-entry` selects a different claim starting at the
+first call. The two proofs have different claim digests even when they
+cover the same symbols.

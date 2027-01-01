@@ -102,11 +102,13 @@ def compile_unit(folder, system, path, source, options):
 
 
 def inventory(listing):
-    units, calls, locals_seen = {}, [], set()
+    units, calls, compositions, locals_seen = {}, [], [], set()
     for row in listing.splitlines():
         kind, name, *extra = row.split("\t")
         if kind == "call":
             calls.append((name, extra[0]))
+        elif kind == "compose" and len(extra) == 3:
+            compositions.append((name, *extra))
         elif (kind == "local" and name in units and units[name]["kind"] == "body"
               and name.startswith("pel_local.") and "symbol" not in units[name] and len(extra) == 2
               and function_name(extra[0]) and "." in extra[0] and extra[0] not in locals_seen
@@ -145,6 +147,16 @@ def inventory(listing):
         if name not in units or to not in units:
             raise Usage("unresolved call in compiler inventory")
         units[name]["calls"].append(to)
+    for name, symbol, first, second in compositions:
+        if (name not in units or units[name]["kind"] != "body"
+                or not re.fullmatch(r"pel_compose_[A-Za-z0-9_.]+", symbol)
+                or symbol in units or first == second
+                or any(stage not in units[name]["calls"] or units[stage]["kind"] != "body"
+                       for stage in (first, second))):
+            raise Usage("inconsistent composition in compiler inventory")
+        units[name].setdefault("compositions", []).append({
+            "symbol": symbol, "first": first, "second": second, "status": "open",
+        })
     return units
 
 
@@ -455,7 +467,7 @@ def present(process, state, requested):
         unchanged = True
 
 
-def generations(args, out=None, *, proposal=None):
+def generations(args, out=None, *, proposal=None, combined=False):
     requested = getattr(args, "requests", False)
     if any(p.suffix != ".c" for p in args.host):
         raise Usage("--host expects a C source file")
@@ -471,6 +483,8 @@ def generations(args, out=None, *, proposal=None):
             command.extend(["--claim-result" if args.exact_result else "--claim", name])
         for files in links:
             command.extend(files)
+        if combined:
+            command.extend(["--claim-chain", *names])
         for path in args.host:
             command.extend(["--host", path])
         with (subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process,

@@ -227,7 +227,10 @@ fn main()""").replace("let packet =", "call()?; let packet ="))
         changed = bytearray(program.read_bytes())
         changed[checked["program"]["at"]] ^= 1
         program.write_bytes(changed)
-        self.assertNotIn("receipt", json.loads(self.pel(*replay, status=1)))
+        refused = json.loads(self.pel(*replay, status=1))
+        self.assertNotIn("receipt", refused)
+        self.assertIn("linked bytes differ", refused["reason"])
+        self.assertNotIn("machine model", refused["reason"])
 
     @unittest.skipUnless(sys.platform == "darwin", "requires a macOS linker")
     def test_zero_alignment(self):
@@ -375,7 +378,21 @@ ret
         self.build("--assume-inputs")
         changed = self.proof / "client.holproof"
         changed.write_bytes(changed.read_bytes()[:17])
-        self.assertNotIn("receipt", self.replay(status=1))
+        self.obj = self.obj.rename(self.root / "selected object.o")
+        temp = self.root / "temporary files"
+        temp.mkdir()
+        with patch.dict(os.environ, TMPDIR=str(temp)):
+            refused = self.replay(status=1)
+            verbose = self.replay("--verbose", status=1)
+        for result in (refused, verbose):
+            self.assertNotIn("receipt", result)
+            reason = result["reason"]
+            self.assertIn("damaged", reason)
+            self.assertIn("different machine model", reason)
+            self.assertEqual(shlex.split(reason.splitlines()[-1]),
+                             ["pel", "check", str(self.page), "--object", str(self.obj), "--out", "NEW-PROOF"])
+        self.assertNotIn("client.holproof: line", refused["reason"])
+        self.assertIn("client.holproof: line", verbose["reason"])
 
     def check_other_code(self, image):
         suffix = self.root / "long.o"
@@ -484,6 +501,11 @@ fn main() -> error {
         self.assertNotIn("receipt", refused)
         self.assertIn("does not prove this contract", refused["reason"])
         self.assertIn("untrusted contract.peli near line 4", refused["reason"])
+        self.page.write_text(report["declaration"].replace("== table[i]", "== "))
+        invalid = json.loads(self.pel(*replay, status=1))
+        self.assertNotIn("receipt", invalid)
+        self.assertIn("line 4", invalid["reason"])
+        self.assertNotIn("machine model", invalid["reason"])
         self.page.write_text(report["declaration"])
         damaged = original[:offset] + (0xd4200020).to_bytes(4, "little") + original[offset+4:]
         obj.write_bytes(damaged)
@@ -581,6 +603,50 @@ fn main() -> error {
         self.replay(status=1)
         refused, = json.loads(self.pel("check", self.page, "--object", self.obj, "--json", status=1))
         self.assertIn("postcondition", refused["reason"])
+
+    def test_filter_object_diagnostics(self):
+        project = ROOT / "examples/denul"
+        original = (project / "compact.peli").read_text()
+        obj = self.root / "objects/pel.program.o"
+        self.pel("build", project, "--objects", obj.parent, "-o", self.exe)
+        check = ["check", self.page, "--object", obj]
+        self.page.write_text(original)
+        proved, = json.loads(self.pel(*check, "--json"))
+        self.assertTrue(proved["proved"])
+        data = bytearray(obj.read_bytes())
+        start, image = component.extract(data, "compact")
+        self.assertEqual(proved["receipt"]["Image"], digest(image))
+        for old, new, hint in (
+            ("!= 0 { 1", "!= 2 { 1", "prefix count"),
+            ("== old(data[i]),", "== 0,", "retained byte"),
+            ("== old(data[j])", "== 0", "suffix"),
+            ("== old(kept(data, data.len()))", "== 0", "result == 0"),
+        ):
+            with self.subTest(hint=hint):
+                self.page.write_text(original.replace(old, new))
+                refused, = json.loads(self.pel(*check, "--out", self.proof, "--json", status=1))
+                self.assertFalse(refused["proved"])
+                self.assertNotIn("receipt", refused)
+                self.assertRegex(refused["reason"], r"^line \d+: cannot prove")
+                self.assertIn(hint, refused["reason"])
+                self.assertFalse(self.proof.exists())
+        self.page.write_text(original.replace("ensures result", "ensures data.len() == 0, result"))
+        ambiguous = self.pel(*check, status=1)
+        self.assertIn("postcondition", ambiguous)
+        self.assertNotIn("return value", ambiguous)
+        self.page.write_text(original)
+        for offset in (0, 4):
+            changed = data.copy()
+            changed[start + offset] ^= 1
+            obj.write_bytes(changed)
+            text = self.pel(*check, status=1)
+            self.assertIn(f"byte offset {offset} ", text)
+            self.assertNotIn("internal error", text)
+            self.assertNotIn(".thy", text)
+        verbose, = json.loads(self.pel(*check, "--verbose", "--json", status=1))
+        self.assertIn("byte offset 4 ", verbose["reason"])
+        self.assertIn(".thy: line", verbose["reason"])
+        self.assertIn("|- ", verbose["reason"])
 
     def test_unsigned_remainder(self):
         header = "fn residue(a: usize, b: usize) -> usize stack 0 "

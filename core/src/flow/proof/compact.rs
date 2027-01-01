@@ -42,6 +42,7 @@ const RULES: &[&str] = &[
     include_str!("../../../proof/pack_mixed.thy"),
     include_str!("../../../proof/pack_scan.thy"),
     include_str!("../../../proof/pack_route.thy"),
+    include_str!("../../../proof/pack_edit.thy"),
     include_str!("../../../proof/pack_classify.thy"),
     include_str!("../../../proof/pack_cycle.thy"),
 ];
@@ -51,6 +52,8 @@ struct Layout {
     keep: Cmp,
     key: u8,
     budget: usize,
+    edit: Option<u8>,
+    emit: usize,
     store: usize,
     dense: usize,
 }
@@ -116,9 +119,31 @@ impl Layout {
         let (keep, key) = predicate(word(5)?, word(9)?, word(10)?)?;
         let budget = if keep == Cmp::Eq { 48 } else { 52 };
         let direct = key == 0 && matches!(keep, Cmp::Eq | Cmp::Ne);
-        let store = budget + 424 + if direct { 4 } else { 8 };
+        let gate = if direct { 4 } else { 8 };
+        let setup = budget + 164;
+        let (edit, pad) = match scalar(word(setup / 4)?) {
+            Some(Scalar::Single(Single::Fixed(Size::Byte, true, reg, value)))
+                if reg == SLOT + 20 =>
+            {
+                let first = (setup + 4 + 68) / 4;
+                for lane in 0..4 {
+                    let Vector::Three(Trio::Add, Size::Byte, d, n, m) =
+                        Vector::read(word(first + lane)?)?
+                    else {
+                        return None;
+                    };
+                    if d != SLOT + lane as Reg || n != d || m != reg {
+                        return None;
+                    }
+                }
+                (Some(u8::try_from(value).ok()?), 20)
+            }
+            _ => (None, 0),
+        };
+        let emit = budget + 424 + pad + gate;
+        let store = emit + if edit.is_some() { 4 } else { 0 };
         let dense = store + 16;
-        if bytes.len() != dense + 24 {
+        if bytes.len() != dense + if edit.is_some() { 16 } else { 24 } {
             return None;
         }
         let code = words
@@ -130,6 +155,8 @@ impl Layout {
             keep,
             key,
             budget,
+            edit,
+            emit,
             store,
             dense,
         })
@@ -175,8 +202,8 @@ impl Layout {
     fn gate(&self) -> String {
         let key = self.key;
         let flag = condition(self.keep);
-        let pc = self.store - 4;
-        let back = backward(pc - self.budget - 412);
+        let pc = self.emit - 4;
+        let back = backward(pc - self.budget - 412 - self.padding());
         let step = if key == 0 && matches!(self.keep, Cmp::Eq | Cmp::Ne) {
             let rule = if self.keep == Cmp::Eq {
                 "pack_gate_eq_zero"
@@ -195,6 +222,64 @@ impl Layout {
         )
     }
 
+    fn padding(&self) -> usize {
+        if self.edit.is_some() {
+            20
+        } else {
+            0
+        }
+    }
+
+    fn operation(&self) -> String {
+        match self.edit {
+            Some(k) => format!(r"(\x. MOD (x + {k}) 256)"),
+            None => "pack_plain".to_owned(),
+        }
+    }
+
+    fn arguments(&self) -> [String; 4] {
+        let (input, start, body) = match self.edit {
+            Some(k) => (format!(r"(\v. v = vall (lane_spread 0 {k} 0 0))"), 4, 16),
+            None => (r"(\v. T)".to_owned(), 0, 0),
+        };
+        [self.operation(), input, start.to_string(), body.to_string()]
+    }
+
+    fn stages(&self) -> [String; 4] {
+        let end = self.budget + self.padding() + 404;
+        let resume = backward(self.dense + if self.edit.is_some() { 12 } else { 20 } - end);
+        let done = r"conjs >> { assumption | { rewrite [add_assoc]; apply pc_back { rewrite [WORD_def]; arith } { arith } } | simp [add_assoc] }";
+        match self.edit {
+            None => {
+                let bypass = backward(self.dense + 8 - end);
+                [
+                    format!(
+                        r#"left; split {{ simp }}; split {{ arith }}
+        unfold [pack_copy_code_def]; exists "{bypass}"; exists "{resume}"; {done}"#
+                    ),
+                    "simp; apply pack_edit_none".into(),
+                    "apply pack_edit_byte_plain".into(),
+                    "simp; apply pack_seed_none".into(),
+                ]
+            }
+            Some(k) => [
+                format!(
+                    r#"right; split {{ apply pack_edit_limited; intro; arith }}
+        unfold [pack_write_code_def]; exists "{resume}"; {done}"#
+                ),
+                format!(
+                    r#"apply pack_edit_plus "{k}" {{ unfold [pack_edit_add_code_def]; conjs >> simp [add_assoc] }} {{ arith }} {{ arith }}"#
+                ),
+                format!(
+                    r#"apply pack_edit_byte_add "{k}" {{ arith }} {{ assumption }} {{ apply setup_pc >> arith }}"#
+                ),
+                format!(
+                    r#"apply pack_seed_splat "{k}" {{ simp [add_assoc] }} {{ arith }} {{ arith }}"#
+                ),
+            ],
+        }
+    }
+
     fn layout(&self, out: &mut String, test: &str) {
         let Self {
             ref code,
@@ -205,19 +290,22 @@ impl Layout {
             ..
         } = *self;
         let len = code.len() * 4;
-        let tail = budget + 412 - 16;
+        let emit = self.emit;
+        let pad = self.padding();
+        let tail = budget + 412 + pad - 16;
         let retry = backward(budget + 24 - 28);
-        let all = dense - (budget + 240);
-        let bypass = backward(dense + 8 - (budget + 404));
-        let resume = backward(dense + 20 - (budget + 404));
-        let done = store + 8 - (budget + 416);
-        let repeat = backward(store + 4 - (budget + 412));
+        let all = dense - (budget + 240 + pad);
+        let done = store + 8 - (budget + 416 + pad);
+        let repeat = backward(store + 4 - (budget + 412 + pad));
+        let [op, param, init, span] = self.arguments();
+        let again = backward(244 + if self.edit.is_some() { 16 } else { 0 });
+        let [full, vector, scalar, seed] = self.stages();
         let probe = self.probe();
         let masks = self.masks();
         let gate = self.gate();
         writeln!(out, r#"theorem pack_bound: !f s.
   installed code_image f s ==> s + {len} < WORD ==>
-  pack_layout f s (s + {budget}) (s + {dense}) (s + {store}) {key} {test}
+  pack_layout {op} {param} {init} {span} (s + {emit}) f s (s + {budget}) (s + {dense}) (s + {store}) {key} {test}
 proof
   intro; unfold_at h1 [code_image_def, installed_def, add_assoc]
   unfold [pack_layout_def]; exists "{tail}"; exists "{retry}"
@@ -237,13 +325,18 @@ proof
       {{ simp [add_assoc] }} {{ simp [add_assoc] }} {{ simp [add_assoc] }} {{ apply wadd_small >> arith }}
       {{ unfold [pack_mixed_code_def, pack_shift_code_def, pack_unzip_code_def, pack_writes_code_def]
         conjs >> {{ assumption | simp [add_assoc] }} }}
-      {{ unfold [pack_full_code_def]; exists "{bypass}"; exists "{resume}"
-        conjs >> {{ assumption | {{ rewrite [add_assoc]; apply pc_back {{ rewrite [WORD_def]; arith }} {{ arith }} }} | simp [add_assoc] }} }} }}
-    {{ simp [add_assoc] }} {{ simp [add_assoc] }} }}
+      {{ unfold [pack_full_code_def]; {full} }} }}
+    {{ {vector} }}
+    {{ simp [add_assoc] }}
+    {{ unfold [pack_retry_def]; exists "{again}"; split {{ simp [add_assoc] }}
+      rewrite [add_assoc]; apply pc_back {{ rewrite [WORD_def]; arith }} {{ arith }} }}
+    {{ intro; {{ arith | {{ unfold [pack_plain_def]; arith }} }} }} }}
   {{ unfold [pack_last_code_def]; exists "{done}"; exists "{repeat}"
     conjs >> {{ assumption | {{ rewrite [add_assoc]; apply pc_back {{ rewrite [WORD_def]; arith }} {{ arith }} }} |
       {{ apply wadd_small >> arith }} | simp [add_assoc] }} }}
   {{ unfold [pack_gate_rule_def]; intro; {gate} }}
+  {{ {scalar} }}
+  {{ {seed} }}
 qed
 "#).unwrap();
     }
@@ -258,6 +351,8 @@ qed
             ..
         } = *self;
         let len = bytes.len();
+        let emit = self.emit;
+        let [op, param, init, span] = self.arguments();
         let value = key.to_string();
         let test = format!(r"\a b. {}", comparison(keep, "a", "b"));
         let predicate = comparison(keep, "h (r 0 + i)", &value);
@@ -279,13 +374,14 @@ qed
 
 theorem stable_result: !r h k m.
   r 1 < 9223372036854775808 ==>
-  pack_output r h (\i. {predicate}) (\i. {name} i h (r 0) (r 1)) k m ==>
+  pack_output {op} r h (\i. {predicate}) (\i. {name} i h (r 0) (r 1)) k m ==>
   ordinary (r 0) (r 1) h ==> agreed r h k m
 proof
   intro; unfold_at h2 [pack_output_def]; unfold [agreed_def]
   conjs >> {{ assumption | arith | {{ intro; assumption }} | {{ intro
     have bound "h (r 0 + v0) < 256" {{ apply pack_byte_bound "h" "r 0" "r 1" "v0" >> assumption }}
-    apply h5 >> {{ arith | assumption }} }} }}
+    have get "m (r 0 + {name} v0 h (r 0) (r 1)) = {op} (h (r 0 + v0))" {{ apply h5 >> {{ assumption | arith }} }}
+    rewrite [get] >> {{ arith | {{ unfold [pack_plain_def]; arith }} }} }} }}
 qed
 
 theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
@@ -294,7 +390,7 @@ theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
 proof
   intro; unfold_at h3 [admitted_def]
   have rank "pack_rank (\i. {name} i h (r 0) (r 1)) (\i. {predicate}) (r 1)" {{ apply stable_rank; assumption }}
-  apply pack_final "f" "p" "p + {budget}" "p + {dense}" "p + {store}" "{key}" "{test}" "\i. {predicate}" "\i. {name} i h (r 0) (r 1)"
+  apply pack_final "{op}" "{param}" "{init}" "{span}" "p + {emit}" "f" "p" "p + {budget}" "p + {dense}" "p + {store}" "{key}" "{test}" "\i. {predicate}" "\i. {name} i h (r 0) (r 1)"
     {{ apply pack_bound >> assumption }} {{ arith }} {{ arith }} {{ arith }} {{ arith }} {{ arith }}
     {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ simp }}
   have post "expected r h = promises 16 agreed r h" {{ apply ext_eq; intro; rewrite [expected_def] }}

@@ -9373,6 +9373,16 @@ fn f(k: &[u64], a: usize, b: usize) -> usize
             with self.subTest(name=name):
                 self.assertTrue(text.startswith(f"line {line}: "), text)
                 self.assertEqual(Rejected(text).internal, internal)
+        for name, why in (
+            ("stable_rank", "unknown theorem abc"),
+            ("stable_result", "apply: cannot match types 'a and num"),
+            ("another", "assumption: no assumption matches"),
+        ):
+            with self.subTest(name=name), self.assertRaises(Rejected) as failed:
+                cause = verify.Unplaced(step.format(name, why) + "\n  |- x = y")
+                raise verify.explain(cause, "", given=True) from cause
+            self.assertTrue(failed.exception.internal)
+            self.assertIsNone(verify.filter_issue(failed.exception, None))
 
     def test_results_and_updates_as_in_rust(self):
         """`k += 1`, a last expression as the result, and `if` inside a specification."""
@@ -20091,14 +20101,18 @@ int main(void) {
         roles = ("reference", "demands", "source", "candidate", "delivery", "client")
         self.assertEqual(
             {f.name for f in out.iterdir()},
-            {"body.bin", *(k + ".holproof" for k in roles)},
+            {"body.bin", "contract.peli", *(k + ".holproof" for k in roles)},
         )
+        saved = out / "contract.peli"
+        self.assertEqual(saved.read_bytes(), api)
         with self.assertRaisesRegex(Rejected, "local source or contract"):
             self.session.receive(None, out)
         with self.assertRaises(Rejected):
             self.session.receive(None, out, interface=api, policy=b"")
         with self.assertRaises(Rejected):
             self.session.receive(None, out, interface=src)
+        wrong = api.replace(b"a[i] == b[i]", b"a[i] != b[i]")
+        saved.write_bytes(wrong)
         with Session(BIN, ROOT / "prover/theories", ROOT / "hol/check.py") as other:
             cold = other.receive(None, out, interface=api)
         self.assertEqual(cold["Hits"], 0)
@@ -20117,11 +20131,12 @@ int main(void) {
                 self.session.receive(None, out, interface=api)
             file.write_bytes(original)
             self.assertEqual(self.session.receive(None, out, interface=api)["Hits"], 12)
-        wrong = api.replace(b"a[i] == b[i]", b"a[i] != b[i]")
+        saved.write_bytes(api)
         with self.assertRaises(Rejected):
             self.session.receive(None, out, interface=wrong)
         with self.assertRaises(Rejected):
             self.session.receive(None, out, interface=api, image=bytes(report["Bytes"]))
+        saved.unlink()
         same = self.session.receive(
             None, out, interface=api.replace(b"common", b"prefix")
         )

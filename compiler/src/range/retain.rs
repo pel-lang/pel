@@ -1,3 +1,6 @@
+mod evaluate;
+mod guards;
+
 use super::classify::{checked, direct, unit_stride, Region};
 use super::increment::{increment, Addition};
 use super::scan::skips;
@@ -293,15 +296,11 @@ fn full_range(g: &Graph, filter: Retain) -> Option<()> {
     .then_some(())
 }
 
-pub(crate) fn leaf(g: &Graph) -> Option<(Comparison, u8)> {
+fn slice_loop(g: &Graph) -> Option<Iteration> {
     let [it] = g.iterations[..] else {
         return None;
     };
-    if it.enter != 0
-        || g.body != (0, 0)
-        || g.interface.is_some()
-        || !g.contract.pre.is_empty()
-        || !g.input_checks.is_empty()
+    if g.interface.is_some()
         || !g.cleanup.is_empty()
         || g.sig.cleanup.is_some()
         || g.sig.effects != Effects::Pure
@@ -314,17 +313,43 @@ pub(crate) fn leaf(g: &Graph) -> Option<(Comparison, u8)> {
     {
         return None;
     }
-    let filter = analyze(g, it)?;
-    full_range(g, filter)?;
-    let exit = g.blocks.get(filter.exit)?;
+    Some(it)
+}
+
+fn single_input(g: &Graph) -> Option<Iteration> {
+    let it = slice_loop(g)?;
+    (it.enter == 0 && g.body == (0, 0) && g.contract.pre.is_empty() && g.input_checks.is_empty())
+        .then_some(it)
+}
+
+fn returned(g: &Graph, exit: Label) -> Option<Slot> {
+    let exit = g.blocks.get(exit)?;
     let ([read], End::Return(Some(v), None)) = (exit.steps.as_slice(), exit.end) else {
         return None;
     };
-    if read.error.is_some()
-        || read.value != Some(v)
-        || !matches!(read.op, Op::Load(p) if p == filter.count)
-        || g.regs.get(v)?.ty != WORD
-    {
+    let Op::Load(slot) = read.op else {
+        return None;
+    };
+    (read.error.is_none() && read.value == Some(v) && g.regs.get(v)?.ty == WORD).then_some(slot)
+}
+
+pub(crate) fn transducer(g: &Graph) -> Option<[Option<u8>; 256]> {
+    let it = single_input(g)?;
+    let exit = unit_stride(g, it)?;
+    evaluate::table(g, it, exit, Some(returned(g, exit)?))
+}
+
+pub(crate) fn mapping(g: &Graph) -> Option<[Option<u8>; 256]> {
+    let it = slice_loop(g)?;
+    let exit = unit_stride(g, it)?;
+    evaluate::table(g, it, exit, None)
+}
+
+pub(crate) fn leaf(g: &Graph) -> Option<(Comparison, u8)> {
+    let it = single_input(g)?;
+    let filter = analyze(g, it)?;
+    full_range(g, filter)?;
+    if returned(g, filter.exit)? != filter.count {
         return None;
     }
     let op = filter.comparison;
@@ -387,3 +412,9 @@ mod tests {
         assert!(crate::contracts::exact_result(g, 0).is_err());
     }
 }
+
+#[cfg(test)]
+mod transducer_tests;
+
+#[cfg(test)]
+mod mapping_tests;

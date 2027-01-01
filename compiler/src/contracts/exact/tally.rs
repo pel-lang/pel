@@ -1,3 +1,5 @@
+mod projection;
+
 use super::*;
 use crate::contracts::same;
 use crate::ir::{Comparison, Iteration, Label, Slot};
@@ -90,23 +92,7 @@ impl Counter {
                 let selection = classify::classify(g, it).ok_or(UNSUPPORTED)?;
                 let data = byte_input(&hi.term, selection.storage)?;
                 self.increment(g, selection.action, it.next, &mut path, out)?;
-                let pattern = crate::range::pattern::Pattern::select(&selection.members)
-                    .ok_or(UNSUPPORTED)?;
-                let mut condition = pattern
-                    .intervals()
-                    .map(|((op, value), end)| {
-                        let cmp = operator(op);
-                        let first = format!("s[n - 1] {cmp} {value}");
-                        match end {
-                            None => first,
-                            Some(hi) => format!("({first} && s[n - 1] <= {hi})"),
-                        }
-                    })
-                    .reduce(|left, right| format!("({left} || {right})"))
-                    .ok_or(UNSUPPORTED)?;
-                if pattern.inverted {
-                    condition = format!("!({condition})");
-                }
+                let condition = membership(&selection.members, "s[n - 1]").ok_or(UNSUPPORTED)?;
                 let definition = format!(
                     "spec fn {name}(s: &[u8], n: usize) -> usize {{
     if n == 0 {{ 0 }} else {{ {name}(s, n - 1) + if {condition} {{ 1 }} else {{ 0 }} }}
@@ -151,44 +137,14 @@ impl Counter {
         {
             return Err(UNSUPPORTED);
         }
-        let filter = retain::analyze(g, it).ok_or(UNSUPPORTED)?;
-        if filter.count != self.slot || filter.storage != dest {
-            return Err(UNSUPPORTED);
-        }
-        let name = fresh(g, "kept");
-        let i = fresh(g, "i");
-        let j = fresh(g, "j");
-        let data = &g.contract.names[filter.storage];
-        let op = operator(filter.comparison);
-        let mut params = String::from("s: &[u8]");
-        let mut call = data.clone();
-        let mut prior = String::from("s");
-        let (key, operand) = match filter.key {
-            Scalar::Literal(n) => (n.to_string(), n.to_string()),
-            Scalar::Slot(slot) => {
-                let key = &g.contract.names[slot];
-                let ty =
-                    crate::contracts::page_type(g.sig.inputs[slot]).map_err(|_| UNSUPPORTED)?;
-                write!(params, ", x: {ty}").unwrap();
-                write!(call, ", {key}").unwrap();
-                prior.push_str(", x");
-                (key.clone(), String::from("x"))
+        if let Some(filter) = retain::analyze(g, it) {
+            if filter.count != self.slot || filter.storage != dest {
+                return Err(UNSUPPORTED);
             }
-        };
-        let mut result = Derived::new(vec![
-            format!("result == old({name}({call}, {data}.len()))"),
-            format!("forall {i} in 0..{data}.len(): old({data}[{i}]) {op} {key} ==> {data}[old({name}({call}, {i}))] == old({data}[{i}])"),
-            format!("forall {j} in result..{data}.len(): {data}[{j}] == old({data}[{j}])"),
-        ])?;
-        result.definition = format!(
-            "spec fn {name}({params}, n: usize) -> usize {{
-    if n == 0 {{ 0 }} else {{
-        {name}({prior}, n - 1) + if s[n - 1] {op} {operand} {{ 1 }} else {{ 0 }}
-    }}
-}}
-"
-        );
-        Ok(result)
+            return retained(g, dest, "kept", Selection::Test(filter));
+        }
+        let table = retain::transducer(g).ok_or(UNSUPPORTED)?;
+        retained(g, dest, "kept", Selection::Table(&table))
     }
 
     pub(super) fn claim(
@@ -224,6 +180,92 @@ impl Counter {
         result.definition = definition;
         Ok(result)
     }
+}
+
+pub(in crate::contracts) fn chain(first: &Graph, second: &Graph) -> Result<Derived> {
+    let select = retain::transducer(first).ok_or(
+        "the first stage needs a stable byte selection without input assumptions or traps",
+    )?;
+    let update = retain::mapping(second)
+        .ok_or("the second stage needs an in-place byte map returning the full length")?;
+    let table = crate::range::pipeline::composed(&select, &update)
+        .ok_or("the second stage can reject a byte emitted by the first stage")?;
+    match retained(first, 0, "count", Selection::Table(&table)) {
+        Err(UNSUPPORTED) => Err("cannot express this combined byte selection and update"),
+        result => result,
+    }
+}
+
+enum Selection<'a> {
+    Test(retain::Retain),
+    Table(&'a [Option<u8>; 256]),
+}
+
+fn retained(g: &Graph, dest: Slot, stem: &str, selection: Selection<'_>) -> Result<Derived> {
+    let name = fresh(g, stem);
+    let i = fresh(g, "i");
+    let j = fresh(g, "j");
+    let data = g.contract.names.get(dest).ok_or(UNSUPPORTED)?;
+    let old = format!("old({data}[{i}])");
+    let mut params = String::from("s: &[u8]");
+    let mut call = data.clone();
+    let mut prior = String::from("s");
+    let (select, guard, value) = match selection {
+        Selection::Test(filter) => {
+            let op = operator(filter.comparison);
+            let (key, operand) = match filter.key {
+                Scalar::Literal(n) => (n.to_string(), n.to_string()),
+                Scalar::Slot(slot) => {
+                    let key = &g.contract.names[slot];
+                    let ty =
+                        crate::contracts::page_type(g.sig.inputs[slot]).map_err(|_| UNSUPPORTED)?;
+                    write!(params, ", x: {ty}").unwrap();
+                    write!(call, ", {key}").unwrap();
+                    prior.push_str(", x");
+                    (key.clone(), String::from("x"))
+                }
+            };
+            (
+                format!("s[n - 1] {op} {operand}"),
+                format!("{old} {op} {key}"),
+                old,
+            )
+        }
+        Selection::Table(table) => projection::terms(table, &old).ok_or(UNSUPPORTED)?,
+    };
+    let mut result = Derived::new(vec![
+        format!("result == old({name}({call}, {data}.len()))"),
+        format!("forall {i} in 0..{data}.len(): {guard} ==> {data}[old({name}({call}, {i}))] == {value}"),
+        format!("forall {j} in result..{data}.len(): {data}[{j}] == old({data}[{j}])"),
+    ])?;
+    result.definition = format!(
+        "spec fn {name}({params}, n: usize) -> usize {{
+    if n == 0 {{ 0 }} else {{
+        {name}({prior}, n - 1) + if {select} {{ 1 }} else {{ 0 }}
+    }}
+}}
+"
+    );
+    Ok(result)
+}
+
+fn membership(members: &[u64; 4], value: &str) -> Option<String> {
+    let pattern = crate::range::pattern::Pattern::select(members)?;
+    let mut condition = pattern
+        .intervals()
+        .map(|((op, bound), end)| {
+            let cmp = operator(op);
+            let first = format!("{value} {cmp} {bound}");
+            match end {
+                None => first,
+                Some(hi) => format!("({first} && {value} <= {hi})"),
+            }
+        })
+        .reduce(|left, right| format!("({left} || {right})"))?;
+    if pattern.inverted {
+        condition = format!("!({condition})");
+    }
+    Some(condition)
 }
 
 fn fresh(g: &Graph, stem: &str) -> String {

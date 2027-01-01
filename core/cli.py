@@ -74,7 +74,7 @@ class SiteList(argparse.Action):
         args.site_list = value
 
 
-def command_parser():
+def command_parser(argv=()):
     top = argparse.ArgumentParser(prog="pel", description=ABOUT, formatter_class=argparse.RawDescriptionHelpFormatter, usage=argparse.SUPPRESS, add_help=False)
     top.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
     commands = top.add_subparsers(dest="command", metavar="", title=argparse.SUPPRESS, help=argparse.SUPPRESS)
@@ -90,11 +90,14 @@ def command_parser():
                                    epilog=intro + "\n\n" + "\n".join("  " + e for e in example),
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
         if name == "check":
-            made.add_argument("--from-proofs", nargs=2, type=Path, metavar=("FIRST", "SECOND"), help="reuse two component proof directories in call order with --chain")
+            made.add_argument("--from-proofs", nargs="+", type=Path, metavar="DIR", help="reuse one component proof directory per linked call in order with --chain")
             made.add_argument("--guide", type=Path, metavar="FILE.pel", help="supply loop invariants and control flow to the prover for --site or --site-list")
         if name in ("check", "verify"):
+            made.add_argument("--from-entry", action="store_true",
+                              help="with --chain, include the caller's frame setup and slice arguments before the first call")
             ranges = made.add_mutually_exclusive_group()
-            ranges.add_argument("--chain", nargs=3, metavar=("CALLER", "FIRST", "SECOND"), help="check a filter and update from the first call through the second return in --program")
+            ranges.add_argument("--chain", nargs="+", metavar="NAME",
+                                help="supply CALLER and one or two linked helpers. With Pel source and --contract, name the source functions instead. One linked call needs --from-entry")
             ranges.add_argument("--site", action="append", type=Path, metavar="FILE.json", help="check an instruction range and register mapping in --program, repeat for more ranges against the same declaration")
             ranges.add_argument("--site-list", action=SiteList, type=Path, metavar="FILE.json", help="check a JSON array of sites in order against the same declaration and --program")
             made.add_argument("--infer-stack", action="store_true", help="with --execution, compute a missing stack bound from your local source and keep a declared bound")
@@ -241,7 +244,7 @@ def main():
         program_options(command)
     else:
         import pel
-        top = pel.parser()
+        top = pel.parser(given)
     args = top.parse_args(given)
     if args.command == "run":
         args.args = rest

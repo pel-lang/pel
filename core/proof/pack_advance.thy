@@ -32,17 +32,17 @@ proof
   { simp; apply h10; arith }
 qed
 
+define pack_retry f p q =
+  ?off. f p = Bhs off /\ WADD p off = q;
+
+
 theorem pack_advance: !f R W v z c p m nf vf post q t.
-  f p = Ext (AddI 1 1 1 1 1 64) ==> f (p + 4) = Bhs 18446744073709551372 ==>
-  q + 240 = p ==> p + 8 < WORD ==> v 1 = t ==> t < WORD ==>
+  f p = Ext (AddI 1 1 1 1 1 64) ==> pack_retry f (p + 4) q ==>
+  p + 8 < WORD ==> v 1 = t ==> t < WORD ==>
   (64 <= t ==> !z c nf vf. returns f R W (Mach (UPDATE v 1 (DIFF t 64)) z c q m nf vf) post) ==>
   (t < 64 ==> !x z c nf vf. returns f R W (Mach (UPDATE v 1 x) z c (p + 8) m nf vf) post) ==>
   returns f R W (Mach v z c p m nf vf) post
 proof
-  intro
-  have back "WADD (p + 4) 18446744073709551372 = q"
-  { unfold [WADD_def]
-    apply arith_mod "p + 4 + 18446744073709551372" "WORD" "1" "q"
-    { rewrite [WORD_def]; arith } { arith } }
-  apply pack_sub_branch "1" "64" "18446744073709551372" "q" "t" >> { assumption | { simp [WORD_def] } }
+  intro; unfold_at h2 [pack_retry_def]
+  apply pack_sub_branch "1" "64" "off" "q" "t" >> { assumption | { simp [WORD_def] } }
 qed

@@ -10,7 +10,7 @@ qed
 
 theorem pack_mixed_frame: !v u s. pack_fixed v u ==> pack_writes_frame u s ==> pack_tables v ==>
   pack_tables s /\ (!j. j < 10 ==> ~(j = 3) ==> s j = v j) /\
-  (!j. 16 <= j ==> ~scratch j ==> s j = v j) /\ vget s 27 = vget v 27
+  (!j. 16 <= j ==> ~scratch j ==> s j = v j) /\ (!j. 20 <= j ==> vget s j = vget v j)
 proof
   intro
   have tables "pack_tables s"
@@ -20,7 +20,7 @@ proof
   { assumption }
   { intro; have old "s j = u j" { apply h2 >> arith }; rewrite [old]; apply h1; arith }
   { intro; have old "s j = u j" { apply h2 >> arith }; rewrite [old]; apply h4 >> assumption }
-  { rewrite [h6]; apply h5; arith }
+  { intro; rewrite [h6]; apply h5; assumption }
 qed
 
 theorem pack_mixed_stride: !v mask rank keep n i.
@@ -57,18 +57,18 @@ proof
         { assumption } { apply pack_mixed_vectors >> assumption } { assumption } } }
 qed
 
-theorem pack_mixed: !f R W p base n keep rank i mask v z c m nf vf post.
+theorem pack_mixed: !raw f R W p base n keep rank i mask v z c m nf vf post.
   pack_mixed_code f p ==> p + 160 < WORD ==>
   pack_rank rank keep n ==> i + 64 <= n ==> drop_masks (\r. keep (i + r)) mask ==>
   base + n < WORD ==> permits W base n ==> v 3 = base + rank i ==>
   pack_tables v ==> v 8 = selector_counts mask ==>
-  vget v 0 = vall (load 16 m (base + i)) ==> vget v 1 = vall (load 16 m (base + i + 16)) ==>
-  vget v 2 = vall (load 16 m (base + i + 32)) ==> vget v 3 = vall (load 16 m (base + i + 48)) ==>
+  vget v 0 = vall (load 16 raw (base + i)) ==> vget v 1 = vall (load 16 raw (base + i + 16)) ==>
+  vget v 2 = vall (load 16 raw (base + i + 32)) ==> vget v 3 = vall (load 16 raw (base + i + 48)) ==>
   vget v 4 = vall mask ==> vget v 5 = vall (lane_cnt 0 mask 0 0) ==>
   (!u. u 3 = base + rank (i + 64) ==> pack_tables u ==>
     (!j. j < 10 ==> ~(j = 3) ==> u j = v j) ==>
-    (!j. 16 <= j ==> ~scratch j ==> u j = v j) ==> vget u 27 = vget v 27 ==>
-    returns f R W (Mach u z c (p + 160) (pack_stores 8 m base i rank (selector_words mask m base i)) nf vf) post) ==>
+    (!j. 16 <= j ==> ~scratch j ==> u j = v j) ==> (!j. 20 <= j ==> vget u j = vget v j) ==>
+    returns f R W (Mach u z c (p + 160) (pack_stores 8 m base i rank (selector_words mask raw base i)) nf vf) post) ==>
   returns f R W (Mach v z c p m nf vf) post
 proof
   intro; unfold_at h1 [pack_mixed_code_def]
@@ -76,7 +76,7 @@ proof
     { arith } { assumption } { assumption } { assumption } { assumption }
   intro
   note rows pack_mixed_unzip "count_low mask 4112 158782817667724909582135624279842383188 325796146621045775713516282589746 158798437896437949597794739394448947062" "count_high mask 4112 158782817667724909582135624279842383188 325796146621045775713516282589746 158798437896437949597794739394448947062"
-  apply rows "load 16 m (base + i)" "load 16 m (base + i + 16)" "load 16 m (base + i + 32)" "load 16 m (base + i + 48)" "selector_words mask m base i"
+  apply rows "load 16 raw (base + i)" "load 16 raw (base + i + 16)" "load 16 raw (base + i + 32)" "load 16 raw (base + i + 48)" "selector_words mask raw base i"
     { assumption } { arith } { apply pack_mixed_tables "v" >> assumption }
     { rewrite [h21]; assumption } { rewrite [h22]; assumption }
     { rewrite [h23]; assumption } { rewrite [h24]; assumption }

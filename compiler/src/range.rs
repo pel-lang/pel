@@ -12,6 +12,7 @@ pub(crate) mod inputs;
 mod order;
 mod overwrite;
 pub(crate) mod pattern;
+pub(crate) mod pipeline;
 mod relation;
 mod results;
 pub(crate) mod retain;

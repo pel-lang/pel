@@ -10,6 +10,7 @@ use crate::ir::{End, Graph, Op, Step, Value, WORD};
 use crate::tree::{Binary, ResultType, Type, WordOp};
 use reads::Cell;
 use std::rc::Rc;
+pub(super) use tally::chain;
 
 const EXPRESSION_LIMIT: usize = 192;
 const LIMIT: &str = "the exact result exceeds the expression or path budget";

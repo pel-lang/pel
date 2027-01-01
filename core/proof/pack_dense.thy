@@ -41,3 +41,28 @@ proof
   apply enter "Branch out" { assumption }
   rewrite [go_def, h9]; apply h20; arith
 qed
+
+theorem pack_dense_map: !base k data q out f R W v z c p m nf vf post.
+  f p = Addi 3 3 64 ==>
+  f (p + 4) = Wide (Wtwin 2 0 0 1 3 124) ==> f (p + 8) = Wide (Wtwin 2 0 2 3 3 126) ==>
+  f (p + 12) = Branch out ==> WADD (p + 12) out = q ==> p + 16 < WORD ==>
+  v 3 = base + k ==> base + k + 64 < WORD ==> permits W (base + k) 64 ==>
+  vget v 0 = vall (data 0) ==> vget v 1 = vall (data 1) ==>
+  vget v 2 = vall (data 2) ==> vget v 3 = vall (data 3) ==>
+  returns f R W (Mach (UPDATE v 3 (base + k + 64)) z c q (pack_store_pairs m (base + k) data) nf vf) post ==>
+  returns f R W (Mach v z c p m nf vf) post
+proof
+  intro
+  have output "WADD (base + k) 64 = base + k + 64" { apply wadd_small >> arith }
+  have step "WADD p 4 = p + 4" { apply wadd_small >> arith }
+  apply enter "Addi 3 3 64" { assumption }
+  rewrite [go_def, h7, output, step]
+  apply pack_write_pairs "base" "k" "data"
+  { assumption }
+  { have next "p + 4 + 4 = p + 8" { arith }; rewrite [next]; assumption }
+  { arith } { simp [UPDATE_def] } { assumption } { assumption }
+  { simp [vget_upd] } { simp [vget_upd] } { simp [vget_upd] } { simp [vget_upd] }
+  have last "p + 4 + 8 = p + 12" { arith }; rewrite [last]
+  apply enter "Branch out" { assumption }
+  rewrite [go_def, h5]; assumption
+qed

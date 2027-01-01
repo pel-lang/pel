@@ -659,6 +659,27 @@ pub fn entry(m: &Module, id: usize, symbol: &str, exact: bool) -> Result<String>
     render_page(g, symbol, 0, exact, &m.graphs)
 }
 
+pub fn chain(m: &Module, first: usize, second: usize) -> Result<String> {
+    let a = m.graphs.get(first).ok_or("unknown first stage")?;
+    let b = m.graphs.get(second).ok_or("unknown second stage")?;
+    if a.contract.selected.is_some() || b.contract.selected.is_some() {
+        return Err("a selected declaration cannot be strengthened".into());
+    }
+    let extra = exact::chain(a, b)?;
+    let data = a.contract.names.first().ok_or("missing slice name")?;
+    let mut name = String::from("output");
+    while m.find(&name).is_some() || &name == data {
+        name.push('_');
+    }
+    let mut decl = format!(
+        "{}\nfn {name}({data}: &mut [u8]) -> usize\n    stack 0",
+        extra.definition
+    );
+    write_clauses(&mut decl, "ensures", extra.clauses.into_iter());
+    decl.push_str(";\n");
+    Ok(decl)
+}
+
 fn render_page(
     g: &Graph,
     symbol: &str,

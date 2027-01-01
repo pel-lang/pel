@@ -225,3 +225,125 @@ int main(void) {
 "#,
     );
 }
+
+#[test]
+fn switching_the_accepted_domain_or_conversion_invalidates_the_byte_plan() {
+    let opts = options();
+    let mut cache = arm64::Cache::default();
+    for (condition, value, packed) in [
+        ("b >= 160", "b - 160", true),
+        ("b >= 160", "b - 159", true),
+        ("b >= 159", "b - 160", false),
+        ("b >= 160", "b - 160", true),
+        ("b <= 254", "b + 1", true),
+        ("b <= 255", "b + 1", false),
+        ("b <= 255", "b * b % 256", false),
+        ("b % 3 == 0", "b ^ 27", false),
+        ("b >= 160", "b - 160", true),
+    ] {
+        let source = SOURCE
+            .replace("b!=0", condition)
+            .replace("a[n]=b;", &format!("a[n]={value};"));
+        let module = build(&source).unwrap();
+        let image = arm64::compile(&module, &opts).unwrap();
+        assert_eq!(instructions(&image, "sift").0 != 0, packed, "{source}");
+        let built = cache.emit(&module, &opts).unwrap();
+        assert_eq!(built.reused, 0);
+        assert_eq!(built.object, arm64::emit(&module, &opts).unwrap());
+        assert_eq!(cache.emit(&module, &opts).unwrap().reused, 1);
+        let ordinary = arm64::compile_without_search(&module, &opts).unwrap();
+        assert_eq!(instructions(&ordinary, "sift"), (0, 0));
+    }
+}
+
+#[test]
+fn packed_selection_evaluates_the_written_value_only_on_the_retained_domain() {
+    use std::fmt::Write;
+    let cases = [
+        ("untag", "b >= 160", "b - 160"),
+        ("decimal", "b <= 9", "b + 48"),
+        ("reflect", "b <= 201", "201 - b"),
+        ("scale", "b < 86", "b * 3"),
+        ("paint", "b != 32", "b | 32"),
+        ("invert", "b > 1", "b ^ 195"),
+        ("field", "b < 249", "b & 51"),
+        ("emit", "b >= 100", "173"),
+        ("adjust", "b <= 42", "b * 5 + 12"),
+        ("fold", "b != 0", "(b & 83) ^ 6"),
+        ("guarded", "b == 0 || 100 / b > 1", "2 * b"),
+        ("dense", "b < 256", "(b + 19) & 255"),
+    ];
+    let mut source = String::new();
+    let mut driver = String::from(
+        "#include <assert.h>\n#include <string.h>\n#include <sys/mman.h>\n#include <unistd.h>\n",
+    );
+    for (name, condition, value) in cases {
+        source.push_str(
+            &SOURCE
+                .replace("sift", name)
+                .replace("b!=0", condition)
+                .replace("a[n]=b;", &format!("a[n]={value};")),
+        );
+        writeln!(driver, "extern W {name}(uint8_t *, W);").unwrap();
+    }
+    driver.push_str("static W (*const ops[])(uint8_t *, W) = {");
+    for (name, _, _) in cases {
+        write!(driver, "{name},").unwrap();
+    }
+    driver.push_str("};\nstatic int reference(W op, W b) { switch (op) {\n");
+    for (i, (_, test, value)) in cases.iter().enumerate() {
+        writeln!(driver, "case {i}: if ({test}) return {value}; break;").unwrap();
+    }
+    driver.push_str(
+        r#"}
+    return -1;
+}
+
+int main(void) {
+    W page = sysconf(_SC_PAGESIZE);
+    void *base;
+    assert(page >= 4096 && !posix_memalign(&base, page, page * 3));
+    uint8_t *buf = (uint8_t *)base + page;
+    assert(!mprotect(base, page, PROT_NONE));
+    assert(!mprotect(buf + page, page, PROT_NONE));
+    uint8_t expected[1024];
+    for (W op = 0; op < sizeof ops / sizeof *ops; ++op) {
+        assert(ops[op](NULL, 0) == 0);
+        for (W k = 0; k < 256; ++k) {
+            W n = 129 + k;
+            memset(buf, k, n);
+            int b = reference(op, k);
+            assert(ops[op](buf, n) == (b < 0 ? 0 : n));
+            for (W j = 0; j < n; ++j) assert(buf[j] == (b < 0 ? (int)k : b));
+        }
+        for (W n = 1; n <= sizeof expected; ++n) {
+            for (W edge = 0; edge < 2; ++edge) {
+                uint8_t *p = edge ? buf + page - n : buf;
+                for (W i = 0; i < n; ++i) p[i] = (uint8_t)(i * 79 + n * 53);
+                memcpy(expected, p, n);
+                W count = 0;
+                for (W i = 0; i < n; ++i) {
+                    int value = reference(op, p[i]);
+                    if (value >= 0) expected[count++] = (uint8_t)value;
+                }
+                assert(ops[op](p, n) == count);
+                assert(!memcmp(p, expected, n));
+            }
+        }
+    }
+    assert(!mprotect(base, page * 3, PROT_READ | PROT_WRITE));
+    free(base);
+    return 0;
+}
+"#,
+    );
+    let module = build(&source).unwrap();
+    let candidate = arm64::compile(&module, &options()).unwrap();
+    let control = arm64::compile_without_search(&module, &options()).unwrap();
+    for (name, _, _) in cases {
+        assert_eq!(instructions(&candidate, name), (2, 8), "{name}");
+        assert_eq!(instructions(&control, name), (0, 0), "{name}");
+    }
+    support::run(&candidate, &driver);
+    support::run(&control, &driver);
+}

@@ -23,6 +23,7 @@ struct Build {
     folder: PathBuf,
     imports: Vec<String>,
     claims: Vec<(String, bool)>,
+    chain: Option<(String, String)>,
     hosts: Vec<PathBuf>,
 }
 
@@ -100,26 +101,41 @@ impl Program {
                     }
                 };
                 if matches!(unit, Unit::Program) {
-                    for (index, (name, exact)) in build.claims.iter().enumerate() {
-                        let page = if let Some((id, label)) = locals.0.get(name) {
-                            contracts::entry(graph, *id, label, *exact)
-                        } else if name.contains('.') {
-                            Err(locals.missing(name))
-                        } else {
-                            graph
-                                .find(name)
-                                .filter(|&id| graph.graphs[id].interface.is_none())
-                                .ok_or_else(|| locals.missing(name))
-                                .and_then(|id| {
-                                    let symbol = output.entries.get(name).unwrap_or(name);
-                                    contracts::entry(graph, id, symbol, *exact)
-                                })
-                        };
+                    let select = |name: &str| {
+                        if let Some((id, label)) = locals.0.get(name) {
+                            return Ok((*id, label.as_str()));
+                        }
+                        if name.contains('.') {
+                            return Err(locals.missing(name));
+                        }
+                        let id = graph
+                            .find(name)
+                            .filter(|&id| graph.graphs[id].interface.is_none())
+                            .ok_or_else(|| locals.missing(name))?;
+                        let symbol = output
+                            .entries
+                            .get(name)
+                            .map_or(graph.graphs[id].symbol(), String::as_str);
+                        Ok((id, symbol))
+                    };
+                    let save = |key: &str, page: Result<String, String>| {
                         let (suffix, text) = match page {
                             Ok(text) => ("peli", text),
                             Err(error) => ("error", error),
                         };
-                        write(&part.join(format!("claim-{index}.{suffix}")), text)?;
+                        write(&part.join(format!("claim-{key}.{suffix}")), text)
+                    };
+                    for (index, (name, exact)) in build.claims.iter().enumerate() {
+                        let page = select(name)
+                            .and_then(|(id, label)| contracts::entry(graph, id, label, *exact));
+                        save(&index.to_string(), page)?;
+                    }
+                    if let Some((first, second)) = &build.chain {
+                        let page = select(first).and_then(|(a, _)| {
+                            let (b, _) = select(second)?;
+                            contracts::chain(graph, a, b)
+                        });
+                        save("chain", page)?;
                     }
                 }
                 total += output.total;
@@ -205,6 +221,7 @@ pub(crate) fn watch(
             hosts: Vec::new(),
             imports: Vec::new(),
             claims: Vec::new(),
+            chain: None,
         })
     } else {
         None
@@ -216,6 +233,16 @@ pub(crate) fn watch(
                 .as_mut()
                 .ok_or("--without-search needs an executable build")?;
             job.without_search = true;
+            continue;
+        }
+        if name == "--claim-chain" {
+            let job = build
+                .as_mut()
+                .ok_or("--claim-chain needs an executable build")?;
+            if job.chain.is_some() {
+                return Err("repeated --claim-chain".into());
+            }
+            job.chain = Some((argument(&mut args)?, argument(&mut args)?));
             continue;
         }
         if let Some(job) = &mut build {

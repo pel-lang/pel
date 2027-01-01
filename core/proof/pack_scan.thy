@@ -1,32 +1,32 @@
-define pack_output r h keep rank k m =
+define pack_output edit r h keep rank k m =
   k = rank (r 1) /\ k <= r 1 /\
-  (!i. i < r 1 ==> keep i ==> m (r 0 + rank i) = h (r 0 + i)) /\
+  (!i. i < r 1 ==> keep i ==> m (r 0 + rank i) = edit (h (r 0 + i))) /\
   (!i. k <= i ==> i < r 1 ==> m (r 0 + i) = h (r 0 + i)) /\
   framed (byte_in (r 0) (r 1)) h m;
 
-theorem pack_certificate: !r h keep rank law.
+theorem pack_certificate: !edit r h keep rank law.
   pack_rank rank keep (r 1) ==>
-  (!k m. pack_output r h keep rank k m ==> law r h k m) ==>
-  pack_post r h keep rank (r 1) (promises 16 law r h)
+  (!k m. pack_output edit r h keep rank k m ==> law r h k m) ==>
+  pack_post edit r h keep rank (r 1) (promises 16 law r h)
 proof
   intro; unfold [pack_post_def]; intro
   unfold [promises_def]; exists "k"; exists "m"; split
   { unfold [observed_def]; conjs >> { assumption | simp } }
   apply h2; unfold [pack_output_def]
-  use pack_finish "h" "r 0" "r 1" "keep" "rank" "m" "k"
+  use pack_finish "edit" "h" "r 0" "r 1" "keep" "rank" "m" "k"
   conjs { assumption } { assumption }
   { intro; use h9 "i"; assumption }
   { assumption }
   { assumption }
 qed
 
-theorem pack_shorten: !r h keep rank post e.
-  pack_rank rank keep (r 1) ==> pack_post r h keep rank (r 1) post ==>
-  e <= r 1 ==> rank e = rank (r 1) ==> pack_post r h keep rank e post
+theorem pack_shorten: !edit r h keep rank post e.
+  pack_rank rank keep (r 1) ==> pack_post edit r h keep rank (r 1) post ==>
+  e <= r 1 ==> rank e = rank (r 1) ==> pack_post edit r h keep rank e post
 proof
   intro; unfold_at h2 [pack_post_def]; unfold [pack_post_def]; intro
   apply h2 "m" "k"
-    { apply pack_suffix "h" "r 0" "r 1" "keep" "rank" "m" "e" "k" >> assumption }
+    { apply pack_suffix "edit" "h" "r 0" "r 1" "keep" "rank" "m" "e" "k" >> assumption }
     { assumption } { assumption } { assumption }
 qed
 
@@ -152,22 +152,22 @@ proof
     { intro; have eq "u j' = v j'" { apply h5 >> arith }; rewrite [eq]; apply h13 >> assumption } }
 qed
 
-define pack_last f R W r h keep rank post p =
+define pack_last edit f R W r h keep rank post p =
   !e. e <= r 1 ==> rank e = rank (r 1) ==>
-    !i. pack_ready f R W r h keep rank e p post i;
+    !i. pack_ready edit f R W r h keep rank e p post i;
 
 define pack_launch f R W r h keep rank key post p =
   !b e k v z c nf vf. 64 <= b ==> b <= e ==> e <= r 1 ==> rank e = rank (r 1) ==>
     rank b + 8 <= rank (r 1) ==> pack_cursor r v key e b k ==>
     returns f R W (Mach v z c p h nf vf) post;
 
-theorem pack_bypass: !f R W r h keep rank post p e v z c nf vf.
-  pack_last f R W r h keep rank post p ==> pack_rank rank keep (r 1) ==>
+theorem pack_bypass: !edit f R W r h keep rank post p e v z c nf vf.
+  pack_last edit f R W r h keep rank post p ==> pack_rank rank keep (r 1) ==>
   e <= r 1 ==> rank e = rank (r 1) ==> pack_ptrs r v e 0 0 ==>
   returns f R W (Mach v z c p h nf vf) post
 proof
   intro; unfold_at h1 [pack_last_def]
-  have after "pack_ready f R W r h keep rank e p post 0" { apply h1 >> assumption }
+  have after "pack_ready edit f R W r h keep rank e p post 0" { apply h1 >> assumption }
   unfold_at after [pack_ready_def]
   apply h6 "h" "0" { arith } { apply pack_init; assumption } { unfold [framed_def]; simp } { assumption }
 qed
@@ -176,11 +176,11 @@ define pack_reverse f R W r h keep rank key post q i =
   !e k v z c nf vf. 80 <= i ==> pack_scan rank (r 1) i e k ==> pack_cursor r v key e i k ==>
     returns f R W (Mach v z c q h nf vf) post;
 
-theorem pack_reverse_step: !f R W r h keep rank key post p q back j.
-  pack_budget_code f p back ==> WADD (p + 24) back = q ==> p + 412 < WORD ==>
+theorem pack_reverse_step: !edit pad f R W r h keep rank key post p q back j.
+  pack_budget_code pad f p back ==> WADD (p + 24) back = q ==> p + 412 + pad < WORD ==>
   f q = Subi 1 1 16 ==> q + 4 < WORD ==> pack_look f R W r h key keep (q + 4) p post ==>
   r 0 + r 1 < WORD ==> pack_rank rank keep (r 1) ==>
-  pack_last f R W r h keep rank post (p + 412) ==> pack_launch f R W r h keep rank key post (p + 32) ==>
+  pack_last edit f R W r h keep rank post (p + 412 + pad) ==> pack_launch f R W r h keep rank key post (p + 32) ==>
   pack_reverse f R W r h keep rank key post q j ==>
   pack_reverse f R W r h keep rank key post q (j + 16)
 proof
@@ -201,7 +201,7 @@ proof
   have values "u 1 = j /\ u 5 = r 0 + e /\ u 7 = k"
   { unfold_at current [pack_cursor_def, pack_ptrs_def]; conjs >> assumption }
   cases values
-  apply pack_budget "f" "R" "W" "u" "z" "c" "p" "h" "nf" "vf" "post" "r 0" "r 1" "rank" "keep" "j" "e" "k" "q" "back"
+  apply pack_budget "pad" "f" "R" "W" "u" "z" "c" "p" "h" "nf" "vf" "post" "r 0" "r 1" "rank" "keep" "j" "e" "k" "q" "back"
     { assumption } { assumption } { assumption } { assumption } { assumption } { arith } { assumption }
     { assumption } { assumption } { assumption } { apply pack_probe_value "UPDATE v 1 j"; assumption }
   { intro; unfold_at h10 [pack_launch_def]
@@ -214,16 +214,16 @@ proof
     { apply pack_cursor_step "r" "u" "key" "e" "j" "k" >> assumption }
     have valid "a <= r 1 /\ rank a = rank (r 1)"
     { have scan "pack_scan rank (r 1) j a b" { assumption }; unfold_at scan [pack_scan_def]; split >> assumption }
-    cases valid; apply pack_bypass "f" "R" "W" "r" "h" "keep" "rank" "post" "p + 412" "a"
+    cases valid; apply pack_bypass "edit" "f" "R" "W" "r" "h" "keep" "rank" "post" "p + 412 + pad" "a"
       { assumption } { assumption } { assumption } { assumption }
     unfold_at after [pack_cursor_def]; assumption }
 qed
 
-theorem pack_scan_loop: !f R W r h keep rank key post p q back.
-  pack_budget_code f p back ==> WADD (p + 24) back = q ==> p + 412 < WORD ==>
+theorem pack_scan_loop: !edit pad f R W r h keep rank key post p q back.
+  pack_budget_code pad f p back ==> WADD (p + 24) back = q ==> p + 412 + pad < WORD ==>
   f q = Subi 1 1 16 ==> q + 4 < WORD ==> pack_look f R W r h key keep (q + 4) p post ==>
   r 0 + r 1 < WORD ==> pack_rank rank keep (r 1) ==>
-  pack_last f R W r h keep rank post (p + 412) ==> pack_launch f R W r h keep rank key post (p + 32) ==>
+  pack_last edit f R W r h keep rank post (p + 412 + pad) ==> pack_launch f R W r h keep rank key post (p + 32) ==>
   80 <= r 1 ==> pack_first f R W r h key q post
 proof
   intro
@@ -234,7 +234,7 @@ proof
       { have eq "n = 16 + DIFF n 16" { apply diff_spec; arith }; exists "DIFF n 16"; arith }
       have earlier "pack_reverse f R W r h keep rank key post q j" { apply h12; arith }
       rewrite [bound]
-      apply pack_reverse_step "f" "R" "W" "r" "h" "keep" "rank" "key" "post" "p" "q" "back" >> assumption }
+      apply pack_reverse_step "edit" "pad" "f" "R" "W" "r" "h" "keep" "rank" "key" "post" "p" "q" "back" >> assumption }
     unfold [pack_reverse_def]; intro; arith }
   unfold [pack_first_def]; intro; unfold_at loop [pack_reverse_def]
   apply h13 "r 1" "r 1" "8" { assumption } { apply pack_scan_init } { assumption }

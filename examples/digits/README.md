@@ -12,42 +12,48 @@ printf '\002\010\012\004\000' | "$work/render"
 The output is `2840`, with no trailing newline. The input is a stream of
 numbers, so the byte for the character `2` (50) would be skipped.
 
-## Check the two calls together
+## Check the transformation
 
 In [emit](main.pel), `digits` moves the selected bytes to the front of
-the input buffer. The next call converts that prefix to ASCII in place.
-The [conversion](ascii.peli) requires that each byte be at most 9.
+a slice. Then `ascii` adds 48 to each byte in that prefix. The compiler
+can combine both loops and write each output byte once.
+
+[The contract](output.peli) counts digits in the original input.
+For each selected byte the count before it gives its output position.
+The total count is the returned length. The rest of the buffer must
+keep its original contents.
 
 ```sh
-pel check examples/digits digits --exact-result --out "$work/keep"
-pel check examples/digits ascii --exact-result --out "$work/map"
-pel check examples/digits/output.peli --program "$work/render" \
-    --chain pel_local_emit digits ascii --from-proofs "$work/keep" "$work/map" \
-    --out "$work/pair"
+pel check examples/digits --contract examples/digits/output.peli \
+    --program "$work/render" --chain digits ascii --from-entry --out "$work/pair"
 ```
 
-Compare the proposed declarations with the source, especially the
-[bound on each input byte](ascii.peli). The combined proof uses the
-first function's result to show that the length check succeeds and
-that every byte passed to `ascii` is in range.
-The [combined contract](output.peli) counts digits in the original
-input. For each digit that count gives its position in the output.
-The returned length is the total count. Bytes past it are unchanged.
+Supply the source names to `check`. It prints the linked symbols to
+review before replay. To ask Pel to propose a contract instead,
+replace `--contract examples/digits/output.peli` with `--exact-result`.
+Review the proposal in `contract.peli` in the proof directory.
 
 ## Check a received proof
 
-Choose your own copy of the declaration and the executable. The two
-component directories and the build objects are no longer needed.
+Choose your own contract, executable and linked symbols. This build
+makes one call from `pel_local_emit`.
 
 ```sh
 pel verify "$work/pair" examples/digits/output.peli --program "$work/render" \
-    --chain pel_local_emit digits ascii --python
+    --chain pel_local_emit pel_compose_6_digits_ascii --from-entry --python
 ```
 
-The proof covers each call from entry to its first return, including
-the instructions that pass the shorter slice between calls. Both
-readers check the same proof against the three linked symbols.
-The claim starts at the first call with the slice in x0 and x1 and
-copies in the saved registers shown by the command. It ends when
-`ascii` returns its result in x0. The caller's setup, the write and
-the rest of the program remain open.
+The proof starts at the first instruction of `pel_local_emit`. Give it
+a readable and writable buffer in x0, a byte count below 2⁶³ in x1 and
+a 64-bit return address in x30. Protect the code from writes and provide
+the reported writable space below the 16-byte aligned stack pointer,
+separate from the slice. The proof covers the frame setup, the argument
+copies and the call through its return in x0. Reaching the caller,
+writing the result and restoring the caller's stack remain open.
+
+## Keep both calls
+
+Add `--keep-call digits` to both `build` and `check` and choose new output
+paths. Use `--chain pel_local_emit digits ascii --from-entry` for replay.
+The proof now uses the filter result to establish the length check and
+the [input bound](ascii.peli) required by the second function.

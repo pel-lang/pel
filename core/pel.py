@@ -36,7 +36,7 @@ import program
 import switches
 from contract import CHANGES, NUMBERS, STACK, Unsaid, declaration_rows, declarations, functions
 from check import linked as locations, still
-from verify import DAMAGED, ROOT, SYSTEM, InstalledCompiler, Rejected, Session, compiled, declare, digest, imports, module_names, proved_native, shared_cache, sources, used_files
+from verify import DAMAGED, ROOT, SYSTEM, InstalledCompiler, Rejected, Session, compiled, declare, digest, filter_issue, imports, module_names, proved_native, shared_cache, sources, used_files
 from activity import Activity
 from verify import public as public_names
 
@@ -554,40 +554,99 @@ def sites(args):
     return 0
 
 
+def linked_declaration(data, symbol):
+    fn = component.declared(data)
+    text = data.decode("ascii")
+    [(begin, end)] = declared(text)
+    header = page_tokens(text[begin:end])
+    for part in header:
+        if part[0] == "fn":
+            item = next(header, None)
+            if item and item[0] == fn.name:
+                return (text[:begin + item.start()] + symbol + text[begin + item.end():]).encode("ascii")
+            break
+    raise Rejected("cannot identify the function name in the supplied contract")
+
+
 def linked_chain(args):
-    from author import linked, pipeline
+    from author import linked, pipeline, single
     import offer
 
     ready()
     produce = args.command == "check"
-    if not args.chain or not args.program or args.file.suffix != ".peli":
-        raise Told("use --chain CALLER FIRST SECOND with a .peli declaration and --program FILE")
-    if produce and not args.from_proofs:
-        raise Told("--chain needs the two component bundles in call order with --from-proofs FIRST SECOND")
-    allowed = {"work", "command", "file", "program", "chain", "python", "json", "verbose"}
-    allowed.update(("from_proofs", "out", "seconds") if produce else ("bundle",))
+    source = produce and (args.file.is_dir() or args.file.suffix != ".peli")
+    if source:
+        if args.file.is_dir():
+            args.file = args.file / "main.pel"
+        if (not args.chain or len(args.chain) > 3 or not args.program or
+                args.file.suffix != ".pel"):
+            raise Told("use --chain [CALLER] FIRST SECOND or --chain HELPER --from-entry "
+                       "with a Pel program and --program FILE")
+        if args.contract and (args.contract.suffix != ".peli" or args.exact_result):
+            raise Told("choose either --contract FILE.peli or --exact-result with --chain")
+        caller = args.chain[0] if len(args.chain) == 3 else args.entry
+        functions = args.chain[-2:]
+        if not all(map(application.function_name, functions)) or len(set(functions)) != len(functions):
+            raise Told("choose distinct program functions by public name or module.name")
+        if not application.main_source(read(args.file)):
+            raise Told("--chain needs a program with fn main()")
+    else:
+        if not args.chain or len(args.chain) not in (2, 3) or not args.program or args.file.suffix != ".peli":
+            raise Told("use --chain CALLER FIRST SECOND or --chain CALLER HELPER --from-entry "
+                       "with a .peli declaration and --program FILE")
+        caller, *functions = args.chain
+        if produce and len(args.from_proofs or ()) != len(functions):
+            raise Told("--chain needs one directory per called function, in call order, with --from-proofs")
+    if len(functions) == 1 and not args.from_entry:
+        raise Told("--chain with a single helper needs --from-entry")
+    route = single.Single if len(functions) == 1 else pipeline.Pipeline
+    allowed = {"work", "command", "file", "program", "chain", "from_entry", "python", "json", "verbose"}
+    allowed.update(("out", "seconds") if produce else ("bundle",))
+    if source:
+        allowed.update(("contract", "exact_result", "without_search", "keep_call", "link", "host"))
+        if len(functions) == 1:
+            allowed.add("entry")
+    elif produce:
+        allowed.add("from_proofs")
     for name, value in vars(args).items():
         if name not in allowed and (value or name in ("stack_bytes", "find", "jobs") and value is not None):
             raise Told(f"--chain cannot be combined with --{name.replace('_', '-')}")
     if produce and args.seconds is not None and args.seconds < 0:
         raise Told("--seconds takes a number from 0 on")
+    contract = args.contract if source else args.file
     report = dict(scope="linked-chain", program_status="open", entry_status="assumed",
-                  caller=args.chain[0], functions=args.chain[1:])
+                  caller=caller, functions=functions)
     try:
-        text = read(args.file)
+        text = read(contract) if contract else None
         executable = read(args.program)
         if produce:
+            if source and args.out and args.out.is_symlink():
+                raise Rejected(f"choose a new directory for the proof: {args.out}")
             target = offer.publish(args.out) if args.out else tempfile.TemporaryDirectory()
             timing = limited(3600 if args.seconds is None else args.seconds, args.file)
         else:
             target = contextlib.nullcontext(args.bundle)
             timing = contextlib.nullcontext()
-        with timing, target as directory:
-            selected = pipeline.Pipeline.select(executable, args.chain)
-            if produce:
+        with timing as word, target as directory, contextlib.ExitStack() as stack:
+            if source:
+                from author import source_chain
+
+                word.start_of(" then ".join(report["functions"]))
+                generated = source_chain.generate(args, BIN, executable, text, linked_result, hollow, linked_declaration)
+                selected, declarations, text = stack.enter_context(generated)
+                if contract is None:
+                    report.update(exact_result=True, declaration=text.decode("ascii"))
+                report.update(caller=selected.caller.name, functions=[h.name for h in selected.helpers],
+                              source_functions=functions, declarations=declarations)
+                if len(selected.helpers) == 2:
+                    report["exact_result"] = True
+            elif produce:
+                selected = route.candidate(executable, args.chain, from_entry=args.from_entry)
                 selected = selected.using(args.from_proofs, hollow)
+            else:
+                selected = route.select(executable, args.chain, from_entry=args.from_entry)
             result = linked.check(BIN, Path(directory), text, selected, executable, args.python, produce)
-            if read(args.file) != text or read(args.program) != executable:
+            if (contract and read(contract) != text) or read(args.program) != executable:
                 raise Rejected("inputs changed while checking the call sequence")
     except (OSError, ValueError, Rejected, Unsaid) as error:
         reason = shorten(error, args.verbose) if isinstance(error, Rejected) else str(error)
@@ -595,23 +654,54 @@ def linked_chain(args):
             detail = declaration_hint(args.bundle, text)
             reason = (reason if args.verbose else DAMAGED) + detail
         result = dict(accepted=False, reason=reason)
+    if args.from_entry:
+        report["entry_status"] = "proved" if result["accepted"] else "open"
     if produce:
         report["component"] = result
     else:
         report.update(result)
+    if not args.json:
+        if "declaration" in report:
+            print("proposed contract")
+            print(report["declaration"], end="")
+        else:
+            for declaration in report.get("declarations", ()):
+                print(declaration, end="")
     if args.json:
         print(json.dumps(report, indent=2))
     elif result["accepted"]:
         claim = result["receipt"]
         at = result["program"]
-        print(f"verified bytes [{at['begin']}, {at['end']}) in {at['name']} through {args.chain[1]} and {args.chain[2]}")
-        print(f"assumes entry at byte {at['begin']} with the slice in x0 and x1, also saved in x{at['base_register']} and x{at['length_register']}")
-        print("the result is in x0 on return from the second call")
+        names = report["functions"]
+        print(f"verified bytes [{at['begin']}, {at['end']}) in {at['name']} through {' and '.join(names)}")
+        if args.from_entry:
+            print(f"assumes the slice in x0 and x1 at caller entry, with a writable {at['frame_bytes']}-byte frame below SP")
+            print("SP must be 16-byte aligned, the frame separate from the slice and the code protected")
+            if len(names) == 2:
+                print(f"setup preserves the slice and copies its arguments to x{at['base_register']} and x{at['length_register']} before the call at byte {at['first_call']}")
+            else:
+                print(f"setup passes the original slice to the call at byte {at['first_call']}")
+        else:
+            print(f"assumes entry at byte {at['begin']} with the slice in x0 and x1, also saved in x{at['base_register']} and x{at['length_register']}")
+        print(f"the result is in x0 on return from {names[-1]}")
         print(f"claim {claim['Claim']}")
         print(f"program {claim['Linked']}")
         if produce and args.out:
             print(f"wrote {args.out} with the contract, policy, program and combined proof")
-        print("reachability and the rest of the program remain open")
+            if source:
+                if contract is None:
+                    print(f"review {args.out / 'contract.peli'} and save your approved copy as expected.peli")
+                command = ["pel", "verify", str(args.out), str(contract or "expected.peli"), "--program", str(args.program),
+                           "--chain", report["caller"], *names]
+                if args.from_entry:
+                    command.append("--from-entry")
+                command.append("--python")
+                print("review the declaration and symbols before replay")
+                print(shlex.join(command))
+        if args.from_entry:
+            print("the path to caller entry, the caller's return and the rest of the program remain open")
+        else:
+            print("reachability and the rest of the program remain open")
     else:
         print(f"call sequence not proved\n{result['reason']}", file=sys.stderr)
     return 0 if result["accepted"] else 1
@@ -1511,9 +1601,12 @@ def proofs(args, session, word, source, known, used, names, client, *, save=None
             show()
             failed += 1
             text, where = shorten(e, args.verbose), {}
+            reason = str(e)
+            if args.object and args.pages and (issue := filter_issue(e, args.selection)):
+                text = reason = shorten(Rejected(issue, e.inner), args.verbose)
             if args.code:
                 text, where = differing(args.code, label, text, bool(args.pages))
-            reports.append({"function": label, "proved": False, "reason": str(e)} | where)
+            reports.append({"function": label, "proved": False, "reason": reason} | where)
             if not args.json:
                 print(f"{label}: not proved", flush=True)
                 print(indent(text if e.internal or args.pages else text + holder(args.file, source.decode(), text, name, args.declared)), flush=True)
@@ -2137,9 +2230,15 @@ def verify_component(args):
             text = read(args.file)
             result = component.receive(session, args.bundle, text, read(args.object), read(args.program) if args.program else None)
         except (Rejected, Unsaid) as error:
-            reason = str(error)
-            if reason == DAMAGED:
+            reason = shorten(error, args.verbose) if isinstance(error, Rejected) else str(error)
+            if str(error) == DAMAGED:
                 reason += declaration_hint(args.bundle, text)
+                command = shlex.join(["pel", "check", str(args.file), "--object", str(args.object), "--out", "NEW-PROOF"])
+                reason += (
+                    "\nA proof step can also fail if the proof uses a different machine model."
+                    "\nCheck your declaration and object. To regenerate the proof with the intended toolchain, run"
+                    f"\n  {command}"
+                )
             if args.json:
                 print(json.dumps({"accepted": False, "reason": reason}, indent=2))
             else:
@@ -2364,8 +2463,8 @@ def inspection_options(p):
     p.add_argument("--without-search", action="store_true", help="inspect the program object built without optimization search")
 
 
-def parser():
-    top, command = cli.command_parser()
+def parser(argv=()):
+    top, command = cli.command_parser(argv)
     p = command("define", definition, "Show a proposed project contract or a standalone definition.", [
         "pel define examples/records delimiter --exact-result",
         "pel define examples/phnum phnum --through count_offset",
@@ -2441,6 +2540,7 @@ def parser():
         "pel check --types examples/cat",
         "pel check examples/packet --component load16",
         "pel check examples/phnum phnum --through count_offset",
+        "pel check examples/digits --contract examples/digits/output.peli --program render --chain digits ascii --out pair",
         "pel check core/examples/find_from.pel",
         "pel check --types --watch examples/packet",
         "pel check examples/tail_bytes advance contiguous --watch",
@@ -2456,7 +2556,7 @@ def parser():
     p.add_argument("--object", type=Path, metavar="FILE.o", help="prove the complete relocation-free function in this object file")
     p.add_argument("--code", type=Path, metavar="FILE.o", help="prove the function of this name in an object file or program from another compiler, not our own code for it")
     p.set_defaults(images={})
-    p.add_argument("--contract", type=Path, metavar="FILE.peli", help="prove this contract too, so that a recipient needs no source")
+    p.add_argument("--contract", type=Path, metavar="FILE.peli", help="select the combined contract for --chain or prove this additional contract so a recipient needs no source")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--exact-result", action="store_true", help="derive result, status and arithmetic conditions for a function in a program with fn main()")
     mode.add_argument("--definition", action="store_true", help="prove the ordinary machine code against the definition from the source")
@@ -2529,6 +2629,8 @@ def execute(args):
             return sites(args)
         if args.command in ("define", "goals"):
             return inspect_source(args)
+        if args.command in ("check", "verify") and args.from_entry and not args.chain:
+            raise Told("--from-entry requires --chain")
         if args.command in ("check", "verify") and (args.chain or getattr(args, "from_proofs", None)):
             return linked_chain(args)
         if args.command in ("check", "verify") and (args.site or args.site_list):
