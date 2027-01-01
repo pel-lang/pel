@@ -22,6 +22,7 @@ pub enum Trio {
     ZipLow,
     ZipHigh,
     Look,
+    Pairs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +167,7 @@ impl Single {
     }
 }
 
-const TRIOS: [Trio; 19] = [
+const TRIOS: [Trio; 20] = [
     Trio::Add,
     Trio::Sub,
     Trio::Mul,
@@ -186,6 +187,7 @@ const TRIOS: [Trio; 19] = [
     Trio::ZipLow,
     Trio::ZipHigh,
     Trio::Look,
+    Trio::Pairs,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +242,7 @@ impl Trio {
             Self::ZipLow => return format!("Wide (Wmix 3 {} {d} {n} {m})", size as u8),
             Self::ZipHigh => return format!("Wide (Wmix 7 {} {d} {n} {m})", size as u8),
             Self::Look => return format!("Wide (Wtable 0 {d} {n} {m})"),
+            Self::Pairs => return format!("Wide (Waddp {} {d} {n} {m})", size as u8),
             _ => return format!("Wide (Wlogic 0 2 {d} {n} {m})"),
         };
         format!("Wide (Wthree {form} {} {d} {n} {m})", size as u8)
@@ -261,6 +264,7 @@ impl Trio {
             Self::Odd => 0x4e005800,
             Self::ZipLow => 0x4e003800,
             Self::ZipHigh => 0x4e007800,
+            Self::Pairs => 0x4e20bc00,
             Self::Look => return 0x4e000000,
             Self::And => return 0x4e201c00,
             Self::Or => return 0x4ea01c00,
@@ -495,6 +499,7 @@ mod tests {
                 (Odd, "uzp2"),
                 (ZipLow, "zip1"),
                 (ZipHigh, "zip2"),
+                (Pairs, "addp"),
             ] {
                 let narrow = matches!(op, Mul | AddMul | SubMul | Max | Min);
                 if narrow && matches!(size, Size::Double) {
@@ -625,6 +630,25 @@ mod tests {
         let made = Lanes::Quad(v(d), x, y);
         let text = format!("ldr q{d}, [x{x}, x{y}]");
         out.push((made.encode(), text));
+    }
+
+    #[test]
+    fn pairwise_add_reads_both_sources_before_writing() {
+        let v = |r: Reg| SLOT + r;
+        let aliases = [[16, 16, 17], [17, 16, 17], [18, 31, 31], [31, 31, 31]];
+        for size in SIZES {
+            for [d, n, m] in PLACES.into_iter().chain(aliases) {
+                let pairs = Vector::Three(Trio::Pairs, size, v(d), v(n), v(m));
+                let word = pairs.encode();
+                assert_eq!(Vector::read(word), Some(pairs));
+                assert_eq!(pairs.used(), [v(n), v(m)]);
+                assert_eq!(pairs.written(), Some(v(d)));
+                for bit in (0..32).filter(|bit| 0xff20fc00u32 & (1 << bit) != 0) {
+                    let other = super::super::table::meaning(word ^ (1 << bit));
+                    assert!(!other.is_some_and(|op| op.text().contains("Waddp")));
+                }
+            }
+        }
     }
 
     #[test]

@@ -87,7 +87,76 @@ def counted(groups, seed=7):
     return loop([0xD2800007 | seed << 5, 0xD2800000], body, 0, 4)
 
 
+MARKS = """spec fn bits(buf: &[u8], end: usize) -> usize {
+    if end == 0 { 0 } else { bits(buf, end - 1) + if buf[end - 1] == 165 { 1 << (end - 1) } else { 0 } }
+}"""
+WIDE_MASK = [0xAD410C02, 0x4E080C27, 0x4F05E4A6, 0xAD400400, 0x6E228CC4, 0x6E238CC5, 0x4E241CE2, 0x4E271CA3,
+             0x4E23BC44, 0x6E268C00, 0x4E271C00, 0x6E268C21, 0x4E271C21, 0x4E21BC00, 0x4E24BC05, 0x4E25BCA5,
+             0x9E6600A0]
+NARROW_MASK = [0x4F07E7F6, 0x3DC00005, 0x6E368CA5, 0x4E080C37, 0x4E251EE5, 0x4E25BCA5, 0x4E25BCA5,
+               0x4E25BCA5, 0x0E023CA0]
+
+
+def mask(size=64, spec=MARKS):
+    page = indexed([("block", "&[u8]"), ("powers", "usize")], f"result == bits(block, {size})")
+    page.requires = [f"block.len() >= {size}", "powers == 9241421688590303745"]
+    page.row["definitions"] = [dict(name="bits", kind="spec", text=spec)]
+    return page
+
+
 class ExpressionSites(unittest.TestCase):
+    def test_packed_byte_predicate_finds_both_widths_and_binds_the_registers(self):
+        short = mask(16, MARKS.replace("165", "255"))
+        short.parameters.reverse()
+        short.requires = ["powers == 0x8040201008040201", "block.len() == 16"]
+        for platform, file, prefix in FORMATS:
+            with self.subTest(platform=platform):
+                words = [*NARROW_MASK, 0, *WIDE_MASK[:-1], WIDE_MASK[-1] | 23]
+                program = file([(prefix + "pick", code(words))])
+                expected = dict(symbol="pick", program=hashlib.sha256(program).hexdigest())
+                self.assertEqual(proposals(program, short),
+                                 [dict(expected, offset=0, bytes=36, inputs=[1, 0, None], output=0)])
+                site, = proposals(program, mask())
+                self.assertEqual(site, dict(expected, offset=40, bytes=68, inputs=[0, None, 1], output=23,
+                                            clobbers=[23]))
+                Site.select(program, mask(), json.dumps(site).encode())
+        self.assertEqual(matches(mask(16, MARKS.replace("165", "0")), [0x4F00E416, *NARROW_MASK[1:]]),
+                         [(0, 36, [0, None, 1], 0)])
+
+    def test_packed_byte_predicate_needs_each_octet_in_order(self):
+        page = mask()
+        singles = [0x3DC00802, 0x3DC00C03, *WIDE_MASK[1:3], 0x3DC00000, 0x3DC00401, *WIDE_MASK[4:]]
+        self.assertEqual(matches(page, singles), [(0, 76, [0, None, 1], 0)])
+        for i, word in ((0, 0xAD400C02), (0, 0xAD410C42), (1, 0x4E080C07), (1, 0x4E010C27),
+                        (2, 0x4F05E486), (3, 0xAD400800), (4, 0x6E228CC3), (5, 0x6E628CC5),
+                        (6, 0x4E241CC2), (7, 0x4E671CA3), (8, 0x4E22BC64), (13, 0x4E20BC20),
+                        (14, 0x4E21BC05), (15, 0x4E65BCA5), (16, 0x0E023CA0), (16, 0x9E6600BF)):
+            with self.subTest(i=i, word=word):
+                self.assertEqual(matches(page, [*WIDE_MASK[:i], word, *WIDE_MASK[i + 1:]]), [])
+        for i in range(len(WIDE_MASK)):
+            self.assertEqual(matches(page, [*WIDE_MASK[:i], *WIDE_MASK[i + 1:]]), [])
+        for extra in (0xD503201F, 0x4F05E4A2, 0x3DC00004):
+            self.assertEqual(matches(page, [*WIDE_MASK[:7], extra, *WIDE_MASK[7:]]), [])
+
+    def test_packed_byte_predicate_requires_the_same_definition_and_inputs(self):
+        for old, new in (("end == 0", "end == 1"), ("bits(buf, end", "bits(buf, 3"), ("165", "166"),
+                         ("165", "other"), ("buf[end - 1]", "buf[end]"), ("<<", ">>"), ("1 <<", "2 <<"),
+                         ("<< (end - 1)", "<< (end - 2)"), ("+ if", "- if"), ("== 165", "!= 165")):
+            self.assertEqual(matches(mask(spec=MARKS.replace(old, new)), WIDE_MASK), [])
+        for size in (0, 16, 32, 65, "block.len()"):
+            self.assertEqual(matches(mask(size), WIDE_MASK), [])
+        for slot, clause in ((0, "block.len() >= 63"), (1, "powers == 7"), (1, "other == 9241421688590303745")):
+            page = mask()
+            page.requires[slot] = clause
+            self.assertEqual(matches(page, WIDE_MASK), [])
+        page = mask()
+        page.requires.pop()
+        self.assertEqual(matches(page, WIDE_MASK), [])
+        page = mask()
+        definitions = page.row["definitions"]
+        definitions.extend(definitions)
+        self.assertEqual(matches(page, WIDE_MASK), [])
+
     def test_strided_count_includes_setup_and_skips_carried_tails(self):
         for groups, seed in ((1, 0), (4, 1), (12, 37), (15, 65535)):
             with self.subTest(groups=groups):

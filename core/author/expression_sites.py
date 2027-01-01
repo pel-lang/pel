@@ -478,6 +478,53 @@ def _count_equation(page):
     return None
 
 
+def _marked_byte(definition):
+    tokens = _tokens(definition["text"])
+    if tokens[:1] == ["pub"]:
+        tokens = tokens[1:]
+    match tokens:
+        case ["spec", "fn", name, "(", data, ":", "&", "[", "u8", "]", ",", n, ":", "usize", ")",
+              "->", "usize", "{", *body, "}"] if name == definition["name"] and data != n:
+            previous = f"{name}({data}, {n} - 1)"
+        case _:
+            return None
+    before = _tokens(f"if {n} == 0 {{ 0 }} else {{ {previous} + if {data}[{n} - 1] == ")
+    after = _tokens(f"{{ 1 << ({n} - 1) }} else {{ 0 }} }}")
+    if body[:len(before)] == before and body[len(before) + 1:] == after:
+        value = int(body[len(before)], 0)
+        if 0 <= value < 256:
+            return value
+    return None
+
+
+def _mask_equation(page):
+    parameters = page.parameters
+    if len(parameters) != 2 or len(page.ensures) != 1 or tuple(page.row["results"]) != ("usize",):
+        return None
+    match _tokens(page.ensures[0]):
+        case ["result", "==", name, "(", data, ",", length, ")"] if (data, "&[u8]") in parameters:
+            view = parameters.index((data, "&[u8]"))
+        case _:
+            return None
+    match sorted(map(_tokens, page.requires), key=len):
+        case [[weights, "==", word], [xs, ".", "len", "(", ")", ">=" | "==", limit]]:
+            if xs != data or weights == data or parameters[1 - view] != (weights, "usize"):
+                return None
+        case _:
+            return None
+    try:
+        size = int(length, 0)
+        if size not in (16, 64) or not size <= int(limit, 0) < 1 << 63 or int(word, 0) != 0x8040201008040201:
+            return None
+        definition, = (d for d in page.row.get("definitions", ()) if d["kind"] == "spec" and d["name"] == name)
+        value = _marked_byte(definition)
+        if value is not None:
+            return size // 16, value, view
+    except ValueError:
+        return None
+    return None
+
+
 def _strided_equation(page):
     if len(page.ensures) != 4 or tuple(page.row["results"]) != ("usize", "usize"):
         return None
@@ -508,8 +555,94 @@ def _strided_equation(page):
     return None
 
 
+def _byte_load(word, base, groups, live, loaded):
+    n, d = word >> 5 & 31, word & 31
+    if n not in REGISTERS or base not in (None, n):
+        return None
+    if word & 0xFFC00000 == 0xAD400000:
+        offset = word >> 15 & 127
+        dest = d, word >> 10 & 31
+    elif word & 0xFFC00000 == 0x3DC00000:
+        offset = word >> 10 & 4095
+        dest = (d,)
+    else:
+        return None
+    blocks = range(offset, offset + len(dest))
+    if blocks.stop > groups or not loaded.isdisjoint(blocks):
+        return None
+    if len(set(dest)) != len(dest) or any(r not in VECTORS or r in live for r in dest):
+        return None
+    loaded.update(blocks)
+    return dest, blocks
+
+
+def _byte_literal(value):
+    return 0x4F00E400 | (value >> 5) << 16 | (value & 31) << 5
+
+
+def _byte_result(start, end, view, base, key, dest):
+    inputs = [] if key is None else [key]
+    inputs[view:view] = [base, None]
+    match = dict(offset=4 * start, bytes=4 * (end + 1), inputs=inputs, output=dest)
+    if dest >= 19:
+        match["clobbers"] = [dest]
+    return match
+
+
+def _mask_ranges(words, groups, value, view):
+    literal = _byte_literal(value)
+    transfer = 0x9E660000 if groups == 4 else 0x0E023C00
+    expected = tuple(range(groups)) * (8 // groups)
+    pairs = 4 if groups == 4 else 3
+    limit = 3 * groups + pairs + 3
+    for start in range(len(words)):
+        live, loaded = {}, set()
+        base = weights = None
+        for i, w in enumerate(words[start:start + limit]):
+            d, n, m = w & 31, w >> 5 & 31, w >> 16 & 31
+            if w & 0xFFFFFC00 == transfer:
+                if d in REGISTERS and base != weights and live.get(n) == ("packed", expected):
+                    yield _byte_result(start, i, view, base, weights, d)
+                break
+            if d not in VECTORS:
+                break
+            if load := _byte_load(w, base, groups, live, loaded):
+                base = n
+                dest, blocks = load
+                for reg, block in zip(dest, blocks):
+                    live[reg] = ("bytes", (block,))
+                continue
+            if w & 0xFFFFFFE0 == literal and ("key",) not in live.values():
+                result = ("key",)
+            elif w & 0xFFFFFC00 == 0x4E080C00 and n in REGISTERS and weights is None:
+                weights = n
+                result = ("weights",)
+            elif w & 0xFFE0FC00 in (BYTE_COMPARISONS["=="], 0x4E201C00):
+                compare = w & 0xFFE0FC00 == BYTE_COMPARISONS["=="]
+                constant = ("key",) if compare else ("weights",)
+                if live.get(n) == constant:
+                    n, m = m, n
+                source = live.pop(n, None)
+                if live.get(m) != constant or not source or source[0] != ("bytes" if compare else "test"):
+                    break
+                result = ("test" if compare else "packed", source[1])
+            elif w & 0xFFE0FC00 == 0x4E20BC00:
+                left = live.pop(n, None)
+                right = left if n == m else live.pop(m, None)
+                if not left or not right or left[0] != "packed" or right[0] != "packed":
+                    break
+                if len(left[1]) != len(right[1]) or len(left[1]) > 4:
+                    break
+                result = ("packed", left[1] + right[1])
+            else:
+                break
+            if d in live:
+                break
+            live[d] = result
+
+
 def _count_ranges(words, groups, value, view, predicate, *, whole=False):
-    literal = None if value is None else 0x4F00E400 | (value >> 5) << 16 | (value & 31) << 5
+    literal = None if value is None else _byte_literal(value)
     starts = (0,) if whole else range(len(words) - 5)
     for start in starts:
         live, loaded = {}, set()
@@ -522,28 +655,13 @@ def _count_ranges(words, groups, value, view, predicate, *, whole=False):
                     break
                 if whole and i + 1 != len(words):
                     break
-                inputs = [] if key is None else [key]
-                inputs[view:view] = [base, None]
-                match = dict(offset=4 * start, bytes=4 * (i + 1), inputs=inputs, output=d)
-                if d >= 19:
-                    match["clobbers"] = [d]
-                yield match
+                yield _byte_result(start, i, view, base, key, d)
                 break
             if d not in VECTORS:
                 break
-            pair = w & 0xFFC00000 == 0xAD400000
-            if pair or w & 0xFFC00000 == 0x3DC00000:
-                if n not in REGISTERS or base not in (None, n):
-                    break
+            if load := _byte_load(w, base, groups, live, loaded):
                 base = n
-                offset = w >> 15 & 127 if pair else w >> 10 & 4095
-                dest = (d, w >> 10 & 31) if pair else (d,)
-                blocks = range(offset, offset + len(dest))
-                if blocks.stop > groups or not loaded.isdisjoint(blocks):
-                    break
-                if len(set(dest)) != len(dest) or any(r not in VECTORS or r in live for r in dest):
-                    break
-                loaded.update(blocks)
+                dest, _ = load
                 live.update(dict.fromkeys(dest, "bytes"))
                 continue
             if w & 0xFFFFFFE0 == literal:
@@ -627,6 +745,8 @@ def proposals(program: bytes, page, within: str | None = None) -> list[dict]:
             rule, ranges = _count_equation(page), _count_ranges
         if rule is None:
             rule, ranges = _strided_equation(page), _strided_ranges
+        if rule is None:
+            rule, ranges = _mask_equation(page), _mask_ranges
     else:
         rule, ranges = _equations(page, slots), _ranges
     if rule is None:

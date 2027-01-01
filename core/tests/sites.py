@@ -246,6 +246,39 @@ fn count(key: u8, data: &[u8]) -> usize
             self.assertFalse(report["component"]["accepted"])
             self.assertFalse(failed.exists())
 
+    def test_packed_positions_in_the_record_reader(self):
+        source = ROOT / "examples/records"
+        self.program.unlink()
+        subprocess.run([ROOT / "bin/pel", "build", source, "-o", self.program],
+                       cwd=self.work, check=True, timeout=120)
+        sample = self.work / "records"
+        for bit in (0, 1, 7, 8, 15, 16, 31, 32, 47, 48, 62, 63):
+            sample.write_bytes(b"a" * bit + b"\n" + b"z" * (63 - bit))
+            actual = subprocess.check_output([self.program, sample, "32"], cwd=self.work, timeout=10)
+            sizes = [bit + 1] + ([63 - bit] if bit < 63 else [])
+            expected = [len(sizes), sum(n > 32 for n in sizes), max(sizes), 0 if max(sizes) == sizes[0] else sizes[0]]
+            self.assertEqual(actual.split(), [str(n).encode() for n in expected])
+        text = (source / "marks.peli").read_text()
+        self.claim.write_text(text)
+        found = self.pel("sites", self.claim, "--expressions", "--out", self.work / "ranges")
+        selected, = found["proposals"]
+        self.assertIsNone(selected["inputs"][1])
+        at = ("--site", self.work / "ranges/0.json")
+        result = self.pel("check", self.claim, *at, "--out", self.package)
+        self.assertEqual(result["entry_status"], "assumed")
+        self.assertEqual(result["program_status"], "open")
+        receipt = result["component"]["receipt"]
+        self.assertEqual(receipt["Linked"], pin(self.program.read_bytes()))
+        replay = ("verify", self.package, self.claim, *at)
+        self.assertEqual(self.pel(*replay, "--python")["receipt"], receipt)
+        self.claim.write_text(text.replace("== 10", "== 44"))
+        self.assertFalse(self.pel(*replay, status=1)["accepted"])
+        self.claim.write_text(text.replace(">= 64", ">= 63"))
+        out = self.work / "short"
+        refused = self.pel("check", self.claim, *at, "--out", out, status=1)
+        self.assertFalse(refused["component"]["accepted"])
+        self.assertFalse(out.exists())
+
     def test_check_a_complete_vector_loop(self):
         source = ROOT / "examples/location"
         self.program.unlink()

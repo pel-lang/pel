@@ -153,7 +153,6 @@ impl Writer<'_> {
         if let Trio::Even | Trio::Odd | Trio::ZipLow | Trio::ZipHigh = op {
             return self.mixed(m, at, x, (op, size), [d, n, r]);
         }
-        let (name, form, body) = op.act().ok_or(crate::VECTORS)?;
         let [a, b, value] = [a, b, x].map(|x| self.flow.show(x, &plain));
         let (s, k) = (size as u8, size.bytes());
         let (next, read) = (place(at + 4), self.lookup(m));
@@ -164,7 +163,9 @@ impl Writer<'_> {
             (Trio::Above, Size::Byte) if !self.below => format!("apply step_hi \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
             (Trio::Min, Size::Byte) if !self.below => format!("apply step_min8 \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
             (Trio::Add, Size::Word) if !self.below => format!("apply step_add4 \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
+            (Trio::Pairs, _) => format!("apply step_pairs \"{s}\" \"{t}\" \"{n}\" \"{r}\" \"{k}\" \"{}\" \"{}\" \"{a}\" \"{b}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ simp }} {{ arith }} {read} {read}", 16 / k, 8 / k),
             _ => {
+                let (name, form, body) = op.act().ok_or(crate::VECTORS)?;
                 let form = form.split(' ').map(|x| format!(" \"{x}\"")).collect::<String>();
                 let body = body.replace('K', &k.to_string());
                 format!("apply step_three{form} \"{s}\" \"{t}\" \"{n}\" \"{r}\" \"{k}\" \"{}\" \"\\x y. {body}\" \"{a}\" \"{b}\" \"{value}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ intro; {{ simp [wthree_def, wmask_def, wless_def] | {{ cases \"y <= x\" >> {{ cases \"x < y\" >> {{ simp [wthree_def, wmask_def, wless_def] | arith }} }} }} }} }} {read} {read} {{ have size \"pow2 {s} = {k}\" {{ simp [pow2_num] }}; unfold [lane_{name}_def]; rewrite [size] }}", 16 / k)

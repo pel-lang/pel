@@ -477,6 +477,7 @@ impl Walk<'_> {
                     Trio::ZipLow => Act::ZipLow,
                     Trio::ZipHigh => Act::ZipHigh,
                     Trio::Look => Act::Look,
+                    Trio::Pairs => Act::Pairs,
                 };
                 let size = match op {
                     Trio::And | Trio::Or | Trio::Xor => {

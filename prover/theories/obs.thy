@@ -89,7 +89,8 @@ primrec wla:
   (!k l a t n i (r:num -> num) o1. wla (Wmove k l a t n i) r o1 = SCons (if a = 1 then WADD (r n) (wsign 9 i) else r n) o1) /\
   (!s l a t u n i (r:num -> num) o1. wla (Wtwins s l a t u n i) r o1 = SCons (if a = 1 then WADD (r n) (MOD (wsign 7 i * pow2 (s + 2)) WORD) else r n) o1) /\
   (!q a l m o e t n (r:num -> num) o1. wla (Wmore q a l m o e t n) r o1 = SCons (r n) o1) /\
-  (!q u o e d n m (r:num -> num) o1. wla (Wnarrow q u o e d n m) r o1 = o1);
+  (!q u o e d n m (r:num -> num) o1. wla (Wnarrow q u o e d n m) r o1 = o1) /\
+  (!e d n m (r:num -> num) o1. wla (Waddp e d n m) r o1 = o1);
 
 primrec la:
   (!d k (r:num -> num) (p:num) o. la (Movz d k) r p o = o) /\

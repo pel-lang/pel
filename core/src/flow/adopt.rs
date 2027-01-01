@@ -806,6 +806,15 @@ impl Flow {
         all
     }
 
+    fn following(&mut self, from: usize, via: Option<Fact>) -> usize {
+        let next = self.fork(Some(from), via, from);
+        self.blocks[next].line = self.blocks[from].line;
+        self.blocks[next].memory = self.blocks[from].left;
+        self.blocks[next].left = self.blocks[from].left;
+        self.blocks[next].entries = vec![from];
+        next
+    }
+
     fn untangled(&mut self) {
         for k in self.order.clone() {
             let End::Branch(fact, yes, no) = self.blocks[k].end else {
@@ -816,11 +825,7 @@ impl Flow {
                 if self.blocks[*to].entries.len() < 2 || self.repeats(*to) {
                     continue;
                 }
-                let own = self.fork(Some(k), Some(*via), k);
-                self.blocks[own].line = self.blocks[k].line;
-                self.blocks[own].memory = self.blocks[k].left;
-                self.blocks[own].left = self.blocks[k].left;
-                self.blocks[own].entries = vec![k];
+                let own = self.following(k, Some(*via));
                 self.blocks[own].end = End::Jump(*to, Vec::new());
                 for from in &mut self.blocks[*to].entries {
                     if *from == k {
@@ -1220,6 +1225,9 @@ impl Walk<'_> {
             (Err(e), None) => return Err(e),
             (Ok(stop), _) if (stop.at != at || !begins) && cuts.contains(&stop.at) => {
                 segment.code = self.code[at..stop.at].to_vec();
+                if let Some(last) = stop.memory.filter(|_| memory.is_some()) {
+                    self.leaves_with(k, last);
+                }
                 return self.loop_edge(k, stop.at, stop.state).map(|()| true);
             }
             (Ok(stop), _) => match self.steps[stop.at] {
@@ -1234,7 +1242,12 @@ impl Walk<'_> {
                     };
                     match test.filter(|t| !self.flow.entails(&self.known, *t)) {
                         None => return self.hop(k, at, to, stop, segment).map(|()| true),
-                        Some(test) => (test, true),
+                        Some(test) => {
+                            if let Some(last) = stop.memory.filter(|_| memory.is_some()) {
+                                self.leaves_with(k, last);
+                            }
+                            (test, true)
+                        }
                     }
                 }
             },
@@ -1246,9 +1259,7 @@ impl Walk<'_> {
             }));
         }
         let [yes, no] = [fact, fact.invert()].map(|via| {
-            let own = self.flow.fork(Some(k), Some(via), k);
-            self.flow.blocks[own].line = self.flow.blocks[k].line;
-            self.flow.blocks[own].entries = vec![k];
+            let own = self.flow.following(k, Some(via));
             self.flow.blocks[own].end = self.flow.blocks[k].end.clone();
             let place = self.flow.order.iter().position(|b| *b == k);
             let place = place.map_or(0, |at| at + 1);
@@ -1294,23 +1305,18 @@ impl Walk<'_> {
         if self.turns > HOPS {
             return Err(Wrong::Not("the code repeats itself".into()));
         }
+        segment.code = self.code[at..=stop.at].to_vec();
+        if let Some(last) = stop.memory.filter(|_| self.flow.blocks[k].memory.is_some()) {
+            self.leaves_with(k, last);
+        }
         if self.scans.contains_key(&to) {
-            segment.code = self.code[at..=stop.at].to_vec();
             return self.loop_edge(k, to, stop.state);
         }
-        let own = self.flow.fork(Some(k), None, k);
-        self.flow.blocks[own].line = self.flow.blocks[k].line;
-        self.flow.blocks[own].entries = vec![k];
+        let own = self.flow.following(k, None);
         self.flow.blocks[own].end = self.flow.blocks[k].end.clone();
         let place = self.flow.order.iter().position(|b| *b == k);
         self.flow.order.insert(place.map_or(0, |at| at + 1), own);
         self.flow.blocks[k].end = End::Jump(own, Vec::new());
-        segment.code = self.code[at..=stop.at].to_vec();
-        if let Some(last) = stop.memory.filter(|_| self.flow.blocks[k].memory.is_some()) {
-            self.leaves_with(k, last);
-            self.flow.blocks[own].memory = Some(last);
-            self.flow.blocks[own].left = Some(last);
-        }
         let mut terms = Vec::new();
         for &x in stop.state.values() {
             self.flow.subterms(x, &mut terms);
@@ -1522,6 +1528,15 @@ impl Walk<'_> {
                     let line = self.flow.blocks[k].line;
                     let need = Item::Need(line, crate::model::Reason::Access, whole.into());
                     self.flow.blocks[k].items.push(need);
+                }
+                if let Node::Store(_, _, _, value, Size::Byte) = self.flow.node(x) {
+                    let block = &mut self.flow.blocks[k];
+                    if self.flow.bare && !block.loops.is_empty() {
+                        let small = Fact(value, Cmp::Le, most);
+                        block
+                            .items
+                            .push(Item::Need(block.line, Size::Byte.reason(), small.into()));
+                    }
                 }
                 self.flow.blocks[k].items.push(Item::Write(x));
             }

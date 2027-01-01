@@ -90,6 +90,53 @@ impl Prefix {
     }
 }
 
+impl Flow {
+    fn selected_prefix(
+        &mut self,
+        region: Region,
+        current: Term,
+        cursor: Term,
+        total: Term,
+    ) -> Vec<Claim> {
+        let initial = self.term(Node::Memory);
+        let room = self.extent(region);
+        let j = self.params;
+        self.params += 1;
+        let at = self.term(Node::Param(j));
+        let now = self.term(Node::Load(current, region, at, Size::Byte));
+        let then = self.term(Node::Load(initial, region, at, Size::Byte));
+        let mut claims = vec![Claim {
+            bound: Some((j, total, room)),
+            guards: vec![],
+            goal: Fact(now, Cmp::Eq, then),
+        }];
+        for clause in self.ensures.clone() {
+            let Some((i, start, stop)) = clause.bound else {
+                continue;
+            };
+            if self.number(start) != Some(0) || stop != room {
+                continue;
+            }
+            let mut claim = self.finished(&clause, &[total], current);
+            claim.bound = Some((i, start, cursor));
+            let read = |x| match self.node(x) {
+                Node::Load(m, r, offset, Size::Byte) if m == current && r == region => Some(offset),
+                _ => None,
+            };
+            if let Some(offset) = read(claim.goal.0).or_else(|| read(claim.goal.2)) {
+                let in_range = Claim {
+                    goal: Fact(offset, Cmp::Lt, total),
+                    ..claim.clone()
+                };
+                claims.push(in_range);
+                claims.push(claim);
+            }
+        }
+
+        claims
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Scan {
     registers: Vec<Reg>,
@@ -115,6 +162,9 @@ impl Walk<'_> {
         if !self.flow.bare
             || sig.buffers.is_empty()
             || sig.has_writes()
+                && (self.heads.len() != 1
+                    || sig.buffers.len() != 1
+                    || sig.buffers[0].unit != crate::model::Unit::BYTE)
             || !sig.twins.is_empty()
             || !sig.returned.is_empty()
             || !(1..=2).contains(&self.flow.answers)
@@ -152,14 +202,16 @@ impl Walk<'_> {
         if cycle.intersection(&self.heads).count() != 1 {
             return None;
         }
+        let updates = self.law.signature.has_writes();
         let mut changed = BTreeSet::new();
         for &i in &cycle {
             let step = self.steps[i];
-            if matches!(
-                step,
-                Scalar::Memory(_, 0, ..) | Scalar::Pair(_, false, ..) | Scalar::Quads(_, false, ..)
-            ) {
-                return None;
+            match step {
+                Scalar::Memory(0, 0, ..) if updates => {}
+                Scalar::Memory(_, 0, ..)
+                | Scalar::Pair(_, false, ..)
+                | Scalar::Quads(_, false, ..) => return None,
+                _ => {}
             }
             changed.extend(step.written());
         }
@@ -178,6 +230,9 @@ impl Walk<'_> {
                 }
                 let total = *registers.iter().find(|&&r| r != cursor)?;
                 let stride = self.stride(head, &cycle, cursor)?;
+                if updates && (stride != 1 || prefix.seed.is_some() || prefix.rate != 1) {
+                    return None;
+                }
                 return Some(Scan {
                     registers: vec![cursor, total],
                     fold: Some((stop, stride)),
@@ -185,6 +240,9 @@ impl Walk<'_> {
                     ..Scan::default()
                 });
             }
+        }
+        if updates {
+            return None;
         }
         if self.flow.answers == 2 {
             let window = window()?;
@@ -440,6 +498,12 @@ impl Walk<'_> {
             if let Some(prefix) = scan.prefix {
                 let expected = prefix.at(self.flow, p);
                 stated.push((line, Fact(terms[1], Cmp::Eq, expected).into()));
+                if self.law.signature.has_writes() {
+                    let region = self.law.signature.buffers[0].region;
+                    let current = self.flow.renew_memory(k, line, None);
+                    let claims = self.flow.selected_prefix(region, current, p, terms[1]);
+                    stated.extend(claims.into_iter().map(|claim| (line, claim)));
+                }
             } else if scan.fold.is_some() {
                 let goals = self.flow.ensures.clone();
                 for clause in goals {

@@ -54,6 +54,8 @@ define lane_even s a b c = vput (pow2 s) (\i. if i < DIV 8 (pow2 s) then vlane (
 
 define lane_odd s a b c = vput (pow2 s) (\i. if i < DIV 8 (pow2 s) then vlane (pow2 s) a (2 * i + 1) else vlane (pow2 s) b (2 * DIFF i (DIV 8 (pow2 s)) + 1));
 
+define lane_pairs s a b c = lane_add s (lane_even s a b 0) (lane_odd s a b 0) 0;
+
 define lane_ziplow s a b c = vput (pow2 s) (\i. if MOD i 2 = 0 then vlane (pow2 s) a (DIV i 2) else vlane (pow2 s) b (DIV i 2));
 
 define lane_ziphigh s a b c = vput (pow2 s) (\i. if MOD i 2 = 0 then vlane (pow2 s) a (DIV 8 (pow2 s) + DIV i 2) else vlane (pow2 s) b (DIV 8 (pow2 s) + DIV i 2));
@@ -471,6 +473,10 @@ qed
 theorem at_add: !s k m a b i. pow2 s = k ==> pow2 (8 * k) = m ==> i * k + k <= 16 ==>
   lane_at s (lane_add s a b 0) i 0 = MOD (lane_at s a i 0 + lane_at s b i 0) m
 proof intro; unfold [lane_add_def]; apply at_two "s" "k" "m" >> assumption qed
+
+theorem at_pairs: !s k m a b i. pow2 s = k ==> pow2 (8 * k) = m ==> i * k + k <= 16 ==>
+  lane_at s (lane_pairs s a b 0) i 0 = MOD (lane_at s (lane_even s a b 0) i 0 + lane_at s (lane_odd s a b 0) i 0) m
+proof intro; unfold [lane_pairs_def]; apply at_add "s" "k" "m" >> assumption qed
 
 theorem at_mul: !s k m a b i. pow2 s = k ==> pow2 (8 * k) = m ==> i * k + k <= 16 ==>
   lane_at s (lane_mul s a b 0) i 0 = MOD (lane_at s a i 0 * lane_at s b i 0) m
@@ -2937,6 +2943,53 @@ proof
   have go "vlane k (vput k (\i. if i < c then vlane k a (2 * i + 1) else vlane k b (2 * DIFF i c + 1))) i = MOD (if i < c then vlane k a (2 * i + 1) else vlane k b (2 * DIFF i c + 1)) (pow2 (8 * k))" { apply vlane_vput "k" "\i. if i < c then vlane k a (2 * i + 1) else vlane k b (2 * DIFF i c + 1)" "i"; rewrite [turn]; assumption }
   rewrite [go, top]
   cases "i < c" { have own "i < c" { assumption }; simp [own]; apply table_small; assumption } { have own "~(i < c)" { assumption }; simp [own]; apply table_small; assumption }
+qed
+
+theorem pair_vget: !(r:num -> num) n a k i. vget r n = vall a ==> k * i + k <= 8 ==>
+  wlane k (lanes r n) (2 * i) + wlane k (lanes r n) (2 * i + 1) = vlane k a (2 * i) + vlane k a (2 * i + 1)
+proof
+  intro
+  have first "k * (2 * i) = 2 * (k * i)" { ring [] }
+  have second "k * (2 * i + 1) = 2 * (k * i) + k" { ring [] }
+  have x "wlane k (lanes r n) (2 * i) = vlane k a (2 * i)" { apply wlane_vget { assumption } { arith } }
+  have y "wlane k (lanes r n) (2 * i + 1) = vlane k a (2 * i + 1)" { apply wlane_vget { assumption } { arith } }
+  rewrite [x, y]
+qed
+
+theorem step_pairs: !e d n m k c g a b q f R W r z c2 p h nf vf P.
+  f p = Wide (Waddp e d n m) ==> WADD p 4 = q ==> pow2 e = k ==> 0 < k ==> k * c = 16 ==> DIV 8 k = g ==> k * g = 8 ==>
+  vget r n = vall a ==> vget r m = vall b ==>
+  returns f R W (Mach (setv r d (vall (lane_pairs e a b 0))) z c2 q h nf vf) P ==>
+  returns f R W (Mach r z c2 p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  have size "pow2 e = k" { assumption }
+  have half "DIV 8 k = g" { assumption }
+  have fold "!f. vnum (wput k f) = vput k f" { intro; unfold [vput_def]; rewrite [reflexive] }
+  have same "vput k (waddp k (wlane k (lanes r n)) (wlane k (lanes r m))) = lane_pairs e a b 0"
+  { unfold [lane_pairs_def, lane_add_def, lane_two_def]; rewrite [size]
+    apply vput_same "k" "c" { assumption } { assumption }
+    { intro
+      have room "i * k + k <= 16" { have turn "i * k = k * i" { apply arith_mult_comm }; rewrite [turn]; assumption }
+      have even "lane_at e (lane_even e a b 0) i 0 = (if i < g then lane_at e a (2 * i) 0 else lane_at e b (2 * DIFF i g) 0)"
+      { apply at_even "e" "k" "pow2 (8 * k)" "g" >> { assumption | rewrite [reflexive] } }
+      have odd "lane_at e (lane_odd e a b 0) i 0 = (if i < g then lane_at e a (2 * i + 1) 0 else lane_at e b (2 * DIFF i g + 1) 0)"
+      { apply at_odd "e" "k" "pow2 (8 * k)" "g" >> { assumption | rewrite [reflexive] } }
+      have at "!v j. vlane k v j = lane_at e v j 0" { intro; unfold [lane_at_def]; rewrite [size] }
+      rewrite [waddp_def, half, at, even, odd]
+      unfold [lane_at_def]; rewrite [size]
+      cases "i < g"
+      { have own "i < g" { assumption }
+        have bound "k * (i + 1) <= k * g" { apply arith_le_mul; arith }
+        have next "k * (i + 1) = k * i + k" { ring [] }
+        rewrite [own, select_yes]; apply pair_vget { assumption } { arith } }
+      { have own "~(i < g)" { assumption }
+        have back "g + DIFF i g = i" { diffs; arith }
+        have bound "k * i = k * g + k * DIFF i g" { have spread "k * (g + DIFF i g) = k * g + k * DIFF i g" { ring [] }; unfold_at spread [back]; assumption }
+        rewrite [own, select_no]; apply pair_vget { assumption } { arith } } } }
+  apply enter "Wide (Waddp e d n m)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, wbyte_def, size, vall_set, fold, same, pc]; assumption
 qed
 
 theorem even_read: !s k m c (h:num -> num) p i. pow2 s = k ==> pow2 (8 * k) = m ==> DIV 8 k = c ==> k * c = 8 ==> i * k + k <= 16 ==>

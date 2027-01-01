@@ -14,7 +14,7 @@ use std::rc::Rc;
 const EXPRESSION_LIMIT: usize = 192;
 const LIMIT: &str = "the exact result exceeds the expression or path budget";
 const UNSUPPORTED: &str =
-    "exact result needs read-only, loop-free word computations, a first-match loop, a byte count or a prefix update";
+    "exact result needs read-only, loop-free word computations, a first-match loop, a byte count, an in-place byte filter or a prefix update";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone)]

@@ -26,12 +26,13 @@ EXAMPLES = {
     "cat": "main.pel",
     "count": "main.pel README.md",
     "deframe": "main.pel README.md",
+    "denul": "main.pel compact.peli README.md",
     "indexed_file": "main.pel archive.pel README.md",
     "kv": "main.pel resp.pel snapshot.pel entry_end.peli README.md",
     "location": "main.pel after.peli advance.peli refine.peli reference/steps.pel reference/count.peli README.md",
     "packet": "main.pel load16.peli load16.pel",
     "phnum": "main.pel phnum.peli README.md",
-    "records": "main.pel pop.peli README.md",
+    "records": "main.pel marks.peli pop.peli README.md",
     "reverse_lines": "main.pel lines.pel",
     "size_diff": "main.pel difference.peli elf.pel macho.pel table.pel README.md",
     "store": "main.pel record_size.peli first_difference.peli README.md",
@@ -46,7 +47,7 @@ GROUPS = {
     "core/system/*.pel": "linux macos",
     "core/examples/*.pel": """btree_page cache digits double exact halfway limbs log nearest
         pool powers row scan score server store table xxhash""",
-    "core/*.py": """activity application call_plan component composition contract definitions
+    "core/*.py": """activity application call_plan cli component composition contract definitions
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
     "core/author/*.py": """arithmetic bookends capacity compose compute counts discover dispatch events evidence expression_sites

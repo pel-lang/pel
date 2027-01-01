@@ -14,6 +14,7 @@ mod overwrite;
 pub(crate) mod pattern;
 mod relation;
 mod results;
+pub(crate) mod retain;
 pub(crate) mod scan;
 pub(crate) mod score;
 pub(crate) mod sequence;

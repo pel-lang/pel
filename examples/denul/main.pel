@@ -1,0 +1,58 @@
+use process: argument, argument_count;
+use file: open_file, read_file;
+use io: write_all;
+
+pub fn compact(data: &mut [u8]) -> usize {
+    let mut kept = 0;
+    for i in 0..data.len() {
+        let byte = data[i];
+        if byte != 0 {
+            data[kept] = byte;
+            kept = kept + 1;
+        }
+    }
+    return kept;
+}
+
+fn emit(data: &mut [u8]) -> error with io {
+    let n = compact(data);
+    write_all(1, data[..n])?;
+    return 0;
+}
+
+fn filter_input(buffer: &mut [u8]) -> error with io {
+    while true {
+        let n = read(0, buffer)?;
+        if n == 0 { break; }
+        emit(buffer[..n])?;
+    }
+    return 0;
+}
+
+fn filter() -> error with io {
+    let mut buffer = allocate[u8](65536)?;
+    if argument_count() == 0 { return filter_input(buffer); }
+    let path = argument(0)?;
+    if path.len() == 1 && path[0] == 45 { return filter_input(buffer); }
+    using file = open_file(path)?;
+    while true {
+        let n = read_file(file, buffer)?;
+        if n == 0 { break; }
+        emit(buffer[..n])?;
+    }
+    return 0;
+}
+
+fn main() -> error with io {
+    if argument_count() > 1 {
+        write_all(2, "usage: denul [FILE|-]\n")?;
+        return 22;
+    }
+    match try filter() {
+        ok { return 0; }
+        error(code) {
+            write_all(2, "denul: I/O error\n")?;
+            return code;
+        }
+    }
+}

@@ -5,6 +5,6 @@ import sys
 
 sys.argv.pop(0)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "core"))
-import pel
-pel.command_line()
+import cli
+cli.command_line()
 ' "$0" "$@"

@@ -1,0 +1,11 @@
+spec fn marks(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        marks(s, n - 1) +
+            if s[n - 1] == 10 { 1 << (n - 1) } else { 0 }
+    }
+}
+
+fn scan(data: &[u8], weights: usize) -> usize
+    stack 0
+    requires data.len() >= 64, weights == 0x8040201008040201
+    ensures result == marks(data, 64);

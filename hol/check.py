@@ -19,7 +19,12 @@ def need(ok, why):
         raise Bad(why)
 
 
+SMALL_NUMBERS = {str(n): n for n in range(4096)}
+
+
 def num(text):
+    if text in SMALL_NUMBERS:
+        return SMALL_NUMBERS[text]
     if text.isdigit() and text.isascii() and len(text) < 10 and (text[0] != "0" or text == "0"):
         return int(text)
     need(text.isascii() and text.isdigit(), f"{text} is not a number (a negative or malformed reference)")
@@ -1011,15 +1016,24 @@ def words(raw, earlier):
     raise Bad(f"{parts[0]}: the number of words does not fit this kind of line")
 
 
+BLOCK_OR_USE = re.compile(rb"\n(?:begin|SEALED ([0-9]{1,9}))(?=\n)")
+
+
 def scan(path):
     digest, last, block = hashlib.sha256(), Ids(), 0
+    pending = b"\n"
     with open(path, "rb") as f:
-        for line in f:
-            digest.update(line)
-            if line == b"begin\n":
-                block += 1
-            elif line.startswith(b"SEALED ") and line[7:-1].isdigit() and len(line) <= 17:
-                last.set(int(line[7:-1]), block + 1)
+        while chunk := f.read(1 << 16):
+            digest.update(chunk)
+            data = pending + chunk
+            for match in BLOCK_OR_USE.finditer(data):
+                if match[1] is None:
+                    block += 1
+                else:
+                    last.set(int(match[1]), block + 1)
+            tail = data[-len(b"\nSEALED 999999999"):]
+            start = tail.rfind(b"\n")
+            pending = tail[start:] if start >= 0 else b""
     return digest.hexdigest(), last
 
 

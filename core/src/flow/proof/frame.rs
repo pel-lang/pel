@@ -76,14 +76,18 @@ impl Writer<'_> {
         super::local::tables(self.outer)
     }
 
+    fn parameters(&self) -> impl Iterator<Item = String> {
+        let byte = self.positions.byte.map(|_| plain(Slot::Arg(super::FORMAL)));
+        let tables = self.tables().into_iter().map(|k| format!("table{k}"));
+        byte.into_iter().chain(tables)
+    }
+
     pub(super) fn addresses(&self) -> String {
-        let all = self.tables().into_iter();
-        all.map(|k| format!(" table{k}")).collect()
+        self.parameters().map(|x| format!(" {x}")).collect()
     }
 
     pub(super) fn spots(&self) -> String {
-        let all = self.tables().into_iter();
-        all.map(|k| format!(" (table{k}:num)")).collect()
+        self.parameters().map(|x| format!(" ({x}:num)")).collect()
     }
 
     pub(super) fn ghosts(&self) -> String {
@@ -110,9 +114,8 @@ impl Writer<'_> {
             true => " \"H\" \"G\"",
             false => "",
         };
-        let tables = self.tables().into_iter();
-        let tables = tables.map(|k| format!(" \"table{k}\""));
-        first.to_string() + &tables.collect::<String>()
+        let args = self.parameters().map(|x| format!(" \"{x}\""));
+        first.to_string() + &args.collect::<String>()
     }
 
     pub(super) fn more(&self) -> &'static str {
@@ -185,7 +188,7 @@ impl Writer<'_> {
 
     pub(super) fn basics(&self) -> String {
         let more = usize::from(self.flow.measure.is_some()) + usize::from(self.woven());
-        " { assumption }".repeat(3 + more)
+        " { assumption }".repeat(3 + more + usize::from(self.positions.byte.is_some()))
     }
 
     pub(super) fn grounds(&self) -> Vec<String> {

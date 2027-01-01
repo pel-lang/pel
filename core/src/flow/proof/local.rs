@@ -218,6 +218,14 @@ pub(super) fn code(
     };
     let mut out = String::new();
     positions.declarations(&part.code, &mut out);
+    let param = positions.parameter();
+    let binder = positions.binder();
+    if positions.byte.is_some() {
+        let terms = positions.clauses(&part.law);
+        let tests = part.law.published(&terms);
+        writeln!(out, "define search_agreed (a0:num) (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {tests};\ndefine search_expected a0 r h t = promises 16 (search_agreed a0) r h t;").unwrap();
+    }
+
     let mut every = Vec::new();
     for &k in &part.code.placed {
         let segment = &part.code.segments[&k];
@@ -237,12 +245,16 @@ pub(super) fn code(
         let calls = names(k);
         let given = calls.replace(&format!(" d{k}"), " dist");
         let words = words.join(" /\\ ");
-        writeln!(out, "define part{k} (f:num -> instr) p{given} = {words};").unwrap();
+        writeln!(
+            out,
+            "define part{k} (f:num -> instr) p{binder}{given} = {words};"
+        )
+        .unwrap();
         every.push((k, calls));
     }
     let mut term = "rest".to_string();
-    for op in part.code.flat.iter().rev() {
-        term = format!("Cons ({}) ({term})", op.term());
+    for (i, op) in part.code.flat.iter().enumerate().rev() {
+        term = format!("Cons ({}) ({term})", positions.instruction(4 * i, *op));
     }
     let placed = part.code.placed.iter().rev();
     for &k in placed.filter(|_| part.code.flat.is_empty()) {
@@ -267,20 +279,22 @@ pub(super) fn code(
     let batches = every.chunks(width).collect::<Vec<_>>();
     let mut all = Vec::new();
     for (b, group) in batches.iter().enumerate() {
-        let inner = group.iter().map(|(k, own)| format!("part{k} f p{own}"));
+        let inner = group
+            .iter()
+            .map(|(k, own)| format!("part{k} f p{param}{own}"));
         let inner = inner.collect::<Vec<_>>().join(" /\\ ");
         let own = given(group);
         writeln!(
             out,
-            "define batch{tag}_{b} (f:num -> instr) p{own} = {inner};"
+            "define batch{tag}_{b} (f:num -> instr) p{binder}{own} = {inner};"
         )
         .unwrap();
-        all.push(format!("batch{tag}_{b} f p{own}"));
+        all.push(format!("batch{tag}_{b} f p{param}{own}"));
     }
     let own = given(&every);
     writeln!(
         out,
-        "define code{tag} (f:num -> instr) p{own} = {};",
+        "define code{tag} (f:num -> instr) p{binder}{own} = {};",
         all.join(" /\\ ")
     )
     .unwrap();
@@ -292,8 +306,8 @@ pub(super) fn code(
         .join(", ");
     writeln!(
         out,
-        r#"define list{tag}{} rest = {term};
-theorem cut{tag}: !f p{own} rest. installed (list{tag}{own} rest) f p ==> code{tag} f p{own} /\ installed rest f {}
+        r#"define list{tag}{binder}{} rest = {term};
+theorem cut{tag}: !f p{param}{own} rest. installed (list{tag}{param}{own} rest) f p ==> code{tag} f p{param}{own} /\ installed rest f {}
 proof
   intro; unfold_at h1 [list{tag}_def, installed_def, add_assoc]
   unfold [code{tag}_def, {defs}]; conjs >> {{ assumption | simp }}
@@ -302,7 +316,7 @@ qed"#,
         place(part.code.own),
     )
     .unwrap();
-    let mut held = vec![format!("code{tag} f p{own}")];
+    let mut held = vec![format!("code{tag} f p{param}{own}")];
     for site in &sites {
         let to = site.target(0, &site.name());
         held.push(format!("{to} < WORD"));
@@ -321,7 +335,7 @@ qed"#,
     };
     writeln!(
         out,
-        "define ready{tag}{} (f:num -> instr) p = {hidden}{};",
+        "define ready{tag}{binder}{} (f:num -> instr) p = {hidden}{};",
         typed(&part.leading()),
         held.join(" /\\ ")
     )
@@ -332,7 +346,7 @@ qed"#,
     };
     for (b, group) in batches.iter().enumerate() {
         for (k, _) in *group {
-            let near = format!("have own \"code{tag} f p{own}\" {{ assumption }}; unfold_at own [code{tag}_def]; have near \"batch{tag}_{b} f p{}\" {{ assumption }}; unfold_at near [batch{tag}_{b}_def]", given(group));
+            let near = format!("have own \"code{tag} f p{param}{own}\" {{ assumption }}; unfold_at own [code{tag}_def]; have near \"batch{tag}_{b} f p{param}{}\" {{ assumption }}; unfold_at near [batch{tag}_{b}_def]", given(group));
             let mine = names(*k);
             let site = sites.iter().find(|s| s.block == *k);
             let mut facts = Vec::new();
@@ -347,7 +361,7 @@ qed"#,
             }
             facts.extend(aims.iter().filter(|a| a.block == *k).map(Aim::fact));
             let (goal, close) = match mine.trim() {
-                "" => (format!("part{k} f p"), "assumption".to_string()),
+                "" => (format!("part{k} f p{param}"), "assumption".to_string()),
                 all => {
                     let shown = all.replace(&format!("d{k}"), "dist");
                     let goal = format!(
@@ -359,7 +373,7 @@ qed"#,
                     (goal, format!("{exists}conjs >> assumption"))
                 }
             };
-            writeln!(out, "theorem pick{k}: !{lead}f p. ready{tag} {lead}f p ==> {goal}\nproof intro; unfold_at h1 [ready{tag}_def]{open}; {near}; {close} qed").unwrap();
+            writeln!(out, "theorem pick{k}: !{lead}f p{param}. ready{tag}{param} {lead}f p ==> {goal}\nproof intro; unfold_at h1 [ready{tag}_def]{open}; {near}; {close} qed").unwrap();
         }
     }
     out
@@ -392,12 +406,61 @@ fn physical(data: &Data, count: usize) -> Vec<usize> {
     data.order.clone()
 }
 
-pub(super) fn decoding(wide: bool) -> String {
+fn decode(wide: bool) -> String {
     let wide = match wide {
         true => " | simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, wdecode_def, reg_def, sext_def, word_def]",
         false => "",
     };
-    format!("repeat {{ apply load_word {{ compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def]{wide} }} }}")
+    format!("compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def]{wide}")
+}
+
+pub(super) fn decoding(wide: bool) -> String {
+    format!("repeat {{ apply load_word {{ {} }} }}", decode(wide))
+}
+
+fn decode_group(
+    positions: &super::position::Positions,
+    bytes: &[u8],
+    code: &Code,
+    wide: bool,
+) -> (String, String) {
+    let mut body = String::new();
+    let mut parameters = vec!["a0".to_string()];
+    let mut goals = Vec::new();
+    for (i, word) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let at = i * 4;
+        if positions.lifted(at) {
+            let names = [0, 1, 2, 3].map(|j| format!("b{}", at + j));
+            let op = positions.instruction(at, code.flat[i]);
+            goals.push(format!("understood (word {}) = {op}", names.join(" ")));
+            for name in &names {
+                write!(body, "Byte {name} (").unwrap();
+            }
+            parameters.extend(names);
+        } else {
+            for byte in word {
+                write!(body, "Byte {byte} (").unwrap();
+            }
+        }
+    }
+    body.push_str("End");
+    body.push_str(&")".repeat(bytes.len()));
+    let intro = "intro1; ".repeat(parameters.len() + goals.len());
+    let parameters = parameters.join(" ");
+    let goals = goals.join(" ==> ");
+    let proof = decode(wide);
+    let lemma = format!(
+        r#"theorem decode_group: !{parameters}. {goals} ==>
+  !mem p. aligned p /\ loaded ({body}) mem p ==> installed (list0 a0 Nil) (fetch mem) p
+proof
+  {intro}unfold [list0_def]
+  repeat {{ apply load_word {{ assumption | {proof} }} }}
+  intro; apply load_nil >> assumption
+qed
+"#
+    );
+    let apply = format!("unfold [body_def, code_image_def]; apply decode_group >> {{ {proof} }}");
+    (lemma, apply)
 }
 
 pub(super) fn image(
@@ -406,6 +469,7 @@ pub(super) fn image(
     data: &Data,
     tags: &[usize],
     kernel: Option<Kernel>,
+    positions: &super::position::Positions,
 ) {
     if !data.gaps.is_empty() {
         return super::sparse::image(out, parts, data, tags);
@@ -421,7 +485,7 @@ pub(super) fn image(
             None => "Nil".into(),
             Some(_) => tail(at + 1, data),
         };
-        let given = distances(&sites(parts, index), &aims(&parts[index].code));
+        let given = positions.value() + &distances(&sites(parts, index), &aims(&parts[index].code));
         writeln!(out, "define {} = list{tag}{given} {rest};", tail(at, data)).unwrap();
         defs.push(format!("list{tag}_def"));
     }
@@ -436,16 +500,23 @@ pub(super) fn image(
     let defs = defs.join(", ");
     let ops = parts.iter().flat_map(|p| p.code.segments.values());
     let mut ops = ops.flat_map(|s| &s.code);
-    let read = decoding(front.is_some() || ops.any(|op| op.term().starts_with("Wide")));
+    let wide = front.is_some() || ops.any(|op| op.term().starts_with("Wide"));
+    let (lemma, read) = if positions.byte.is_some() {
+        decode_group(positions, &data.image(parts), &parts[0].code, wide)
+    } else {
+        let load = decoding(wide);
+        (
+            String::new(),
+            format!("unfold [{body}_def, {defs}]\n  {load}\n  intro; apply load_nil >> assumption"),
+        )
+    };
     writeln!(
         out,
         r#"{}
-theorem decode_image: !mem p.
+{lemma}theorem decode_image: !mem p.
   aligned p /\ loaded {body} mem p ==> installed code_image (fetch mem) p
 proof
-  unfold [{body}_def, {defs}]
   {read}
-  intro; apply load_nil >> assumption
 qed
 
 theorem install_image: !mem p.
@@ -476,7 +547,13 @@ qed
     }
 }
 
-fn contiguous(out: &mut String, parts: &[Part], data: &Data, tags: &[usize]) -> Vec<usize> {
+fn contiguous(
+    out: &mut String,
+    parts: &[Part],
+    data: &Data,
+    tags: &[usize],
+    value: &str,
+) -> Vec<usize> {
     let mut locations = vec![0; parts.len()];
     match data.front() {
         Some(front) => out.push_str(&front.theorem()),
@@ -488,7 +565,7 @@ fn contiguous(out: &mut String, parts: &[Part], data: &Data, tags: &[usize]) -> 
         let (tag, code) = (tags[index], &parts[index].code);
         let (base, given) = (
             place(code.base),
-            distances(&sites(parts, index), &aims(&parts[index].code)),
+            value.to_owned() + &distances(&sites(parts, index), &aims(&parts[index].code)),
         );
         let words = given.split(' ').filter(|d| !d.is_empty());
         let words = words.map(|d| format!(" \"{d}\"")).collect::<String>();
@@ -525,7 +602,7 @@ qed"#,
     locations
 }
 
-pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize]) -> String {
+pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize], value: &str) -> String {
     let last = parts.len() - 1;
     let size = parts[last].code.size;
     let mut out = String::new();
@@ -533,7 +610,7 @@ pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize]) -> String {
     let locations = data
         .gaps
         .is_empty()
-        .then(|| contiguous(&mut out, parts, data, tags));
+        .then(|| contiguous(&mut out, parts, data, tags, value));
     for (index, part) in parts.iter().enumerate() {
         let (tag, base) = (tags[index], part.code.base);
         let (sites, aims) = (sites(parts, index), aims(&part.code));
@@ -657,7 +734,12 @@ impl Data {
 
 impl Writer<'_> {
     pub(super) fn whole(&self) -> String {
-        let ready = format!("ready{} {}f p", self.private.unwrap_or(0), self.lead());
+        let ready = format!(
+            "ready{}{} {}f p",
+            self.private.unwrap_or(0),
+            self.positions.parameter(),
+            self.lead()
+        );
         match self.manned("r") {
             Some(manned) => format!("{ready} ==> {manned}"),
             None => ready,
@@ -689,6 +771,7 @@ impl Writer<'_> {
                 format!("need{tag} H G{tables}"),
                 format!("(done{tag} H G r h)"),
             ),
+            _ if self.positions.byte.is_some() => ("", self.admitted(), "(expected r h)".into()),
             _ => ("", self.admitted(), self.goal()),
         };
         let memory = match self.tall {
@@ -719,6 +802,22 @@ impl Writer<'_> {
     }
 
     pub(super) fn unit(&mut self, sites: &[Site], tags: &[usize]) {
+        if let Some(byte) = self.positions.byte {
+            let n = byte.literal;
+            let size = self.code.own;
+            writeln!(self.out, r#"
+theorem unit0: !f p. code0 f p {n} ==> p + {size} < WORD ==> meets0 f p
+proof
+  intro
+  have all "ready0 {n} f p" {{ unfold [ready0_def]; assumption }}
+  have agree "agreed = search_agreed {n}" {{ ext; ext; ext; ext; rewrite [agreed_def, search_agreed_def] }}
+  have shape "expected = search_expected {n}" {{ ext; ext; ext; rewrite [expected_def, search_expected_def, agree] }}
+  have byte "{n} < 256" {{ arith }}
+  unfold [meets0_def]; intro; rewrite [shape]; apply run0 "f" "R" "W" "{n}" >> assumption
+qed"#).unwrap();
+            return;
+        }
+
         let tag = self.private.unwrap_or(0);
         let aims = aims(self.code);
         let order = order(sites, &aims);

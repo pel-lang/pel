@@ -351,8 +351,8 @@ proof
   unfold [sliced_def]
   {guard}split
   {{ unfold [viable_def]; note live inhabited; unfold_at live [available_def]
-    exists "{initial}" "h"{witnesses}; unfold_at h1 [admitted_def]
-    simp [admitted_def, input_registers_def, UPDATE_def] >> {{ conjs >> assumption }} }}
+    exists "{initial}" "h"{witnesses}
+    simp [admitted_def, input_registers_def, UPDATE_def] >> {{ unfold_at h1 [admitted_def]; conjs >> assumption }} }}
 """
     if len(offsets) > 1:
         return start + "  " + repeat_at(offsets) + "\nqed\n"

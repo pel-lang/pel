@@ -1,0 +1,10 @@
+spec fn kept(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        kept(s, n - 1) + if s[n - 1] != 0 { 1 } else { 0 }
+    }
+}
+fn compact(data: &mut [u8]) -> usize
+    stack 0
+    ensures result == old(kept(data, data.len())),
+        forall i in 0..data.len(): old(data[i]) != 0 ==> data[old(kept(data, i))] == old(data[i]),
+        forall j in result..data.len(): data[j] == old(data[j]);

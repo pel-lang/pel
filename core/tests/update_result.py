@@ -51,6 +51,45 @@ class UpdateResult(unittest.TestCase):
         if "--json" in command:
             return json.loads(result.stdout)
 
+    def test_filtered_bytes_follow_the_original_prefix_count(self):
+        app = PEL.parents[1] / "examples/denul"
+        expected = app / "compact.peli"
+        data = bytes([0, 0, 255, 0, 42, 0, 0, 88, 0]) * 8193
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            for mode, flags in (("default", ()), ("ordinary", ("--without-search",))):
+                with self.subTest(mode=mode):
+                    program = root / mode
+                    obj = root / (mode + "-obj")
+                    proof = root / (mode + "-proof")
+                    self.invoke(PEL, "build", app, *flags, "--objects", obj, "-o", program)
+                    run = subprocess.run([program], input=data, capture_output=True, check=True, timeout=15)
+                    self.assertEqual(run.stdout, data.replace(b"\0", b""))
+                    self.assertFalse(run.stderr)
+                    result = self.invoke(PEL, "check", app, "compact", *flags, "--exact-result",
+                                         "--out", proof, "--json")
+                    self.assertEqual(result["declaration"], expected.read_text())
+                    self.assertGreater(result["direct_branches"], 0)
+                    self.assertEqual(result["program_status"], "open")
+                    options = ["--program", program, "--object", obj / "pel.program.o", "--json"]
+                    checked = self.invoke(PEL, "verify", proof, expected, *options)
+                    self.assertTrue(checked["accepted"])
+                    receipt = checked["receipt"]
+                    self.assertEqual(receipt["Linked"], hashlib.sha256(program.read_bytes()).hexdigest())
+                    for key in ("Image", "Linked", "Interface", "Steps"):
+                        self.assertEqual(receipt[key], result["component"]["receipt"][key])
+                    for before, after in (
+                        ("!= 0", "!= 42"),
+                        ("kept(data, i)", "i"),
+                        ("== old(data[j])", "== 0"),
+                    ):
+                        text = expected.read_text()
+                        self.assertIn(before, text)
+                        wrong = root / "wrong.peli"
+                        wrong.write_text(text.replace(before, after))
+                        refused = self.invoke(PEL, "verify", proof, wrong, *options, status=1)
+                        self.assertFalse(refused["accepted"])
+
     def test_compaction_preserves_the_remainder_of_the_slice(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)

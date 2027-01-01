@@ -1,7 +1,7 @@
 use super::*;
 use crate::contracts::same;
 use crate::ir::{checked_success, Iteration, Label};
-use crate::range::scan::skips;
+use crate::range::{classify::unit_stride, scan::skips};
 
 fn bounds(extent: &Term, length: &Term, clause: &Term) -> bool {
     use Binary::*;
@@ -59,40 +59,6 @@ fn returned(
     Ok(())
 }
 
-fn iteration(g: &Graph, it: Iteration) -> Result<Label> {
-    let End::Jump(head) = g.blocks[it.enter].end else {
-        return Err(UNSUPPORTED);
-    };
-    let test = &g.blocks[head];
-    let End::Branch(value, first, exit) = test.end else {
-        return Err(UNSUPPORTED);
-    };
-    let [load, lt] = test.steps.as_slice() else {
-        return Err(UNSUPPORTED);
-    };
-    let next = &g.blocks[it.next];
-    let [one, sum, update] = next.steps.as_slice() else {
-        return Err(UNSUPPORTED);
-    };
-    if first != it.first
-        || !matches!(load.op, Op::Load(p) if p == it.cursor)
-        || !matches!(lt.op, Op::Binary(Binary::Lt, x, y) if Some(x) == load.value && y == it.high)
-        || lt.value != Some(value)
-        || !matches!(one.op, Op::Constant(1))
-        || !matches!(sum.op, Op::Binary(Binary::Add, x, y) if Some(x) == load.value && Some(y) == one.value)
-        || !matches!(update.op, Op::Bind(p, v) if p == it.cursor && Some(v) == sum.value)
-        || !matches!(next.end, End::Jump(to) if to == head)
-        || test
-            .steps
-            .iter()
-            .chain(&next.steps)
-            .any(|s| s.error.is_some())
-    {
-        return Err(UNSUPPORTED);
-    }
-    Ok(exit)
-}
-
 pub(super) fn predicate(
     g: &Graph,
     it: Iteration,
@@ -141,7 +107,7 @@ pub(super) fn clauses(
     if g.body.0 != it.enter || g.blocks.iter().any(|b| b.unwind.is_some()) {
         return Err(UNSUPPORTED);
     }
-    let exit = iteration(g, it)?;
+    let exit = unit_stride(g, it).ok_or(UNSUPPORTED)?;
     let init = &g.blocks[it.enter].steps[g.body.1..];
     pure(&mut entry, g, init, out)?;
     let lo = entry.get(it.low)?;
@@ -158,14 +124,16 @@ pub(super) fn clauses(
     }
     let cursor = Expr::new(WORD, Node::Bound(0));
     entry.slots[it.cursor] = Some(cursor.clone());
-    if writer.is_none()
-        && matches!(lo.term.node, Node::Literal(0))
-        && matches!(hi.term.node, Node::Length(_))
-    {
+    if matches!(lo.term.node, Node::Literal(0)) && matches!(hi.term.node, Node::Length(_)) {
         if let Some(total) = tally::Counter::returned(g, exit, &entry) {
-            let mut path = entry.clone();
-            path.enter(cursor.binary(Binary::Lt, &hi, Type::Bool)?)?;
-            match total.claim(g, it, path, &hi, out) {
+            let claim = if let Some(dest) = writer {
+                total.retain(g, it, dest, &hi.term)
+            } else {
+                let mut path = entry.clone();
+                path.enter(cursor.binary(Binary::Lt, &hi, Type::Bool)?)?;
+                total.claim(g, it, path, &hi, out)
+            };
+            match claim {
                 Err(UNSUPPORTED) => {}
                 result => return result,
             }

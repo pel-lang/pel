@@ -646,26 +646,43 @@ calculation returns the right answer.
 
 ### Finding code from a result
 
-The [record counter](../examples/records/README.md) can scan for newlines in
-blocks of 64 bytes. Bit `i` of a word marks a newline at byte `i`.
-For a nonzero word, the number of trailing zeros gives the first such
-position. The next step returns the offset just past that byte and
-clears the lowest set bit.
+The [record counter](../examples/records/README.md) scans for newlines in
+blocks of 64 bytes. Bit `i` of the result is set exactly when byte `i`
+is a newline. The [declaration](../examples/records/marks.peli) describes
+this calculation one byte at a time. The executable compares 16 bytes
+at once and packs the results into a word.
 
-There is no separate function for this step. Use the
-[result equations](../examples/records/pop.peli) to find the instructions.
+`pel sites` can find these instructions inside a larger function.
+Review the proposed range and the registers it uses before checking it.
 
 ```sh
 work=$(mktemp -d)
 pel build examples/records -o "$work/records"
+pel sites examples/records/marks.peli --expressions --program "$work/records" --out "$work/scan"
+cat "$work/scan/0.json"
+pel check examples/records/marks.peli --program "$work/records" --site "$work/scan/0.json" --out "$work/packed"
+pel verify "$work/packed" examples/records/marks.peli --program "$work/records" --site "$work/scan/0.json" --python
+```
+
+At entry the slice must have at least 64 readable bytes. A second
+register holds `0x8040201008040201`. Its bytes give the weight of
+each position within a group of eight, from 1 to 128. The proof
+assumes these inputs. It covers all masks, including zero.
+
+For a nonzero mask, the number of trailing zeros gives the first
+newline position. The [next step](../examples/records/pop.peli)
+returns the offset just past it and clears the lowest set bit.
+
+```sh
 pel sites examples/records/pop.peli --expressions --program "$work/records" --out "$work/masks"
 cat "$work/masks/0.json"
 pel check examples/records/pop.peli --program "$work/records" --site "$work/masks/0.json" --out "$work/step"
 pel verify "$work/step" examples/records/pop.peli --program "$work/records" --site "$work/masks/0.json" --python
 ```
 
-The proof assumes a nonzero mask and enough room to advance by 64
-without overflow. It leaves the construction of the mask open.
+The second proof assumes a nonzero mask and enough room to advance
+by 64 without overflow. Each proof starts at its own entry point.
+The control flow between the two ranges remains open.
 
 For scalar calculations, `--expressions` searches up to twelve instructions
 with up to three inputs and two results. Write a direct equality for each
@@ -1197,6 +1214,18 @@ that each `bytes[j]` below `count` equals `old(bytes[start + j])` and
 that every later byte is unchanged. Supply bounds for every slice the
 loop visits. Calls, subslices and early exits from an update remain
 outside this inference rule.
+
+An [in-place filter](../examples/denul/README.md) can also write to a
+position that depends on earlier bytes. Start a counter at zero. Scan
+the whole byte slice in order. When a byte passes a comparison with a
+literal or an integer argument, copy it to the current output position
+and increment the counter. Return the counter.
+
+For this loop, `--exact-result` describes where each retained byte ends
+up. Its index is the number of earlier bytes that passed the test. The
+declaration also specifies the return value and preserves every byte
+from that position to the end. The checker can prove these properties
+without a loop annotation in the program.
 
 Review the proposed equations just as you would a handwritten declaration.
 Independent replay checks the machine code

@@ -365,6 +365,20 @@ mod tests {
 
     #[test]
     fn a_thread_leaves_its_room_to_the_next() {
+        let thread = std::thread::current();
+        let exact = ["--exact", thread.name().unwrap()];
+        if std::env::args_os().skip(1).ne(exact) {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(exact)
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && report.contains("1 passed;"),
+                "{output:?}"
+            );
+            return;
+        }
         Pool.start(1).unwrap();
         let fill = || {
             let all = (0..200_000)
@@ -383,6 +397,7 @@ mod tests {
             let all = std::thread::spawn(fill).join().unwrap();
             std::thread::spawn(move || free(all)).join().unwrap();
         }
-        assert!(CHUNKS.load(Ordering::Relaxed) <= before + 4);
+        let after = CHUNKS.load(Ordering::Relaxed);
+        assert!(after <= before + 4, "chunks before {before}, after {after}");
     }
 }

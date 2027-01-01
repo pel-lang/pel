@@ -492,7 +492,7 @@ mod cpu {
         ))
     }
 
-    const WIDE_KINDS: u64 = 13;
+    const WIDE_KINDS: u64 = 14;
 
     fn half_word(r: &mut Rng, group: u64) -> u32 {
         let (u, size) = ((r.below(2) as u32) << 29, r.below(3) as u32);
@@ -573,7 +573,7 @@ mod cpu {
                     | before << 11
                     | fields & 0xFFFF
             }
-            _ => {
+            12 => {
                 let i = (r.below(128) as u32) << 15;
                 0x2C80_0000
                     | (r.below(3) as u32) << 30
@@ -583,6 +583,7 @@ mod cpu {
                     | (m as u32) << 10
                     | fields & 0xFFFF
             }
+            _ => 0x4E20_BC00 | ((i / WIDE_KINDS % 4) as u32) << 22 | fields,
         };
         if kind == 12 && d == m {
             return wide_sample(code, at, base, i, r);
@@ -635,7 +636,7 @@ mod cpu {
             };
             regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
         }
-        let read: &[usize] = if kind < 2 && n != m {
+        let read: &[usize] = if matches!(kind, 0 | 1 | 13) && n != m {
             &[n, m, d]
         } else {
             &[n, d]
@@ -689,7 +690,7 @@ mod cpu {
             .map(|k| format!("load_{k}, store_{k}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let first = format!("simp [decode_def, wdecode_def, wgo_def, wset_def, wconst_def, wkind_def, wgroup_def, wmoved_def, wpaired_def, wput_def, wlane_def, wbyte_def, wsize_def, wthree_def, wmask_def, wless_def, wup_def, wlogic_def, wbits_def, wrev_def, wtop_def, wsx_def, wex_def, wshift_def, wshr_def, wsign_def, aok_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, UPDATE_def, WADD_def, WORD_def, dput_def, pow2_num, load_def, store_def, {counts}]");
+        let first = format!("simp [decode_def, wdecode_def, wgo_def, wset_def, wconst_def, wkind_def, wgroup_def, wmoved_def, wpaired_def, wput_def, wlane_def, wbyte_def, wsize_def, wthree_def, waddp_def, wmask_def, wless_def, wup_def, wlogic_def, wbits_def, wrev_def, wtop_def, wsx_def, wex_def, wshift_def, wshr_def, wsign_def, aok_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, UPDATE_def, WADD_def, WORD_def, dput_def, pow2_num, load_def, store_def, {counts}]");
         let bits = "bitw_num, xor_bit_def, and_bit_def, or_bit_def]";
         let (inner, outer) = (
             format!("simp [BAND_def, {bits}"),
