@@ -2,46 +2,9 @@ mod dispatch;
 
 use super::machine::{Alu, Arg, Body, Cc, Exit, Expr, Num, Test};
 use crate::ir::{Actual, Graph, Module, Op};
-use crate::range::predicate;
-use crate::tree::{Type, Unit};
-use std::collections::BTreeMap;
-
-const VIEW: Type = Type::View(Unit::BYTE, false);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Lane {
-    mask: u8,
-    value: u8,
-}
-
-impl Lane {
-    fn exact(set: [bool; 256]) -> Option<Self> {
-        let first = set.iter().position(|&v| v)? as u8;
-        let mut mask = u8::MAX;
-        for (x, &yes) in set.iter().enumerate() {
-            if yes {
-                mask &= !(x as u8 ^ first);
-            }
-        }
-        let value = first & mask;
-        set.iter()
-            .enumerate()
-            .all(|(x, &yes)| yes == (x as u8 & mask == value))
-            .then_some(Self { mask, value })
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Literals {
-    lanes: BTreeMap<(usize, usize, u8), Option<Lane>>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Key {
-    width: usize,
-    mask: u64,
-    value: u64,
-}
+pub(super) use crate::range::literals::Literals;
+use crate::range::literals::{Key, VIEW};
+use crate::tree::Type;
 
 impl Key {
     fn load(self, body: &mut Body, base: Arg) -> Arg {
@@ -95,28 +58,10 @@ impl Key {
 
 impl Literals {
     fn key(&mut self, module: &Module, id: usize, fixed: usize, bytes: &[u8]) -> Option<Key> {
-        let g = module.graphs.get(id)?;
-        if g.sig.public || !(1..=8).contains(&bytes.len()) {
+        if module.graphs.get(id)?.sig.public {
             return None;
         }
-        let mut mask = 0;
-        let mut value = 0;
-        for (i, &byte) in bytes.iter().enumerate() {
-            if self.lanes.len() >= 512 {
-                return None;
-            }
-            let lane = (*self
-                .lanes
-                .entry((id, fixed, byte))
-                .or_insert_with(|| Lane::exact(predicate::accepts(g, fixed, byte)?)))?;
-            mask |= u64::from(lane.mask) << (8 * i);
-            value |= u64::from(lane.value) << (8 * i);
-        }
-        Some(Key {
-            width: bytes.len(),
-            mask,
-            value,
-        })
+        self.accepted(&module.graphs, id, fixed, bytes)
     }
 
     pub(super) fn specialize(

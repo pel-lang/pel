@@ -436,13 +436,12 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
         if action == "prefix" || action == "fold" {
             let dir = Path::new(out);
             let text = fs::read_to_string(relation).map_err(|e| e.to_string())?;
-            let source = match rest {
+            let input = match rest {
                 [] => None,
-                [input] => Some(pel_core::reference(
-                    &fs::read_to_string(input).map_err(|e| e.to_string())?,
-                )?),
+                [input] => Some(fs::read_to_string(input).map_err(|e| e.to_string())?),
                 _ => return Err("expected at most one source for a relation proof".into()),
             };
+            let source = input.as_deref().map(pel_core::reference).transpose()?;
             let (policy, proof) = if action == "prefix" {
                 let rule = pel_core::prefix::Rule::parse(&text)?;
                 (rule.policy(), source.as_ref().map(|m| rule.proof(m)))
@@ -452,8 +451,9 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             };
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             fs::write(dir.join("policy.thy"), policy).map_err(|e| e.to_string())?;
-            if let Some(proof) = proof {
-                fs::write(dir.join("client.thy"), proof?).map_err(|e| e.to_string())?;
+            if let (Some(input), Some(source), Some(proof)) = (input, source, proof) {
+                let proof = pel_core::flow::local_client(&input, &source, proof?)?;
+                fs::write(dir.join("client.thy"), proof).map_err(|e| e.to_string())?;
             }
             return Ok(());
         }
@@ -479,7 +479,7 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
     }
     if let [_, action, image, source, out, stored @ ..] = argv.as_slice() {
         let goal = match action.as_str() {
-            "prove" => Some(Goal::Proof),
+            "prove" | "traversal" => Some(Goal::Proof),
             "split" => Some(Goal::Apart),
             _ => None,
         };
@@ -495,11 +495,14 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             let drafted = pel_core::route(&source, Goal::Image);
             let own = matches!(&drafted, Ok(pel_core::Route::Graph(unit)) if unit.image == bytes);
             let route = match own {
+                true if action == "traversal" => pel_core::flow::traversal(&source),
                 true => pel_core::route(&source, goal),
                 false => drafted,
             };
-            if let (Err(e), true) = (&route, pel_core::reference(&source).is_err()) {
-                return Err(e.clone());
+            if let Err(e) = &route {
+                if action == "traversal" || pel_core::reference(&source).is_err() {
+                    return Err(e.clone());
+                }
             }
             if let Ok(pel_core::Route::Graph(unit)) = &route {
                 if unit.image == bytes {
@@ -517,6 +520,7 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             if let (true, Ok(model)) = (said, pel_core::reference(&source)) {
                 match evidence(&bytes, &source, out, Some(&model)) {
                     Ok(()) => return Ok(()),
+                    Err(e) if action == "traversal" => return Err(e),
                     Err(e) if strange.iter().any(|word| e.contains(word)) => {}
                     Err(e) => first = Some(e),
                 }
@@ -595,7 +599,7 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             "process" => launch.map(Goal::Process),
             "prefix-events" if stored.is_empty() => Some(Goal::Prefixes(None)),
             "prefix-process" => launch.map(|entry| Goal::Prefixes(Some(entry))),
-            "whole" => Some(Goal::Proof),
+            "whole" | "whole-traversal" => Some(Goal::Proof),
             "whole-split" => Some(Goal::Apart),
             _ => None,
         };
@@ -608,7 +612,12 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             let out = Path::new(out);
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
             let classify = classify && goal == Goal::Execution;
-            let route = pel_core::route(&source, goal).inspect_err(|_| *open = classify)?;
+            let route = if action == "whole-traversal" {
+                pel_core::flow::traversal(&source)
+            } else {
+                pel_core::route(&source, goal)
+            }
+            .inspect_err(|_| *open = classify)?;
             return match route {
                 pel_core::Route::Graph(unit) => {
                     outline(&unit, out)?;

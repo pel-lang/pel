@@ -339,6 +339,7 @@ def proposal(args, project, name, state):
     result["symbol"] = symbol
     if page.name != symbol:
         return result | unavailable("the proposed declaration names another function")
+    selection = [name]
     if args.through:
         linkage = f"Check the linked interval from the entry of '{symbol}' through its direct call to '{args.through}'"
     else:
@@ -348,6 +349,18 @@ def proposal(args, project, name, state):
             result["object"] = dict(name=symbol, sha256=digest(data), at=at, bytes=len(image))
         except Rejected as error:
             result["object_issue"] = application.symbol_issue(error, name, unit)
+            if args.exact_result and isinstance(error, component.Relocation):
+                from author.classifier import LengthCase
+
+                try:
+                    LengthCase.parse(page)
+                except (Rejected, ValueError):
+                    pass
+                else:
+                    result.pop("object_issue")
+                    result.update(scope="linked-function", entry_status="open")
+                    linkage = f"Check '{symbol}' from entry to return with its linked table"
+                    selection = ["--symbol", name]
     for key in ("inlined", "direct_branches"):
         if key in unit:
             result[key] = unit[key]
@@ -365,7 +378,7 @@ def proposal(args, project, name, state):
     return result | dict(status="proposed" if args.command == "define" else "pending",
                          declaration=text.decode("ascii"), assumptions=assumptions,
                          goals=[dict(status="pending", kind=kind, need=need) for kind, need in needs],
-                         total=len(needs), check=["pel", "check", str(project), name, *flags])
+                         total=len(needs), check=["pel", "check", str(project), *selection, *flags])
 
 
 def show_project(args, result):

@@ -98,6 +98,8 @@ def command_parser(argv=()):
             ranges = made.add_mutually_exclusive_group()
             ranges.add_argument("--chain", nargs="+", metavar="NAME",
                                 help="supply CALLER and one or two linked helpers. With Pel source and --contract, name the source functions instead. One linked call needs --from-entry")
+            ranges.add_argument("--symbol", metavar="NAME",
+                                help="check a byte classifier from entry to return. Use its source name with a Pel program or its linked name with a .peli declaration")
             ranges.add_argument("--site", action="append", type=Path, metavar="FILE.json", help="check an instruction range and register mapping in --program, repeat for more ranges against the same declaration")
             ranges.add_argument("--site-list", action=SiteList, type=Path, metavar="FILE.json", help="check a JSON array of sites in order against the same declaration and --program")
             made.add_argument("--infer-stack", action="store_true", help="with --execution, compute a missing stack bound from your local source and keep a declared bound")

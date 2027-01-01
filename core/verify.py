@@ -31,7 +31,7 @@ ROOT = HERE.parent
 JOBS = 3
 PIECE = "piece{:02}"
 CONTRACT = ("reference.thy", "demands.thy", "source.thy")
-WHOLE = {"prove": "whole", "split": "whole-split"}
+WHOLE = {"prove": "whole", "split": "whole-split", "traversal": "whole-traversal"}
 SCRIPTS = ("candidate.thy", "pieces.thy", "pieces.txt")
 ROLES = ("Reference", "Demands", "Source", "Candidate", "Delivery", "Policy", "Client")
 LAYER = ("Policy", "Caller", "Assembly")
@@ -491,13 +491,15 @@ class Prover:
         self.restart()
         self.again = True
 
-    def build(self, name, dependencies, inputs, *export, pieces=(), piece=False, compact=False):
+    def build(self, name, dependencies, inputs, *export, pieces=(), piece=False, compact=None):
         hashes = [digest(data) for data in inputs]
         export = [name for name in export if name]
         dependencies = expand(dependencies) + list(pieces)
         key = identity(name, [p.key for p in dependencies], hashes, export)
-        if compact:
-            key = identity("compact", key)
+        if compact is None:
+            compact = name == "candidate" or piece and export
+        else:
+            key = identity("compact" if compact else "library", key)
         with self.lock:
             if key in self.cache:
                 self.cache.move_to_end(key)
@@ -512,7 +514,7 @@ class Prover:
                 source = folder / f"{name}{i}.thy"
                 source.write_bytes(data)
                 args.append(source)
-            if compact or name == "candidate" or piece and export:
+            if compact:
                 args.append("--compact")
             if self.units is not None:
                 args.extend(("--units", self.units))
@@ -1624,6 +1626,7 @@ class Session(contextlib.ExitStack):
                     [(folder / "candidate.thy").read_bytes()],
                     "exact_image",
                     pieces=self.divide(common, folder, parts),
+                    compact=False if self.division == "traversal" else None,
                 )
                 return node, hit, measure(start)
             except Rejected as e:
@@ -1668,6 +1671,9 @@ class Session(contextlib.ExitStack):
             raise Rejected("a policy and its proof must be supplied together")
         with self.lock:
             self.compiler.env = child(self.bin)
+            division = self.division
+            if relation is not None:
+                self.division = "traversal"
             try:
                 source = bytes(source)
                 callers = chain(interface, callers)
@@ -1688,6 +1694,7 @@ class Session(contextlib.ExitStack):
                 return made
             finally:
                 self.compiler.env = None
+                self.division = division
                 for prover in (self.candidate, self.parts):
                     prover.shrink(KEPT)
 

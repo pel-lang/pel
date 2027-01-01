@@ -27,19 +27,87 @@ def records():
         yield word, 0
 
 
-class Classification(unittest.TestCase):
+class Commands(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
-        self.exe = self.work / "mail"
-        self.sites = self.work / "sites"
-        self.pel("build", EXAMPLE, "-o", self.exe)
 
     def pel(self, *args, status=0):
         run = subprocess.run([ROOT / "bin/pel", *args], cwd=self.work, capture_output=True, timeout=240)
         self.assertEqual(run.returncode, status, (run.stderr[-1200:], run.stdout[-1200:]))
         return json.loads(run.stdout) if "--json" in args else run.stdout
+
+
+class WaveIndex(Commands):
+    def setUp(self):
+        super().setUp()
+        self.project = ROOT / "examples/waveidx"
+        self.contract = self.project / "roles.peli"
+        self.exe = self.work / "wave index"
+        self.keep = ("--keep-call", "roles.role")
+        self.pel("build", self.project, *self.keep, "-o", self.exe)
+
+    def test_headers_and_padding(self):
+        path = self.work / "partial.wav"
+        payload = b"WAVEfmt \x01\0\0\0\x80\0????\0\0\0\0data\x01\0\0\0a"
+        for pad in (b"", b"\0"):
+            length = len(payload) + len(pad)
+            path.write_bytes(b"RIFF" + length.to_bytes(4, "little") + payload + pad)
+            run = subprocess.run([self.exe, path], capture_output=True, timeout=10)
+            self.assertEqual(run.returncode, 0 if pad else 1)
+            self.assertEqual(run.stdout, b"12\t1\t666d7420\tformat\n22\t0\t3f3f3f3f\tunknown\n"
+                             + (b"30\t1\t64617461\taudio\n" if pad else b""))
+            self.assertEqual(run.stderr, b"" if pad else b"waveidx: incomplete chunk or missing pad byte\n")
+
+    def test_linked_classification(self):
+        page = self.pel("define", self.project, "roles.role", *self.keep, "--exact-result", "--json")
+        self.assertFalse(page["verified"])
+        self.assertEqual(page["entry_status"], "open")
+        self.assertIn("--symbol", page["check"])
+        bundle = self.work / "proof"
+        build = (*page["check"][1:], "--program", self.exe, "--json", "--out", bundle)
+        proved = self.pel(*build)
+        self.assertEqual(proved["entry_status"], "proved")
+        self.assertEqual(proved["program_status"], "open")
+        self.assertGreater(proved["direct_branches"], 0)
+        self.assertEqual(proved["symbol"], "pel_local_role")
+        self.assertEqual(proved["declaration"], page["declaration"])
+        self.assertEqual((bundle / "contract.peli").read_text(), page["declaration"])
+        self.assertEqual((bundle / "program").read_bytes(), self.exe.read_bytes())
+        receipt = proved["component"]["receipt"]
+        self.assertEqual(receipt["Predicate"], "classified_call")
+        self.assertEqual([r["Symbol"] for r in receipt["Regions"]], [proved["symbol"], proved["table"]])
+        self.assertEqual(receipt["Linked"], hashlib.sha256(self.exe.read_bytes()).hexdigest())
+        flags = ("--symbol", "pel_local_role", "--program", self.exe, "--json")
+        replay = self.pel("verify", bundle, self.contract, *flags, "--python")
+        self.assertEqual(replay["receipt"], receipt)
+        self.assertEqual(replay["entry_mod_4096"], proved["entry_mod_4096"])
+        wrong = self.work / "other.peli"
+        wrong.write_text(self.contract.read_text().replace("!= 4 ==> result == 0", "!= 4 ==> result == 2"))
+        other = self.pel("verify", bundle, wrong, *flags, status=1)
+        self.assertIn("result 2 on length mismatch", other["reason"])
+        self.assertEqual(other["entry_status"], "open")
+        binary = bytearray(self.exe.read_bytes())
+        binary[proved["component"]["program"]["at"] + 4] ^= 1
+        changed = self.work / "changed"
+        changed.write_bytes(binary)
+        attempt = self.work / "other"
+        stale = self.pel("check", self.project, "--contract", self.contract, "--symbol", "roles.role",
+                         *self.keep, "--program", changed, "--json", "--out", attempt, status=1)
+        self.assertIn("different executable", stale["component"]["reason"])
+        rejected = self.pel("check", self.contract, "--symbol", "pel_local_role", "--program", changed,
+                            "--out", attempt, "--json", status=1)
+        self.assertIn("branch", rejected["component"]["reason"])
+        self.assertFalse(attempt.exists())
+
+
+class Classification(Commands):
+    def setUp(self):
+        super().setUp()
+        self.exe = self.work / "mail"
+        self.sites = self.work / "sites"
+        self.pel("build", EXAMPLE, "-o", self.exe)
 
     def test_order_and_unknown_keys(self):
         data, expected = bytearray(), bytearray()

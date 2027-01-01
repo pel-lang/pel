@@ -1088,10 +1088,11 @@ fn early(function: &crate::parse::Function) -> Result<Early, String> {
 }
 
 fn open(function: &crate::parse::Function) -> bool {
-    function
-        .ensures
-        .iter()
-        .all(|(_, c)| !c.searches() || c.sought().is_some())
+    function.reduction.is_none()
+        && function
+            .ensures
+            .iter()
+            .all(|(_, c)| !c.searches() || c.sought().is_some())
 }
 
 pub(crate) fn iterates(function: &crate::parse::Function) -> bool {

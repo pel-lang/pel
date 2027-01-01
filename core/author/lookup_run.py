@@ -1,4 +1,4 @@
-from author import span, window
+from author import span
 from author.transfer import byte_term, chain, decoded, fragments, interval, sequence
 
 
@@ -13,9 +13,8 @@ def proof(site, name, checks, head, key, address):
     if head:
         names.append("head_active_span")
     names.extend(("address_pair", "slot_active_span", "later"))
-    prelude = window.padding("earlier", raw[:start], groups)
+    prelude, tail = site.edges(groups)
     pair = decoded("address_pair", sequence(address.instructions), raw[boundary:boundary + 8])
-    tail = window.padding("later", raw[start + site.size:], groups)
     body = interval("lookup_body", names, len(raw), groups)
     combined = f"join ({byte_term(site.code.header)}) (join ({fragments(names, groups)}) " \
                f"(join ({byte_term(site.table.header)}) table_payload))"
@@ -26,7 +25,7 @@ def proof(site, name, checks, head, key, address):
     scripts.append(span.execution("slot_", length, 2, output))
     scripts.append(resolve(site, address, boundary))
     scripts.append(classify(site, name, length, boundary, key, address.dest))
-    scripts.append(conclude(site, head, key, checks))
+    scripts.append(site.result(head, key, checks))
     return "".join(scripts)
 
 
@@ -165,28 +164,38 @@ proof
   unfold [wanted_def]; split {{ assumption }}; simp [UPDATE_def]
 qed
 """
+    return opening + read_and_classify(site, head) + r"""
+  unfold [wanted_def]; split { assumption }; simp [UPDATE_def, h18, h15]
+qed
+"""
+
+
+def read_and_classify(site, head, *, guarded=False):
+    length = "(r 1)" if guarded else "len1"
+    inputs = "matching_length_def, asked_def" if guarded else "asked_def"
+    if guarded:
+        prepare = f"simp [head_admitted_def, head_input_registers_def, UPDATE_def]; unfold_at h8 [{inputs}]; conjs >> assumption"
+    else:
+        prepare = "unfold_at h8 [asked_def]; unfold [head_admitted_def, head_input_registers_def]; conjs >> assumption"
     start = site.offset
     at = f"p + {start}"
     ready = f"p + {start + head}"
-    return opening + rf"""  have begin "aligned ({at})"
+    return rf"""  have begin "aligned ({at})"
     {{ unfold_at h1 [aligned_def]; unfold [aligned_def]; exists "k + {start // 4}"; arith }}
   have room "{at} + {head} < WORD" {{ arith }}
   have protected "untouched W ({at}) ({at} + {head})"
     {{ unfold [untouched_def]; intro; unfold_at h5 [untouched_def]; apply h5 "q" >> {{ arith | assumption }} }}
-  have pre "head_admitted R W (head_input_registers r len1) h"
-    {{ unfold_at h8 [asked_def]
-      unfold [head_admitted_def, head_input_registers_def]; conjs >> assumption }}
-  use head_execute_span "{at}" "R" "W" "r" "z" "c" "h" "nf" "vf" "len1"
+  have pre "head_admitted R W (head_input_registers r {length}) h"
+    {{ {prepare} }}
+  use head_execute_span "{at}" "R" "W" "r" "z" "c" "h" "nf" "vf" "{length}"
   have ra "u 30 < WORD"
     {{ unfold_at h12 [span_def]
       have same "u 30 = r 30" {{ apply h15 >> {{ simp [scratch_def] | arith }} }}
-      rewrite [same]; simp_at h8 [asked_def, UPDATE_def]; cases h8; assumption }}
+      rewrite [same]; simp_at h8 [{inputs}, UPDATE_def]; cases h8; assumption }}
   simp_at h13 [head_agreed_def, head_input_registers_def, UPDATE_def]; cases h13
   use lookup_result "p" "R" "W" "u" "y" "g" "h" "n" "o" "page"
   exists "v" "y'" "g'" "m" "f"; split
   {{ have begin_at "{at} + {head} = {ready}" {{ arith }}
     unfold_at h12 [begin_at]
     apply span_then "{ready}" "u" "y" "g" "n" "o" >> {{ assumption | arith }} }}
-  unfold [wanted_def]; split {{ assumption }}; simp [UPDATE_def, h18, h15]
-qed
 """

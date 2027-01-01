@@ -39,6 +39,7 @@ EXAMPLES = {
     "size_diff": "main.pel difference.peli elf.pel macho.pel table.pel README.md",
     "store": "main.pel record_size.peli first_difference.peli README.md",
     "tail_bytes": "main.pel README.md",
+    "waveidx": "main.pel roles.pel roles.peli README.md",
     "zipstat": "main.pel directory.pel entry_end.peli README.md",
 }
 GROUPS = {
@@ -52,13 +53,13 @@ GROUPS = {
     "core/*.py": """activity application call_plan cli component composition contract definitions
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
-    "core/author/*.py": """arithmetic bookends capacity compose compute counts discover dispatch events evidence expression_sites
+    "core/author/*.py": """arithmetic bookends capacity classifier classifier_run compose compute counts discover dispatch events evidence expression_sites
         execution hol invoke joined linked lookup lookup_run lookup_sites loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection prologue retained retained_code returning
         scopes single source_chain span splice stack_moves statement table_cells table_law transfer unmap watch window window_piece""",
     "core/check/*.py": "linked native replay still submission",
     "prover/theories/*.thy": "bool num tree arith pel borrow arm machine decoding packed",
     "core/proof/*.thy": """adapter blocks bookends bridge bytes calls capacity compare counts
-        deliver deliver_layout dispatch effects equal execution fold foreign frames invoke join_layout lanes layout ledger
+        deliver deliver_layout dispatch dispatch_return effects equal execution fold foreign frames invoke join_layout lanes layout ledger length_path
         lifetimes locations mappings masks modules packing page_call page_memory page_size pages
         partition pass_input pipeline prefix reads reduction regions release_status relocation replies reserved retained retained_access retained_stack routing run_call run_pair run_pass run_setup run_span scopes
         search settle setup signals slice_span stack_moves stages stores tables target transfer unmap wrapper writes""",

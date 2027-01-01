@@ -19387,6 +19387,11 @@ int main(void) {
             b"let mut value", b"let mut last = 0; let mut value"
         ).replace(b"value = value + s[i];", b"last = s[i]; value = value + last;")
         self.session.check(extra, fold=sign)
+        reordered = extra.replace(
+            b"let mut last = 0; let mut value = 7;", b"let mut value = 7; let mut last = 0;"
+        )
+        self.assertNotEqual(reordered, extra)
+        self.session.check(reordered, fold=sign)
 
     def test_generated_scanners(self):
         for rule in (

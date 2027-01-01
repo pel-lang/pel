@@ -48,10 +48,11 @@ def load(args, path):
 
 
 def issue(args, out):
-    if bool(args.site) != bool(args.program):
-        raise Rejected("use --site and --program together")
-    if args.site and (args.callee or args.relation or args.source.suffix != ".peli"):
-        raise Rejected("use --site with a single .peli declaration and no additional options")
+    selection = "--symbol" if args.symbol is not None else "--site"
+    if (args.site is not None or args.symbol is not None) != bool(args.program):
+        raise Rejected(f"use {selection} and --program together")
+    if args.program and (args.callee or args.relation or args.source.suffix != ".peli"):
+        raise Rejected(f"use {selection} with a single .peli declaration and no additional options")
     if args.function and not args.reference:
         raise Rejected("a public function belongs to a reference")
     if args.relation and (args.theory or args.prefix or args.fold):
@@ -63,13 +64,18 @@ def issue(args, out):
             predicate = args.theory
         else:
             compiler = Compiler(args.bin / "pel-core", store)
-            if args.site:
+            if args.program:
                 import component
+                from author.classifier import Classifier
                 from author.window import Site
                 from contract import Unsaid
 
                 try:
-                    selected = Site.select(args.program.read_bytes(), component.declared(policy), args.site.read_bytes())
+                    program, page = args.program.read_bytes(), component.declared(policy)
+                    if args.symbol is not None:
+                        selected = Classifier.select_function(program, page, args.symbol)
+                    else:
+                        selected = Site.select(program, page, args.site.read_bytes())
                     policy, _ = selected.statement(compiler, policy)
                 except Unsaid as error:
                     raise Rejected(str(error)) from None
@@ -320,8 +326,9 @@ def main():
         help="for callers that are proved apart, without stack or tables",
     )
     claim.add_argument("--bin", type=Path, default=ROOT / "target/release")
-    claim.add_argument("--program", type=Path, help="check the local executable identity selected by --site")
+    claim.add_argument("--program", type=Path, help="select the local executable with --site or --symbol")
     mode = claim.add_mutually_exclusive_group()
+    mode.add_argument("--symbol", metavar="NAME", help="select a linked byte classifier from entry to return")
     mode.add_argument("--site", type=Path, metavar="FILE.json", help="select an instruction range and register mapping")
     mode.add_argument("--interval-entry", type=int, metavar="OFFSET",
                       help="start at this caller byte offset within a linked interval")
