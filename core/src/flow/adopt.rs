@@ -1,4 +1,4 @@
-use super::emit::{Choice, Segment};
+use super::emit::{Choice, Comparison, Segment};
 pub use super::proof::compact::compaction;
 use super::*;
 use crate::arm::scalar::{At, Scalar, Second};
@@ -30,12 +30,25 @@ pub(super) struct Window {
     outputs: Vec<Reg>,
     pub(super) clobbers: Vec<Reg>,
     through: Option<through::Through>,
+    pub(super) decision: Option<[usize; 2]>,
 }
 
 static WINDOW: OnceLock<Window> = OnceLock::new();
 
 pub(super) fn window() -> Option<&'static Window> {
     WINDOW.get()
+}
+
+pub(super) fn window_cut(size: usize) -> Option<usize> {
+    let [no, yes] = window()?.decision?;
+    Some(no.min(yes)).filter(|&at| at < size)
+}
+
+pub(super) fn window_bound(size: usize) -> usize {
+    match window().and_then(|w| w.decision) {
+        Some([no, yes]) => no.max(yes),
+        None => through().map_or(size, |call| call.span),
+    }
 }
 
 pub fn slice(
@@ -60,7 +73,28 @@ pub fn slice(
     if inputs.len() > crate::model::DIRECT || inputs.iter().flatten().any(|r| !seen.insert(r)) {
         return Err("use one to twelve input slots and distinct registers".into());
     }
-    let outputs = result.split(',').map(reg).collect::<Result<Vec<_>, _>>()?;
+    let (decision, outputs) = if let Some(destinations) = result.strip_prefix("edges=") {
+        let f = window_declaration(src)?;
+        if guided || f.result != Width::Bool || !f.others.is_empty() {
+            return Err("a decision needs a single boolean result".into());
+        }
+        let parse = |s: &str| {
+            s.parse::<usize>()
+                .ok()
+                .filter(|n| *n <= 16380 && n % 4 == 0)
+        };
+        let (no, yes) = destinations
+            .split_once(',')
+            .and_then(|(a, b)| Some((parse(a)?, parse(b)?)))
+            .filter(|(a, b)| a != b && *a.min(b) > 0 && [*a, *b].contains(&bytes.len()))
+            .ok_or("expected two distinct aligned exits including the end of the range")?;
+        (Some([no, yes]), vec![])
+    } else {
+        (
+            None,
+            result.split(',').map(reg).collect::<Result<Vec<_>, _>>()?,
+        )
+    };
     let clobbers = if extra.is_empty() {
         Vec::new()
     } else {
@@ -83,6 +117,7 @@ pub fn slice(
             outputs,
             clobbers,
             through: None,
+            decision,
         },
         guided,
     )
@@ -411,6 +446,8 @@ struct Walk<'a> {
     steps: &'a [Scalar],
     paces: &'a BTreeMap<Reg, i64>,
     live: &'a [BTreeSet<Reg>],
+    uses_flags: &'a [bool],
+    incoming: BTreeMap<usize, Comparison>,
     heads: BTreeSet<usize>,
     scans: BTreeMap<usize, cycles::Scan>,
     raws: &'a BTreeMap<Term, (Term, u64)>,
@@ -533,11 +570,13 @@ fn read(
         .map(|w| w.try_into().map(u32::from_le_bytes));
     let mut code = Vec::with_capacity(words.len());
     let mut steps = Vec::with_capacity(words.len());
+    let cut = window_cut(bytes.len());
     for (i, word) in words.enumerate() {
         let word = word.map_err(|_| "the code does not end with a whole word".to_string())?;
         let (op, step) = through()
             .and_then(|t| t.step(4 * i))
             .or_else(|| decoded(word))
+            .or_else(|| cut.map(|_| (Insn::Word(word), Scalar::Break)))
             .ok_or_else(|| format!("the word {word:08x} at byte {} {}", 4 * i, kind(word)))?;
         code.push(op);
         steps.push(step);
@@ -555,7 +594,23 @@ fn read(
                     .into(),
             );
         }
+        let active = cut.map(|at| {
+            steps[at / 4] = Scalar::Ret;
+            let mut active = behind(&steps, 0);
+            active.insert(0);
+            active.remove(&(at / 4));
+            for (i, word) in bytes.chunks_exact(4).enumerate() {
+                if !active.contains(&i) {
+                    steps[i] = Scalar::Ret;
+                    code[i] = Insn::Word(u32::from_le_bytes(word.try_into().unwrap()));
+                }
+            }
+            active
+        });
         for (i, &step) in steps.iter().enumerate() {
+            if active.as_ref().is_some_and(|set| !set.contains(&i)) {
+                continue;
+            }
             if let Some(route) = through() {
                 if matches!(
                     step,
@@ -583,11 +638,19 @@ fn read(
             if matches!(
                 step,
                 Scalar::Zero(..) | Scalar::Bit(..) | Scalar::Test(..) | Scalar::Jump(..)
-            ) && ((bare && window.outputs.len() != 2)
-                || !step.lands(i).is_some_and(|(to, _)| to <= steps.len()))
+            ) && !conditional_exit(step, i, steps.len())
+                && match window.decision {
+                    Some(exits) => !step.lands(i).is_some_and(|(to, _)| {
+                        to > i && to <= steps.len() || exits.contains(&(4 * to))
+                    }),
+                    None => {
+                        (bare && window.outputs.len() != 2)
+                            || !step.lands(i).is_some_and(|(to, _)| to <= steps.len())
+                    }
+                }
             {
                 return Err(
-                    "a branch needs a loop proof and must stay in the selected range".into(),
+                    "expected a loop inside the range or a conditional exit excluded by the declaration".into(),
                 );
             }
             if matches!(step, Scalar::Break | Scalar::Ret)
@@ -603,6 +666,9 @@ fn read(
         }
         steps.push(Scalar::Ret);
         code.push(Insn::Ret);
+        if let Some([no, yes]) = window.decision {
+            steps.resize(no.max(yes) / 4 + 1, Scalar::Ret);
+        }
     }
     carries(&mut code, &mut steps);
     let far = |s: &Scalar| matches!(s, Scalar::Place(..));
@@ -711,10 +777,13 @@ fn read(
         })
         .max()
         .unwrap_or(0);
-    if window().is_some_and(|w| w.outputs.len() != result_words as usize) {
+    if window().is_some_and(|w| {
+        w.outputs.len() + usize::from(w.decision.is_some()) != result_words as usize
+    }) {
         return Err("expected one register per result word".into());
     }
     let mut needed = live(&steps, result_words);
+    let uses_flags = live_flags(&steps);
     let mut guesses = vec![Vec::new()];
     let mut tried = 0;
     let limit = part.flow.blocks.len() + WAYS;
@@ -732,6 +801,8 @@ fn read(
             steps: &steps,
             paces: &speeds,
             live: &needed,
+            uses_flags: &uses_flags,
+            incoming: BTreeMap::new(),
             heads: starts.clone(),
             scans: BTreeMap::new(),
             raws: &raws,
@@ -922,6 +993,13 @@ impl From<String> for Wrong {
     }
 }
 
+fn conditional_exit(step: Scalar, at: usize, count: usize) -> bool {
+    matches!(
+        step,
+        Scalar::Zero(..) | Scalar::Bit(..) | Scalar::Test(0..=13, _)
+    ) && step.lands(at).is_none_or(|(to, _)| to > count)
+}
+
 fn lands(steps: &[Scalar], at: usize) -> Option<(usize, bool)> {
     let step = steps[at];
     let inside = |&(to, always): &(usize, bool)| always || to < steps.len();
@@ -1017,6 +1095,29 @@ fn paces(steps: impl IntoIterator<Item = Scalar>) -> BTreeMap<Reg, i64> {
     all.collect()
 }
 
+fn live_flags(steps: &[Scalar]) -> Vec<bool> {
+    let mut live = vec![false; steps.len()];
+    loop {
+        let mut changed = false;
+        for i in (0..steps.len()).rev() {
+            if live[i] {
+                continue;
+            }
+            live[i] = match steps[i] {
+                Scalar::Choice(..) | Scalar::Also(..) | Scalar::Test(..) | Scalar::Carry(..) => {
+                    true
+                }
+                Scalar::Sum(_, _, true, ..) | Scalar::Logic(_, 3, ..) => false,
+                _ => nexts(steps, i).any(|to| live[to]),
+            };
+            changed |= live[i];
+        }
+        if !changed {
+            return live;
+        }
+    }
+}
+
 fn live(steps: &[Scalar], result_words: Reg) -> Vec<BTreeSet<Reg>> {
     let mut out = vec![BTreeSet::new(); steps.len()];
     loop {
@@ -1052,14 +1153,13 @@ fn live(steps: &[Scalar], result_words: Reg) -> Vec<BTreeSet<Reg>> {
 impl Walk<'_> {
     fn whole(&mut self, start: State, guess: &[usize]) -> Result<(), Wrong> {
         self.scans = self.scans();
-        if window().is_some()
-            && through().is_none()
+        if window().is_some_and(|w| w.through.is_none() && w.decision.is_none())
             && self.flow.bare
             && self
                 .steps
                 .iter()
                 .enumerate()
-                .any(|(i, s)| s.lands(i).is_some())
+                .any(|(i, s)| s.lands(i).is_some_and(|(to, _)| to < self.steps.len()))
             && (self.heads.is_empty() || self.scans.len() != self.heads.len())
         {
             return Err(Wrong::Not("a branch needs a loop proof".into()));
@@ -1102,6 +1202,7 @@ impl Walk<'_> {
         }
         let mut segment = Segment {
             offset: 4 * at,
+            comparison: self.incoming.remove(&k),
             ..Segment::default()
         };
         let end = self.flow.blocks[k].end.clone();
@@ -1148,26 +1249,41 @@ impl Walk<'_> {
             End::Return(..) if versioned() && self.exit(k, at, &state, &mut segment)? => {}
             End::Return(line, answers) => {
                 let count = answers.len();
-                let stop = self.run(at, state, memory, |i, step| i > at && step == Scalar::Ret)?;
+                let stop = self.run(segment.comparison, at, state, memory, |i, step| {
+                    i > at && step == Scalar::Ret
+                })?;
                 if let Some(&x) = stop.state.get(&0).filter(|_| !self.free) {
                     let lane = matches!(self.flow.node(x), Node::Lane(..));
                     if lane && answers.first() != Some(&x) {
                         return Err(Wrong::Not("the code returns a lane of a vector".into()));
                     }
                 }
-                if self.code.get(stop.at) != Some(&Insn::Ret) {
-                    return Err(Wrong::Not("a branch before the return".into()));
+                if let Some([no, yes]) = window().and_then(|w| w.decision) {
+                    if !self.free || count != 1 || ![no, yes].contains(&(4 * stop.at)) {
+                        return Err(Wrong::Not(
+                            "the path does not end at a selected exit".into(),
+                        ));
+                    }
+                    if at < stop.at {
+                        segment.code = self.code[at..stop.at].to_vec();
+                    }
+                    let bit = self.flow.constant(u64::from(4 * stop.at == yes));
+                    self.flow.blocks[k].end = End::Return(line, vec![bit]);
+                } else {
+                    if self.code.get(stop.at) != Some(&Insn::Ret) {
+                        return Err(Wrong::Not("a branch before the return".into()));
+                    }
+                    segment.code = self.code[at..=stop.at].to_vec();
+                    let given = (0..count as Reg).map(|r| {
+                        let reg = window().map_or(r, |w| w.outputs[r as usize]);
+                        stop.state.get(&reg).copied()
+                    });
+                    if let Some(all) = given.collect::<Option<Vec<_>>>().filter(|_| self.free) {
+                        self.flow.blocks[k].end = End::Return(line, all);
+                    }
                 }
-                segment.code = self.code[at..=stop.at].to_vec();
                 if let Some(last) = stop.memory.filter(|_| memory.is_some()) {
                     self.leaves_with(k, last);
-                }
-                let given = (0..count as Reg).map(|r| {
-                    let reg = window().map_or(r, |w| w.outputs[r as usize]);
-                    stop.state.get(&reg).copied()
-                });
-                if let Some(all) = given.collect::<Option<Vec<_>>>().filter(|_| self.free) {
-                    self.flow.blocks[k].end = End::Return(line, all);
                 }
                 if self.flow.bare {
                     self.told_of(k);
@@ -1185,10 +1301,13 @@ impl Walk<'_> {
                     0 | 1 => joints.first().copied(),
                     n => Some(joints[guess.next().ok_or(Wrong::More(n))?]),
                 };
-                let mut stop = self.run(at, state, memory, |i, _| match placed.or(joint) {
-                    Some(to) => i == to,
-                    None => !header || heads.contains(&i),
-                })?;
+                let mut stop =
+                    self.run(segment.comparison, at, state, memory, |i, _| {
+                        match placed.or(joint) {
+                            Some(to) => i == to,
+                            None => !header || heads.contains(&i),
+                        }
+                    })?;
                 if versioned()
                     && header
                     && placed.is_none()
@@ -1213,6 +1332,7 @@ impl Walk<'_> {
                 let sure = sure.into_iter().find(|s| self.flow.entails(&known, s.0));
                 if let Some((_, to)) = sure {
                     segment.sure = Some(to);
+                    self.keep_comparison(&segment, [to]);
                     self.open.push((to, at, state));
                 } else {
                     let before = segment.clone();
@@ -1223,6 +1343,7 @@ impl Walk<'_> {
                         Err(_) if self.chooses(at) => {
                             segment = before;
                             self.arms.extend([yes, no]);
+                            self.keep_comparison(&segment, [yes, no]);
                             self.open.push((no, at, state.clone()));
                             self.open.push((yes, at, state));
                         }
@@ -1286,7 +1407,7 @@ impl Walk<'_> {
         let begins = self.flow.repeats(k);
         let made = match self.split {
             Some(_) => Err(Wrong::Not("two slices may be the same".into())),
-            None => self.run(at, state.clone(), memory, |i, _| {
+            None => self.run(segment.comparison, at, state.clone(), memory, |i, _| {
                 (i != at || !begins) && cuts.contains(&i)
             }),
         };
@@ -1357,6 +1478,7 @@ impl Walk<'_> {
             let to = at + usize::from(matches!(self.steps[at], Scalar::Frame(true, _)));
             segment.code = self.code[at..to].to_vec();
             self.arms.extend([yes, no]);
+            self.keep_comparison(segment, [yes, no]);
             self.open.push((no, to, state.clone()));
             self.open.push((yes, to, state.clone()));
         }
@@ -1395,6 +1517,7 @@ impl Walk<'_> {
         terms.dedup();
         self.read_whole(k, &terms, &[]);
         self.typed(k, terms);
+        self.forward_comparison(own, to, stop.flags);
         self.open.push((own, to, stop.state));
         Ok(())
     }
@@ -1633,6 +1756,29 @@ impl Walk<'_> {
         out
     }
 
+    fn keep_comparison(&mut self, segment: &Segment, targets: impl IntoIterator<Item = usize>) {
+        if let Some(prior) = segment.comparison {
+            self.incoming
+                .extend(targets.into_iter().map(|to| (to, prior)));
+        }
+    }
+
+    fn forward_comparison(&mut self, k: usize, at: usize, flags: Option<Flags>) {
+        if self.uses_flags.get(at) != Some(&true) {
+            return;
+        }
+        if let Some(Flags::Compare {
+            a,
+            b,
+            ordered: true,
+            signed: true,
+            wide,
+        }) = flags
+        {
+            self.incoming.insert(k, Comparison { a, b, wide });
+        }
+    }
+
     fn taken(
         &mut self,
         at: usize,
@@ -1645,7 +1791,7 @@ impl Walk<'_> {
         let known = self.known.clone();
         if let Some(choice) = choice.filter(|_| self.offers(at)) {
             let choices = |_, step| matches!(step, Scalar::Choice(..));
-            let stop = self.run(at, state.clone(), memory, choices)?;
+            let stop = self.run(segment.comparison, at, state.clone(), memory, choices)?;
             let Some(&step @ Scalar::Choice(.., d, _, _)) = self.steps.get(stop.at) else {
                 return Err(Wrong::Not("a branch before a choice".into()));
             };
@@ -1664,9 +1810,10 @@ impl Walk<'_> {
                     },
                 );
             }
+            self.forward_comparison(choice.to, stop.at + 1, stop.flags);
             Ok(vec![(choice.to, stop.at + 1, state)])
         } else {
-            let stop = self.run(at, state.clone(), memory, |_, _| false)?;
+            let stop = self.run(segment.comparison, at, state.clone(), memory, |_, _| false)?;
             let step = self.steps[stop.at];
             let byte = 4 * stop.at;
             let (to, always) = lands(self.steps, stop.at).ok_or_else(|| {
@@ -1699,6 +1846,8 @@ impl Walk<'_> {
                 )));
             };
             segment.jumped = Some(far);
+            self.forward_comparison(near, stop.at + 1, stop.flags);
+            self.forward_comparison(far, to, stop.flags);
             let next = (near, stop.at + 1, stop.state.clone());
             Ok(vec![next, (far, to, stop.state)])
         }
@@ -2351,12 +2500,19 @@ impl Walk<'_> {
 
     fn run(
         &mut self,
+        comparison: Option<Comparison>,
         mut at: usize,
         mut state: State,
         mut memory: Option<Term>,
         done: impl Fn(usize, Scalar) -> bool,
     ) -> Result<Stop, Wrong> {
-        let mut flags = None;
+        let mut flags = comparison.map(|Comparison { a, b, wide }| Flags::Compare {
+            a,
+            b,
+            ordered: true,
+            signed: true,
+            wide,
+        });
         loop {
             let Some(&step) = self.steps.get(at) else {
                 return Err(Wrong::Not("the code runs over its end".into()));
@@ -3317,6 +3473,36 @@ mod tests {
             .zip(input)
             .all(|(a, b)| a.encode() == b.encode()));
         *steps.last().unwrap()
+    }
+
+    #[test]
+    fn flags_reach_both_successors_until_the_next_comparison() {
+        let compare = Insn::Cmp(0, 1).scalar().unwrap();
+        let select = Insn::Select(0, 2, 3, 11, false).scalar().unwrap();
+        let code = [
+            compare,
+            Scalar::Test(2, 16),
+            Scalar::Const(2, 3),
+            select,
+            Scalar::Ret,
+            Scalar::Const(3, 4),
+            compare,
+            select,
+            Scalar::Ret,
+        ];
+        assert_eq!(
+            live_flags(&code),
+            [false, true, true, true, false, false, false, true, false]
+        );
+        let jump = [Scalar::Jump(8), compare, select, Scalar::Ret];
+        assert_eq!(live_flags(&jump), [true, false, true, false]);
+        let back = [
+            compare,
+            select,
+            Scalar::Zero(true, false, 0, -4),
+            Scalar::Ret,
+        ];
+        assert_eq!(live_flags(&back), [false, true, true, false]);
     }
 
     #[test]

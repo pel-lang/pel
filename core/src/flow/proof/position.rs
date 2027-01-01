@@ -458,7 +458,7 @@ impl Positions {
     }
 
     pub(super) fn limit(&self, n: usize) -> String {
-        let n = super::super::adopt::through().map_or(n, |t| t.span);
+        let n = super::super::adopt::window_bound(n);
         match self.sites.is_empty() {
             true => format!("p + {n} < WORD"),
             false => "p + finish_offset < WORD".into(),

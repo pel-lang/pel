@@ -48,6 +48,22 @@ pub fn widen(a: i16, b: i32) -> i64 {
     return a - b;
 }
 
+pub fn ordered_bits(x: usize, y: usize) -> usize {
+    if x < y {
+        if (x as i64) < (y as i64) { return 1; }
+        return 2;
+    }
+    return 3;
+}
+
+pub fn ordered_values(x: i64, y: i64) -> usize {
+    if x >= y {
+        if (y as usize) <= (x as usize) { return 1; }
+        return 2;
+    }
+    return 3;
+}
+
 pub fn guarded(a: i64, b: i64) -> (i64, error) {
     if b == 0 || a / b > 0 { return (-1, 0); }
     return (a, 0);

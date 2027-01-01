@@ -1,4 +1,5 @@
 mod allocate;
+mod bounds;
 mod byte_plan;
 mod cache;
 mod columns;

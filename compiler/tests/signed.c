@@ -11,6 +11,8 @@ Result signed_word(W);
 Result signed_byte(W);
 I widen(I, I);
 Result guarded(I, I);
+W ordered_bits(W, W);
+W ordered_values(I, I);
 
 static void check(Result r, W value, W error, W op, I a, I b) {
     if (r.error != error || (!error && r.value != value)) {
@@ -29,6 +31,8 @@ static I extend(W n, W bits) {
 static void exercise(I a, I b) {
     __int128 x = a, y = b;
     W u = a, v = b;
+    if (ordered_bits(u, v) != (u < v ? (a < b ? 1 : 2) : 3)) exit(1);
+    if (ordered_values(a, b) != (a >= b ? (v <= u ? 1 : 2) : 3)) exit(1);
     __int128 wide[] = {x + y, x - y, x * y, y ? x / y : 0, y ? x % y : 0, -x};
     for (W op = 0; op < 6; ++op) {
         int div = op == 3 || op == 4;

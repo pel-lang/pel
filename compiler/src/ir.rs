@@ -1,4 +1,5 @@
 use crate::tree::{Binary, Effects, Endian, ResultType, Type, Unit, ZeroCount};
+use std::cmp::Ordering;
 use std::fmt::Write;
 
 pub type Value = usize;
@@ -62,19 +63,40 @@ impl Comparison {
         }
     }
 
-    pub fn test(self, a: u64, b: u64) -> bool {
+    fn matches(self, unsigned: Ordering, signed: Ordering) -> bool {
         match self {
-            Self::Eq => a == b,
-            Self::Ne => a != b,
-            Self::Lo => a < b,
-            Self::Hs => a >= b,
-            Self::Hi => a > b,
-            Self::Ls => a <= b,
-            Self::Lt => (a as i64) < b as i64,
-            Self::Ge => (a as i64) >= b as i64,
-            Self::Gt => (a as i64) > b as i64,
-            Self::Le => (a as i64) <= b as i64,
+            Self::Eq => unsigned.is_eq(),
+            Self::Ne => unsigned.is_ne(),
+            Self::Lo => unsigned.is_lt(),
+            Self::Hs => unsigned.is_ge(),
+            Self::Hi => unsigned.is_gt(),
+            Self::Ls => unsigned.is_le(),
+            Self::Lt => signed.is_lt(),
+            Self::Ge => signed.is_ge(),
+            Self::Gt => signed.is_gt(),
+            Self::Le => signed.is_le(),
         }
+    }
+
+    pub fn test(self, a: u64, b: u64) -> bool {
+        self.matches(a.cmp(&b), (a as i64).cmp(&(b as i64)))
+    }
+
+    pub fn assuming(self, known: Self) -> Option<bool> {
+        use Ordering::{Equal, Greater, Less};
+        let orders = [
+            (Equal, Equal),
+            (Less, Less),
+            (Greater, Greater),
+            (Less, Greater),
+            (Greater, Less),
+        ];
+        let mut possible = orders
+            .into_iter()
+            .filter(|&(u, s)| known.matches(u, s))
+            .map(|(u, s)| self.matches(u, s));
+        let first = possible.next()?;
+        possible.all(|v| v == first).then_some(first)
     }
 }
 

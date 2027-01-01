@@ -678,6 +678,17 @@ pub fn fill_and_read(key: &[u8], out: &mut [u8]) -> usize
                 with self.assertRaises(Rejected):
                     self.session.check(source, image=image(setup, compare, branch ^ 1))
 
+    def test_forwarded_comparisons_with_a_stack_bound(self):
+        for base in (0, 65536):
+            keys = " || ".join(f"x == {base + n}" for n in (31, 7, 11, 2, 19))
+            head = f"""fn contains(x: usize) -> bool stack 16
+    ensures result == true ==> ({keys}), result == false ==> !({keys})"""
+            with self.subTest(base=base):
+                self.session.check(f"{head} {{ return {keys}; }}".encode())
+                wrong = keys.replace(f"x == {base + 7}", f"x == {base + 8}")
+                with self.assertRaisesRegex(Rejected, "postcondition"):
+                    self.session.check(f"{head} {{ return {wrong}; }}".encode())
+
     def test_literal_matches(self):
         for name, source in (
             ("header", example("header")),

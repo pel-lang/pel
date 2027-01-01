@@ -156,6 +156,7 @@ pub fn call_window(src: &str, bytes: Vec<u8>, plan: &str, saved: &str) -> Result
             outputs,
             clobbers,
             through,
+            decision: None,
         },
         false,
     )

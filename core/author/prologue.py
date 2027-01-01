@@ -37,7 +37,10 @@ class Prologue:
     @classmethod
     def select(cls, plan):
         data = plan.caller.data[:plan.pc - plan.caller.offset]
-        room = plan.frame_bytes
+        return cls.read(data, plan.frame_bytes)
+
+    @classmethod
+    def read(cls, data, room):
         ops = tuple(decode_entry(w) for w, in struct.iter_unpack("<I", data))
         slots = []
         pointers = {31: 0}

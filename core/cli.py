@@ -94,7 +94,7 @@ def command_parser(argv=()):
             made.add_argument("--guide", type=Path, metavar="FILE.pel", help="supply loop invariants and control flow to the prover for --site or --site-list")
         if name in ("check", "verify"):
             made.add_argument("--from-entry", action="store_true",
-                              help="with --chain, include the caller's frame setup and slice arguments before the first call")
+                              help="prove the caller's frame setup and inputs for a linked decision or a chain of calls")
             ranges = made.add_mutually_exclusive_group()
             ranges.add_argument("--chain", nargs="+", metavar="NAME",
                                 help="supply CALLER and one or two linked helpers. With Pel source and --contract, name the source functions instead. One linked call needs --from-entry")

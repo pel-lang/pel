@@ -2195,6 +2195,17 @@ impl Writer<'_> {
         false
     }
 
+    fn comparison(&self, k: usize) -> Option<[String; 3]> {
+        let prior = self.code.segments[&k].comparison?;
+        let [a, b] = [prior.a, prior.b].map(|x| self.flow.show(x, &plain));
+        let sf = u8::from(prior.wide);
+        Some([
+            format!("z = ({a} = {b})"),
+            format!("c = ({b} <= {a})"),
+            format!("(nf <=> vf) = (turned_up {sf} {b} <= turned_up {sf} {a})"),
+        ])
+    }
+
     fn states(&mut self) {
         for k in self.flow.order.clone() {
             let segment = &self.code.segments[&k];
@@ -2219,6 +2230,9 @@ impl Writer<'_> {
                 });
             }
             facts.extend(self.kept().iter().map(|&r| same("u", "r", r)));
+            if let Some(flags) = self.comparison(k) {
+                facts.extend(flags);
+            }
             if self.gliding(k) {
                 facts.extend(self.lits("u").into_iter().map(|l| l.1));
             }
@@ -3611,10 +3625,12 @@ qed"#,
         if self.tall {
             self.ground(k, &mut machine);
         }
-        self.line("rewrite [shape]");
-        if self.quiet() {
-            self.hushed(k);
+        if let Some([z, c, _]) = self.comparison(k) {
+            self.line(format!("have zero_flag \"{z}\" {{ assumption }}\n  have carry_flag \"{c}\" {{ assumption }}\n  rewrite [shape, zero_flag, carry_flag]"));
+        } else {
+            self.line("rewrite [shape]");
         }
+        self.hushed(k);
         if let Some(rule) = self.manner.lift() {
             self.line(format!("apply {rule}"));
         }
@@ -3830,7 +3846,13 @@ qed"#,
                 }
                 Insn::Cmpi(..)
                     if !self.code.flat.is_empty()
-                        && foreign::reads_signed_flags(&code[i + 1..]) =>
+                        && (foreign::reads_signed_flags(&code[i + 1..])
+                            || self.flow.blocks[k].targets().iter().any(|to| {
+                                self.code
+                                    .segments
+                                    .get(to)
+                                    .is_some_and(|s| s.comparison.is_some())
+                            })) =>
                 {
                     self.general(k, m, i, at)?;
                 }
@@ -3865,7 +3887,11 @@ qed"#,
             i += 1;
         }
         if super::adopt::window().is_some() && matches!(self.flow.blocks[k].end, End::Return(..)) {
-            if offset + 4 * i != super::adopt::through().map_or(self.code.own, |t| t.leave) {
+            let pc = offset + 4 * i;
+            if !match super::adopt::window().and_then(|w| w.decision) {
+                Some(edges) => edges.contains(&pc),
+                None => pc == super::adopt::through().map_or(self.code.own, |t| t.leave),
+            } {
                 return Err("a return path ends outside the window".into());
             }
             self.line("apply leave");
@@ -3876,6 +3902,7 @@ qed"#,
             if segment.following == Some(to) {
                 let text = self.picked(to);
                 self.line(format!("{text}\n  unfold_at mine [part{to}_def]"));
+                self.hushed(to);
                 return self.run(to, m, 0, to, facts);
             }
             let whole = segment.jumped.is_none() && segment.choice.is_none();
@@ -5296,6 +5323,14 @@ qed"#,
         let g = m.names();
         let count = self.entries(to).len();
         let count = count + self.kept().len() + usize::from(self.link_address(to).is_some());
+        let flags = match self.code.segments[&to].comparison {
+            None => String::new(),
+            Some(prior) => {
+                let [a, b] =
+                    [prior.a, prior.b].map(|x| self.small(prior.wide, &flow.show(x, &named)));
+                format!(" {{ simp | assumption }} {{ simp | assumption }} {{ assumption | {{ apply compare_order {a} {b} }} }}")
+            }
+        };
         let fuel = if self.manner.fueled() {
             m.fueled(&[])
         } else {
@@ -5328,7 +5363,7 @@ qed"#,
             .get(&(k, to))
             .map_or_else(String::new, |rule| format!(" {{ {rule} }}"));
         premises.push_str(&format!(
-            " {{ apply arrive{to}{anchor}{next}{}{lits} {{ intro; {{ assumption | {{ apply saved >> assumption }} | {{ apply saved >> assumption }} | {{ ifs >> {{ arith | {{ apply saved >> assumption }} }} }} | {} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved >> assumption }} }} }}{soft} }} }}{} }}",
+            " {{ apply arrive{to}{anchor}{next}{}{flags}{lits} {{ intro; {{ assumption | {{ apply saved >> assumption }} | {{ apply saved >> assumption }} | {{ ifs >> {{ arith | {{ apply saved >> assumption }} }} }} | {} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved >> assumption }} }} }}{soft} }} }}{} }}",
             format!(" {{ {g}{{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption{shifted} }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }}{fuel} }}").repeat(count),
             m.still(&[], self.manner.fueled()),
             if self.tall {
@@ -5698,7 +5733,7 @@ define done{tag} (r:num -> num) (h:num -> num) s = ?{names} m. settles s (\u. {}
 
     fn close_window(&mut self) {
         let first = self.flow.order[0];
-        let n = super::adopt::through().map_or(self.code.own, |t| t.span);
+        let n = super::adopt::window_bound(self.code.own);
         let at = place(0);
         let known = self.known(first).texts(self.flow, &plain).len();
         let whole = self.whole();
@@ -5910,8 +5945,10 @@ impl Simulation {
             state: "u".into(),
             entry,
             memory,
-            flags: None,
-            low: false,
+            flags: segment
+                .comparison
+                .map(|p| (flow.show(p.a, &plain), flow.show(p.b, &plain))),
+            low: segment.comparison.is_some_and(|p| !p.wide),
             summed: None,
             joined: None,
             wraps: segment.wraps.clone(),

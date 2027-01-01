@@ -256,6 +256,98 @@ fn main() -> error {
             expected.write_text(other)
             self.assertFalse(json.loads(self.invoke(*verify, status=1).stdout)["accepted"])
 
+    def test_inlined_decision_in_the_default_program(self):
+        (self.work / "main.pel").write_text("""use process: argument_count;
+use io: write_all;
+
+struct Segment { begin: usize, end: usize, capacity: usize }
+
+fn valid(row: Segment) -> bool {
+    return row.begin < row.end && row.end <= row.capacity;
+}
+
+fn emit(data: &[u8], row: Segment) -> error with io {
+    if data.len() != 3 { return 6; }
+    if !valid(row) { return 4; }
+    if row.end > data.len() { return 5; }
+    return write_all(1, data[row.begin..row.end]);
+}
+
+fn main() -> error with io {
+    let stop = argument_count();
+    return emit("ABC", Segment { begin: 0, end: stop, capacity: 3 });
+}
+""")
+        program = self.work / "program"
+        self.invoke(PEL, "build", self.work, "-o", program)
+        for n in range(5):
+            good = 0 < n <= 3
+            result = self.invoke(program, *(["item"] * n), status=0 if good else 1)
+            self.assertEqual(result.stdout, b"ABC"[:n] if good else b"")
+
+        proof, declaration, location = [self.work / name for name in ("claim", "valid.peli", "site.json")]
+        name = "main.valid"
+        source = self.invoke(PEL, "define", self.work, name, "--exact-result").stdout
+        declaration.write_bytes(source)
+        check = (PEL, "check", self.work, name, "--expressions", "--program", program)
+        report = json.loads(self.invoke(*check, "--out", proof, "--json").stdout)
+        self.assertEqual(report["scope"], "linked-site")
+        self.assertTrue(report["component"]["accepted"])
+        self.assertEqual(report["function_status"], "open")
+        self.assertEqual(report["declaration"].encode(), source)
+        site = report["site"]
+        self.assertEqual(site["symbol"], "pel_local_emit")
+        self.assertEqual(set(site["output"]), {"true", "false"})
+        location.write_text(json.dumps(site))
+        verify = (PEL, "verify", proof, declaration, "--program", program, "--site", location, "--json")
+        result = json.loads(self.invoke(*verify, "--python").stdout)
+        self.assertTrue(result["accepted"] and result["python"])
+        self.assertEqual(result["receipt"], report["component"]["receipt"])
+        self.assertEqual(result["entry_status"], "assumed")
+        self.assertEqual(result["program_status"], "open")
+
+        entered = self.work / "from_entry"
+        checked = json.loads(self.invoke(*check, "--from-entry", "--out", entered, "--json").stdout)
+        self.assertEqual(checked["entry_status"], "proved")
+        self.assertEqual(checked["caller_status"], "open")
+        self.assertEqual(checked["program_status"], "open")
+        pinned = dict(site, entry={"inputs": [2], "frame": 16, "equals": {"x1": 3}})
+        self.assertEqual(checked["site"], pinned)
+        candidates = self.invoke(PEL, "sites", declaration, "--expressions", "--program", program,
+                                 "--from-entry", "--json")
+        self.assertEqual(json.loads(candidates.stdout)["proposals"], [pinned])
+        stronger = (PEL, "verify", entered, declaration, "--program", program, "--site", location, "--json")
+        unpinned = json.loads(self.invoke(*stronger, "--from-entry", status=1).stdout)
+        self.assertIn("pin the caller inputs", unpinned["reason"])
+        location.write_text(json.dumps(pinned))
+        self.assertFalse(json.loads(self.invoke(*verify, status=1).stdout)["accepted"])
+        replay = json.loads(self.invoke(*stronger, "--python").stdout)
+        self.assertTrue(replay["accepted"] and replay["python"])
+        self.assertEqual(replay["receipt"]["Predicate"], "entered")
+        self.assertEqual(replay["entry_status"], "proved")
+        for change in ({"inputs": [0]}, {"inputs": [False]}, {"equals": {"x1": 4}},
+                       {"equals": {"x2": 3}}, {"frame": 32}, {"frame": 0}):
+            with self.subTest(entry=change):
+                location.write_text(json.dumps(dict(pinned, entry=pinned["entry"] | change)))
+                self.assertFalse(json.loads(self.invoke(*stronger, status=1).stdout)["accepted"])
+
+        altered = bytearray(program.read_bytes())
+        altered[replay["program"]["at"] + 1] ^= 0x40
+        wrong, failed = self.work / "other", self.work / "failed"
+        wrong.write_bytes(altered)
+        location.write_text(json.dumps(dict(pinned, program=identity(wrong)["sha256"])))
+        self.invoke(PEL, "check", declaration, "--program", wrong, "--site", location,
+                    "--out", failed, "--json", status=1)
+        self.assertFalse(failed.exists())
+
+        yes, no = site["output"]["true"], site["output"]["false"]
+        for output in ({"true": no, "false": yes}, {"true": no, "false": no},
+                       {"true": len(program.read_bytes()), "false": min(yes, no)},
+                       {"true": yes, "false": False}, {"one": yes, "false": no}):
+            with self.subTest(output=output):
+                location.write_text(json.dumps(dict(site, output=output)))
+                self.assertFalse(json.loads(self.invoke(*verify, status=1).stdout)["accepted"])
+
     def test_record_predicate_follows_the_compiled_layout(self):
         types = self.work / "pricing.pel"
         layout = """struct Rate { code: u16, retry: u8, cost: u32 }

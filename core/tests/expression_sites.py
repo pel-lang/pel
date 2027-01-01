@@ -17,7 +17,7 @@ from verify import Rejected
 
 
 def declaration(names, *rules, kind="usize"):
-    return SimpleNamespace(stack="0", releases=[], acts=[], tables=[], ghosts=[], cleared=[], macos=False,
+    return SimpleNamespace(stack="0", known={}, releases=[], acts=[], tables=[], ghosts=[], cleared=[], macos=False,
                            parameters=[(name, kind) for name in names], row={"results": [kind] * len(rules)},
                            ensures=rules)
 
@@ -137,6 +137,52 @@ def bytewise(text=BYTE_TESTS):
 
 
 class ExpressionSites(unittest.TestCase):
+    def test_disjoint_comparisons_use_the_unsigned_word_domain(self):
+        words = [0xD1002C01, 0xF100043F, 0x54000068, 0xA94153F3, 0xFFFFFFFF,
+                 0xF100801F, 0x54FFFFA0, 0xD65F03C0]
+        for rule in ("k == 32 || k == 11 || k == 12", "11 <= k && k < 13 || k == 32"):
+            page = indexed([("k", "usize")], "result == (" + rule + ")", results=["bool"])
+            self.assertEqual(matches(page, words), [(0, 28, [0], {"false": 28, "true": 12})])
+        for index, bit in ((0, 1 << 10), (1, 1 << 10), (2, 1), (6, 1), (6, 1 << 5)):
+            changed = words.copy()
+            changed[index] ^= bit
+            self.assertFalse(matches(page, changed))
+
+    def test_shifted_comparison_handles_both_sides_of_zero(self):
+        from author.decision_sites import WORD, _taken
+
+        values = [0, 1, 5, 8, 9, WORD - 9, WORD - 2, WORD - 1]
+        for limit in values:
+            for shift in (-9, 0, 5, 9):
+                for x in {*values, (limit + shift) % WORD, (limit + shift - 1) % WORD}:
+                    result = (x - shift) % WORD
+                    for cond, wanted in ((0, result == limit), (2, result >= limit), (8, result > limit)):
+                        for invert in (0, 1):
+                            spans = _taken(cond ^ invert, limit, shift)
+                            self.assertEqual(any(lo <= x < hi for lo, hi in spans), wanted ^ bool(invert))
+
+    def test_branch_results_from_record_loads(self):
+        words = [0xA9400440, 0xF9400842, compare(0, 1), 0x54000082,
+                 compare(1, 2), 0x9A9F87E2, 0xB5000042, 0xD65F03C0, 0xD65F03C0]
+        page = indexed([("r", "&[u64; 3]")], "result == (r[0] < r[1] && r[1] <= r[2])", results=["bool"])
+        for platform, file, prefix in FORMATS:
+            with self.subTest(platform=platform):
+                program = file([(prefix + "bounded", code([0, *words]))])
+                site, = proposals(program, page)
+                self.assertEqual((site["offset"], site["bytes"], site["inputs"]), (4, 28, [2]))
+                self.assertEqual(site["output"], {"false": 32, "true": 36})
+                picked = Site.select(program, page, json.dumps(site).encode())
+                self.assertEqual(picked.decision, (28, 32))
+        for index, bit in ((3, 1), (6, 1 << 24), (1, 1 << 10)):
+            other = words.copy()
+            other[index] ^= bit
+            self.assertFalse(matches(page, other))
+
+    def test_a_disjunction_can_take_the_earlier_exit(self):
+        words = [0xF1001C7F, 0x54000060, 0xF1002C7F, 0x54000041, 0xD65F03C0, 0xD65F03C0]
+        page = indexed([("key", "usize")], "result == (key == 7 || key == 11)", results=["bool"])
+        self.assertEqual(matches(page, words), [(0, 16, [3], {"true": 16, "false": 20})])
+
     def test_bytewise_conjunction_matches_the_loaded_little_endian_bytes(self):
         words = [*PACKED_READ[:-1], 0x1A9F17FB]
         for platform, file, prefix in FORMATS:

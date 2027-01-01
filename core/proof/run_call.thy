@@ -89,19 +89,3 @@ proof
   exists "u" "z'" "c'" "m" "nf'" "vf'"
   unfold_at path [h15]; conjs >> { assumption | { apply h11 >> assumption } }
 qed
-
-theorem run_reload: !image h p W m.
-  loaded image h p ==> untouched W p (p + extent image) ==>
-  (!q. ~W q ==> m q = h q) ==> loaded image m p
-proof
-  apply bytes_induct
-  { intro; simp [loaded_def] }
-  intro; unfold_at h2 [loaded_def]; unfold_at h3 [untouched_def, extent_def]
-  unfold [loaded_def]; split
-  { have same "m p = h p" { apply h4; apply h3 >> arith }
-    rewrite [same]; assumption }
-  apply h1 "h" "p + 1" "W" "m"
-    { assumption }
-    { unfold [untouched_def]; intro; apply h3 "q" >> { arith | assumption } }
-    { assumption }
-qed

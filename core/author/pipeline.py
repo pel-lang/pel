@@ -14,7 +14,7 @@ RULES = ROOT / "core/proof"
 
 
 def prelude():
-    return (RULES / "pipeline.thy").read_bytes() + b"\n" + (RULES / "layout.thy").read_bytes()
+    return b"\n".join((RULES / f"{name}.thy").read_bytes() for name in ("confined", "pipeline", "layout"))
 
 
 @dataclass(frozen=True)
@@ -318,7 +318,7 @@ qed
             flow = prefix_map.forwarding(left, right, goal)
             imports = left + right + self.images()
             script = flow + self.code()
-            parts = ("packing", "pass_input", "run_call", "run_pass", "join_layout", "run_pair")
+            parts = ("packing", "pass_input", "run_call", "run_frame", "run_pass", "join_layout", "run_pair")
             if self.setup:
                 script += self.setup.theorem(self)
                 parts += ("run_setup",)

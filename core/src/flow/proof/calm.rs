@@ -149,6 +149,9 @@ qed"#,
     }
 
     pub(super) fn hushed(&mut self, k: usize) {
+        if !self.quiet() {
+            return;
+        }
         let segment = &self.code.segments[&k];
         let (offset, code) = (segment.offset, segment.code.clone());
         for (i, op) in code.iter().enumerate() {
