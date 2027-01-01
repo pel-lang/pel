@@ -338,6 +338,25 @@ fn main() -> error {
         self.assertEqual(check["declaration"], report["declaration"])
         self.assertEqual(check["component"]["object"], report["object"])
 
+    def test_result_declaration_preserves_snapshot_as_a_parameter(self):
+        (self.work / "main.pel").write_text("""pub fn after(points: &[usize], snapshot: usize) -> usize
+    requires forall k in 1..points.len(): points[k - 1] <= points[k]
+{
+    for i in 0..points.len() {
+        if points[i] > snapshot { return i; }
+    }
+    return points.len();
+}
+fn main() -> error {
+    let mut points = local_array[usize](1);
+    return after(points, 0);
+}
+""")
+        claim = self.invoke(PEL, "define", self.work, "after", "--exact-result").stdout
+        self.assertIn(b"snapshot: usize", claim)
+        self.assertIn(b"points[result] > snapshot", claim)
+        self.assertIn(b"points[j] <= snapshot", claim)
+
     def test_project_inspection_handles_missing_claims_and_rejects_bad_inputs(self):
         root = ROOT / "examples/records"
         for command in ("define", "goals"):

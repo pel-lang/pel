@@ -157,13 +157,16 @@ pub(super) fn clauses(
         let value = updates::element(g, it, entry, &hi, out, dest)?;
         let rhs = value.term.at(c, &name);
         let target = &c.names[dest];
-        return Derived::new(vec![
+        let mut clauses = vec![
             format!("result == {end}"),
             format!("forall {name} in 0..{end}: {target}[{name}] == {rhs}"),
-            format!(
+        ];
+        if !updates::byte_adjustment(g, &hi.term, &value.term) {
+            clauses.push(format!(
                 "forall {name} in {end}..{target}.len(): {target}[{name}] == old({target}[{name}])"
-            ),
-        ]);
+            ));
+        }
+        return Derived::new(clauses);
     }
     let first = lo.term.display(c);
     let (hit, action) = predicate(g, it, &mut entry, out)?;

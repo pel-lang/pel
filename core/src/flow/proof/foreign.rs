@@ -107,7 +107,8 @@ struct Tested {
 }
 
 fn unsigned() -> String {
-    let logic = "{ assumption | arith | { split >> arith } | { intro; arith } | simp }";
+    let logic =
+        "{ assumption | arith | { split >> arith } | { intro; arith } | { diffs; arith } | simp }";
     format!("{{ {{ rewrite [unsigned_flags]; {logic} }} | {{ simp [aholds_def, or_both, xor_both]; {logic} }} }}")
 }
 
@@ -1086,6 +1087,9 @@ impl Writer<'_> {
             Scalar::Quads(size, load, regs, n, spot) => {
                 let text = op.term();
                 return self.quads(m, (i, at), &plan, &text, (size, load, regs), (n, spot));
+            }
+            Scalar::StoreLane(lane, t, n, by) => {
+                return self.store_lane(m, (i, at), &plan, lane, [t, n, by]);
             }
             Scalar::Group(group, n, spot) => {
                 return self.group(m, (i, at), &plan, &op.term(), group, (n, spot));

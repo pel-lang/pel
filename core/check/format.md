@@ -30,7 +30,7 @@ The target and policy digests fix the interpretation of every name.
 
 | File | Contents |
 | --- | --- |
-| `body.bin` | Little-endian AArch64 instructions, a positive multiple of four bytes below 1 MiB |
+| `body.bin` | Little-endian AArch64 instructions or the region records described below. The complete file is a positive multiple of four bytes below 1 MiB |
 | `000.holproof` through `063.holproof` | One to 64 proof files numbered from zero without gaps |
 
 The directory contains exactly these regular files. Each proof file,
@@ -286,12 +286,12 @@ of replaying the proof. `Files` and `Steps` include the four local proofs.
 
 ## Linked images
 
-For one `--verify` request, both verifiers accept either of the following
+For one `--verify` request, both verifiers accept one of the following
 options in place of `--image FILE`. Supply a little-endian ARM64 ELF
 executable or shared object with a symbol table, or an unstripped ARM64
 Mach-O executable. Omit the leading underscore added by Mach-O.
 
-For a single linked symbol, a name starts with an ASCII letter or underscore.
+For `--linked` and `--regions`, a name starts with an ASCII letter or underscore.
 Digits are allowed after the first character. A dot can separate nonempty
 components, including numeric ones. Names are at most 255 bytes. The reader
 compares each literal byte. A period in a name has no pattern meaning.
@@ -307,18 +307,47 @@ Interval and predicate names retain their ordinary identifier syntax.
   the first `SPLIT` bytes and the second covers the remainder. The receipt
   records `FirstSymbol`, `SecondSymbol` and numeric `Split`. It omits
   `Symbol`. This option is unavailable in verification sessions.
+- `--regions PROGRAM NAME1,NAME2,...` checks 1 to 32 distinct symbols
+  in increasing virtual address order. Supply the comma-separated names
+  as one argument without spaces. Each name selects one record in
+  `body.bin`, in order. This option is unavailable in verification sessions.
 
 Each name must identify a unique definition. The two names in an interval
 must differ. The reader compares each proved slice at the symbol address in
 both the text section and the executable, nonwritable file mapping. ELF
-function sizes must match the slices. On Mach-O the proof and any supplied
-split determine how many bytes to check.
+function sizes must match the slices. On Mach-O the proved image, region
+lengths or interval split determine how many bytes to check.
 
-For either option, `Linked` is the digest of the entire file and
-`Platform` identifies the target. The interval fields describe physical
-layout only. Any claim about an execution entry point must come from
+For all three options, `Linked` is the digest of the entire program file and
+`Platform` identifies the target. The placement fields describe layout
+only. Any claim about an execution entry point must come from
 the selected predicate. Verification makes no claim about other functions,
 loader behavior or changes to memory at run time.
+
+### Region records
+
+For `--regions`, concatenate the following fields for each selected symbol.
+There is no count, padding, name or trailing data in the file.
+
+| Field | Encoding |
+| --- | --- |
+| Offset | Unsigned 32-bit little-endian byte distance from the first selected symbol's virtual address |
+| Bytes | Unsigned 32-bit little-endian length of the code in bytes |
+| Code | Exactly `Bytes` bytes at this symbol |
+
+The first offset is zero. Each offset and length is a multiple of four.
+Lengths are positive. The next offset must be at least the previous
+offset plus its length. The reader checks every address difference against
+the same program. Gaps between selected regions are unrestricted. Each
+mapping is checked separately, so file offsets may differ from virtual
+displacements or refer to shared bytes. With `--still` the reader checks
+the instructions of each region and skips the record headers.
+
+The selected predicate receives the complete encoding, including the
+offsets and lengths. The receipt's `Image` and `Bytes` cover that encoding.
+Its `Regions` array contains an object for each record in selection order
+with the string `Symbol` and numeric `Offset` and `Bytes`. The top level
+omits `Symbol`, `FirstSymbol`, `SecondSymbol` and `Split`.
 
 ## Verification sessions
 

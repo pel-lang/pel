@@ -151,13 +151,59 @@ func (j *judgments) add(key [32]byte, r receipt) {
 	j.next = (j.next + 1) % len(j.keys)
 }
 
+type revision struct {
+	admitted frozen
+	proofs   *obligations
+	bytes    int
+}
+
 type session struct {
 	revisions bool
-	previous  *obligations
+	history   []revision
 	linked    judgments
 	model     []*checked
 	recent    []*checked
 	scratch   tables
+}
+
+func (s *session) previous(admitted frozen) *obligations {
+	for _, r := range s.history {
+		if r.admitted.equal(admitted) {
+			return r.proofs
+		}
+	}
+	if len(s.history) > 0 {
+		return s.history[0].proofs
+	}
+	return nil
+}
+
+func (s *session) rememberRevision(admitted frozen, proofs *obligations) {
+	if proofs == nil {
+		s.history = nil
+		return
+	}
+	size := proofs.source + proofs.size + 128*(len(proofs.signature)+len(proofs.types))
+	size += 48*cap(admitted.nodes) + 8*cap(admitted.ends)
+	for _, n := range admitted.nodes {
+		size += len(n.name)
+	}
+	budget := 48<<20 - size
+	if budget < 0 {
+		s.history = nil
+		return
+	}
+	next := []revision{{admitted, proofs, size}}
+	for _, r := range s.history {
+		if len(next) == 8 {
+			break
+		}
+		if r.bytes <= budget && !r.admitted.equal(admitted) {
+			next = append(next, r)
+			budget -= r.bytes
+		}
+	}
+	s.history = next
 }
 
 func init() { deliveryCommand = receive }
@@ -259,6 +305,7 @@ func (s *session) find(i int, key [32]byte) *checked {
 func (s *session) remember(i int, n *checked) {
 	if i < modelFiles {
 		s.model = append(s.model[:i], n)
+		s.history = nil
 		return
 	}
 	if len(s.recent) >= 24+2*mostPieces {
@@ -425,8 +472,10 @@ func (s *session) replay(files []object, r *receipt) (nodes []*checked) {
 		} else {
 			st := &state{axioms: map[string]bool{}, tables: s.scratch}
 			var partial reuse
+			var admitted frozen
 			if s.revisions && role == pieceRole {
-				partial.old = s.previous
+				admitted = parents[modelFiles].defs["admitted"]
+				partial.old = s.previous(admitted)
 				partial.sequence = true
 				st.digest = file.SHA256
 				st.reuse = &partial
@@ -438,7 +487,7 @@ func (s *session) replay(files []object, r *receipt) (nodes []*checked) {
 			s.scratch = st.tables
 			s.remember(i, n)
 			if st.reuse != nil {
-				s.previous = partial.next
+				s.rememberRevision(admitted, partial.next)
 				r.Obligations += partial.count
 				r.ReusedObligations += partial.hits
 				r.ReusedSteps += partial.saved

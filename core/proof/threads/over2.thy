@@ -61,8 +61,8 @@ theorem wpair_side: !l. (!k t u n a A r z c p h nf vf. wpair l k t u n a A anywh
   (!k t u n a B r z c p h nf vf. wpair l k t u n a anywhere B r z c p h nf vf = wpair l k t u n a anywhere anywhere r z c p h nf vf)
 proof intro; cases "l = 1" { right; intro; simp [wpair_def, h1] } { left; intro; simp [wpair_def, h1] } qed
 
-theorem wmoved_side: !l. (!k t n a v A r z c p h nf vf. wmoved l k t n a v A anywhere r z c p h nf vf = wmoved l k t n a v anywhere anywhere r z c p h nf vf) \/
-  (!k t n a v B r z c p h nf vf. wmoved l k t n a v anywhere B r z c p h nf vf = wmoved l k t n a v anywhere anywhere r z c p h nf vf)
+theorem wmoved_side: !l. (!k t lane n a v A r z c p h nf vf. wmoved l k t lane n a v A anywhere r z c p h nf vf = wmoved l k t lane n a v anywhere anywhere r z c p h nf vf) \/
+  (!k t lane n a v B r z c p h nf vf. wmoved l k t lane n a v anywhere B r z c p h nf vf = wmoved l k t lane n a v anywhere anywhere r z c p h nf vf)
 proof intro; cases "l = 1" { right; intro; simp [wmoved_def, h1] } { left; intro; simp [wmoved_def, h1] } qed
 
 theorem wmore_side: !l. (!b g k y t n a v A r z c p h nf vf. wmore l b g k y t n a v A anywhere r z c p h nf vf = wmore l b g k y t n a v anywhere anywhere r z c p h nf vf) \/
@@ -84,6 +84,7 @@ proof
   repeat { { intro; left; intro; rewrite [wgo_def, wgo_def]; simp } |
     { intro; note w wmem_side "x0"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } | { intro; note w wmoved_side "x0"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } |
     { intro; note w wmem_side "x1"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } | { intro; note w wmoved_side "x1"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } |
+    { intro; left; intro; simp [wgo_def, wmoved_def] } |
     { intro; note w wpair_side "x0"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } | { intro; note w wpaired_side "x0"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } |
     { intro; note w wpair_side "x1"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } | { intro; note w wpaired_side "x1"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } |
     { intro; note w wmore_side "x2"; cases w { left; intro; rewrite [wgo_def, wgo_def, h1] } { right; intro; rewrite [wgo_def, wgo_def, h1] } } |

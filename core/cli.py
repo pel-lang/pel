@@ -90,9 +90,11 @@ def command_parser():
                                    epilog=intro + "\n\n" + "\n".join("  " + e for e in example),
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
         if name == "check":
+            made.add_argument("--from-proofs", nargs=2, type=Path, metavar=("FIRST", "SECOND"), help="reuse two component proof directories in call order with --chain")
             made.add_argument("--guide", type=Path, metavar="FILE.pel", help="supply loop invariants and control flow to the prover for --site or --site-list")
         if name in ("check", "verify"):
             ranges = made.add_mutually_exclusive_group()
+            ranges.add_argument("--chain", nargs=3, metavar=("CALLER", "FIRST", "SECOND"), help="check a filter and update from the first call through the second return in --program")
             ranges.add_argument("--site", action="append", type=Path, metavar="FILE.json", help="check an instruction range and register mapping in --program, repeat for more ranges against the same declaration")
             ranges.add_argument("--site-list", action=SiteList, type=Path, metavar="FILE.json", help="check a JSON array of sites in order against the same declaration and --program")
             made.add_argument("--infer-stack", action="store_true", help="with --execution, compute a missing stack bound from your local source and keep a declared bound")

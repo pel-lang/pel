@@ -110,7 +110,13 @@ impl Flow {
             guards: vec![],
             goal: Fact(now, Cmp::Eq, then),
         }];
-        for clause in self.ensures.clone() {
+        let goals = self
+            .ensures
+            .iter()
+            .chain(&self.asked)
+            .cloned()
+            .collect::<Vec<_>>();
+        for clause in goals {
             let Some((i, start, stop)) = clause.bound else {
                 continue;
             };
@@ -124,11 +130,12 @@ impl Flow {
                 _ => None,
             };
             if let Some(offset) = read(claim.goal.0).or_else(|| read(claim.goal.2)) {
-                let in_range = Claim {
-                    goal: Fact(offset, Cmp::Lt, total),
-                    ..claim.clone()
-                };
-                claims.push(in_range);
+                if cursor != total || self.node(offset) != Node::Param(i) {
+                    claims.push(Claim {
+                        goal: Fact(offset, Cmp::Lt, total),
+                        ..claim.clone()
+                    });
+                }
                 claims.push(claim);
             }
         }
@@ -144,6 +151,7 @@ pub(super) struct Scan {
     broadcasts: BTreeSet<(Reg, u64)>,
     block: Option<usize>,
     checks_only: bool,
+    updates: bool,
     fold: Option<(Reg, u64)>,
     prefix: Option<Prefix>,
     bounds: Vec<(Reg, u64)>,
@@ -162,9 +170,7 @@ impl Walk<'_> {
         if !self.flow.bare
             || sig.buffers.is_empty()
             || sig.has_writes()
-                && (self.heads.len() != 1
-                    || sig.buffers.len() != 1
-                    || sig.buffers[0].unit != crate::model::Unit::BYTE)
+                && (sig.buffers.len() != 1 || sig.buffers[0].unit != crate::model::Unit::BYTE)
             || !sig.twins.is_empty()
             || !sig.returned.is_empty()
             || !(1..=2).contains(&self.flow.answers)
@@ -178,6 +184,15 @@ impl Walk<'_> {
             .copied()
             .filter_map(|head| Some((head, self.scan(head)?)))
             .collect::<BTreeMap<_, _>>();
+        if sig.has_writes() && self.heads.len() > 1 {
+            let mut all = scans.values();
+            if scans.len() != self.heads.len()
+                || !all.next_back().is_some_and(|s| s.updates)
+                || !all.all(|s| s.checks_only)
+            {
+                return BTreeMap::new();
+            }
+        }
         let bounds = scans
             .values()
             .filter(|s| s.prefix.is_some())
@@ -202,15 +217,16 @@ impl Walk<'_> {
         if cycle.intersection(&self.heads).count() != 1 {
             return None;
         }
-        let updates = self.law.signature.has_writes();
+        let mut updates = false;
         let mut changed = BTreeSet::new();
         for &i in &cycle {
             let step = self.steps[i];
             match step {
-                Scalar::Memory(0, 0, ..) if updates => {}
+                Scalar::Memory(0, 0, ..) if self.law.signature.has_writes() => updates = true,
                 Scalar::Memory(_, 0, ..)
                 | Scalar::Pair(_, false, ..)
-                | Scalar::Quads(_, false, ..) => return None,
+                | Scalar::Quads(_, false, ..)
+                | Scalar::StoreLane(..) => return None,
                 _ => {}
             }
             changed.extend(step.written());
@@ -237,11 +253,16 @@ impl Walk<'_> {
                     registers: vec![cursor, total],
                     fold: Some((stop, stride)),
                     prefix: Some(prefix),
+                    updates,
                     ..Scan::default()
                 });
             }
         }
-        if updates {
+        if updates
+            && (self.flow.answers != 1
+                || registers.len() != 1
+                || self.stride(head, &cycle, registers[0]) != Some(1))
+        {
             return None;
         }
         if self.flow.answers == 2 {
@@ -272,7 +293,7 @@ impl Walk<'_> {
                 ..Scan::default()
             });
         };
-        let checks_only = self.checks_only(&cycle, cursor);
+        let checks_only = !updates && self.checks_only(&cycle, cursor);
         let paced = paces(cycle.iter().map(|&i| self.steps[i]));
         let mut limits = BTreeSet::new();
         let mut broadcasts = BTreeSet::new();
@@ -303,10 +324,51 @@ impl Walk<'_> {
             broadcasts,
             block: None,
             checks_only,
+            updates,
             fold: None,
             prefix: None,
             bounds: Vec::new(),
         })
+    }
+
+    pub(super) fn cursor_facts(&mut self, k: usize) {
+        if self.scans.is_empty() || !self.law.signature.has_writes() {
+            return;
+        }
+        let Some(h) = self.flow.blocks[k].above else {
+            return;
+        };
+        let [id] = self.flow.blocks[h].params[..] else {
+            return;
+        };
+        let cursor = self.flow.term(Node::Param(id));
+        let first = self.flow.blocks[k].items.len();
+        let region = self.law.signature.buffers[0].region;
+        let old = self.flow.term(Node::Memory);
+        let byte = self.flow.term(Node::Load(old, region, cursor, Size::Byte));
+        self.read_whole(k, &[byte], &[]);
+        for (line, claim) in self.flow.blocks[h].stated.clone() {
+            let Some((j, lo, hi)) = claim.bound else {
+                continue;
+            };
+            if !claim.guards.is_empty()
+                || !self.flow.entails(&self.known, Fact(lo, Cmp::Le, cursor))
+                || !self.flow.entails(&self.known, Fact(cursor, Cmp::Lt, hi))
+            {
+                continue;
+            }
+            let fact = self
+                .flow
+                .replace_fact(claim.goal, &BTreeMap::from([(j, cursor)]));
+            self.flow.blocks[k]
+                .items
+                .push(Item::Need(line, Reason::Assertion, fact.into()));
+        }
+        self.known.extend(
+            self.flow.blocks[k].items[first..]
+                .iter()
+                .filter_map(Item::fact),
+        );
     }
 
     pub(super) fn loop_edge(
@@ -466,7 +528,7 @@ impl Walk<'_> {
                     facts.push(Fact(p, Cmp::Le, upper));
                 }
             }
-            let mut stated = if scan.fold.is_some() {
+            let mut stated = if scan.fold.is_some() || self.law.signature.has_writes() {
                 self.flow.blocks[self.flow.order[0]].stated.clone()
             } else {
                 Vec::new()
@@ -498,12 +560,6 @@ impl Walk<'_> {
             if let Some(prefix) = scan.prefix {
                 let expected = prefix.at(self.flow, p);
                 stated.push((line, Fact(terms[1], Cmp::Eq, expected).into()));
-                if self.law.signature.has_writes() {
-                    let region = self.law.signature.buffers[0].region;
-                    let current = self.flow.renew_memory(k, line, None);
-                    let claims = self.flow.selected_prefix(region, current, p, terms[1]);
-                    stated.extend(claims.into_iter().map(|claim| (line, claim)));
-                }
             } else if scan.fold.is_some() {
                 let goals = self.flow.ensures.clone();
                 for clause in goals {
@@ -531,6 +587,13 @@ impl Walk<'_> {
                     let invariant = self.flow.finished(&goal, &[hi], memory);
                     stated.push((line, invariant));
                 }
+            }
+            if scan.updates {
+                let region = self.law.signature.buffers[0].region;
+                let current = self.flow.renew_memory(k, line, None);
+                let total = terms.get(1).copied().unwrap_or(p);
+                let claims = self.flow.selected_prefix(region, current, p, total);
+                stated.extend(claims.into_iter().map(|claim| (line, claim)));
             }
             let block = &mut self.flow.blocks[k];
             block.end = end;

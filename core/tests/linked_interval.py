@@ -17,11 +17,11 @@ FUNCTION = bytes.fromhex("1f2003d5 c0035fd6")
 BODY = FUNCTION * 2
 
 
-def literal_proof(directory):
+def literal_proof(directory, body=BODY):
     claim, package = directory / "claim", directory / "package"
     claim.mkdir()
     package.mkdir()
-    literal = "".join(f"Byte {n} (" for n in BODY) + "End" + ")" * len(BODY)
+    literal = "".join(f"Byte {n} (" for n in body) + "End" + ")" * len(body)
     theories = ROOT / "prover/theories"
     with closing(Worker(BIN / "pel-prover", "--worker")) as worker:
         prover = Prover(worker, directory)
@@ -45,7 +45,7 @@ proof rewrite [literal_def, expected_def, tested_def] qed
         node, _ = prover.build("candidate", deps, [text.encode()], "identity")
         (package / "000.holproof").write_bytes(node.path.read_bytes())
     (claim / "predicate").write_text("literal\n")
-    (package / "body.bin").write_bytes(BODY)
+    (package / "body.bin").write_bytes(body)
     return claim, package
 
 

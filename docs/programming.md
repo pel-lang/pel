@@ -931,6 +931,37 @@ proof leaves the code runnable. Other entries and copies remain open.
 See [independent replay](replay.md#check-a-linked-interval) for the machine
 assumptions and how to choose the statement without the author's files.
 
+### Passing a shorter slice to a second function
+
+The [digits program](../examples/digits/README.md) filters a byte slice,
+then converts the retained values to ASCII. A proof for the conversion
+alone assumes a bound on each byte. The combined proof establishes that
+bound using the first function's contract, checks the slice length and
+follows both direct calls in the linked program.
+
+Use `pel check RESULT.peli --program FILE --chain CALLER FIRST SECOND
+--from-proofs FIRST_PROOF SECOND_PROOF --out DIR`. Supply the three
+linked symbol names in call order. Their positions in the executable
+can differ from that order, and unrelated functions may lie between
+them. Use `pel verify DIR RESULT.peli --program FILE --chain CALLER FIRST
+SECOND --python` to replay the result with both readers.
+
+`RESULT.peli` describes the entire buffer transformation from the first
+call instruction to the return from the second call. Its name describes
+the operation and need not appear in the executable. The current producer
+handles a stable byte filter with a recursive count followed by a
+length-preserving update of that prefix. Each component bundle must
+include its declaration and match the corresponding linked function.
+
+The command shows which saved registers must hold the base and length
+at the first call. Entry with those values and the declared inputs is
+an assumption. The proof requires each call to enter the selected
+function and stay inside it until its first return. Between calls,
+control must stay in the intervening instructions until the second
+call. At that point the slice has its original base, its new length
+and only bytes accepted by the filter. The rest of the caller and
+the program's I/O remain open.
+
 ### Checking a local function
 
 A public function takes its usual name. For a local function use
@@ -1226,6 +1257,13 @@ up. Its index is the number of earlier bytes that passed the test. The
 declaration also specifies the return value and preserves every byte
 from that position to the end. The checker can prove these properties
 without a loop annotation in the program.
+
+On AArch64 the compiler can use vector instructions for comparisons with
+an integer literal. For example, `if byte >= 160` keeps the high readings
+in a stream of samples. The same declaration applies whether the compiled
+loop processes one byte or many at a time. A comparison such as
+`byte < 256` stays in the proposed declaration even if the compiler uses
+the range of a byte to simplify the test.
 
 Review the proposed equations just as you would a handwritten declaration.
 Independent replay checks the machine code

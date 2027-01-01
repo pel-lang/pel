@@ -3,6 +3,7 @@ mod batches;
 mod blend;
 mod call;
 pub(super) mod calm;
+pub(super) mod compact;
 pub(super) mod crew;
 pub mod events;
 mod fields;
@@ -5485,6 +5486,12 @@ qed"#,
                 };
                 write!(proofs, "{{ {open}{loose} }} | ").unwrap();
             }
+        }
+        if all[..own]
+            .iter()
+            .any(|&x| matches!(self.flow.node(x), Node::Sub(..)))
+        {
+            proofs.push_str("{ diffs; arith } | ");
         }
         let frame = match (self.law.signature.has_writes(), memory.as_str()) {
             (false, _) => "",

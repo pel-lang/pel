@@ -153,7 +153,9 @@ impl<'a> Pass<'a, '_> {
                         frame.names.extend(names);
                     }
                 }
-                "let" | "snapshot" if !self.literals.is_empty() => {
+                _ if !self.literals.is_empty()
+                    && (word == "let" || super::snapshot_binding(at, |k| self.word(k))) =>
+                {
                     let mut names = Vec::new();
                     while !matches!(self.word(at + 1), "=" | ":" | ";" | "") {
                         at += 1;

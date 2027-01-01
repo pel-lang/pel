@@ -400,7 +400,7 @@ proof
     { simp; assumption } }
 qed
 
-theorem wmoved_fine: !l k t n a v R W r z c p h nf vf. v < WORD ==> fine r h ==> fines (wmoved l k t n a v R W r z c p h nf vf)
+theorem wmoved_fine: !l k t lane n a v R W r z c p h nf vf. v < WORD ==> fine r h ==> fines (wmoved l k t lane n a v R W r z c p h nf vf)
 proof
   intro; have b "!q. h q < 256" { unfold_at h2 [fine_def]; assumption }
   unfold [wmoved_def]; cases "l = 1"
@@ -505,6 +505,7 @@ proof
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
   { intro; rewrite [wgo_def, fines_def]; apply fine_aput; assumption }
+  { intro; rewrite [wgo_def, fines_def]; apply fine_aput; assumption }
   { intro; rewrite [wgo_def]; apply fines_if { apply wset_fine; assumption } { rewrite [fines_def]; assumption } }
   { intro; rewrite [wgo_def]; apply fines_if { apply wset_fine; assumption } { rewrite [fines_def]; assumption } }
   { intro; rewrite [wgo_def]; apply fines_if { apply wset_fine; assumption } { rewrite [fines_def]; assumption } }
@@ -523,8 +524,11 @@ proof
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
   { intro; rewrite [wgo_def]; apply wmoved_fine { unfold [WADD_def]; apply mod_less } { assumption } }
+  { intro; rewrite [wgo_def]; apply wmoved_fine { unfold [WADD_def]; apply mod_less } { assumption } }
   { intro; rewrite [wgo_def]; apply wpaired_fine { unfold [WADD_def]; apply mod_less } { assumption } }
   { intro; rewrite [wgo_def]; apply wmore_fine { unfold [WADD_def]; apply mod_less } { assumption } }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
 qed

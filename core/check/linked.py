@@ -185,11 +185,14 @@ def macho(file, wanted, length):
     return macho_location(file, wanted, length)[1]
 
 
+def valid_symbol(symbol):
+    return len(symbol) <= 255 and re.fullmatch(
+        r"[a-zA-Z_][a-zA-Z_0-9]*(?:\.[a-zA-Z_0-9]+)*", symbol
+    ) is not None
+
+
 def locate(file, symbol, image):
-    require(
-        len(symbol) <= 255 and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*(?:\.[a-zA-Z_0-9]+)*", symbol),
-        "invalid symbol name",
-    )
+    require(valid_symbol(symbol), "invalid symbol name")
     wanted = symbol.encode("ascii")
     if file.startswith(b"\x7fELF"):
         address, location = elf_location(file, wanted, len(image))
@@ -218,6 +221,44 @@ def check_interval(file, first, second, split, image):
         "linked symbols do not form the selected interval",
     )
     return platform
+
+
+def region_bodies(names, image):
+    require(
+        1 <= len(names) <= 32 and len(set(names)) == len(names) and all(map(valid_symbol, names)),
+        "expected one to 32 distinct valid symbols",
+    )
+    bodies = []
+    cursor = end = 0
+    for name in names:
+        require(cursor + 8 <= len(image), "missing region header")
+        offset, size = read(image, cursor, "II")
+        cursor += 8
+        require(bodies or offset == 0, "first region must start at zero")
+        require(
+            offset % 4 == 0 and offset >= end,
+            "expected aligned, ordered, nonoverlapping regions",
+        )
+        require(size and size % 4 == 0 and cursor + size <= len(image), "invalid region length")
+        bodies.append((name, offset, image[cursor:cursor + size]))
+        end = offset + size
+        cursor += size
+    require(cursor == len(image), "unexpected bytes after selected regions")
+    return bodies
+
+
+def check_regions(file, names, image, objection=None):
+    records = []
+    for name, offset, body in region_bodies(names, image):
+        if objection:
+            error = objection(body)
+            require(not error, error)
+        platform, address, _ = locate(file, name, body)
+        if not records:
+            base = address
+        require(address - base == offset, "linked region offset differs for " + name)
+        records.append(dict(Symbol=name, Offset=offset, Bytes=len(body)))
+    return platform, records
 
 
 BASE = 0x400000

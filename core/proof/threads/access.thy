@@ -110,9 +110,9 @@ proof
   { simp }
 qed
 
-theorem wmoved_enough: !x A l k t n a v r z c p h nf vf.
-  (!q. ~A q ==> wmoved l k t n a v (spare q) anywhere r z c p x nf vf = wmoved l k t n a v anywhere anywhere r z c p x nf vf) ==>
-  wmoved l k t n a v A anywhere r z c p h nf vf = wmoved l k t n a v anywhere anywhere r z c p h nf vf
+theorem wmoved_enough: !x A l k t lane n a v r z c p h nf vf.
+  (!q. ~A q ==> wmoved l k t lane n a v (spare q) anywhere r z c p x nf vf = wmoved l k t lane n a v anywhere anywhere r z c p x nf vf) ==>
+  wmoved l k t lane n a v A anywhere r z c p h nf vf = wmoved l k t lane n a v anywhere anywhere r z c p h nf vf
 proof
   intro; unfold_at h1 [wmoved_def]; unfold [wmoved_def]
   cases "l = 1"

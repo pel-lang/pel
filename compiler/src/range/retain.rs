@@ -3,7 +3,7 @@ use super::increment::{increment, Addition};
 use super::scan::skips;
 use super::transfer::Scalar;
 use crate::ir::*;
-use crate::tree::{Type, Unit};
+use crate::tree::{Effects, ResultType, Type, Unit};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,6 +17,7 @@ pub(crate) struct Retain {
     pub comparison: Comparison,
     pub key: Scalar,
     pub store: Label,
+    pub exit: Label,
 }
 
 #[derive(Clone, Copy)]
@@ -191,7 +192,7 @@ impl Body {
 }
 
 pub(crate) fn analyze(g: &Graph, it: Iteration) -> Option<Retain> {
-    unit_stride(g, it)?;
+    let exit = unit_stride(g, it)?;
     let cursor = g.places.get(it.cursor)?;
     if cursor.ty != WORD
         || cursor.mutable
@@ -240,6 +241,100 @@ pub(crate) fn analyze(g: &Graph, it: Iteration) -> Option<Retain> {
         comparison,
         key,
         store,
+        exit,
+    })
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Initial {
+    Input,
+    Length,
+    Zero,
+}
+
+fn full_range(g: &Graph, filter: Retain) -> Option<()> {
+    let entry = g.blocks.first()?;
+    if entry.steps.len() > 64 {
+        return None;
+    }
+    let mut slots = BTreeMap::from([(filter.storage, Initial::Input)]);
+    let mut values = BTreeMap::new();
+    for s in &entry.steps {
+        if s.error.is_some() {
+            return None;
+        }
+        if let Op::Bind(p, v) = s.op {
+            if s.value.is_some()
+                || g.places.get(p)?.ty != WORD
+                || g.regs.get(v)?.ty != WORD
+                || slots.insert(p, *values.get(&v)?).is_some()
+            {
+                return None;
+            }
+            continue;
+        }
+        let v = s.value?;
+        let ty = g.regs.get(v)?.ty;
+        let term = match s.op {
+            Op::Constant(0) if ty == WORD => Initial::Zero,
+            Op::Load(p) if g.places.get(p)?.ty == ty => *slots.get(&p)?,
+            Op::Len(input) if ty == WORD && values.get(&input) == Some(&Initial::Input) => {
+                Initial::Length
+            }
+            _ => return None,
+        };
+        if values.insert(v, term).is_some() {
+            return None;
+        }
+    }
+    (slots.get(&filter.count) == Some(&Initial::Zero)
+        && values.get(&filter.low) == Some(&Initial::Zero)
+        && values.get(&filter.high) == Some(&Initial::Length))
+    .then_some(())
+}
+
+pub(crate) fn leaf(g: &Graph) -> Option<(Comparison, u8)> {
+    let [it] = g.iterations[..] else {
+        return None;
+    };
+    if it.enter != 0
+        || g.body != (0, 0)
+        || g.interface.is_some()
+        || !g.contract.pre.is_empty()
+        || !g.input_checks.is_empty()
+        || !g.cleanup.is_empty()
+        || g.sig.cleanup.is_some()
+        || g.sig.effects != Effects::Pure
+        || g.sig.inputs != [VIEW]
+        || g.sig.by_address != [false]
+        || g.sig.parameters.len() != 1
+        || g.sig.parameters[0].ty != VIEW
+        || g.sig.output.is_some()
+        || g.sig.result != ResultType::Value(WORD)
+    {
+        return None;
+    }
+    let filter = analyze(g, it)?;
+    full_range(g, filter)?;
+    let exit = g.blocks.get(filter.exit)?;
+    let ([read], End::Return(Some(v), None)) = (exit.steps.as_slice(), exit.end) else {
+        return None;
+    };
+    if read.error.is_some()
+        || read.value != Some(v)
+        || !matches!(read.op, Op::Load(p) if p == filter.count)
+        || g.regs.get(v)?.ty != WORD
+    {
+        return None;
+    }
+    let op = filter.comparison;
+    let Scalar::Literal(literal) = filter.key else {
+        return None;
+    };
+    Some(match u8::try_from(literal) {
+        Ok(key) => (op, key),
+        Err(_) if op.test(0, literal) => (Comparison::Hs, 0),
+        Err(_) => (Comparison::Lo, 0),
     })
 }
 

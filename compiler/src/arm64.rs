@@ -138,9 +138,13 @@ enum Pipeline {
     Native,
     Ordinary,
     Search,
+    Retain(Cc, u8),
 }
 
 fn generate(image: &mut Object, mut body: Body, pipeline: Pipeline) -> Result<(), String> {
+    if let Pipeline::Retain(cc, key) = pipeline {
+        return encode::retain(image, body, cc, key);
+    }
     if pipeline != Pipeline::Native {
         ssa::run(&mut body, pipeline == Pipeline::Search);
     }
@@ -303,10 +307,16 @@ impl Encoding {
             }
         }
         let choices = self.selection.checked(module, &coverage);
+        let mut filters = BTreeMap::new();
         let mut bodies = Vec::with_capacity(range.len());
         for i in selected {
             let g = &module.graphs[i];
             let assume = assumes_inputs(i);
+            if search && !assume {
+                if let Some((cc, key)) = crate::range::retain::leaf(g) {
+                    filters.insert(g.symbol(), Pipeline::Retain(cc, key));
+                }
+            }
             let proven = coverage
                 .get(&i)
                 .map(|f| f.removable(None))
@@ -377,11 +387,12 @@ impl Encoding {
             shared,
             root,
             project,
-            options.keep_calls,
+            |name| filters.contains_key(name) || options.keep_calls.iter().any(|v| v == name),
             &mut inlined,
             specialize,
         )? {
-            emit(&mut image, body, pipeline)?;
+            let strategy = filters.get(body.name.as_str()).copied().unwrap_or(pipeline);
+            emit(&mut image, body, strategy)?;
         }
         for (name, worker) in support.entries.clone() {
             let id = module.find(&name).unwrap();

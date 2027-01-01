@@ -49,6 +49,7 @@ impl Act {
             Self::ZipHigh => Trio::ZipHigh,
             Self::Look => Trio::Look,
             Self::Pairs => Trio::Pairs,
+            Self::Ushl => Trio::Ushl,
             _ => return None,
         })
     }

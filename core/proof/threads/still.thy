@@ -73,8 +73,8 @@ proof
   { cases "aok B r n a (2 * k)" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }
 qed
 
-theorem wmoved_still: !x l k t n a v r A B z c p h nf vf. wmoved l k t n a v A B r z c p x nf vf = Mach r z c p x nf vf ==>
-  wmoved l k t n a v A B r z c p h nf vf = Mach r z c p h nf vf
+theorem wmoved_still: !x l k t lane n a v r A B z c p h nf vf. wmoved l k t lane n a v A B r z c p x nf vf = Mach r z c p x nf vf ==>
+  wmoved l k t lane n a v A B r z c p h nf vf = Mach r z c p h nf vf
 proof
   intro; note o onward "p"; unfold_at h1 [wmoved_def]; unfold [wmoved_def]; cases "l = 1"
   { cases "aok A r n a k" { simp_at h1 [h2, h3, mach_Mach_inj]; arith } { simp } }

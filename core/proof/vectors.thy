@@ -56,6 +56,10 @@ define lane_odd s a b c = vput (pow2 s) (\i. if i < DIV 8 (pow2 s) then vlane (p
 
 define lane_pairs s a b c = lane_add s (lane_even s a b 0) (lane_odd s a b 0) 0;
 
+define lane_cnt s a b c = vnum (\i. wbits (vbyte a i));
+
+define lane_ushl s a b c = lane_two (pow2 s) (wushl (8 * pow2 s)) a b;
+
 define lane_ziplow s a b c = vput (pow2 s) (\i. if MOD i 2 = 0 then vlane (pow2 s) a (DIV i 2) else vlane (pow2 s) b (DIV i 2));
 
 define lane_ziphigh s a b c = vput (pow2 s) (\i. if MOD i 2 = 0 then vlane (pow2 s) a (DIV 8 (pow2 s) + DIV i 2) else vlane (pow2 s) b (DIV 8 (pow2 s) + DIV i 2));
@@ -478,6 +482,37 @@ theorem at_pairs: !s k m a b i. pow2 s = k ==> pow2 (8 * k) = m ==> i * k + k <=
   lane_at s (lane_pairs s a b 0) i 0 = MOD (lane_at s (lane_even s a b 0) i 0 + lane_at s (lane_odd s a b 0) i 0) m
 proof intro; unfold [lane_pairs_def]; apply at_add "s" "k" "m" >> assumption qed
 
+theorem at_ushl: !s k m a b i. pow2 s = k ==> pow2 (8 * k) = m ==> i * k + k <= 16 ==>
+  lane_at s (lane_ushl s a b 0) i 0 = MOD (wushl (8 * k) (lane_at s a i 0) (lane_at s b i 0)) m
+proof
+  intro; unfold [lane_ushl_def]
+  have size "wushl (8 * pow2 s) = wushl (8 * k)" { rewrite [h1] }
+  rewrite [size]; apply at_two "s" "k" "m" >> assumption
+qed
+
+theorem split_ushl: !b x y m. b <= 128 ==> MOD (wushl b x y) m =
+  MOD ((if MOD y 256 < b then 1 else 0) * (x * pow2 (MOD (MOD y 256) b)) +
+    (if DIFF 256 (MOD y 256) < b then 1 else 0) * DIV x (pow2 (MOD (DIFF 256 (MOD y 256)) b))) m
+proof
+  intro
+  have small "!a. a < b ==> MOD a b = a" { intro; apply arith_mod "a" "b" "0" "a" >> arith }
+  have left_one "!x y. 1 * x + 0 * y = x" { intro; arith }
+  have right_one "!x y. 0 * x + 1 * y = y" { intro; arith }
+  have neither "!x y. 0 * x + 0 * y = 0" { intro; arith }
+  cases "MOD y 256 < b"
+  { have left "MOD y 256 < b" { assumption }
+    have no "~(DIFF 256 (MOD y 256) < b)" { diffs; arith }
+    have own "MOD (MOD y 256) b = MOD y 256" { apply small; assumption }
+    simp [wushl_def, left, no, own, left_one] }
+  { have no "~(MOD y 256 < b)" { assumption }
+    cases "DIFF 256 (MOD y 256) < b"
+    { have right "DIFF 256 (MOD y 256) < b" { assumption }
+      have own "MOD (DIFF 256 (MOD y 256)) b = DIFF 256 (MOD y 256)" { apply small; assumption }
+      simp [wushl_def, no, right, own, right_one] }
+    { have none "~(DIFF 256 (MOD y 256) < b)" { assumption }
+      simp [wushl_def, no, none, neither] } }
+qed
+
 theorem at_mul: !s k m a b i. pow2 s = k ==> pow2 (8 * k) = m ==> i * k + k <= 16 ==>
   lane_at s (lane_mul s a b 0) i 0 = MOD (lane_at s a i 0 * lane_at s b i 0) m
 proof intro; unfold [lane_mul_def]; apply at_two "s" "k" "m" >> assumption qed
@@ -554,6 +589,26 @@ proof
       rewrite [shape, x, y] } }
   apply enter "Wide (Wthree u o e d n m)" { assumption }
   rewrite [go_def, wgo_def, wset_def, wbyte_def, size, vall_set, fold, same, two, pc]; assumption
+qed
+
+theorem step_ushl: !e d n m k c a b q f R W r z c2 p h nf vf P.
+  f p = Wide (Wushl e d n m) ==> WADD p 4 = q ==> pow2 e = k ==> 0 < k ==> k * c = 16 ==>
+  vget r n = vall a ==> vget r m = vall b ==>
+  returns f R W (Mach (setv r d (vall (lane_ushl e a b 0))) z c2 q h nf vf) P ==>
+  returns f R W (Mach r z c2 p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  have size "pow2 e = k" { assumption }
+  have fold "!f. vnum (wput k f) = vput k f" { intro; unfold [vput_def]; rewrite [reflexive] }
+  have same "vput k (\i. wushl (8 * k) (wlane k (lanes r n) i) (wlane k (lanes r m) i)) = lane_ushl e a b 0"
+  { unfold [lane_ushl_def, lane_two_def]; rewrite [size]
+    apply vput_same "k" "c" { assumption } { assumption } { intro
+      have x "wlane k (lanes r n) i = vlane k a i" { apply wlane_vget >> assumption }
+      have y "wlane k (lanes r m) i = vlane k b i" { apply wlane_vget >> assumption }
+      rewrite [x, y] } }
+  apply enter "Wide (Wushl e d n m)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, wbyte_def, size, vall_set, fold, same, pc]; assumption
 qed
 
 theorem mix_even_0: !(x:num -> num) y i. wmix 1 1 x y i = (if i < 8 then x (2 * i + 0) else y (2 * DIFF i 8 + 0))
@@ -3311,6 +3366,29 @@ proof
   have unit "pow2 0 = 1" { rewrite [pow2_zero] }
   have turn "1 * j = j" { arith }
   unfold [lane_at_def, vlane_def]; rewrite [unit, turn, load_one]
+qed
+
+theorem at_cnt: !a i. i < 16 ==> lane_at 0 (lane_cnt 0 a 0 0) i 0 = wbits (lane_at 0 a i 0)
+proof
+  intro
+  have byte "vbyte (vnum (\i. wbits (vbyte a i))) i = MOD (wbits (vbyte a i)) 256" { note g vnum_byte "\i. wbits (vbyte a i)" "i"; apply g; assumption }
+  have small "!x. MOD (wbits x) 256 = wbits x" { intro; unfold [wbits_def]; arith }
+  unfold [lane_cnt_def]; rewrite [look_byte, byte, small]
+qed
+
+theorem step_cnt: !d n a q f R W r z c p h nf vf P.
+  f p = Wide (Wcnt d n) ==> WADD p 4 = q ==> vget r n = vall a ==>
+  returns f R W (Mach (setv r d (vall (lane_cnt 0 a 0 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro; have pc "WADD p 4 = q" { assumption }
+  have same "vnum (\i. wbits (MOD (lanes r n i) 256)) = lane_cnt 0 a 0 0"
+  { unfold [lane_cnt_def]; apply vnum_same; intro
+    have x "lanes r n i = vbyte a i" { apply vget_byte >> assumption }
+    have small "MOD (vbyte a i) 256 = vbyte a i" { unfold [vbyte_def]; arith }
+    rewrite [x, small] }
+  apply enter "Wide (Wcnt d n)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, vall_set, same, pc]; assumption
 qed
 
 theorem look_or: !a b i. i < 16 ==> vbyte (lane_or 0 a b 0) i = BOR (vbyte a i) (vbyte b i)

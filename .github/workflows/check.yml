@@ -55,6 +55,9 @@ jobs:
           }
           formats() {
             python3 -IB core/tests/linked_interval.py -v || return 1
+            python3 -IB core/tests/linked_regions.py -v || return 1
+            python3 -IB core/tests/splice.py -v || return 1
+            python3 -IB core/tests/pipeline.py -v || return 1
             python3 -IB core/tests/linked_names.py -v || return 1
             python3 -IB core/tests/discover.py -v || return 1
             python3 -IB core/tests/shared_model.py -v || return 1

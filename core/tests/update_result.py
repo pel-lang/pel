@@ -51,12 +51,70 @@ class UpdateResult(unittest.TestCase):
         if "--json" in command:
             return json.loads(result.stdout)
 
+    def test_offset_uses_the_bound_at_every_index(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / "main.pel").write_text("""pub fn offset(readings: &mut [u8], floor: usize) -> usize
+    requires forall k in 0..readings.len(): readings[k] >= floor
+{
+    for i in 0..readings.len() { readings[i] = readings[i] - floor; }
+    return readings.len();
+}
+
+fn main() -> error {
+    let mut data = local_array[u8](256);
+    for n in 0..257 {
+        for i in 0..256 { data[i] = i; }
+        if offset(data[n..], n) != 256 - n { return 1; }
+        for i in 0..n { if data[i] != i { return 2; } }
+        for i in n..256 { if data[i] != i - n { return 3; } }
+    }
+    return 0;
+}
+""")
+            page = root / "offset.peli"
+            declaration = """fn offset(readings: &mut [u8], floor: usize) -> usize
+    stack 0
+    requires forall k in 0..readings.len(): readings[k] >= floor
+    ensures result == readings.len(),
+        forall i in 0..readings.len(): readings[i] == old(readings[i]) - floor;
+"""
+            page.write_text(declaration)
+            image = root / "objects" / "pel.program.o"
+            program = root / "run"
+            proof = root / "proof"
+            calls = root / "calls.json"
+            self.invoke(PEL, "build", root, "--without-search", "--objects", image.parent,
+                        "--obligations", calls, "-o", program)
+            self.assertGreater(json.loads(calls.read_bytes())["functions"]["offset"]["direct_branches"], 0)
+            self.invoke(program)
+            check = [PEL, "check", page, "--object", image, "--json"]
+            report, = self.invoke(*check, "--out", proof)
+            self.assertTrue(report["proved"])
+            verify = [PEL, "verify", proof, page, "--object", image, "--program", program, "--json"]
+            received = self.invoke(*verify)
+            self.assertTrue(received["accepted"])
+            receipt = received["receipt"]
+            self.assertEqual(receipt["Image"], report["receipt"]["Image"])
+            self.assertEqual(receipt["Linked"], hashlib.sha256(program.read_bytes()).hexdigest())
+            self.assertEqual(receipt["Interface"], hashlib.sha256(page.read_bytes()).hexdigest())
+            for wrong, reason in (
+                (declaration.replace("0..readings.len()", "1..readings.len()", 1), "cannot exclude a trap"),
+                (declaration.replace(" - floor", ""), "cannot prove"),
+            ):
+                page.write_text(wrong)
+                report, = self.invoke(*check, status=1)
+                self.assertFalse(report["proved"])
+                self.assertIn(reason, report["reason"])
+                self.assertFalse(self.invoke(*verify, status=1)["accepted"])
+
     def test_filtered_bytes_follow_the_original_prefix_count(self):
         app = PEL.parents[1] / "examples/denul"
         expected = app / "compact.peli"
         data = bytes([0, 0, 255, 0, 42, 0, 0, 88, 0]) * 8193
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)
+            images = set()
             for mode, flags in (("default", ()), ("ordinary", ("--without-search",))):
                 with self.subTest(mode=mode):
                     program = root / mode
@@ -75,6 +133,7 @@ class UpdateResult(unittest.TestCase):
                     checked = self.invoke(PEL, "verify", proof, expected, *options)
                     self.assertTrue(checked["accepted"])
                     receipt = checked["receipt"]
+                    images.add(receipt["Image"])
                     self.assertEqual(receipt["Linked"], hashlib.sha256(program.read_bytes()).hexdigest())
                     for key in ("Image", "Linked", "Interface", "Steps"):
                         self.assertEqual(receipt[key], result["component"]["receipt"][key])
@@ -89,6 +148,42 @@ class UpdateResult(unittest.TestCase):
                         wrong.write_text(text.replace(before, after))
                         refused = self.invoke(PEL, "verify", proof, wrong, *options, status=1)
                         self.assertFalse(refused["accepted"])
+
+            self.assertEqual(len(images), 2)
+
+    def test_filter_bounds_come_from_the_input_byte_type(self):
+        example = PEL.parents[1] / "examples/denul"
+        source = (example / "main.pel").read_text()
+        original = (example / "compact.peli").read_text()
+        data = bytes(range(256)) * 3
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            for condition, output in (("< 256", data), (">= 256", b"")):
+                with self.subTest(condition=condition):
+                    work = root / ("keep" if output else "discard")
+                    app = work / "src"
+                    app.mkdir(parents=True)
+                    (app / "main.pel").write_text(source.replace("!= 0", condition))
+                    policy = work / "expected.peli"
+                    policy.write_text(original.replace("!= 0", condition))
+                    obj, program = work / "obj", work / "filter"
+                    self.invoke(PEL, "build", app, "--objects", obj, "-o", program)
+                    result = subprocess.run([program], input=data, capture_output=True, check=True, timeout=15)
+                    self.assertEqual(result.stdout, output)
+                    proof = work / "proof"
+                    report = self.invoke(PEL, "check", app, "compact", "--exact-result",
+                                         "--out", proof, "--json")
+                    self.assertEqual(report["declaration"], policy.read_text())
+                    self.assertGreater(report["direct_branches"], 0)
+                    image = obj / "pel.program.o"
+                    verified = self.invoke(PEL, "verify", proof, policy, "--object", image,
+                                           "--program", program, "--json")
+                    self.assertTrue(verified["accepted"])
+                    self.assertEqual(report["component"]["receipt"]["Image"],
+                                     verified["receipt"]["Image"])
+                    policy.write_text(original)
+                    wrong = self.invoke(PEL, "check", policy, "--object", image, "--json", status=1)
+                    self.assertFalse(wrong[0]["proved"])
 
     def test_compaction_preserves_the_remainder_of_the_slice(self):
         with tempfile.TemporaryDirectory() as home:

@@ -111,7 +111,7 @@ class Source:
             for a, b in clauses(text, at, item.stop)[0]:
                 yield Piece(item, m[1], a, b, begin + m.start())
         body = text[item.body : item.stop]
-        for m in re.finditer(r"(?<=[{};])\s*(assert|snapshot|induction)\b[^;]*;", body):
+        for m in re.finditer(r"(?<=[{};])\s*(assert|snapshot(?=\s+[A-Za-z_]\w*\s*=(?!=))|induction)\b[^;]*;", body):
             yield Piece(item, m[1], item.body + m.start(1), item.body + m.end())
         for m in re.finditer(r"(?<=[{};])\s*((?:forall\b[^;{}:]*:\s*)*(\w+)\s*\()", body):
             if m[2] in self.lemmas:

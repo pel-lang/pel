@@ -1,29 +1,10 @@
 mod scores;
+use super::vector::{compare, splat, Binary};
 use super::*;
 use crate::range::scan::Mapping;
 
-fn compare(cc: Cc, size: u32, masked: bool, a: u32, b: u32) -> u32 {
-    let op = match cc {
-        Cc::Ne if !masked => 0x6e201c00,
-        Cc::Eq | Cc::Ne => 0x6e208c00 | size << 22,
-        Cc::Hi | Cc::Lo => 0x6e203400 | size << 22,
-        Cc::Hs | Cc::Ls => 0x6e203c00 | size << 22,
-    };
-    let (n, m) = if matches!(cc, Cc::Lo | Cc::Ls) {
-        (b, a)
-    } else {
-        (a, b)
-    };
-    op | m << 16 | n << 5 | a
-}
-
 fn immediate(byte: u8) -> u32 {
     splat(byte, 20)
-}
-
-fn splat(byte: u8, v: u32) -> u32 {
-    let n = u32::from(byte);
-    0x4f00e400 | (n >> 5) << 16 | (n & 31) << 5 | v
 }
 
 fn classify(plan: crate::range::pattern::Pattern, groups: u32, emit: &mut impl FnMut(u32)) {
@@ -41,13 +22,13 @@ fn classify(plan: crate::range::pattern::Pattern, groups: u32, emit: &mut impl F
             let result = if last { input } else { saved };
             let part = if first { result } else { 22 };
             let dest = if end.is_some() { 23 } else { part };
-            emit(compare(cc, 0, true, input, 20) & !31 | dest);
+            emit(compare(cc, 0, true, dest, input, 20));
             if end.is_some() {
-                emit(compare(Cc::Ls, 0, true, input, 21) & !31 | 22);
-                emit(0x4e201c00 | 22 << 16 | 23 << 5 | part);
+                emit(compare(Cc::Ls, 0, true, 22, input, 21));
+                emit(Binary::And.encode(part, 23, 22));
             }
             if !first {
-                emit(0x4ea01c00 | part << 16 | saved << 5 | result);
+                emit(Binary::Orr.encode(result, saved, part));
             }
         }
         first = false;
@@ -74,7 +55,7 @@ impl Emit<'_> {
         for j in 0..groups {
             let a = 16 + j;
             let b = if probe.scalar { 20 } else { 20 + j };
-            emit(compare(probe.cc, size, probe.masked, a, b));
+            emit(compare(probe.cc, size, probe.masked, a, a, b));
         }
         if probe.masked {
             emit(0x0f0c8400 | 16 << 5 | 16);
@@ -85,7 +66,7 @@ impl Emit<'_> {
             return;
         }
         for (a, b) in [(16, 17), (18, 19), (16, 18)] {
-            emit(0x4ea01c00 | b << 16 | a << 5 | a);
+            emit(Binary::Orr.encode(a, a, b));
         }
         emit(0x6e30a800 | 16 << 5 | 16);
         emit(0x0e013c00 | 16 << 5 | d);
@@ -122,7 +103,7 @@ impl Emit<'_> {
                     emit(0x4e080c00 | w << 5 | 21);
                 }
                 for v in 16..16 + groups {
-                    emit(compare(cc, 0, true, v, 20));
+                    emit(compare(cc, 0, true, v, v, 20));
                 }
                 cc == Cc::Ne
             }
@@ -156,10 +137,10 @@ impl Emit<'_> {
             return;
         }
         for v in 16..16 + groups {
-            let op = if inverted { 0x4e601c00 } else { 0x4e201c00 };
-            emit(op | v << 16 | 21 << 5 | v);
+            let op = if inverted { Binary::Bic } else { Binary::And };
+            emit(op.encode(v, 21, v));
         }
-        let pairs = |a: u32, b: u32| 0x4e20bc00 | b << 16 | a << 5 | a;
+        let pairs = |a, b| Binary::Addp.encode(a, a, b);
         if wide {
             emit(pairs(16, 17));
             emit(pairs(18, 19));

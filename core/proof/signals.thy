@@ -130,8 +130,8 @@ proof
     { intro; apply twin_mach; assumption } }
 qed
 
-theorem wmoved_alike: !l k t n a v (R:num -> bool) (W:num -> bool) (U:num -> bool) r z c p (h:num -> num) (g:num -> num) nf vf.
-  (!q. R q ==> U q) ==> (!q. U q ==> g q = h q) ==> same_on U (wmoved l k t n a v R W r z c p h nf vf) (wmoved l k t n a v R W r z c p g nf vf)
+theorem wmoved_alike: !l k t lane n a v (R:num -> bool) (W:num -> bool) (U:num -> bool) r z c p (h:num -> num) (g:num -> num) nf vf.
+  (!q. R q ==> U q) ==> (!q. U q ==> g q = h q) ==> same_on U (wmoved l k t lane n a v R W r z c p h nf vf) (wmoved l k t lane n a v R W r z c p g nf vf)
 proof
   intro; unfold [wmoved_def]; apply twin_if
   { intro; apply twin_if
@@ -345,6 +345,7 @@ primrec wkeeps_sp:
   (!x0 x1 x2. wkeeps_sp (Wdup x0 x1 x2) <=> T) /\
   (!x0 x1 x2. wkeeps_sp (Wput x0 x1 x2) <=> T) /\
   (!x0 x1 x2 x3. wkeeps_sp (Wget x0 x1 x2 x3) <=> T) /\
+  (!x0 x1. wkeeps_sp (Wfmovw x0 x1) <=> T) /\
   (!x0 x1 x2 x3. wkeeps_sp (Wtwo x0 x1 x2 x3) <=> T) /\
   (!x0 x1 x2. wkeeps_sp (Wone x0 x1 x2) <=> T) /\
   (!x0 x1 x2 x3 x4 x5. wkeeps_sp (Wfuse x0 x1 x2 x3 x4 x5) <=> T) /\
@@ -363,10 +364,13 @@ primrec wkeeps_sp:
   (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wlow x0 x1 x2 x3 x4 x5 x6) <=> T) /\
   (!x0 x1. wkeeps_sp (Whalves x0 x1) <=> T) /\
   (!x0 x1 x2 x3 x4 x5. wkeeps_sp (Wmove x0 x1 x2 x3 x4 x5) <=> ~(x4 = 31)) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wstlane x0 x1 x2 x3) <=> ~(x3 = 31)) /\
   (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wtwins x0 x1 x2 x3 x4 x5 x6) <=> ~(x5 = 31)) /\
   (!x0 x1 x2 x3 x4 x5 x6 x7. wkeeps_sp (Wmore x0 x1 x2 x3 x4 x5 x6 x7) <=> ~(x7 = 31)) /\
   (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wnarrow x0 x1 x2 x3 x4 x5 x6) <=> T) /\
-  (!x0 x1 x2 x3. wkeeps_sp (Waddp x0 x1 x2 x3) <=> T);
+  (!x0 x1 x2 x3. wkeeps_sp (Waddp x0 x1 x2 x3) <=> T) /\
+  (!x0 x1 x2. wkeeps_sp (Worr x0 x1 x2) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Wushl x0 x1 x2 x3) <=> T);
 
 primrec keeps_sp:
   (!x0 x1. keeps_sp (Movz x0 x1) <=> ~(x0 = 31)) /\
@@ -573,7 +577,8 @@ define moves_sp w =
     \/ MOD (DIV w 67108864) 16 = 10 /\ 1 <= MOD (DIV w 8388608) 8 /\ MOD (DIV w 8388608) 8 <= 3 /\ ~(MOD (DIV w 8388608) 8 = 2)
     \/ MOD (DIV w 16777216) 64 = 60 /\ MOD (DIV w 2097152) 2 = 0 /\ MOD (DIV w 1024) 2 = 1
     \/ (MOD (DIV w 8388608) 128 = 89 \/ MOD (DIV w 8388608) 128 = 91)
-    \/ MOD (DIV w 16777216) 64 = 12)));
+    \/ MOD (DIV w 16777216) 64 = 12
+    \/ DIV w 2147483648 = 0 /\ MOD (DIV w 2097152) 512 = 108 /\ MOD (DIV w 1024) 64 = 33)));
 
 theorem rests_if: !(b:bool) i j. (b ==> keeps_sp i) ==> (~b ==> keeps_sp j) ==> keeps_sp (if b then i else j)
 proof intro; cases "b:bool" { simp; apply h1; assumption } { simp; apply h2; assumption } qed
@@ -605,11 +610,18 @@ theorem rests_more: !w q a l m o e t. ~moves_sp w ==> MOD (DIV w 16777216) 64 = 
   keeps_sp (Wide (Wmore q a l m o e t (MOD (DIV w 32) 32)))
 proof
   intro; apply rests_wide; rewrite [wkeeps_sp_def]; intro
-  have no "moves_sp w" { unfold [moves_sp_def]; right; split { assumption } { right; right; right; right; assumption } }; absurd
+  have no "moves_sp w" { unfold [moves_sp_def]; right; split { assumption } { right; right; right; right; left; assumption } }; absurd
+qed
+
+theorem rests_stlane: !w q m t. ~moves_sp w ==> DIV w 2147483648 = 0 ==> MOD (DIV w 2097152) 512 = 108 ==> MOD (DIV w 1024) 64 = 33 ==>
+  keeps_sp (Wide (Wstlane q m t (MOD (DIV w 32) 32)))
+proof
+  intro; apply rests_wide; rewrite [wkeeps_sp_def]; intro
+  have no "moves_sp w" { unfold [moves_sp_def]; right; split { assumption } { right; right; right; right; right; conjs >> assumption } }; absurd
 qed
 
 theorem wide_rests: !w. ~moves_sp w ==> keeps_sp (wdecode w)
-proof intro; unfold [wdecode_def]; repeat { apply rests_if { intro; { apply rests_wide; rewrite [wkeeps_sp_def] } | { apply rests_moved >> assumption } | { apply rests_twins >> assumption } | { apply rests_more >> assumption } | { apply rests_reg; intro; apply rests_wide; rewrite [wkeeps_sp_def] } }; intro }; apply rests_none qed
+proof intro; unfold [wdecode_def]; repeat { apply rests_if { intro; { apply rests_wide; rewrite [wkeeps_sp_def] } | { apply rests_moved >> assumption } | { apply rests_twins >> assumption } | { apply rests_more >> assumption } | { apply rests_stlane >> assumption } | { apply rests_reg; intro; apply rests_wide; rewrite [wkeeps_sp_def] } }; intro }; apply rests_none qed
 
 theorem rests_seven: !o l t u n am off. (am = 2 \/ ~(n = 31)) ==> keeps_sp (Ext (Ldp o l t u n (if am = 2 then 0 else if am = 3 then 1 else 2) off))
 proof

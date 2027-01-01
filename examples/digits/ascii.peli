@@ -1,0 +1,5 @@
+fn ascii(data: &mut [u8]) -> usize
+    stack 0
+    requires forall i in 0..data.len(): data[i] <= 9
+    ensures result == data.len(),
+        forall j in 0..data.len(): data[j] == old(data[j]) + 48;

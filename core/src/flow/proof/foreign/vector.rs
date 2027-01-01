@@ -117,7 +117,10 @@ impl Writer<'_> {
             (_, _, None) => "step_two_out",
             (true, 1, _) => "step_moved_in",
             (true, ..) => "step_both_in",
-            (false, 1, _) => "step_moved_out",
+            (false, 1, _) => {
+                given.insert(3, "0".into());
+                "step_moved_out"
+            }
             _ => "step_both_out",
         };
         let word = self.addressed(m, text, (n, spot), rest, &all[0].first)?;
@@ -163,6 +166,38 @@ impl Writer<'_> {
         if let Some(moved) = moved {
             m.write(n, moved);
         }
+        Ok(())
+    }
+
+    pub(super) fn store_lane(
+        &mut self,
+        m: &mut Simulation,
+        (i, at): (usize, usize),
+        plan: &[Term],
+        lane: u8,
+        [t, n, by]: [Reg; 3],
+    ) -> Result<(), String> {
+        if self.tall {
+            return Err("such an access has no proof with a bounded stack".into());
+        }
+        let &[next, stored] = plan else {
+            return Err(OPEN.into());
+        };
+        let one = self.quad_given(i, stored, Size::Double)?;
+        let a = one.first;
+        let memory = format!("(store 8 {} {a} {})", m.memory, one.value);
+        let base = m.read(n);
+        let offset = if by == 31 { "8".into() } else { m.read(by) };
+        let moved = self.flow.show(next, &plain);
+        let (read, put) = (self.looked(m), self.lookup(m));
+        let (v, pc) = (t - SLOT, place(at + 4));
+        let sum = format!("{{ {{ apply wadd_small >> {{ {CLOSE} }} }} | {{ unfold [WADD_def, WORD_def]; arith }} }}");
+        let term = format!("Wide (Wstlane {lane} {by} {v} {n})");
+        self.line(format!(
+            "apply step_moved_out \"{term}\" \"8\" \"{v}\" \"{lane}\" \"{n}\" \"{a}\" \"{moved}\" \"{memory}\" \"{pc}\" {{ assumption }} {JUMP} {{ apply word_stlane \"{lane}\" \"{by}\" \"{v}\" \"{n}\" \"{base}\" \"{offset}\" \"{a}\" \"{moved}\" {read} {{ simp >> {read} }} {{ arith }} {sum} }} {{ arith }} {{ assumption }} {{ assumption }} {{ apply half_vstore {put} {{ arith }} }}"
+        ));
+        m.memory = memory;
+        m.write(n, moved);
         Ok(())
     }
 
@@ -516,6 +551,21 @@ impl Writer<'_> {
                 let (s, k) = (size as u8, size.bytes());
                 format!("apply step_neg \"{s}\" \"{d}\" \"{n}\" \"{k}\" \"{}\" \"{a}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {read}", 16 / k)
             }
+            Single::Cnt(d, n) => {
+                let (d, n, a) = (seat(d), seat(n), vector(n)?);
+                format!("apply step_cnt \"{d}\" \"{n}\" \"{a}\" \"{next}\" {close} {read}")
+            }
+            Single::Orr(size, d, bits) => {
+                let (a, d) = (vector(d)?, seat(d));
+                let (s, k) = (size as u8, size.bytes());
+                let mask = format!("(lane_spread {s} {bits} 0 0)");
+                let mut form = text.split_whitespace().skip(2);
+                let (kind, imm) = (form.next().ok_or(OPEN)?, form.next().ok_or(OPEN)?);
+                let digit = format!("MOD (DIV {bits} (octet_limit (MOD i {k}))) 256");
+                let each = quoted(&[&format!("\\i. wconst 0 {kind} {imm} i = {digit}"), "i"]);
+                let sum = "{ simp [wconst_def, wkind_def, pow2_num, octet_pow] }";
+                format!("apply step_orr \"{kind}\" \"{imm}\" \"{d}\" \"{mask}\" \"{a}\" \"{next}\" {close} {{ intro; have own \"vbyte {mask} i = {digit}\" {{ apply spread_digit \"{s}\" >> {{ simp [pow2_num] | arith }} }}; rewrite [own]; apply each_byte{each} >> {{ assumption | {sum} }} }} {read}")
+            }
             Single::Halves(d, n) => {
                 let (d, n, a) = (seat(d), seat(n), vector(n)?);
                 let node = |flow: &super::super::Flow, x: Term| match flow.node(x) {
@@ -561,9 +611,15 @@ impl Writer<'_> {
                 let form = quoted(&[half, turned, kind, bits, &d]);
                 format!("apply step_fixed{form} \"{value}\" \"{next}\" {close} {{ intro; have own \"vbyte {value} i = {made}\" {{ {own} }}; rewrite [own]; apply each_byte{each} >> {{ assumption | {sum} }} }}")
             }
-            Single::Out(d, n) => {
+            Single::Out(size, d, n) => {
                 let (n, a) = (seat(n), vector(n)?);
-                format!("apply step_out \"{d}\" \"{n}\" \"{a}\" \"{next}\" {close} {read}")
+                let rule = match size {
+                    Size::Word => "step_out_word",
+                    Size::Double => "step_out",
+                    _ => return Err(OPEN.into()),
+                };
+                let dest = if size == Size::Word { " { arith }" } else { "" };
+                format!("apply {rule} \"{d}\" \"{n}\" \"{a}\" \"{next}\" {close} {read}{dest}")
             }
             Single::In(d, n) => {
                 let (d, a) = (seat(d), m.read(n));
@@ -646,20 +702,40 @@ impl Writer<'_> {
                 let name = if high { "high" } else { "low" };
                 format!("apply step_narrow_{name}{} {close} {{ simp [wbyte_def, pow2_num] }} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ simp }} {{ simp }} {{ intro; apply {made} }} {last}", quoted(&given))
             }
-            Single::Grow(size, high, d, n) => {
+            Single::Grow(size, high, shift, d, n) => {
                 let (d, n, a) = (seat(d), seat(n), vector(n)?);
                 let (s, k) = (size as u8, size.bytes());
                 let w = 2 * k;
                 let g = u8::from(high);
                 let j = if high { 8 / k } else { 0 };
-                let own = widened(size, high, &value, &a);
-                format!("apply step_grow \"{g}\" \"{s}\" \"{s}\" \"{k}\" \"{w}\" \"{}\" \"{}\" \"{d}\" \"{n}\" \"{a}\" \"{j}\" \"{value}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ arith }} {{ simp [wsize_def] }} {{ diffs; arith }} {{ simp }} {{ intro; arith }} {{ {own} }} {read}", 16 / w, 8 * k)
+                let v = 8 * k + u64::from(shift);
+                let (step, z, by) = if shift == 0 {
+                    (
+                        format!("step_grow \"{g}\" \"{s}\" \"{s}\""),
+                        value.clone(),
+                        String::new(),
+                    )
+                } else {
+                    let Node::Lane(_, _, [z, ..]) = self.flow.node(x) else {
+                        return Err(OPEN.into());
+                    };
+                    (
+                        format!("step_grow_shift \"{g}\" \"{}\"", s + 1),
+                        self.flow.show(z, &plain),
+                        format!(" \"{shift}\""),
+                    )
+                };
+                let own = widened(size, high, &z, &a);
+                format!("apply {step} \"{k}\" \"{w}\" \"{}\" \"{v}\" \"{d}\" \"{n}\" \"{a}\" \"{j}\" \"{z}\"{by} \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ arith }} {{ simp [wsize_def] }} {{ diffs; arith }} {{ simp }} {{ intro; arith }} {{ {own} }} {read}", 16 / w)
             }
         };
         self.line(line);
         let d = op.written();
         if d < SLOT {
-            self.lane_fits(at, &value, Size::Double);
+            let Single::Out(size, ..) = op else {
+                return Err(OPEN.into());
+            };
+            self.lane_fits(at, &value, size);
             m.write(d, value);
         } else {
             m.write(d, format!("(vall {value})"));

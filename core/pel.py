@@ -554,6 +554,69 @@ def sites(args):
     return 0
 
 
+def linked_chain(args):
+    from author import linked, pipeline
+    import offer
+
+    ready()
+    produce = args.command == "check"
+    if not args.chain or not args.program or args.file.suffix != ".peli":
+        raise Told("use --chain CALLER FIRST SECOND with a .peli declaration and --program FILE")
+    if produce and not args.from_proofs:
+        raise Told("--chain needs the two component bundles in call order with --from-proofs FIRST SECOND")
+    allowed = {"work", "command", "file", "program", "chain", "python", "json", "verbose"}
+    allowed.update(("from_proofs", "out", "seconds") if produce else ("bundle",))
+    for name, value in vars(args).items():
+        if name not in allowed and (value or name in ("stack_bytes", "find", "jobs") and value is not None):
+            raise Told(f"--chain cannot be combined with --{name.replace('_', '-')}")
+    if produce and args.seconds is not None and args.seconds < 0:
+        raise Told("--seconds takes a number from 0 on")
+    report = dict(scope="linked-chain", program_status="open", entry_status="assumed",
+                  caller=args.chain[0], functions=args.chain[1:])
+    try:
+        text = read(args.file)
+        executable = read(args.program)
+        if produce:
+            target = offer.publish(args.out) if args.out else tempfile.TemporaryDirectory()
+            timing = limited(3600 if args.seconds is None else args.seconds, args.file)
+        else:
+            target = contextlib.nullcontext(args.bundle)
+            timing = contextlib.nullcontext()
+        with timing, target as directory:
+            selected = pipeline.Pipeline.select(executable, args.chain)
+            if produce:
+                selected = selected.using(args.from_proofs, hollow)
+            result = linked.check(BIN, Path(directory), text, selected, executable, args.python, produce)
+            if read(args.file) != text or read(args.program) != executable:
+                raise Rejected("inputs changed while checking the call sequence")
+    except (OSError, ValueError, Rejected, Unsaid) as error:
+        reason = shorten(error, args.verbose) if isinstance(error, Rejected) else str(error)
+        if not produce and isinstance(error, Rejected) and ".holproof: line " in reason:
+            detail = declaration_hint(args.bundle, text)
+            reason = (reason if args.verbose else DAMAGED) + detail
+        result = dict(accepted=False, reason=reason)
+    if produce:
+        report["component"] = result
+    else:
+        report.update(result)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif result["accepted"]:
+        claim = result["receipt"]
+        at = result["program"]
+        print(f"verified bytes [{at['begin']}, {at['end']}) in {at['name']} through {args.chain[1]} and {args.chain[2]}")
+        print(f"assumes entry at byte {at['begin']} with the slice in x0 and x1, also saved in x{at['base_register']} and x{at['length_register']}")
+        print("the result is in x0 on return from the second call")
+        print(f"claim {claim['Claim']}")
+        print(f"program {claim['Linked']}")
+        if produce and args.out:
+            print(f"wrote {args.out} with the contract, policy, program and combined proof")
+        print("reachability and the rest of the program remain open")
+    else:
+        print(f"call sequence not proved\n{result['reason']}", file=sys.stderr)
+    return 0 if result["accepted"] else 1
+
+
 def linked_site(args):
     from author import linked, window
     import offer
@@ -2466,6 +2529,8 @@ def execute(args):
             return sites(args)
         if args.command in ("define", "goals"):
             return inspect_source(args)
+        if args.command in ("check", "verify") and (args.chain or getattr(args, "from_proofs", None)):
+            return linked_chain(args)
         if args.command in ("check", "verify") and (args.site or args.site_list):
             return linked_site(args)
         if args.command == "check" and args.guide is not None:

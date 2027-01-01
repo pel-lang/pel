@@ -400,7 +400,6 @@ fn identifier(t: &str) -> bool {
                 | "false"
                 | "let"
                 | "assert"
-                | "snapshot"
                 | "old"
                 | "return"
                 | "defer"
@@ -416,6 +415,12 @@ fn identifier(t: &str) -> bool {
                 | "continue"
                 | "break"
         )
+}
+
+fn snapshot_binding<'a>(at: usize, word: impl Fn(usize) -> &'a str) -> bool {
+    word(at) == "snapshot"
+        && word(at + 2) == "="
+        && word(at + 1).starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
 }
 
 fn builtin(t: &str) -> Option<Width> {
@@ -1739,7 +1744,8 @@ impl<'a> Parser<'a> {
                     self.expect(";")?;
                     continue;
                 }
-            } else if self.eat("snapshot") {
+            } else if snapshot_binding(self.pos, |k| self.at(k)) {
+                self.pos += 1;
                 let n = self.ident()?;
                 self.expect("=")?;
                 let from = self.place_name()?;

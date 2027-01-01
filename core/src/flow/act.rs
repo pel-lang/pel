@@ -30,6 +30,8 @@ pub enum Act {
     Bits,
     Look,
     Pairs,
+    Cnt,
+    Ushl,
 }
 
 pub(super) fn missing(size: Size, k: u64) -> String {
@@ -53,7 +55,7 @@ impl Act {
     pub(super) fn arity(self) -> usize {
         match self {
             Self::Select => 3,
-            Self::Spread | Self::Left(_) | Self::Right(_) => 1,
+            Self::Spread | Self::Left(_) | Self::Right(_) | Self::Cnt => 1,
             Self::At | Self::Sum | Self::SumSigned => 1,
             Self::Largest | Self::First | Self::Bits => 1,
             _ => 2,

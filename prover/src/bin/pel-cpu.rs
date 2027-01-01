@@ -492,7 +492,7 @@ mod cpu {
         ))
     }
 
-    const WIDE_KINDS: u64 = 14;
+    const WIDE_KINDS: u64 = 18;
 
     fn half_word(r: &mut Rng, group: u64) -> u32 {
         let (u, size) = ((r.below(2) as u32) << 29, r.below(3) as u32);
@@ -536,6 +536,7 @@ mod cpu {
         r: &mut Rng,
     ) -> Result<String, String> {
         let kind = i % WIDE_KINDS;
+        let round = (i / WIDE_KINDS) as u32;
         let (d, n, m) = (
             r.below(8) as usize,
             r.below(8) as usize,
@@ -583,7 +584,22 @@ mod cpu {
                     | (m as u32) << 10
                     | fields & 0xFFFF
             }
-            _ => 0x4E20_BC00 | ((i / WIDE_KINDS % 4) as u32) << 22 | fields,
+            13 => 0x4E20_BC00 | (round % 4) << 22 | fields,
+            14 => {
+                let mode = 1 + 2 * (round % 6);
+                0x4F00_0400
+                    | (r.below(8) as u32) << 16
+                    | mode << 12
+                    | (r.below(32) as u32) << 5
+                    | d as u32
+            }
+            15 => 0x6E20_4400 | (round % 4) << 22 | fields,
+            16 => 0x4E20_5800 | fields & 0x3FF,
+            _ => {
+                let bits = 8 << (round / 2 % 3);
+                let by = bits + 1 + r.below(bits - 1);
+                0x2F00_A400 | (round % 2) << 30 | (by as u32) << 16 | fields & 0x3FF
+            }
         };
         if kind == 12 && d == m {
             return wide_sample(code, at, base, i, r);
@@ -620,6 +636,14 @@ mod cpu {
             let part = s.vectors[n];
             s.vectors[m][k..].copy_from_slice(&part[k..]);
         }
+        if kind == 15 {
+            let bytes = 1 << (round % 4);
+            let b = 8 * bytes as i8;
+            let shifts = [0, -1, b - 1, 1 - b, b, -b, 127, -128, 1, -2];
+            for (j, lane) in s.vectors[m].chunks_mut(bytes).enumerate() {
+                lane[0] = shifts[(round as usize / 4 * 2 + j) % shifts.len()] as u8;
+            }
+        }
         let mut data = [0u8; 48];
         data.iter_mut().for_each(|b| *b = r.next() as u8);
         let mut data = std::hint::black_box(data);
@@ -636,7 +660,7 @@ mod cpu {
             };
             regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
         }
-        let read: &[usize] = if matches!(kind, 0 | 1 | 13) && n != m {
+        let read: &[usize] = if matches!(kind, 0 | 1 | 13 | 15) && n != m {
             &[n, m, d]
         } else {
             &[n, d]
@@ -644,7 +668,7 @@ mod cpu {
         let read: Vec<usize> = match kind {
             7 | 8 => vec![],
             10..=12 if load == 1 => vec![],
-            10 | 11 => vec![d],
+            10 | 11 | 14 => vec![d],
             12 => vec![d, m],
             _ => read
                 .iter()
@@ -690,7 +714,7 @@ mod cpu {
             .map(|k| format!("load_{k}, store_{k}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let first = format!("simp [decode_def, wdecode_def, wgo_def, wset_def, wconst_def, wkind_def, wgroup_def, wmoved_def, wpaired_def, wput_def, wlane_def, wbyte_def, wsize_def, wthree_def, waddp_def, wmask_def, wless_def, wup_def, wlogic_def, wbits_def, wrev_def, wtop_def, wsx_def, wex_def, wshift_def, wshr_def, wsign_def, aok_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, UPDATE_def, WADD_def, WORD_def, dput_def, pow2_num, load_def, store_def, {counts}]");
+        let first = format!("simp [decode_def, wdecode_def, wgo_def, wset_def, wconst_def, wkind_def, wgroup_def, wmoved_def, wpaired_def, wput_def, wlane_def, wbyte_def, wsize_def, wthree_def, waddp_def, wushl_def, wmask_def, wless_def, wup_def, wlogic_def, wbits_def, wrev_def, wtop_def, wsx_def, wex_def, wshift_def, wshr_def, wsign_def, aok_def, reg_def, sext_def, setv_def, lanes_def, splice_def, slice_def, UPDATE_def, WADD_def, WORD_def, dput_def, pow2_num, load_def, store_def, {counts}]");
         let bits = "bitw_num, xor_bit_def, and_bit_def, or_bit_def]";
         let (inner, outer) = (
             format!("simp [BAND_def, {bits}"),
@@ -700,7 +724,7 @@ mod cpu {
             1 => format!(
                 "{{ {first}; {inner} }} | {{ {first}; {outer} }} | {{ {first}; {inner}; {outer} }}"
             ),
-            6 => format!("{{ {first} }} | {{ {first}; {outer} }}"),
+            6 | 14 => format!("{{ {first} }} | {{ {first}; {outer} }}"),
             _ => first,
         };
         Ok(format!(

@@ -767,6 +767,42 @@ impl Solver<'_> {
         let top = self.flow.constant(top);
         let y = match act {
             Act::Spread if self.flow.entails(&s.facts, Fact(a, Cmp::Le, top)) => a,
+            Act::Cnt if size == Size::Byte => {
+                let a = part(self.flow, a);
+                let two = self.flow.constant(2);
+                let mut total = self.flow.term(Node::Mod(a, two));
+                for j in 1..8 {
+                    let by = self.flow.constant(1 << j);
+                    let shifted = self.flow.term(Node::Div(a, by));
+                    let bit = self.flow.term(Node::Mod(shifted, two));
+                    total = self.flow.term(Node::Add(total, bit));
+                }
+                total
+            }
+            Act::Ushl => {
+                let (a, b) = (part(self.flow, a), part(self.flow, b));
+                let bits = self.flow.constant(8 * k);
+                let byte = self.flow.constant(256);
+                let left = self.flow.term(Node::Mod(b, byte));
+                let right = self.flow.term(Node::Sub(byte, left));
+                let mut shifted = |shift, op: fn(Term, Term) -> Node| {
+                    let yes = self.flow.term(Node::Decide(shift, Cmp::Lt, bits));
+                    let amount = self.flow.term(Node::Mod(shift, bits));
+                    let by = self.flow.term(Node::Pow2(amount));
+                    let value = self.flow.term(op(a, by));
+                    self.flow.term(Node::Mul(yes, value))
+                };
+                let up = shifted(left, Node::Mul);
+                let down = shifted(right, Node::Div);
+                let y = self.flow.term(Node::Add(up, down));
+                match u64::try_from(size.limit()) {
+                    Ok(n) => {
+                        let n = self.flow.constant(n);
+                        self.flow.term(Node::Mod(y, n))
+                    }
+                    Err(_) => self.flow.term(Node::Wrap(y)),
+                }
+            }
             Act::Equal | Act::Above | Act::Least => {
                 let (a, b) = (part(self.flow, a), part(self.flow, b));
                 let decide = match act {
@@ -880,6 +916,13 @@ impl Solver<'_> {
                 format!("have whole \"lane_at {code} {shown} {d} 0 = (if {a} < {b} then {yes} else {no})\" {{ {head} }}; have both \"(if {a} < {b} then {yes} else {no}) = {}\" {{ {{ apply {rule} }} | {{ note parts {rule} \"{a}\" \"{b}\"; arith }} }}; rewrite [whole, both]", self.flow.show(y, &plain))
             }
             Act::Add | Act::Pairs => head,
+            Act::Cnt => format!("have whole \"lane_at 0 (lane_cnt 0 {a} 0 0) {d} 0 = wbits (lane_at 0 {a} {d} 0)\" {{ apply at_cnt; {ARITH} }}; rewrite [whole, wbits_def]"),
+            Act::Ushl => {
+                let shown = self.flow.show(value, &plain);
+                let [a, b] = [&a, &b].map(|v| format!("lane_at {code} {v} {d} 0"));
+                let bits = 8 * k;
+                format!("have whole \"lane_at {code} {shown} {d} 0 = MOD (wushl (8 * {k}) ({a}) ({b})) {limit}\" {{ {head} }}; have size \"8 * {k} = {bits}\" {{ arith }}; rewrite [whole, size]; apply split_ushl; arith")
+            }
             Act::Right(n) if u64::from(n) + 1 == 8 * k && self.test(first, size, index).is_some() => {
                 let (_, rule, shown, form) = self.test(first, size, index).expect("a comparison");
                 let own = format!("lane_at {code} {shown} {d} 0");
