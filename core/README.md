@@ -56,6 +56,13 @@ bytes of `v16` to their sum modulo 256 in byte 0 and the last two bytes of
 unsupported. See `test_vector_pairwise_add_writes_both_halves` in the
 [verification tests](tests/verification.py) for a contract on every lane.
 
+`fmov w8, s1` copies the low 32 bits of `v1` into `x8` and clears the upper
+32 bits. A lane store such as `st1 {v3.d}[1], [x3], x2` writes the upper
+eight bytes of `v3` at the original address in `x3`, then adds `x2` to
+`x3`. Lane 0 selects the lower eight bytes. The verifier also accepts
+the fixed increment `#8`. The proof producer currently requires a general
+register for the address and a writable destination for the move.
+
 ## What the recipient chooses
 
 Supply local source to reconstruct the [claim](../docs/reference.md#the-words-of-a-claim)

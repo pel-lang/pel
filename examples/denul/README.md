@@ -34,5 +34,11 @@ pel check examples/denul compact --exact-result --out "$work/proof"
 pel verify "$work/proof" examples/denul/compact.peli --object "$work/obj/pel.program.o" --program "$work/denul" --python
 ```
 
+The default build can process 64 bytes at a time with AArch64 vector
+instructions. For shorter inputs or too few surviving bytes it uses a
+scalar loop. To check the scalar implementation on its own, add
+`--without-search` to both `pel build` and `pel check`, then verify the
+new proof against the same declaration and the new binary.
+
 The proof covers the complete `compact` function for every valid input
 slice. It leaves the caller, file operations and output handling open.

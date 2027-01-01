@@ -62,6 +62,38 @@ impl Walk<'_> {
         Ok(())
     }
 
+    pub(super) fn store_lane(
+        &mut self,
+        at: usize,
+        lane: u8,
+        [t, n, by]: [Reg; 3],
+        state: &mut State,
+        memory: &mut Option<Term>,
+    ) -> Result<(), String> {
+        let base = self.held(state, n, at)?;
+        let from = self.stripped(base);
+        let (region, index) = self.spot(from)?;
+        let old = memory.ok_or("a store without a memory".to_string())?;
+        let vector = self.held(state, t, at)?;
+        let lane = self.flow.constant(u64::from(lane));
+        let x = self.lane_of(Act::At, Size::Double, &[vector, lane]);
+        let offset = if by == 31 {
+            self.flow.constant(8)
+        } else {
+            self.held(state, by, at)?
+        };
+        let moved = match self.flow.number(offset) {
+            Some(k) => self.shifted(from, k.cast_signed()),
+            None => self.flow.term(Node::Add(from, offset)),
+        };
+        let next = self.bounded(moved);
+        let stored = self.known_store(Node::Store(old, region, index, x, Size::Double));
+        self.plan.insert(at, vec![next, stored]);
+        state.insert(n, next);
+        *memory = Some(stored);
+        Ok(())
+    }
+
     fn reached(
         &mut self,
         at: usize,
@@ -245,7 +277,7 @@ impl Walk<'_> {
         let (d, x, count) = match step {
             Scalar::Packed(t, n) => {
                 let Some(
-                    Scalar::Single(Single::Out(d, from))
+                    Scalar::Single(Single::Out(Size::Double, d, from))
                     | Scalar::Lanes(Vector::Take(Size::Double, d, from, 0)),
                 ) = self.steps.get(at + 1).copied()
                 else {
@@ -356,6 +388,16 @@ impl Walk<'_> {
                 let zero = self.lane_of(Act::Spread, size, &[zero]);
                 self.lane_of(Act::Sub, size, &[zero, x])
             }
+            Single::Cnt(_, n) => {
+                let a = get(n)?;
+                self.lane_of(Act::Cnt, Size::Byte, &[a])
+            }
+            Single::Orr(size, d, x) => {
+                let a = get(d)?;
+                let x = self.flow.constant(x);
+                let b = self.lane_of(Act::Spread, size, &[x]);
+                self.lane_of(Act::Or, Size::Byte, &[a, b])
+            }
             Single::Halves(_, n) => {
                 let x = get(n)?;
                 let low = self.lower(x);
@@ -418,15 +460,21 @@ impl Walk<'_> {
                     Some(low) => self.lane_of(Act::Odd, size, &[low, sum]),
                 }
             }
-            Single::Grow(size, high, _, n) => {
+            Single::Grow(size, high, shift, _, n) => {
                 let x = get(n)?;
                 let none = self.lane_of(Act::Spread, size, &[zero]);
                 let act = if high { Act::ZipHigh } else { Act::ZipLow };
-                self.lane_of(act, size, &[x, none])
+                let z = self.lane_of(act, size, &[x, none]);
+                if shift == 0 {
+                    z
+                } else {
+                    let wide = double(size).ok_or("a lane without a wide one")?;
+                    self.lane_of(Act::Left(shift), wide, &[z])
+                }
             }
-            Single::Out(_, n) => {
+            Single::Out(size, _, n) => {
                 let x = get(n)?;
-                self.lane_of(Act::At, Size::Double, &[x, zero])
+                self.lane_of(Act::At, size, &[x, zero])
             }
             Single::In(_, n) => {
                 let x = get(n)?;
@@ -478,6 +526,7 @@ impl Walk<'_> {
                     Trio::ZipHigh => Act::ZipHigh,
                     Trio::Look => Act::Look,
                     Trio::Pairs => Act::Pairs,
+                    Trio::Ushl => Act::Ushl,
                 };
                 let size = match op {
                     Trio::And | Trio::Or | Trio::Xor => {

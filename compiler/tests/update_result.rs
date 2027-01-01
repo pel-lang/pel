@@ -130,6 +130,104 @@ fn full_extent_fills_and_checked_lane_widths() {
     assert!(project(&masked.replace("&255", "")).is_err());
 }
 
+const SHIFT: &str = "const BASE: usize = 91;
+pub fn apply(samples: &mut [u8]) -> usize
+    requires forall p in 0..samples.len(): samples[p] >= BASE
+{
+    for k in 0..samples.len() { samples[k] = samples[k] - BASE; }
+    return samples.len();
+}";
+
+#[test]
+fn a_bounded_byte_update_keeps_the_declared_domain() {
+    let expected = "fn apply(samples: &mut [u8]) -> usize
+    stack 0
+    requires forall p in 0..samples.len(): samples[p] >= 91
+    ensures result == samples.len(),
+        forall j in 0..samples.len(): samples[j] == old(samples[j]) - 91;
+";
+    let module = build(SHIFT).unwrap();
+    let id = module.find("apply").unwrap();
+    assert!(contracts::page(&module.graphs[id], 0).is_err());
+    assert!(contracts::entry(&module, id, "another", true).is_err());
+    assert_eq!(contracts::program_page(&module, id, 0).unwrap(), expected);
+    assert_eq!(project(SHIFT).unwrap(), expected);
+    let local = SHIFT.replace(
+        "samples[k] = samples[k] - BASE",
+        "let before = samples[k]; samples[k] = before - BASE",
+    );
+    assert_eq!(project(&local).unwrap(), expected);
+    for (test, rhs, goal) in [
+        (
+            "samples[p] <= 164",
+            "samples[k] + BASE",
+            "old(samples[j]) + 91",
+        ),
+        (
+            "165 > samples[p]",
+            "91 + samples[k]",
+            "91 + old(samples[j])",
+        ),
+        ("90 < samples[p]", "samples[k] - 40", "old(samples[j]) - 40"),
+        (
+            "samples[p] == 0",
+            "samples[k] + 255",
+            "old(samples[j]) + 255",
+        ),
+        (
+            "samples[p] == 255",
+            "samples[k] - 255",
+            "old(samples[j]) - 255",
+        ),
+    ] {
+        let source = SHIFT
+            .replace("samples[p] >= BASE", test)
+            .replace("samples[k] - BASE", rhs);
+        assert_eq!(
+            project(&source).unwrap(),
+            expected
+                .replace("samples[p] >= 91", test)
+                .replace("old(samples[j]) - 91", goal)
+        );
+    }
+}
+
+#[test]
+fn a_byte_bound_must_cover_every_access_and_exclude_every_trap() {
+    for (from, to) in [
+        (
+            "requires forall p in 0..samples.len(): samples[p] >= BASE",
+            "",
+        ),
+        ("0..samples.len():", "1..samples.len():"),
+        ("0..samples.len():", "0..1:"),
+        ("samples[p]", "samples[0]"),
+        (">= BASE", ">= 90"),
+        (">= BASE", "<= 91"),
+        (">= BASE", ">= 256"),
+        (">= BASE", ">= BASE || samples[p] == 0"),
+        ("samples[k] - BASE", "samples[0] - BASE"),
+        ("samples[k] - BASE", "samples[k] - 92"),
+        ("samples[k] - BASE", "BASE - samples[k]"),
+        ("samples[k] - BASE", "samples[k] + BASE"),
+        ("samples[k] - BASE", "samples[k] + 256"),
+        (
+            "samples[k] =",
+            "let ignored = samples[k] - 92; samples[k] =",
+        ),
+        ("samples[k] =", "samples[k] = 0; samples[k] ="),
+        ("return samples.len();", "return 0;"),
+    ] {
+        let changed = SHIFT.replace(from, to);
+        assert!(project(&changed).is_err(), "{changed}");
+    }
+    let overflow = SHIFT
+        .replace(">= BASE", "<= 165")
+        .replace("- BASE", "+ BASE");
+    assert!(project(&overflow).is_err());
+    assert!(project(&overflow.replace("<= 165", "< 165")).is_ok());
+}
+
 #[test]
 fn no_unaccounted_access_or_effect_is_projected() {
     for (from, to) in [

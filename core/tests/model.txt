@@ -83,7 +83,7 @@ base define allowed 8bb5803229935d3b
 base define owned 1132ab43e1a56384
 arm datatype vinstr 8a0fc6d10c12fb75
 arm datatype ainstr 288417d48c36ab1d
-arm datatype winstr 79e455c1ab919355
+arm datatype winstr e964291388997eb2
 arm datatype instr 252faf7c96f864cd
 arm datatype mach 75e62a9f6cdf9b26
 arm define WADD ae29790019ce1dc2
@@ -170,6 +170,7 @@ arm define wshr 3d1f5d3136ea3a33
 arm define wshift 24507c2dec6b4180
 arm define wmix 9aee5c46968c1880
 arm define waddp 670ac30b247e5f8d
+arm define wushl f46140de5a123106
 arm define wsign a201c846b22325b0
 arm define wbytes 0efd28355ec55498
 arm define fneg 914b9109df23f691
@@ -213,7 +214,7 @@ arm define wset 7fe9244dde2d415f
 arm define wkind 4a3fcb54e400d2ff
 arm define wconst 11789bf0ccfa3472
 arm define wgroup 231fcdab123fa254
-arm define wmoved 5617209e1f8b0caf
+arm define wmoved 9700acb13d8c9fc6
 arm define wpaired f92e4201454afed4
 arm define wcount a101a92dbcdf7f39
 arm define wmixed 1366e1803b39f9aa
@@ -223,7 +224,7 @@ arm define wdeal e356b14c7dbb25cb
 arm define wgather f4825b6ea02b3663
 arm define wmore 331fb2737ee942e1
 arm define wround b13cfeb1a5203e3a
-arm primrec wgo 37bcb62bebdd1b6b
+arm primrec wgo 1de43effe8474048
 arm primrec go 7c9738fe384c35d8
 arm primrec step 1d07de582587b2b2
 arm inductive reaches 09a2f067dfa11874
@@ -249,7 +250,7 @@ arm define layout c1e48783cd50a2c0
 arm define vquad 0a841ae23465be07
 machine define reg 59c173ad138f6d30
 machine define sext 3575ffe138daf0b7
-machine define wdecode 4892fefccd6ff4e3
+machine define wdecode f05de2c261cce5f1
 machine define decode 4bac2fbcbd444a12
 machine define word 93c456b09b18ef26
 machine define aligned accc20470f073613
@@ -263,7 +264,7 @@ machine primrec loaded 0ff4484da9933ba4
 machine primrec vencode 36ff97906da888c6
 machine primrec aencode 70cf769abae09434
 machine primrec awf a9272aebba8b96cd
-machine primrec wencode b81b814cd22b6d3f
+machine primrec wencode 762b2c1f912a0b4b
 machine primrec encode 3dfbc1d28468f979
 machine define split_word c9251d2fa14defb5
 machine primrec assemble f7fbeb64a4fa8be8
@@ -320,11 +321,11 @@ bridge define same_on e05544811900e90a
 bridge define level_code 0ff01fdcba4f3e2a
 bridge primrec vkeeps_sp 4c343f423c1d8bcc
 bridge primrec akeeps_sp 7572f4258b3861e1
-bridge primrec wkeeps_sp abc091ffb7d255c1
+bridge primrec wkeeps_sp e36586f607cbc9b5
 bridge primrec keeps_sp 5bd6bc16252ff133
 bridge primrec all_keep_sp b250e4010d6f8821
 bridge define never_moves_sp 14d6a514ca76cba9
-bridge define moves_sp ad820e441748ef60
+bridge define moves_sp e1b608639948646b
 bridge define under_sp 0ffb47068a6c8653
 bridge define passes 6da7e19d4477bb46
 bridge specify octet_limit_def 4a7f2fe66331f819

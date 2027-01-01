@@ -102,8 +102,8 @@ proof
   { simp; cases "aok W r n a (2 * k)" >> simp [shed_def] }
 qed
 
-theorem wmoved_local: !l k t n a v R W r z c p g h nf vf. agree_on R g h ==>
-  shed (wmoved l k t n a v R W r z c p g nf vf) = shed (wmoved l k t n a v R W r z c p h nf vf)
+theorem wmoved_local: !l k t lane n a v R W r z c p g h nf vf. agree_on R g h ==>
+  shed (wmoved l k t lane n a v R W r z c p g nf vf) = shed (wmoved l k t lane n a v R W r z c p h nf vf)
 proof
   intro; unfold [wmoved_def]; cases "l = 1"
   { simp; cases "aok R r n a k"
@@ -279,12 +279,12 @@ proof
     { simp [memory_def] } }
 qed
 
-theorem wmoved_point: !l k t n a v R W r z c p g h nf vf q. (g:num -> num) q = h q ==>
-  memory (wmoved l k t n a v R W r z c p g nf vf) q = memory (wmoved l k t n a v R W r z c p h nf vf) q
+theorem wmoved_point: !l k t lane n a v R W r z c p g h nf vf q. (g:num -> num) q = h q ==>
+  memory (wmoved l k t lane n a v R W r z c p g nf vf) q = memory (wmoved l k t lane n a v R W r z c p h nf vf) q
 proof
   intro; unfold [wmoved_def]; cases "l = 1"
   { simp; cases "aok R r n a k" >> simp [memory_def] }
-  { simp; cases "aok W r n a k" { have s "store k g a (wlane k (lanes r t) 0) q = store k h a (wlane k (lanes r t) 0) q" { apply store_point; assumption }; simp [memory_def, s] } { simp [memory_def] } }
+  { simp; cases "aok W r n a k" { have s "store k g a (wlane k (lanes r t) lane) q = store k h a (wlane k (lanes r t) lane) q" { apply store_point; assumption }; simp [memory_def, s] } { simp [memory_def] } }
 qed
 
 theorem wmore_point: !l b g k y t n a v R W r z c p m h nf vf q. (m:num -> num) q = h q ==>

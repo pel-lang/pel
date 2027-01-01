@@ -179,17 +179,27 @@ def interval_selection(fields):
     return path, first, second, int(raw)
 
 
-def linked_image(result, path, symbol, image, requested, interval=None):
-    file = Path(path).read_bytes()
+class Regions(NamedTuple):
+    program: str
+    names: list
+
+
+def linked_image(result, selection, image, requested, still):
+    file = Path(selection[0]).read_bytes()
     linked_hash = hashlib.sha256(file).hexdigest()
     if requested is not None and requested != linked_hash:
         raise ValueError("wrong requested executable")
     linked = beside("linked")
-    if interval:
-        second, split = interval
-        platform = linked.check_interval(file, symbol, second, split, image)
-        result.update(FirstSymbol=symbol, SecondSymbol=second, Split=split)
+    if isinstance(selection, Regions):
+        objection = beside("still").objection if still else None
+        platform, records = linked.check_regions(file, selection.names, image, objection)
+        result.update(Regions=records)
+    elif len(selection) == 4:
+        _, first, second, split = selection
+        platform = linked.check_interval(file, first, second, split, image)
+        result.update(FirstSymbol=first, SecondSymbol=second, Split=split)
     else:
+        _, symbol = selection
         platform = linked.check(file, symbol, image)
         result.update(Symbol=symbol)
     result.update(Linked=linked_hash, Platform=platform)
@@ -201,7 +211,7 @@ def verify(k, replay, result, directory, expected, linked, item, still):
     regular(body, (1 << 20) - 1)
     image = body.read_bytes()
     k.need(0 < len(image) < 1 << 20 and len(image) % 4 == 0, "invalid executable image")
-    if still:
+    if still and not isinstance(linked, Regions):
         found = beside("still").objection(image)
         k.need(not found, found)
     actual = hashlib.sha256(image).hexdigest()
@@ -234,8 +244,7 @@ def verify(k, replay, result, directory, expected, linked, item, still):
         "the submitted image differs from the proved image",
     )
     if linked:
-        path, symbol, *interval = linked
-        linked_image(result, path, symbol, image, item.get("Linked"), interval)
+        linked_image(result, linked, image, item.get("Linked"), still)
     result.update(
         Image=actual,
         Evidence=evidence,
@@ -389,9 +398,17 @@ def main():
         "--interval", action="append", nargs=4,
         metavar=("PROGRAM", "FIRST", "SECOND", "SPLIT"),
     )
+    image.add_argument(
+        "--regions", action="append", nargs=2, metavar=("PROGRAM", "NAME1,NAME2,...")
+    )
     parser.add_argument("--show", action="store_true")
     parser.add_argument("--still", action="store_true", help="refuse code that moves the stack pointer or names x18")
     args = parser.parse_args()
+    if args.regions:
+        if not args.verify or len(args.regions) != 1:
+            parser.error("--regions belongs to one --verify request")
+        path, selection = args.regions[0]
+        args.linked = Regions(path, selection.split(","))
     if args.interval:
         if not args.verify or len(args.interval) != 1:
             parser.error("--interval belongs to one --verify request")
@@ -405,7 +422,7 @@ def main():
         parser.error("--profile requires --request")
     if args.verify and (not args.pin or not args.package or args.show):
         parser.error(
-            "expected --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL | --interval PROGRAM FIRST SECOND SPLIT]"
+            "expected --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL | --interval PROGRAM FIRST SECOND SPLIT | --regions PROGRAM NAME1,NAME2,...]"
         )
     if args.identify and (args.pin or args.package or args.image or args.linked):
         parser.error("expected --identify CLAIM [--show]")

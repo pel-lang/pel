@@ -1,4 +1,5 @@
 use super::emit::{Choice, Segment};
+pub use super::proof::compact::compaction;
 use super::*;
 use crate::arm::scalar::{At, Scalar, Second};
 use crate::arm::{Insn, Reg, FRAME, HALVES, HIGH, SLOT};
@@ -1047,6 +1048,7 @@ impl Walk<'_> {
         }
         if self.flow.bare {
             self.bounded_difference(k);
+            self.cursor_facts(k);
         }
         let mut terms = Vec::new();
         for Fact(a, _, b) in self.known.clone() {
@@ -2946,6 +2948,9 @@ impl Walk<'_> {
             }
             Scalar::Quads(size, load, regs, n, place) => {
                 return self.quads(at, (size, load, regs), (n, place), state, memory);
+            }
+            Scalar::StoreLane(lane, t, n, by) => {
+                return self.store_lane(at, lane, [t, n, by], state, memory);
             }
             Scalar::Group(group, n, place) => {
                 return self.group(at, group, (n, place), state, *memory);

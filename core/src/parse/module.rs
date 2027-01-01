@@ -507,10 +507,9 @@ impl<'a> Text<'a> {
         let mut out = BTreeSet::new();
         for at in item.tokens.start + 1..item.tokens.end {
             let (before, next) = (self.word(at - 1), self.word(at + 1));
-            let bound = matches!(
-                before,
-                "let" | "mut" | "for" | "forall" | "snapshot" | "together"
-            ) || matches!(before, "(" | "," | "{") && next == ":";
+            let bound = matches!(before, "let" | "mut" | "for" | "forall" | "together")
+                || super::snapshot_binding(at - 1, |k| self.word(k))
+                || matches!(before, "(" | "," | "{") && next == ":";
             if bound {
                 out.insert(self.word(at));
             }
@@ -576,7 +575,10 @@ fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option
     let text = &texts[from];
     let (word, called) = (text.word(at), text.called(at));
     let told = |e: String| titled(text.name, format!("line {}: {e}", text.tokens[at].0));
-    if text.field(at) || word == "io" && text.word(at + 1) != "." {
+    if text.field(at)
+        || super::snapshot_binding(at, |k| text.word(k))
+        || word == "io" && text.word(at + 1) != "."
+    {
         return Ok(None);
     }
     let find = |t: usize| {

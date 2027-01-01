@@ -11,7 +11,7 @@ pub(super) fn drawn(op: Option<&Insn>) -> Option<Reg> {
     match op {
         Some(&Insn::Vector(Vector::Take(Size::Double, d, _, 0))) => Some(d),
         Some(op @ Insn::Plain(_)) => match op.scalar()? {
-            crate::arm::scalar::Scalar::Single(Single::Out(d, _)) => Some(d),
+            crate::arm::scalar::Scalar::Single(Single::Out(Size::Double, d, _)) => Some(d),
             _ => None,
         },
         _ => None,
@@ -164,6 +164,7 @@ impl Writer<'_> {
             (Trio::Min, Size::Byte) if !self.below => format!("apply step_min8 \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
             (Trio::Add, Size::Word) if !self.below => format!("apply step_add4 \"{t}\" \"{n}\" \"{r}\" \"{a}\" \"{b}\" \"{next}\" {close} {read} {read}"),
             (Trio::Pairs, _) => format!("apply step_pairs \"{s}\" \"{t}\" \"{n}\" \"{r}\" \"{k}\" \"{}\" \"{}\" \"{a}\" \"{b}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {{ simp }} {{ arith }} {read} {read}", 16 / k, 8 / k),
+            (Trio::Ushl, _) => format!("apply step_ushl \"{s}\" \"{t}\" \"{n}\" \"{r}\" \"{k}\" \"{}\" \"{a}\" \"{b}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {read} {read}", 16 / k),
             _ => {
                 let (name, form, body) = op.act().ok_or(crate::VECTORS)?;
                 let form = form.split(' ').map(|x| format!(" \"{x}\"")).collect::<String>();

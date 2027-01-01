@@ -238,7 +238,7 @@ pub fn run(
     shared: bool,
     entry: Option<&str>,
     project: Option<&mut super::Object>,
-    keep_calls: &[String],
+    keep: impl Fn(&str) -> bool,
     expanded: &mut BTreeSet<String>,
     mut specialize: impl FnMut(usize, (Label, usize), usize) -> Result<Option<Body>, String>,
 ) -> Result<Vec<Body>, String> {
@@ -252,7 +252,7 @@ pub fn run(
         .map(|b| {
             project
                 .as_ref()
-                .filter(|_| !keep_calls.contains(&b.name))
+                .filter(|_| !keep(&b.name))
                 .and_then(|_| reader(b))
         })
         .collect::<Vec<_>>();
@@ -260,7 +260,7 @@ pub fn run(
         let leaves = bodies
             .iter()
             .enumerate()
-            .filter(|(_, body)| !keep_calls.contains(&body.name))
+            .filter(|(_, body)| !keep(&body.name))
             .filter_map(|(i, b)| {
                 let leaf = readers[i].as_ref().unwrap_or(b);
                 Some((b.name.clone(), (i, cost(leaf)?)))
@@ -322,7 +322,7 @@ pub fn run(
         let ids = bodies
             .iter()
             .enumerate()
-            .filter(|(_, b)| !keep_calls.contains(&b.name))
+            .filter(|(_, b)| !keep(&b.name))
             .map(|(i, b)| (b.name.clone(), i))
             .collect();
         constants::run(&mut bodies, &ids, &mut budget, expanded);

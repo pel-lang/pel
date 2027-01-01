@@ -131,7 +131,7 @@ fn count(signature: &Signature, steps: impl Iterator<Item = Scalar>) -> Option<u
                     8
                 }
             }
-            Scalar::Quads(_, false, ..) | Scalar::Group(..) => return None,
+            Scalar::Quads(_, false, ..) | Scalar::StoreLane(..) | Scalar::Group(..) => return None,
             _ => 0,
         };
     }

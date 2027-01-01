@@ -12865,6 +12865,51 @@ pub fn count_chars(s: &[u8]) -> usize
         words = "3dc00010 4e30be10 4e30be10 4e30be10 0e013e00 d65f03c0"
         self.foreign(source.encode(), "eight", words, ((3, 0x4E308610),), ())
 
+    def test_vector_counts_and_immediates(self):
+        count = "data[0] % 2" + "".join(f" + data[0] / {1 << bit} % 2" for bit in range(1, 8))
+        for name, value, words, wrong in (
+            ("count", count, "4e205885 0e013ca0", ((1, 0x4E2058A5), (2, 0x0E033CA0))),
+            ("mark", "data[1] | 16", "4f00b604 0e033c80", ((1, 0x4F00B624), (1, 0x4F00A604), (1, 0x0F00B604))),
+        ):
+            source = f"pub fn {name}(data: &[u8; 16]) -> usize ensures result == {value} {{ return {value}; }}"
+            self.foreign(source.encode(), name, f"3dc00004 {words} d65f03c0", wrong, ())
+
+    def test_vector_widening_shift(self):
+        for index, words, other in (
+            (0, "2f12a4b2 0e043e40", 0x6F12A4B2),
+            (4, "6f12a4b3 0e043e60", 0x2F12A4B3),
+        ):
+            value = f"data[{index}] * 4"
+            source = f"pub fn grow(data: &[u16; 8]) -> usize ensures result == {value} {{ return {value}; }}"
+            wrong = ((1, other), (1, other ^ 0x40010000))
+            self.foreign(source.encode(), "grow", f"3dc00005 {words} d65f03c0", wrong, ())
+
+    def test_vector_shift_uses_signed_low_byte(self):
+        words = "3dc00004 3dc00412 6eb24484 0e043c80 d65f03c0"
+        for amount, value in (
+            (258, "(data[0] * 4) % 4294967296"),
+            (511, "data[0] / 2"),
+            (32, "0"),
+            (224, "0"),
+            (128, "0"),
+        ):
+            law = f"fn shift(data: &[u32; 8]) -> usize requires data[4] == {amount} ensures result == {value}"
+            page = (law + ";").encode()
+            source = (law + " { return " + value + "; }").encode()
+            code = forms.image(words)
+            out = self.work / f"shift{amount}"
+            with self.subTest(amount=amount):
+                self.session.check(source, code, interface=page, output=out, compact=True)
+                received = self.session.receive(None, out, image=code, interface=page)
+                self.assertEqual(received["Image"], digest(code))
+                with self.assertRaisesRegex(Rejected, "does not prove this contract"):
+                    self.session.receive(None, out, interface=page.replace(f"== {amount} ".encode(), b"== 0 "))
+                bad = forms.image(forms.changed(words, 2, 0x6EA44484))
+                with self.assertRaisesRegex(Rejected, "differ from the proved image"):
+                    self.session.receive(None, out, image=bad, interface=page)
+                with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                    self.session.check(source, bad, interface=page)
+
     def test_consecutive_vector_tables_read_the_last_byte(self):
         for end, words, shorter in (
             (32, "3dc0001e 3dc0041f 4f00e7f8 4e1823de 0e013fc0", 0x4E1803DE),
@@ -12883,6 +12928,40 @@ pub fn count_chars(s: &[u8]) -> usize
         wrapped = forms.image(forms.changed(words, 4, 0x4E1843DD))
         with self.assertRaisesRegex(Rejected, "wraps from v31 to v0"):
             self.session.check(self.session.choose(source, "past"), wrapped)
+
+    def test_vector_mov_word_clears_the_upper_register(self):
+        source = b"""pub fn low(data: &[u64; 2]) -> usize
+    ensures result == data[0] % 4294967296
+{ return data[0] % 4294967296; }"""
+        self.foreign(source, "low", "3dc00012 1e260240 d65f03c0", ((1, 0x9E660240), (1, 0x1E270240)), ())
+
+    def test_vector_store_lane_advances_after_writing(self):
+        law = b"""fn advance(x: &[u64; 2], y: &mut [u64; 1], stride: usize) -> usize
+    requires stride <= 8
+    ensures result == stride, y[0] == x[1]"""
+        source = law + b" { y[0] = x[1]; return stride; }"
+        page = law + b";"
+        words = "3dc00003 aa0103e3 4d828463 cb010060 d65f03c0"
+        code = forms.image(words)
+        out = self.work / "advance"
+        self.session.check(source, code, interface=page, output=out, compact=True)
+        self.assertEqual(self.session.receive(None, out, image=code, interface=page)["Image"], digest(code))
+        with self.assertRaisesRegex(Rejected, "does not prove this contract"):
+            self.session.receive(None, out, interface=page.replace(b"x[1]", b"x[0]"))
+        for op in (0x0D828463, 0x4D9F8463, 0x4D828C63):
+            bad = forms.image(forms.changed(words, 2, op))
+            with self.subTest(op=hex(op)):
+                with self.assertRaisesRegex(Rejected, "differ from the proved image"):
+                    self.session.receive(None, out, image=bad, interface=page)
+                with self.assertRaisesRegex(Rejected, "^line [0-9]+: "):
+                    self.session.check(source, bad, interface=page)
+
+    def test_vector_store_lane_updates_the_next_address(self):
+        source = b"""pub fn copy_pair(x: &[u64; 2], y: &mut [u64; 2]) -> usize
+    ensures result == 0, y[0] == x[0], y[1] == x[1]
+{ y[0] = x[0]; y[1] = x[1]; return 0; }"""
+        words = "3dc00000 aa0103e3 d280010a 0d8a8460 d280010b 4d8b8460 d2800000 d65f03c0"
+        self.foreign(source, "copy_pair", words, ((2, 0xD280020A), (5, 0x0D8B8460)), ((3, 0x0D9F8460),))
 
     def test_vector_negation_extracts_a_modular_lane(self):
         for bits, value, words in (
@@ -14048,11 +14127,30 @@ pub fn equal(a: &[u8], b: &[u8]) -> bool
         head = "".join(part for part in parts if not part.startswith("theorem cpu_"))
         self.assertGreater(len(rows), 1000)
         pairs = {}
+        shifts = {}
+        immediates = {}
+        widening = {}
+        counts = []
         for row in rows:
             word = re.search(r"\bdecode (\d+)", row)
-            if word and int(word[1]) & 0xFF20FC00 == 0x4E20BC00:
-                pairs[int(word[1]) >> 22 & 3] = row
+            if not word:
+                continue
+            word = int(word[1])
+            if word & 0xFF20FC00 == 0x4E20BC00:
+                pairs[word >> 22 & 3] = row
+            if word & 0xFF20FC00 == 0x6E204400:
+                shifts[word >> 22 & 3] = row
+            if word & 0xFFF81C00 == 0x4F001400 and word >> 12 & 15 < 12:
+                immediates[word >> 12 & 15] = row
+            if word & 0xBF80FC00 == 0x2F00A400 and 8 <= (word >> 16 & 127) < 64:
+                widening[word >> 30 & 1, (word >> 16 & 127).bit_length()] = row
+            if word & 0xFFFFFC00 == 0x4E205800:
+                counts.append(row)
         self.assertEqual(set(pairs), {0, 1, 2, 3})
+        self.assertEqual(set(shifts), {0, 1, 2, 3})
+        self.assertEqual(set(immediates), {1, 3, 5, 7, 9, 11})
+        self.assertEqual(set(widening), {(q, n) for q in (0, 1) for n in (4, 5, 6)})
+        self.assertTrue(counts)
         path = self.work / "cpu.thy"
         for at in range(0, len(rows), 200):
             path.write_text(head + "".join(rows[at : at + 200]))
@@ -14069,7 +14167,7 @@ pub fn equal(a: &[u8], b: &[u8]) -> bool
 
         for row in rows[:3]:
             refuse(row, r"\bp = (\d+)", lambda p: p + 4)
-        for row in pairs.values():
+        for row in [*pairs.values(), *shifts.values(), *immediates.values(), *widening.values(), counts[0]]:
             refuse(row, r"\bm \d+ = (\d+)", lambda byte: byte ^ 1)
 
     def test_decoding_is_generated(self):
@@ -20100,6 +20198,39 @@ int main(void) {
         self.assertEqual(valid["Image"], original["Image"])
         self.assertEqual(valid["Steps"], original["Steps"])
         self.assertEqual(valid["Hits"], 10)
+
+    def test_interleaved_revisions_recheck_changed_dependencies(self):
+        def prefix(source):
+            receiver = self.session.receiver
+            with mock.patch.object(receiver, "receive", wraps=receiver.receive) as sent:
+                self.assertTrue(self.session.check(source)["OK"])
+            request = sent.call_args.args[0]
+            return [*request["Model"], *(request[k] for k in ("Reference", "Demands", "Source", "Candidate"))]
+
+        scan = example("find_byte").replace(b", target: usize", b"")
+        first = prefix(scan.replace(b"target", b"17"))
+        other = prefix(b"fn same(x: usize) -> usize ensures result == x { return x; }")
+        edited = prefix(scan.replace(b"target", b"19"))
+        self.assertNotEqual(first[-1]["SHA256"], edited[-1]["SHA256"])
+
+        def replay(interleave):
+            with contextlib.closing(Worker(BIN / "pel-receive", "--revisions")) as worker:
+                def prepare(files):
+                    reply = worker.request(files, b"prepare ")
+                    self.assertFalse(reply["OK"])
+                    return reply
+
+                self.assertTrue(prepare(first)["Prepared"])
+                if interleave:
+                    self.assertTrue(prepare(other)["Prepared"])
+                    self.assertIn("Error", prepare([*edited[:-1], first[-1]]))
+                result = prepare(edited)
+                self.assertTrue(result["Prepared"])
+                return result.get("ReusedSteps", 0), result.get("ReusedObligations", 0), result["Steps"]
+
+        consecutive = replay(False)
+        self.assertGreater(consecutive[0], 0)
+        self.assertEqual(replay(True), consecutive)
 
     def test_compiler_snapshots_follow_direct_inputs(self):
         api = declaration("copy_bytes")

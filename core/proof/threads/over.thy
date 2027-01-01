@@ -117,16 +117,16 @@ proof
     simp_at h1 [e] }
 qed
 
-theorem wmoved_over: !q x l k t n a v r z c p h1 h2 nf vf.
-  ~(wmoved l k t n a v anywhere (spare q) r z c p x nf vf = wmoved l k t n a v anywhere anywhere r z c p x nf vf) ==>
-  memory (wmoved l k t n a v anywhere anywhere r z c p h1 nf vf) q = memory (wmoved l k t n a v anywhere anywhere r z c p h2 nf vf) q
+theorem wmoved_over: !q x l k t lane n a v r z c p h1 h2 nf vf.
+  ~(wmoved l k t lane n a v anywhere (spare q) r z c p x nf vf = wmoved l k t lane n a v anywhere anywhere r z c p x nf vf) ==>
+  memory (wmoved l k t lane n a v anywhere anywhere r z c p h1 nf vf) q = memory (wmoved l k t lane n a v anywhere anywhere r z c p h2 nf vf) q
 proof
   intro; unfold_at h1 [wmoved_def]; unfold [wmoved_def]
   by_cases "?j. j < k /\ q = a + j"
   { cases h2; cases "l = 1"
     { simp_at h1 [h4] }
     { cases "aok anywhere r n a k"
-      { have s "store k h1 a (wlane k (lanes r t) 0) (a + j) = store k h2 a (wlane k (lanes r t) 0) (a + j)" { apply store_over; assumption }
+      { have s "store k h1 a (wlane k (lanes r t) lane) (a + j) = store k h2 a (wlane k (lanes r t) lane) (a + j)" { apply store_over; assumption }
         simp [memory_def, h2, h3, h4, h5, s] }
       { have no "~aok (spare (a + j)) r n a k" { intro; have up "aok anywhere r n a k" { apply aok_some "a + j"; assumption }; absurd }
         simp_at h1 [h4, h5, no] } } }

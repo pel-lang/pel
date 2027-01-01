@@ -1,12 +1,15 @@
 mod checked;
 mod flags;
 mod probe;
+mod retain;
 mod rows;
 mod stream;
+mod vector;
 use super::allocate::{Frame, Home};
 use super::machine::*;
 use crate::object::{Kind, Object, Relocation, Symbol};
 use flags::{Difference, Effect, State};
+pub(super) use retain::encode as retain;
 
 const SP: u32 = 31;
 const ZERO: u32 = 31;

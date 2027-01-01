@@ -27,6 +27,7 @@ EXAMPLES = {
     "count": "main.pel README.md",
     "deframe": "main.pel README.md",
     "denul": "main.pel compact.peli README.md",
+    "digits": "main.pel ascii.peli output.peli README.md",
     "indexed_file": "main.pel archive.pel README.md",
     "kv": "main.pel resp.pel snapshot.pel entry_end.peli README.md",
     "location": "main.pel after.peli advance.peli refine.peli reference/steps.pel reference/count.peli README.md",
@@ -51,14 +52,14 @@ GROUPS = {
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
     "core/author/*.py": """arithmetic bookends capacity compose compute counts discover dispatch events evidence expression_sites
-        execution hol invoke joined linked loop_sites packed_read page_call page_memory pages process projection retained retained_code returning
-        scopes stack_moves statement transfer unmap watch window""",
+        execution hol invoke joined linked loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection retained retained_code returning
+        scopes splice stack_moves statement transfer unmap watch window""",
     "core/check/*.py": "linked native replay still submission",
     "prover/theories/*.thy": "bool num tree arith pel borrow arm machine decoding packed",
     "core/proof/*.thy": """adapter blocks bookends bridge bytes calls capacity compare counts
         deliver deliver_layout dispatch effects equal execution fold foreign frames invoke lanes ledger
-        lifetimes locations mappings masks modules page_call page_memory page_size pages
-        partition prefix reads reduction regions release_status replies reserved retained retained_access retained_stack routing scopes
+        lifetimes locations mappings masks modules packing page_call page_memory page_size pages
+        partition pass_input pipeline prefix reads reduction regions release_status replies reserved retained retained_access retained_stack routing run_call run_pair run_pass scopes
         search settle signals stack_moves stages stores tables target transfer unmap wrapper writes""",
     "core/proof/calm/*.thy": "front page runs start",
     "core/proof/threads/*.thy": """grants local late alone access over over2 still steps tied

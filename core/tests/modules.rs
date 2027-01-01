@@ -328,6 +328,21 @@ pub fn run(offset: usize) -> usize { let a = plus(); return a + offset; }
 }
 
 #[test]
+fn snapshot_bindings_do_not_import_constants() {
+    let main = "use config;
+pub fn keep(a: &[u8]) -> usize {
+    inline for i in 0..2 {
+        snapshot before = a;
+        assert before.len() == a.len();
+    }
+    return a.len();
+}";
+    let chosen = parse::module::select(main, "keep", &["const snapshot: usize = 7;"]).unwrap();
+    assert!(!chosen.contains("const snapshot"));
+    parse::parse(&chosen).unwrap();
+}
+
+#[test]
 fn shadowed_names_keep_the_first_free_suffix_across_helpers() {
     let source = "fn first(x: usize) -> usize { let x = x; return x; }
 fn second(x: usize) -> usize { let x = x; return x; }

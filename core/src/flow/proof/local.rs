@@ -463,6 +463,52 @@ qed
     (lemma, apply)
 }
 
+fn install(
+    out: &mut String,
+    body: &str,
+    size: usize,
+    code: usize,
+    defs: &str,
+    lemma: &str,
+    read: &str,
+) {
+    writeln!(out, r#"{lemma}theorem decode_image: !mem p.
+  aligned p /\ loaded {body} mem p ==> installed code_image (fetch mem) p
+proof
+  {read}
+qed
+
+theorem install_image: !mem p.
+  aligned p ==> loaded {body} mem p ==> p + {size} < WORD ==>
+  installed code_image (within p (p + {size}) (fetch mem)) p
+proof
+  intro
+  have len "size code_image = {code}" {{ simp [{defs}, size_def] }}
+  apply installed_within {{ apply decode_image >> assumption }} {{ arith }} {{ rewrite [len]; arith }}
+qed
+"#).unwrap();
+}
+
+pub(super) fn standalone(out: &mut String, bytes: &[u8], code: &[String]) {
+    out.push_str("define code_image = ");
+    for op in code {
+        write!(out, "Cons ({op}) (").unwrap();
+    }
+    writeln!(out, "Nil{};", ")".repeat(code.len())).unwrap();
+    writeln!(
+        out,
+        "define body = {};\n",
+        super::super::data::literal(bytes)
+    )
+    .unwrap();
+    let defs = "code_image_def";
+    let read = format!(
+        "unfold [body_def, {defs}]\n  {}\n  intro; apply load_nil >> assumption",
+        decoding(true)
+    );
+    install(out, "body", bytes.len(), bytes.len(), defs, "", &read);
+}
+
 pub(super) fn image(
     out: &mut String,
     parts: &[Part],
@@ -510,38 +556,19 @@ pub(super) fn image(
             format!("unfold [{body}_def, {defs}]\n  {load}\n  intro; apply load_nil >> assumption"),
         )
     };
-    writeln!(
-        out,
-        r#"{}
-{lemma}theorem decode_image: !mem p.
-  aligned p /\ loaded {body} mem p ==> installed code_image (fetch mem) p
-proof
-  {read}
-qed
-
-theorem install_image: !mem p.
-  aligned p ==> loaded {body} mem p ==> p + {size} < WORD ==>
-  installed code_image (within p (p + {size}) (fetch mem)) p
-proof
-  intro
-  have len "size code_image = {}" {{ simp [{defs}, size_def] }}
-  apply installed_within {{ apply decode_image >> assumption }} {{ arith }} {{ rewrite [len]; arith }}
-qed
-"#,
-        match kernel {
-            Some(kernel) => system::header(&data.list(parts), kernel, data),
-            None => match parts.iter().find_map(crew::shape) {
-                Some(shape) => crew::header(&data.list(parts), shape, data),
-                None if data.name() == "body" && parts.iter().any(|p| !p.code.flat.is_empty()) => {
-                    let bytes = data.image(parts);
-                    format!("define body = {};\n", super::super::data::literal(&bytes))
-                }
-                None => data.header(&defs),
-            },
+    let header = match kernel {
+        Some(kernel) => system::header(&data.list(parts), kernel, data),
+        None => match parts.iter().find_map(crew::shape) {
+            Some(shape) => crew::header(&data.list(parts), shape, data),
+            None if data.name() == "body" && parts.iter().any(|p| !p.code.flat.is_empty()) => {
+                let bytes = data.image(parts);
+                format!("define body = {};\n", super::super::data::literal(&bytes))
+            }
+            None => data.header(&defs),
         },
-        data.code,
-    )
-    .unwrap();
+    };
+    writeln!(out, "{header}").unwrap();
+    install(out, body, size, data.code, &defs, &lemma, &read);
     if let Some(kernel) = kernel {
         out.push_str(&system::bells(&data.list(parts), size, kernel, body));
     }

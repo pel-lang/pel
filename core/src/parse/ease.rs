@@ -1,6 +1,6 @@
 use super::Parser;
 
-const STARTS: [&str; 16] = [
+const STARTS: [&str; 15] = [
     "let",
     "defer",
     "if",
@@ -11,7 +11,6 @@ const STARTS: [&str; 16] = [
     "break",
     "continue",
     "assert",
-    "snapshot",
     "forall",
     "together",
     "induction",
@@ -21,7 +20,7 @@ const STARTS: [&str; 16] = [
 const JOINS: [&str; 10] = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"];
 
 impl<'a> Parser<'a> {
-    fn at(&self, k: usize) -> &'a str {
+    pub(super) fn at(&self, k: usize) -> &'a str {
         self.tokens.get(k).map_or("", |t| t.1)
     }
 

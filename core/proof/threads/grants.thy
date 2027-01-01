@@ -107,9 +107,9 @@ proof
     { simp_at h3 [h4, h5]; absurd } }
 qed
 
-theorem wmoved_grant: !R W x l k t n a v r A B z c p h nf vf. covers A R ==> covers B W ==>
-  ~(wmoved l k t n a v R W r z c p x nf vf = Mach r z c p x nf vf) ==>
-  wmoved l k t n a v A B r z c p h nf vf = wmoved l k t n a v anywhere anywhere r z c p h nf vf
+theorem wmoved_grant: !R W x l k t lane n a v r A B z c p h nf vf. covers A R ==> covers B W ==>
+  ~(wmoved l k t lane n a v R W r z c p x nf vf = Mach r z c p x nf vf) ==>
+  wmoved l k t lane n a v A B r z c p h nf vf = wmoved l k t lane n a v anywhere anywhere r z c p h nf vf
 proof
   intro; unfold_at h3 [wmoved_def]; unfold [wmoved_def]
   cases "l = 1"

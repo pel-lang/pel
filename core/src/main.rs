@@ -137,6 +137,11 @@ fn adopted(bytes: &[u8], source: &str, goal: Goal) -> Result<Box<Unit>, String> 
     let function = pel_core::parse::parse(source)?;
     let narrow = Narrow::of(&function)?;
     let front = narrow.as_ref().map_or_else(Vec::new, Narrow::code);
+    if narrow.is_none() && matches!(goal, Goal::Proof | Goal::Apart) {
+        if let Some(unit) = pel_core::flow::adopt::compaction(bytes, source, &function) {
+            return Ok(unit);
+        }
+    }
     let body = bytes.strip_prefix(&pel_core::arm::bytes(&front)[..]);
     if body.is_none() {
         pel_core::flow::adopt::unreduced();

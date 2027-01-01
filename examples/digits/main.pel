@@ -1,0 +1,38 @@
+use io: IO_BLOCK, write_all;
+
+pub fn digits(data: &mut [u8]) -> usize {
+    let mut n = 0;
+    for i in 0..data.len() {
+        let b = data[i];
+        if b <= 9 {
+            data[n] = b;
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+pub fn ascii(data: &mut [u8]) -> usize
+    requires forall i in 0..data.len(): data[i] <= 9
+{
+    for i in 0..data.len() {
+        data[i] = data[i] + 48;
+    }
+    return data.len();
+}
+
+fn emit(data: &mut [u8]) -> error with io {
+    let live = digits(data);
+    let n = ascii(data[..live]);
+    write_all(1, data[..n])?;
+    return 0;
+}
+
+fn main() -> error with io {
+    let mut buffer = allocate[u8](IO_BLOCK)?;
+    while true {
+        let n = read(0, buffer)?;
+        if n == 0 { return 0; }
+        emit(buffer[..n])?;
+    }
+}

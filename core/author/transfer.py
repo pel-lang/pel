@@ -191,8 +191,12 @@ def chain(names):
     return value
 
 
+def byte_term(data):
+    return "".join(f"Byte {b} (" for b in data) + "End" + ")" * len(data)
+
+
 def literal(name, data):
-    value = "".join(f"Byte {b} (" for b in data) + "End" + ")" * len(data)
+    value = byte_term(data)
     return f"""
 define {name} = {value};
 

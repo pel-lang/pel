@@ -1463,7 +1463,7 @@ class Session(contextlib.ExitStack):
             path = destination / name
             if name in SCRIPTS:
                 changed |= not path.exists() or path.read_bytes() != text
-            if text or name != "origins.tsv":
+            if text or name != "origins.tsv" or not path.exists():
                 path.write_bytes(text)
         return changed, set(reused), [int(n) for n in head.split()]
 
@@ -2239,6 +2239,8 @@ def write_bundle(output, folder, proofs, receipt, request, compact, *, local=Fal
     for source in folder.iterdir():
         if local and source.name not in ("body.bin", "input.pel", "reference.thy", "demands.thy"):
             continue
+        if compact and source.name == "interface.peli" and not request.get("Layers"):
+            shutil.copyfile(source, output / "contract.peli")
         if source.name == "body.bin" or source.stem.startswith("saved") or not compact:
             shutil.copyfile(source, output / source.name)
     entries = list(request["Model"])

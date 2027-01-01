@@ -1,0 +1,11 @@
+spec fn count(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        count(s, n - 1) + if s[n - 1] <= 9 { 1 } else { 0 }
+    }
+}
+
+fn output(data: &mut [u8]) -> usize
+    stack 0
+    ensures result == old(count(data, data.len())),
+        forall i in 0..data.len(): old(data[i]) <= 9 ==> data[old(count(data, i))] == old(data[i]) + 48,
+        forall j in result..data.len(): data[j] == old(data[j]);

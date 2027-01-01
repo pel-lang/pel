@@ -91,6 +91,7 @@ pub(crate) enum Scalar {
     Pair(u8, bool, [Reg; 2], Reg, At),
     Frame(bool, u64),
     Quads(Size, bool, [Option<Reg>; 2], Reg, At),
+    StoreLane(u8, Reg, Reg, Reg),
     Group(Group, Reg, At),
     Packed(Reg, Reg),
     Lanes(Vector),
@@ -297,6 +298,9 @@ fn vector(form: Value) -> Option<Scalar> {
             let (group, base, at) = Group::read(name, &all)?;
             Scalar::Group(group, base, at)
         }
+        ("Wstlane", lane) if all[3] != 31 => {
+            Scalar::StoreLane(lane as u8, seat(2)?, all[3] as Reg, all[1] as Reg)
+        }
         ("Wmove", 3 | 4) => {
             let size = if all[0] == 4 { quad } else { half };
             let at = At::Near(way(all[2]), by(5, 9).cast_unsigned());
@@ -351,6 +355,7 @@ impl Scalar {
                 let own = regs.into_iter().flatten().filter(|_| load);
                 own.chain(moved.then_some(n)).collect()
             }
+            StoreLane(_, _, n, _) => vec![n],
             Group(group, n, at) => {
                 let moved = matches!(at, At::Near(2, _)).then_some(n);
                 group.regs().chain(moved).collect()
@@ -409,6 +414,7 @@ impl Scalar {
                 let own = regs.into_iter().flatten().filter(|_| !load);
                 own.chain([n]).chain(far).collect()
             }
+            StoreLane(_, t, n, m) => vec![t, n, m],
             Group(_, n, _) => vec![n],
             Lanes(op) | Low(op) => op.used(),
             Single(op) => op.used(),
@@ -425,6 +431,7 @@ impl Scalar {
                 let k = k.cast_signed();
                 Some((d, if minus { -k } else { k }))
             }
+            Scalar::StoreLane(_, _, n, 31) => Some((n, 8)),
             Scalar::Memory(.., n, At::Near(1 | 2, k))
             | Scalar::Group(_, n, At::Near(1 | 2, k))
             | Scalar::Quads(.., n, At::Near(1 | 2, k)) => Some((n, k.cast_signed())),
@@ -495,9 +502,14 @@ mod tests {
             (0x4f000420, Single(Own::Fixed(Size::Word, true, 32, 1))),
             (0x6f000400, Single(Own::Fixed(Size::Byte, true, 32, 0xff))),
             (0x0f00e420, Single(Own::Fixed(Size::Byte, false, 32, 1))),
-            (0x2f08a441, Single(Own::Grow(Size::Byte, false, 33, 34))),
-            (0x6f20a441, Single(Own::Grow(Size::Word, true, 33, 34))),
-            (0x9e660083, Single(Own::Out(3, 36))),
+            (0x2f08a441, Single(Own::Grow(Size::Byte, false, 0, 33, 34))),
+            (0x2f09a441, Single(Own::Grow(Size::Byte, false, 1, 33, 34))),
+            (0x6f20a441, Single(Own::Grow(Size::Word, true, 0, 33, 34))),
+            (0x9e660083, Single(Own::Out(Size::Double, 3, 36))),
+            (0x1e260028, Single(Own::Out(Size::Word, 8, 33))),
+            (0x0d8a8460, StoreLane(0, 32, 3, 10)),
+            (0x4d8b8463, StoreLane(1, 35, 3, 11)),
+            (0x4d9f841f, StoreLane(1, 63, 0, 31)),
             (0x9e670064, Single(Own::In(36, 3))),
             (0x4e081cc5, Single(Own::Set(37, 6))),
         ] {

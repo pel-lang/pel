@@ -120,12 +120,12 @@ mod tests {
         }
         for word in [
             0x121a0529, 0xaa1f03e8, 0xcb0103e0, 0x385ff409, 0x0b010000, 0xd503201f, 0x6f00e400,
-            0x0e221ce7,
+            0x0e221ce7, 0x2f09a441,
         ] {
             assert_eq!(Insn::read(word), Some(Insn::Plain(word)));
         }
         for word in [
-            0xf90003ff, 0xa9bf7bfd, 0x9100005f, 0x00000000, 0x2f09a441, 0x4e181cc5, 0x9e66009f,
+            0xf90003ff, 0xa9bf7bfd, 0x9100005f, 0x00000000, 0x2f40a441, 0x4e181cc5, 0x9e66009f,
             0x4e040fe1, 0x0e013c3f,
         ] {
             assert_eq!(Insn::read(word), None);

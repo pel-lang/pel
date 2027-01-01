@@ -69,6 +69,7 @@ primrec wla:
   (!v d n (r:num -> num) o1. wla (Wdup v d n) r o1 = o1) /\
   (!v d n (r:num -> num) o1. wla (Wput v d n) r o1 = o1) /\
   (!q v d n (r:num -> num) o1. wla (Wget q v d n) r o1 = o1) /\
+  (!d n (r:num -> num) o1. wla (Wfmovw d n) r o1 = o1) /\
   (!o d n m (r:num -> num) o1. wla (Wtwo o d n m) r o1 = SCons (dget r n) (SCons (dget r m) o1)) /\
   (!o d n (r:num -> num) o1. wla (Wone o d n) r o1 = SCons (dget r n) o1) /\
   (!l o d n m a (r:num -> num) o1. wla (Wfuse l o d n m a) r o1 = SCons (dget r n) (SCons (dget r m) (SCons (dget r a) o1))) /\
@@ -87,10 +88,13 @@ primrec wla:
   (!g u o e d n m (r:num -> num) o1. wla (Wlow g u o e d n m) r o1 = o1) /\
   (!d n (r:num -> num) o1. wla (Whalves d n) r o1 = o1) /\
   (!k l a t n i (r:num -> num) o1. wla (Wmove k l a t n i) r o1 = SCons (if a = 1 then WADD (r n) (wsign 9 i) else r n) o1) /\
+  (!q m t n (r:num -> num) o1. wla (Wstlane q m t n) r o1 = SCons (r n) o1) /\
   (!s l a t u n i (r:num -> num) o1. wla (Wtwins s l a t u n i) r o1 = SCons (if a = 1 then WADD (r n) (MOD (wsign 7 i * pow2 (s + 2)) WORD) else r n) o1) /\
   (!q a l m o e t n (r:num -> num) o1. wla (Wmore q a l m o e t n) r o1 = SCons (r n) o1) /\
   (!q u o e d n m (r:num -> num) o1. wla (Wnarrow q u o e d n m) r o1 = o1) /\
-  (!e d n m (r:num -> num) o1. wla (Waddp e d n m) r o1 = o1);
+  (!e d n m (r:num -> num) o1. wla (Waddp e d n m) r o1 = o1) /\
+  (!k v d (r:num -> num) o1. wla (Worr k v d) r o1 = o1) /\
+  (!e d n m (r:num -> num) o1. wla (Wushl e d n m) r o1 = o1);
 
 primrec la:
   (!d k (r:num -> num) (p:num) o. la (Movz d k) r p o = o) /\

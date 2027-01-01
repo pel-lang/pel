@@ -173,9 +173,10 @@ impl Parser<'_> {
                     let rest = rest.take_while(|&t| t != ")");
                     names.extend(rest.filter(|t| !matches!(*t, "," | "mut" | "_")));
                 }
-                "let" | "snapshot" | "for" => {
+                "let" | "for" => {
                     names.push(word(at + 1 + usize::from(word(at + 1) == "mut")));
                 }
+                _ if super::snapshot_binding(at, word) => names.push(word(at + 1)),
                 _ => {}
             }
         }

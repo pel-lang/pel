@@ -42,6 +42,32 @@ fn captures_an_intermediate_version() {
 }
 
 #[test]
+fn snapshot_can_name_a_parameter_or_local_beside_a_ghost_binding() {
+    let src = STAGE.replace("page", "snapshot");
+    let mut bytes = [11, 12];
+    assert_eq!(
+        reference(&src)
+            .unwrap()
+            .evaluate(&mut bytes, &[23, 24])
+            .unwrap(),
+        12
+    );
+    assert_eq!(bytes, [23, 24]);
+    assert!(reference(&src.replace("return saved", "return staged[1]")).is_err());
+    let bare = "fn identity(snapshot: usize) -> usize { snapshot }";
+    assert_eq!(reference(bare).unwrap().evaluate(&mut [], &[7]).unwrap(), 7);
+    let update = "fn bump(n: usize) -> usize {
+        let mut snapshot = n;
+        snapshot += 1;
+        snapshot
+    }";
+    assert_eq!(
+        reference(update).unwrap().evaluate(&mut [], &[4]).unwrap(),
+        5
+    );
+}
+
+#[test]
 fn obligations_precede_elimination() {
     for (line, reason) in [
         ("let unused = page[5];", "Access"),

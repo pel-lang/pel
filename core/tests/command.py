@@ -2470,6 +2470,17 @@ pub fn sum(a: &[u16], b: &[u32]) -> usize
         self.assertEqual(search.gone, [1, 2, 3, 6])
         self.assertEqual(asked[0], [1, 2, 3, 5, 6])
 
+    def test_only_snapshot_bindings_are_proof_pieces(self):
+        text = """fn snapshot(a: &mut [u8]) -> usize { a[1] = a[0]; return 0; }
+fn edit(snapshot: &mut [u8]) -> usize {
+    snapshot earlier = snapshot;
+    snapshot[0] = 7;
+    snapshot(snapshot);
+    return snapshot[0];
+}"""
+        source = unneeded.Source(text)
+        self.assertEqual([source.told(p) for p in source.pieces], ["snapshot earlier = snapshot;"])
+
     def test_pieces_of_help(self):
         text = (
             "enum M { A, B }\nstruct S { m: M, n: usize }\n"

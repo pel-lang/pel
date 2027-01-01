@@ -23,6 +23,7 @@ pub enum Trio {
     ZipHigh,
     Look,
     Pairs,
+    Ushl,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +42,12 @@ pub(crate) enum Single {
     Neg(Size, Reg, Reg),
     Halves(Reg, Reg),
     Fixed(Size, bool, Reg, u64),
-    Grow(Size, bool, Reg, Reg),
-    Out(Reg, Reg),
+    Grow(Size, bool, u8, Reg, Reg),
+    Out(Size, Reg, Reg),
     In(Reg, Reg),
     Set(Reg, Reg),
+    Cnt(Reg, Reg),
+    Orr(Size, Reg, u64),
 }
 
 fn fixed(turned: bool, kind: u64, bits: u64) -> (Size, u64) {
@@ -108,6 +111,11 @@ impl Single {
                 Self::Neg(size, v(2), v(3))
             }
             ("Whalves", [..]) => Self::Halves(v(0), v(1)),
+            ("Wcnt", &[_, _]) => Self::Cnt(v(0), v(1)),
+            ("Worr", &[kind, bits, _]) => {
+                let (size, x) = fixed(false, kind, bits);
+                Self::Orr(size, v(2), x)
+            }
             ("Wconst", &[whole, op, kind, bits, _]) => {
                 let (size, x) = shortest(fixed(op == 1, kind, bits));
                 return Some(Self::Fixed(size, whole == 1, v(4), x));
@@ -133,10 +141,14 @@ impl Single {
             }
             ("Wgrow", &[high, 1, by, ..]) => {
                 let sizes = [Size::Byte, Size::Half, Size::Word];
-                let size = sizes.into_iter().find(|s| 8 * s.bytes() == by)?;
-                Self::Grow(size, high == 1, v(3), v(4))
+                let size = sizes
+                    .into_iter()
+                    .find(|s| (8 * s.bytes()..16 * s.bytes()).contains(&by))?;
+                let shift = (by - 8 * size.bytes()) as u8;
+                Self::Grow(size, high == 1, shift, v(3), v(4))
             }
-            ("Vfmovx", [..]) => Self::Out(r(0), v(1)),
+            ("Vfmovx", [..]) => Self::Out(Size::Double, r(0), v(1)),
+            ("Wfmovw", [..]) => Self::Out(Size::Word, r(0), v(1)),
             ("Vfmovd", [..]) => Self::In(v(0), r(1)),
             ("Wput", &[8, ..]) => Self::Set(v(1), r(2)),
             _ => return None,
@@ -147,7 +159,8 @@ impl Single {
 
     pub(crate) fn written(self) -> Reg {
         match self {
-            Self::Not(_, d, _) | Self::Grow(_, _, d, _) | Self::Out(d, _) => d,
+            Self::Not(_, d, _) | Self::Grow(.., d, _) | Self::Out(_, d, _) => d,
+            Self::Cnt(d, _) | Self::Orr(_, d, _) => d,
             Self::In(d, _) | Self::Set(d, _) | Self::Halves(d, _) | Self::Neg(_, d, _) => d,
             Self::Fixed(_, _, d, _) | Self::Long(.., [d, ..]) => d,
             Self::Narrow(.., [d, ..]) => d,
@@ -156,8 +169,9 @@ impl Single {
 
     pub(crate) fn used(self) -> Vec<Reg> {
         match self {
-            Self::Not(.., n) | Self::Grow(.., n) | Self::Out(_, n) | Self::In(_, n) => vec![n],
+            Self::Not(.., n) | Self::Grow(.., n) | Self::Out(.., n) | Self::In(_, n) => vec![n],
             Self::Halves(_, n) | Self::Neg(_, _, n) => vec![n],
+            Self::Cnt(_, n) | Self::Orr(_, n, _) => vec![n],
             Self::Fixed(..) => Vec::new(),
             Self::Long(Double::Gather, .., all) => vec![all[1], all[2], all[0]],
             Self::Narrow(_, _, true, all) => vec![all[1], all[2], all[0]],
@@ -167,7 +181,7 @@ impl Single {
     }
 }
 
-const TRIOS: [Trio; 20] = [
+const TRIOS: [Trio; 21] = [
     Trio::Add,
     Trio::Sub,
     Trio::Mul,
@@ -188,6 +202,7 @@ const TRIOS: [Trio; 20] = [
     Trio::ZipHigh,
     Trio::Look,
     Trio::Pairs,
+    Trio::Ushl,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +258,7 @@ impl Trio {
             Self::ZipHigh => return format!("Wide (Wmix 7 {} {d} {n} {m})", size as u8),
             Self::Look => return format!("Wide (Wtable 0 {d} {n} {m})"),
             Self::Pairs => return format!("Wide (Waddp {} {d} {n} {m})", size as u8),
+            Self::Ushl => return format!("Wide (Wushl {} {d} {n} {m})", size as u8),
             _ => return format!("Wide (Wlogic 0 2 {d} {n} {m})"),
         };
         format!("Wide (Wthree {form} {} {d} {n} {m})", size as u8)
@@ -265,6 +281,7 @@ impl Trio {
             Self::ZipLow => 0x4e003800,
             Self::ZipHigh => 0x4e007800,
             Self::Pairs => 0x4e20bc00,
+            Self::Ushl => 0x6e204400,
             Self::Look => return 0x4e000000,
             Self::And => return 0x4e201c00,
             Self::Or => return 0x4ea01c00,
@@ -458,8 +475,9 @@ impl Vector {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Lanes, Reg, SLOT};
-    use super::{Trio, Vector};
+    use super::super::scalar::Scalar;
+    use super::super::{Insn, Lanes, Reg, SLOT};
+    use super::{Single, Trio, Vector};
     use crate::model::Size;
     use std::process::Command;
 
@@ -500,6 +518,7 @@ mod tests {
                 (ZipLow, "zip1"),
                 (ZipHigh, "zip2"),
                 (Pairs, "addp"),
+                (Ushl, "ushl"),
             ] {
                 let narrow = matches!(op, Mul | AddMul | SubMul | Max | Min);
                 if narrow && matches!(size, Size::Double) {
@@ -633,19 +652,66 @@ mod tests {
     }
 
     #[test]
-    fn pairwise_add_reads_both_sources_before_writing() {
+    fn pairwise_add_and_shift_read_both_sources_before_writing() {
         let v = |r: Reg| SLOT + r;
         let aliases = [[16, 16, 17], [17, 16, 17], [18, 31, 31], [31, 31, 31]];
         for size in SIZES {
             for [d, n, m] in PLACES.into_iter().chain(aliases) {
-                let pairs = Vector::Three(Trio::Pairs, size, v(d), v(n), v(m));
-                let word = pairs.encode();
-                assert_eq!(Vector::read(word), Some(pairs));
-                assert_eq!(pairs.used(), [v(n), v(m)]);
-                assert_eq!(pairs.written(), Some(v(d)));
-                for bit in (0..32).filter(|bit| 0xff20fc00u32 & (1 << bit) != 0) {
+                for (op, name) in [(Trio::Pairs, "Waddp"), (Trio::Ushl, "Wushl")] {
+                    let made = Vector::Three(op, size, v(d), v(n), v(m));
+                    let word = made.encode();
+                    assert_eq!(Vector::read(word), Some(made));
+                    assert_eq!(made.used(), [v(n), v(m)]);
+                    assert_eq!(made.written(), Some(v(d)));
+                    for bit in (0..32).filter(|bit| 0xff20fc00u32 & (1 << bit) != 0) {
+                        let other = super::super::table::meaning(word ^ (1 << bit));
+                        assert!(!other.is_some_and(|op| op.text().contains(name)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn immediate_or_preserves_its_input_and_selects_one_byte() {
+        for mode in (1..12).step_by(2) {
+            let size = if mode < 8 { Size::Word } else { Size::Half };
+            let shift = 8 * (mode / 2 % 4);
+            for imm in [0u32, 1, 16, 31, 32, 128, 255] {
+                let word = 0x4f00041f | (imm >> 5) << 16 | mode << 12 | (imm & 31) << 5;
+                let found = Insn::read(word).and_then(Insn::scalar);
+                let op = Single::Orr(size, SLOT + 31, u64::from(imm) << shift);
+                assert_eq!(found, Some(Scalar::Single(op)));
+                assert_eq!(op.used(), [op.written()]);
+                for bit in (0..32).filter(|bit| 0xfff81c00u32 & (1 << bit) != 0) {
                     let other = super::super::table::meaning(word ^ (1 << bit));
-                    assert!(!other.is_some_and(|op| op.text().contains("Waddp")));
+                    assert!(!other.is_some_and(|op| op.text().contains("Worr")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn count_and_widening_shift_read_only_the_selected_source() {
+        let reg = SLOT + 31;
+        let cnt = Single::Cnt(reg, reg);
+        assert_eq!(
+            Insn::read(0x4e205bff).and_then(Insn::scalar),
+            Some(Scalar::Single(cnt))
+        );
+        assert_eq!(cnt.used(), [reg]);
+        for size in [Size::Byte, Size::Half, Size::Word] {
+            for shift in 0..(8 * size.bytes()) as u8 {
+                for high in [false, true] {
+                    let v = 8 * size.bytes() as u32 + u32::from(shift);
+                    let word = 0x2f00a7ff | u32::from(high) << 30 | v << 16;
+                    let op = Single::Grow(size, high, shift, reg, reg);
+                    assert_eq!(
+                        Insn::read(word).and_then(Insn::scalar),
+                        Some(Scalar::Single(op))
+                    );
+                    assert_eq!(op.used(), [reg]);
+                    assert_eq!(op.written(), reg);
                 }
             }
         }

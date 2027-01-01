@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -21,15 +23,16 @@ type judgment struct {
 	Policy       string
 	Predicate    string
 	Claim        string
-	Evidence     string `json:",omitempty"`
-	Image        string `json:",omitempty"`
-	Linked       string `json:",omitempty"`
-	Symbol       string `json:",omitempty"`
-	FirstSymbol  string `json:",omitempty"`
-	SecondSymbol string `json:",omitempty"`
-	Split        int    `json:",omitempty"`
-	Platform     string `json:",omitempty"`
-	Bytes        int    `json:",omitempty"`
+	Evidence     string         `json:",omitempty"`
+	Image        string         `json:",omitempty"`
+	Linked       string         `json:",omitempty"`
+	Symbol       string         `json:",omitempty"`
+	FirstSymbol  string         `json:",omitempty"`
+	SecondSymbol string         `json:",omitempty"`
+	Split        int            `json:",omitempty"`
+	Regions      []linkedRegion `json:",omitempty"`
+	Platform     string         `json:",omitempty"`
+	Bytes        int            `json:",omitempty"`
 	Files        int
 	Steps        int
 	Accepted     bool
@@ -177,8 +180,63 @@ func (i *intervalRequest) match(r *judgment, image []byte) {
 	r.Split = split
 }
 
+type linkedRegion struct {
+	Symbol string
+	Offset uint32
+	Bytes  uint32
+}
+
+type regionsRequest struct {
+	program string
+	names   []string
+}
+
+func parseRegions(program, selection string) *regionsRequest {
+	names := strings.Split(selection, ",")
+	need(len(names) <= 32, "expected one to 32 distinct valid symbols")
+	seen := make(map[string]bool)
+	for _, name := range names {
+		need(linkedName(name) && !seen[name], "expected one to 32 distinct valid symbols")
+		seen[name] = true
+	}
+	return &regionsRequest{program, names}
+}
+
+func (s *regionsRequest) match(r *judgment, image []byte, still bool) {
+	var codes []exportCode
+	var end uint64
+	for i, name := range s.names {
+		need(len(image) >= 8, "missing region header")
+		offset := binary.LittleEndian.Uint32(image)
+		size := binary.LittleEndian.Uint32(image[4:])
+		image = image[8:]
+		need(i > 0 || offset == 0, "first region must start at zero")
+		need(offset%4 == 0 && uint64(offset) >= end, "expected aligned, ordered, nonoverlapping regions")
+		need(size > 0 && size%4 == 0 && uint64(size) <= uint64(len(image)), "invalid region length")
+		if still {
+			checkStill(image[:size])
+		}
+		codes = append(codes, exportCode{name: name, body: image[:size]})
+		r.Regions = append(r.Regions, linkedRegion{name, offset, size})
+		end = uint64(offset) + uint64(size)
+		image = image[size:]
+	}
+	need(len(image) == 0, "unexpected bytes after selected regions")
+	data, err := os.ReadFile(s.program)
+	must(err)
+	platform, locations := linkedLocations(data, codes, nil)
+	base := locations[0].address
+	for i, loc := range locations {
+		need(loc.address >= base && loc.address-base == uint64(r.Regions[i].Offset),
+			"linked region offset differs for "+r.Regions[i].Symbol)
+	}
+	r.Linked = fmt.Sprintf("%x", sha256.Sum256(data))
+	r.Platform = platform
+}
+
 type candidate struct {
 	interval   *intervalRequest
+	regions    *regionsRequest
 	Profile    string
 	Claim      string
 	Executable string
@@ -205,7 +263,7 @@ func (a *recipient) verify(q candidate, opt []string, hits int) response {
 	image, err := os.ReadFile(body)
 	must(err)
 	need(len(image) > 0 && len(image)%4 == 0 && len(image) < 1<<20, "invalid executable image")
-	if a.still {
+	if a.still && q.regions == nil {
 		checkStill(image)
 	}
 
@@ -270,7 +328,9 @@ func (a *recipient) verify(q candidate, opt []string, hits int) response {
 	if q.Linked != "" {
 		opt = []string{"--linked", q.Executable, q.Symbol}
 	}
-	if q.interval != nil {
+	if q.regions != nil {
+		q.regions.match(&r, image, a.still)
+	} else if q.interval != nil {
 		q.interval.match(&r, image)
 	} else if len(opt) == 3 {
 		need(linkedName(opt[2]), "invalid symbol name")
@@ -373,7 +433,7 @@ func readRequest(in *bufio.Reader) ([]byte, bool) {
 }
 
 func submission(args []string) {
-	const usage = "pel-accept --identify CLAIM or [--still] --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL | --interval PROGRAM FIRST SECOND SPLIT] or --serve CLAIM ID or --batch"
+	const usage = "pel-accept --identify CLAIM or [--still] --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL | --interval PROGRAM FIRST SECOND SPLIT | --regions PROGRAM NAME1,NAME2,...] or --serve CLAIM ID or --batch"
 	if len(args) == 1 && args[0] == "--help" {
 		fmt.Println(usage)
 		return
@@ -389,11 +449,15 @@ func submission(args []string) {
 		live := len(args) == 3 && args[0] == "--serve"
 		verify := len(args) >= 4 && args[0] == "--verify"
 		interval := len(args) == 9 && args[4] == "--interval"
-		options := interval || len(args) == 4 || len(args) == 6 && args[4] == "--image" || len(args) == 7 && args[4] == "--linked"
+		regions := len(args) == 7 && args[4] == "--regions"
+		options := interval || regions || len(args) == 4 || len(args) == 6 && args[4] == "--image" || len(args) == 7 && args[4] == "--linked"
 		need(identify && !still || live || verify && options, usage)
-		var placement *intervalRequest
+		var q candidate
 		if interval {
-			placement = parseInterval(args[5:])
+			q.interval = parseInterval(args[5:])
+		}
+		if regions {
+			q.regions = parseRegions(args[5], args[6])
 		}
 		a, _ := selectClaim(args[1], nil)
 		a.still = still
@@ -401,7 +465,8 @@ func submission(args []string) {
 			need(args[2] == a.claim.Claim, "the target or policy differs from the selected claim")
 		}
 		if verify {
-			out := a.verify(candidate{Package: args[3], interval: placement}, args[4:], 0)
+			q.Package = args[3]
+			out := a.verify(q, args[4:], 0)
 			must(enc.Encode(out.Result))
 			return
 		}

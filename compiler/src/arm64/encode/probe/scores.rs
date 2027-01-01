@@ -1,9 +1,6 @@
+use super::super::vector::binary;
 use super::*;
 use crate::range::score::{Band, Score};
-
-fn binary(op: u32, d: u32, a: u32, b: u32) -> u32 {
-    op | b << 16 | a << 5 | d
-}
 
 fn accumulate(band: Band, groups: u32, first: bool, mut emit: impl FnMut(u32)) {
     let Band { low, high, amount } = band;
@@ -32,7 +29,7 @@ fn accumulate(band: Band, groups: u32, first: bool, mut emit: impl FnMut(u32)) {
         } else {
             (input, 24)
         };
-        emit(compare(cc, 0, true, x, y) & !31 | 27);
+        emit(compare(cc, 0, true, 27, x, y));
         if amount == 1 {
             if first {
                 emit(0x6e20b800 | 27 << 5 | out);
@@ -40,29 +37,15 @@ fn accumulate(band: Band, groups: u32, first: bool, mut emit: impl FnMut(u32)) {
                 emit(binary(0x6e208400, out, out, 27));
             }
         } else {
-            emit(binary(0x4e201c00, if first { out } else { 27 }, 27, 26));
+            emit(Binary::And.encode(if first { out } else { 27 }, 27, 26));
             if !first {
-                emit(binary(0x4ea01c00, out, out, 27));
+                emit(Binary::Orr.encode(out, out, 27));
             }
         }
     }
 }
 
 impl Emit<'_> {
-    fn row(&mut self, v: u32, bytes: [u8; 16]) {
-        if bytes.iter().all(|&x| x == bytes[0]) {
-            self.put(splat(bytes[0], v), Effect::Boundary);
-            return;
-        }
-        let [low, high]: [[u8; 8]; 2] = bytes.as_chunks::<8>().0.try_into().unwrap();
-        self.number(13, u64::from_le_bytes(high));
-        self.put(0x4e080c00 | 13 << 5 | v, Effect::Boundary);
-        if low != high {
-            self.number(13, u64::from_le_bytes(low));
-            self.put(0x4e081c00 | 13 << 5 | v, Effect::Boundary);
-        }
-    }
-
     pub(in crate::arm64::encode) fn score_rows(&mut self, plan: Score) {
         for i in 0..plan.rows {
             self.row(28 + u32::from(i), plan.row(i));

@@ -203,6 +203,33 @@ proof
   rewrite [go_def, wgo_def, wset_def, wex_def, reflexive, select_yes, size, by, pow2_zero, one, two, from, pc, same]; assumption
 qed
 
+theorem step_grow_shift: !g t k w c v d n a j z u q f R W r z1 c2 p h nf vf P.
+  f p = Wide (Wgrow g 1 v d n) ==> WADD p 4 = q ==> pow2 t = w ==> 2 * k = w ==> 0 < w ==> w * c = 16 ==> wsize v = k ==> DIFF v (8 * k) = u ==> g * DIV 8 k = j ==>
+  (!i. w * i + w <= 16 ==> k * (j + i) + k <= 16) ==>
+  (!i. w * i + w <= 16 ==> vlane w z i = vlane k a (j + i)) ==>
+  vget r n = vall a ==>
+  returns f R W (Mach (setv r d (vall (lane_left u t z 0 0))) z1 c2 q h nf vf) P ==>
+  returns f R W (Mach r z1 c2 p h nf vf) P
+proof
+  intro; have pc "WADD p 4 = q" { assumption }
+  have width "pow2 t = w" { assumption }
+  have two "2 * k = w" { assumption }
+  have size "wsize v = k" { assumption }
+  have shift "DIFF v (8 * k) = u" { assumption }
+  have from "g * DIV 8 k = j" { assumption }
+  have inside "!i. w * i + w <= 16 ==> k * (j + i) + k <= 16" { assumption }
+  have own "!i. w * i + w <= 16 ==> vlane w z i = vlane k a (j + i)" { assumption }
+  have fold "!f. vnum (wput w f) = vput w f" { intro; unfold [vput_def]; rewrite [reflexive] }
+  have same "vput w (\i. wlane k (lanes r n) (j + i) * pow2 u) = lane_left u t z 0 0"
+  { unfold [lane_left_def]; rewrite [width]
+    apply vput_same "w" "c" { assumption } { assumption } { intro
+      have x "vlane w z i = vlane k a (j + i)" { apply own; assumption }
+      have y "wlane k (lanes r n) (j + i) = vlane k a (j + i)" { apply wlane_vget { assumption } { apply inside; assumption } }
+      rewrite [x, y] } }
+  apply enter "Wide (Wgrow g 1 v d n)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, wex_def, reflexive, select_yes, size, shift, two, from, vall_set, fold, same, pc]; assumption
+qed
+
 theorem step_not: !d n a q f R W r z c p h nf vf P.
   f p = Wide (Wnot d n) ==> WADD p 4 = q ==> vget r n = vall a ==>
   returns f R W (Mach (setv r d (vall (lane_sub 0 (lane_spread 0 255 0 0) a 0))) z c q h nf vf) P ==>
@@ -238,6 +265,22 @@ proof
   have own "dget r n = lane_at 3 v 0 0" { have g "dget r n = vlane 8 v 0" { apply low_lane; assumption }; have e "pow2 3 = 8" { simp [pow2_num] }; unfold [lane_at_def]; rewrite [e, g] }
   apply enter "Vector (Vfmovx d n)" { assumption }
   rewrite [go_def, vgo_def, pc, own]; assumption
+qed
+
+theorem step_out_word: !d n v q f R W r z c p h nf vf P.
+  f p = Wide (Wfmovw d n) ==> WADD p 4 = q ==> vget r n = vall v ==> ~(d = 31) ==>
+  returns f R W (Mach (UPDATE r d (lane_at 2 v 0 0)) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro; have pc "WADD p 4 = q" { assumption }
+  have four "pow2 2 = 4" { simp [pow2_num] }
+  have none "(d = 31) = F" { simp }
+  have own "wlane 4 (lanes r n) 0 = lane_at 2 v 0 0" { unfold [lane_at_def]; rewrite [four]; apply wlane_vget { assumption } { arith } }
+  have wide "alim 1 = WORD" { unfold [alim_def]; simp }
+  have small "lane_at 2 v 0 0 < 4294967296" { apply lane_limit; simp [pow2_num] }
+  have fits "MOD (lane_at 2 v 0 0) WORD = lane_at 2 v 0 0" { apply within_word; unfold [WORD_def]; arith }
+  apply enter "Wide (Wfmovw d n)" { assumption }
+  rewrite [go_def, wgo_def, aput_def, none, select_no, wide, own, fits, pc]; assumption
 qed
 
 theorem step_in: !d n a q f R W r z c p h nf vf P.
@@ -309,10 +352,10 @@ proof
   { have none "vbyte 0 (DIFF i 8) = 0" { apply zero_byte }; simp [none] }
 qed
 
-theorem half_vstore: !(r:num -> num) n v (h:num -> num) a. vget r n = vall v ==> store 8 h a (wlane 8 (lanes r n) 0) = store 8 h a (lane_at 3 v 0 0)
+theorem half_vstore: !(r:num -> num) n v (h:num -> num) a i. vget r n = vall v ==> 8 * i + 8 <= 16 ==> store 8 h a (wlane 8 (lanes r n) i) = store 8 h a (lane_at 3 v i 0)
 proof
   intro; have three "pow2 3 = 8" { simp [pow2_num] }
-  have go "wlane 8 (lanes r n) 0 = vlane 8 v 0" { apply wlane_vget { assumption } { arith } }
+  have go "wlane 8 (lanes r n) i = vlane 8 v i" { apply wlane_vget >> assumption }
   unfold [lane_at_def]; rewrite [go, three]
 qed
 
@@ -439,7 +482,7 @@ proof
 qed
 
 theorem half_put: !v w (r:num -> num) n (h:num -> num) a. vget r n = vall v ==> lane_at 3 v 0 0 = w ==> store 8 h a (wlane 8 (lanes r n) 0) = store 8 h a w
-proof intro; have go "store 8 h a (wlane 8 (lanes r n) 0) = store 8 h a (lane_at 3 v 0 0)" { apply half_vstore; assumption }; have low "lane_at 3 v 0 0 = w" { assumption }; rewrite [go, low] qed
+proof intro; have go "store 8 h a (wlane 8 (lanes r n) 0) = store 8 h a (lane_at 3 v 0 0)" { apply half_vstore { assumption } { arith } }; have low "lane_at 3 v 0 0 = w" { assumption }; rewrite [go, low] qed
 
 theorem half_puts: !v w x y (r:num -> num) t u (h:num -> num) a e. vget r t = vall v ==> vget r u = vall w ==> lane_at 3 v 0 0 = x ==> lane_at 3 w 0 0 = y ==>
   store 8 (store 8 h a (wlane 8 (lanes r t) 0)) e (wlane 8 (lanes r u) 0) = store 8 (store 8 h a x) e y
@@ -450,13 +493,13 @@ theorem whole_puts: !v w (r:num -> num) t u (h:num -> num) a e. vget r t = vall 
 proof intro; have go "store 16 h a (wlane 16 (lanes r t) 0) = store 16 h a v" { apply vstore; assumption }; rewrite [go]; apply vstore; assumption qed
 
 theorem step_moved_in: !y k t n a m v q f R W r z c p h nf vf P.
-  f p = y ==> WADD p 4 = q ==> go y R W r z c p h nf vf = wmoved 1 k t n a m R W r z c p h nf vf ==> ~(n = 31) ==> a + k <= WORD ==> (!j. j < k ==> R (a + j)) ==>
+  f p = y ==> WADD p 4 = q ==> go y R W r z c p h nf vf = wmoved 1 k t 0 n a m R W r z c p h nf vf ==> ~(n = 31) ==> a + k <= WORD ==> (!j. j < k ==> R (a + j)) ==>
   (!g. setv g t (\i. if i < k then h (a + i) else 0) = setv g t (vall v)) ==>
   returns f R W (Mach (UPDATE (setv r t (vall v)) n m) z c q h nf vf) P ==>
   returns f R W (Mach r z c p h nf vf) P
 proof
   intro; have pc "WADD p 4 = q" { assumption }
-  have word "go y R W r z c p h nf vf = wmoved 1 k t n a m R W r z c p h nf vf" { assumption }
+  have word "go y R W r z c p h nf vf = wmoved 1 k t 0 n a m R W r z c p h nf vf" { assumption }
   have got "!g. setv g t (\i. if i < k then h (a + i) else 0) = setv g t (vall v)" { assumption }
   have ok "aok R r n a k" { unfold [aok_def]; split { left; assumption } { split { assumption } { assumption } } }
   have one "(1 = 1) = T" { simp }
@@ -464,15 +507,15 @@ proof
   rewrite [word, wmoved_def, one, select_yes, ok, pc, got]; assumption
 qed
 
-theorem step_moved_out: !y k t n a m g q f R W r z c p h nf vf P.
-  f p = y ==> WADD p 4 = q ==> go y R W r z c p h nf vf = wmoved 0 k t n a m R W r z c p h nf vf ==> ~(n = 31) ==> a + k <= WORD ==> (!j. j < k ==> W (a + j)) ==>
-  store k h a (wlane k (lanes r t) 0) = g ==>
+theorem step_moved_out: !y k t lane n a m g q f R W r z c p h nf vf P.
+  f p = y ==> WADD p 4 = q ==> go y R W r z c p h nf vf = wmoved 0 k t lane n a m R W r z c p h nf vf ==> ~(n = 31) ==> a + k <= WORD ==> (!j. j < k ==> W (a + j)) ==>
+  store k h a (wlane k (lanes r t) lane) = g ==>
   returns f R W (Mach (UPDATE r n m) z c q g nf vf) P ==>
   returns f R W (Mach r z c p h nf vf) P
 proof
   intro; have pc "WADD p 4 = q" { assumption }
-  have word "go y R W r z c p h nf vf = wmoved 0 k t n a m R W r z c p h nf vf" { assumption }
-  have got "store k h a (wlane k (lanes r t) 0) = g" { assumption }
+  have word "go y R W r z c p h nf vf = wmoved 0 k t lane n a m R W r z c p h nf vf" { assumption }
+  have got "store k h a (wlane k (lanes r t) lane) = g" { assumption }
   have ok "aok W r n a k" { unfold [aok_def]; split { left; assumption } { split { assumption } { assumption } } }
   have zero "(0 = 1) = F" { simp; arith }
   apply enter "y" { assumption }
@@ -521,12 +564,23 @@ proof
 qed
 
 theorem word_wmove_before: !s k l t n i b e R W (r:num -> num) z c p (h:num -> num) nf vf. r n = b ==> pow2 s = k ==> WADD b (wsign 9 i) = e ==>
-  go (Wide (Wmove s l 1 t n i)) R W r z c p h nf vf = wmoved l k t n e e R W r z c p h nf vf
+  go (Wide (Wmove s l 1 t n i)) R W r z c p h nf vf = wmoved l k t 0 n e e R W r z c p h nf vf
 proof intro; have own "r n = b" { assumption }; have size "pow2 s = k" { assumption }; have at "WADD b (wsign 9 i) = e" { assumption }; have yes "(1 = 1) = T" { simp }; rewrite [go_def, wgo_def, size, own, at, yes, select_yes] qed
 
 theorem word_wmove_after: !s k l t n i b d e R W (r:num -> num) z c p (h:num -> num) nf vf. r n = b ==> pow2 s = k ==> WADD b (wsign 9 i) = e ==> b = d ==>
-  go (Wide (Wmove s l 0 t n i)) R W r z c p h nf vf = wmoved l k t n d e R W r z c p h nf vf
+  go (Wide (Wmove s l 0 t n i)) R W r z c p h nf vf = wmoved l k t 0 n d e R W r z c p h nf vf
 proof intro; have own "r n = b" { assumption }; have size "pow2 s = k" { assumption }; have at "WADD b (wsign 9 i) = e" { assumption }; have there "b = d" { assumption }; have no "(0 = 1) = F" { simp; arith }; rewrite [go_def, wgo_def, size, own, at, no, select_no]; rewrite [there] qed
+
+theorem word_stlane: !lane m t n b u a e R W (r:num -> num) z c p (h:num -> num) nf vf.
+  r n = b ==> (if m = 31 then 8 else r m) = u ==> b = a ==> WADD b u = e ==>
+  go (Wide (Wstlane lane m t n)) R W r z c p h nf vf = wmoved 0 8 t lane n a e R W r z c p h nf vf
+proof
+  intro; have own "r n = b" { assumption }
+  have by "(if m = 31 then 8 else r m) = u" { assumption }
+  have at "WADD b u = e" { assumption }
+  have there "b = a" { assumption }
+  rewrite [go_def, wgo_def, by, own, at]; rewrite [there]
+qed
 
 theorem word_wtwins_before: !s k l t u n i b e R W (r:num -> num) z c p (h:num -> num) nf vf. r n = b ==> pow2 (s + 2) = k ==> WADD b (MOD (wsign 7 i * k) WORD) = e ==>
   go (Wide (Wtwins s l 1 t u n i)) R W r z c p h nf vf = wpaired l k t u n e e R W r z c p h nf vf
@@ -714,6 +768,25 @@ proof
     have small "MOD (vbyte v i) 256 = vbyte v i" { unfold [vbyte_def]; arith }
     unfold [vall_def]; rewrite [one, small, yes, select_yes] }
   apply enter "Wide (Wconst b o k e d)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, same, pc]; assumption
+qed
+
+theorem step_orr: !k e d v a q f R W r z c p h nf vf P.
+  f p = Wide (Worr k e d) ==> WADD p 4 = q ==> (!i. i < 16 ==> wconst 0 k e i = vbyte v i) ==> vget r d = vall a ==>
+  returns f R W (Mach (setv r d (vall (lane_or 0 a v 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro; have pc "WADD p 4 = q" { assumption }
+  have each "!i. i < 16 ==> wconst 0 k e i = vbyte v i" { assumption }
+  have same "setv r d (\i. MOD (BOR (MOD (lanes r d i) 256) (wconst 0 k e i)) 256) = setv r d (vall (lane_or 0 a v 0))"
+  { apply setv_same; intro
+    have yes "(i < 16) = T" { simp }
+    have one "wconst 0 k e i = vbyte v i" { apply each; assumption }
+    have x "lanes r d i = vbyte a i" { apply vget_byte >> assumption }
+    have small "MOD (vbyte a i) 256 = vbyte a i" { unfold [vbyte_def]; arith }
+    have out "vbyte (lane_two 1 BOR a v) i = MOD (BOR (vbyte a i) (vbyte v i)) 256" { apply byte_two; assumption }
+    unfold [vall_def, lane_or_def]; rewrite [yes, select_yes, one, x, small, pow2_zero, out] }
+  apply enter "Wide (Worr k e d)" { assumption }
   rewrite [go_def, wgo_def, wset_def, same, pc]; assumption
 qed
 
