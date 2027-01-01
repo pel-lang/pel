@@ -1,10 +1,9 @@
 from dataclasses import dataclass
 import json
 import re
-import shutil
 
 import component
-from author.transfer import gap, interval, literal
+from author.transfer import chain, gap, interval, literal
 from verify import OUTPUT, Rejected, digest
 
 
@@ -13,6 +12,26 @@ def unique(pairs):
     if len(result) != len(pairs):
         raise ValueError
     return result
+
+
+def group(program, sites):
+    symbols = {}
+    copies = {}
+    entries = []
+    for site in sites:
+        symbol = site["symbol"]
+        if symbol not in symbols:
+            _, symbols[symbol] = component.extract(program, symbol, True)
+        mapping = site.copy()
+        at = mapping.pop("offset")
+        size = mapping["bytes"]
+        key = json.dumps(mapping, sort_keys=True), symbols[symbol][at:at + size]
+        offsets = copies.get(key)
+        if offsets is None or at < offsets[-1] + size:
+            offsets = copies[key] = []
+            entries.append((mapping, offsets))
+        offsets.append(at)
+    return [dict(entry, offset=at[0]) if len(at) == 1 else dict(entry, offsets=at) for entry, at in entries]
 
 
 def parameters(page):
@@ -30,23 +49,27 @@ def parameters(page):
             slots += 2
         else:
             raise Rejected(f"unsupported input type for an instruction range: {name}")
-    if not 1 <= slots <= 8:
-        raise Rejected("expected one to eight input words")
+    if not 1 <= slots <= 12:
+        raise Rejected("expected one to twelve input words")
     return slots
 
 
 @dataclass(frozen=True)
 class Site:
     symbol: str
-    offset: int
+    offsets: tuple
     size: int
     inputs: tuple
     outputs: tuple
     image: bytes
     placement: dict
     guide: bytes | None = None
-
+    clobbers: tuple = ()
     predicate = "sliced"
+
+    @property
+    def offset(self):
+        return self.offsets[0]
 
     @classmethod
     def select(cls, program, page, data, *, guide=None):
@@ -57,16 +80,26 @@ class Site:
             info = json.loads(data.decode("ascii"), object_pairs_hook=unique)
         except (ValueError, RecursionError):
             raise Rejected("expected one small JSON object with distinct site fields") from None
-        if not isinstance(info, dict) or info.keys() != {"symbol", "offset", "bytes", "inputs", "output", "program"}:
+        repeated = isinstance(info, dict) and "offsets" in info
+        fields = {"symbol", "offsets" if repeated else "offset", "bytes", "inputs", "output", "program"}
+        if not isinstance(info, dict) or info.keys() not in (fields, fields | {"clobbers"}):
             raise Rejected("the site needs symbol, offset, bytes, inputs, output and program")
         if info["program"] != digest(program):
             raise Rejected("the site was selected for a different executable")
         symbol = info["symbol"]
         if not isinstance(symbol, str) or len(symbol) > 255 or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_0-9]+)*", symbol):
             raise Rejected("invalid containing symbol")
-        offset, size = info["offset"], info["bytes"]
-        if type(offset) is not int or type(size) is not int or offset < 0 or offset % 4 or size % 4 or not 4 <= size <= 512:
+        size = info["bytes"]
+        if type(size) is not int or size % 4 or not 4 <= size <= 512:
             raise Rejected("expected an aligned byte offset and one to 128 instructions")
+        offsets = info["offsets"] if repeated else [info["offset"]]
+        if repeated and (not isinstance(offsets, list) or not 2 <= len(offsets) <= 32):
+            raise Rejected("expected two to 32 offsets for repeated instructions")
+        if any(type(i) is not int or i < 0 or i % 4 for i in offsets):
+            raise Rejected("expected an aligned byte offset and one to 128 instructions")
+        if any(a + size > b for a, b in zip(offsets, offsets[1:])):
+            raise Rejected("expected increasing offsets of nonoverlapping ranges")
+        offset = offsets[0]
         inputs, output = info["inputs"], info["output"]
         if not isinstance(inputs, list) or len(inputs) != count:
             raise Rejected(f"expected {count} input registers in declaration order")
@@ -76,64 +109,93 @@ class Site:
             outputs = tuple(output)
         else:
             outputs = (output,)
-        if any(type(n) is not int or not (0 <= n < 16 or 19 <= n <= 28) for n in inputs):
+        slot = 0
+        for _, kind in page.parameters:
+            if inputs[slot] is None:
+                raise Rejected("only an unused slice length can be null")
+            slot += 2 if kind.startswith("&[") else 1
+        registers = [n for n in inputs if n is not None]
+        if any(type(n) is not int or not (0 <= n < 16 or 19 <= n <= 28) for n in registers):
             raise Rejected("use input registers x0 to x15 or x19 to x28")
-        if any(type(n) is not int or not 0 <= n < 16 for n in outputs):
-            raise Rejected("use result registers x0 to x15")
-        if len(set(inputs)) != count or len(set(outputs)) != len(outputs):
+        clobbers = info.get("clobbers", [])
+        if (not isinstance(clobbers, list) or ("clobbers" in info and not clobbers)
+                or any(type(n) is not int or not 19 <= n <= 28 for n in clobbers)
+                or clobbers != sorted(set(clobbers))):
+            raise Rejected("list any extra clobbered registers once in increasing order, x19 to x28")
+        if any(type(n) is not int or not (0 <= n < 16 or n in clobbers) for n in outputs):
+            raise Rejected("use result registers x0 to x15 or explicitly clobbered registers")
+        if len(set(registers)) != len(registers) or len(set(outputs)) != len(outputs):
             raise Rejected("use distinct inputs and distinct outputs")
         _, image = component.extract(program, symbol, True)
-        if len(image) > 16384 or offset + size > len(image):
+        if len(image) > 16384 or offsets[-1] + size > len(image):
             raise Rejected("the selected instructions must fit in one symbol of at most 16384 bytes")
+        block = image[offset:offset + size]
+        if any(image[i:i + size] != block for i in offsets[1:]):
+            raise Rejected("the selected ranges must have identical instruction bytes")
         placement = component.match(program, symbol, image)
         if page.macos and placement["platform"] != "macos-arm64":
             raise Rejected("this declaration requires macOS")
-        return cls(symbol, offset, size, tuple(inputs), outputs, image, placement, guide)
+        return cls(symbol, tuple(offsets), size, tuple(inputs), outputs, image, placement, guide, tuple(clobbers))
 
     def link(self, program):
         return ["--linked", program, self.symbol], dict(Symbol=self.symbol)
 
     def statement(self, compiler, text):
-        page, = compiler.render(("policy.thy",), "page", text, OUTPUT)
+        page, = compiler.render(("policy.thy",), "window-page", text, OUTPUT)
         rules = page.decode("ascii")
         effect = r"(\r h t. T) wanted" if len(self.outputs) == 1 else r"shown (\r h answer after. T)"
+        checks = re.findall(r"^define (obligation_input_\d+) = ", rules, re.MULTILINE)
+        if checks != [f"obligation_input_{i}" for i in range(len(checks))]:
+            raise Rejected("expected consecutively numbered input obligations")
+        requirements = " /\\ ".join(["available", *checks])
         if not {
             r"define available = ?r h. asked (\i. T) (\i. T) r h;",
-            "define callable = available;",
+            f"define callable = {requirements};",
             rf"define policy image = callable /\ viable asked /\ covered 18 asked {effect} 0 image;",
         }.issubset(rules.splitlines()):
             raise Rejected("expected an ordinary stackless declaration with one or two word results")
         renamed = re.sub(r"\b(asked|wanted)\b", lambda m: "admitted" if m[0] == "asked" else "agreed", rules)
-        source = declaration(renamed, self.offset, self.size, self.inputs, self.outputs)
+        source = declaration(renamed, self.offsets, self.size, self.inputs, self.outputs, self.clobbers, bool(checks))
 
         def submit(prover, model, policy, package):
-            self.produce(compiler, text, prover, model, policy, package)
+            return self.produce(compiler, text, prover, model, policy, package, len(checks))
 
         return source.encode("ascii"), submit
 
-    def produce(self, compiler, text, prover, model, policy, package):
+    def produce(self, compiler, text, prover, model, policy, package, checks):
         end = self.offset + self.size
         block = self.image[self.offset:end]
-        registers = ",".join(map(str, self.inputs))
+        registers = ",".join("-" if n is None else str(n) for n in self.inputs)
         mode, source = ("window", text) if self.guide is None else ("guided-window", self.guide)
         candidate, pieces = compiler.render(
-            ("candidate.thy", "pieces.txt"), mode, block, source, OUTPUT, registers, ",".join(map(str, self.outputs))
+            ("candidate.thy", "pieces.txt"), mode, block, source, OUTPUT, registers, ",".join(map(str, self.outputs)),
+            *([",".join(map(str, self.clobbers))] if self.clobbers else [])
         )
         if pieces:
             raise Rejected("the instruction range needs a separate lemma")
         imports = [*model, policy]
         code, _ = prover.build("slice", imports, [candidate])
         groups = {}
-        before = padding("before_span", self.image[:self.offset], groups)
-        after = padding("after_span", self.image[end:], groups)
-        parts = ["before_span", "active_span", "after_span"]
-        image = before + literal("active_span", block) + after + interval("containing", parts, len(self.image), groups)
-        body, _ = prover.build("image", [*imports, code], [image.encode()])
-        proof = placement(self.offset, self.size, self.inputs)
+        fragments = []
+        parts = []
+        cursor = 0
+        for i, at in enumerate(self.offsets):
+            name = f"gap{i}" if len(self.offsets) > 1 else "before_span"
+            fragments.append(padding(name, self.image[cursor:at], groups))
+            if not i:
+                fragments.append(literal("active_span", block))
+            parts.extend([name, "active_span"])
+            cursor = at + self.size
+        fragments.append(padding("after_span", self.image[cursor:], groups))
+        parts.append("after_span")
+        fragments.append(interval("containing", parts, len(self.image), groups))
+        if len(self.offsets) > 1:
+            fragments.append(positions(parts, self.offsets))
+        body, _ = prover.build("image", [*imports, code], ["".join(fragments).encode()])
+        proof = placement(self.offsets, self.size, self.inputs, checks)
         last, _ = prover.build("result", [*imports, code, body], [proof.encode()], "checked_slice")
-        for i, part in enumerate([*model[3:], code, body, last]):
-            shutil.copyfile(part.path, package / f"{i:03}.holproof")
         (package / "body.bin").write_bytes(self.image)
+        return code, body, last
 
 
 def padding(name, data, groups):
@@ -142,63 +204,160 @@ def padding(name, data, groups):
     return "".join(gap(name, data, groups))
 
 
-def declaration(typed, offset, span, inputs, outputs):
+def lengths(inputs):
+    return [f"len{i}" for i, n in enumerate(inputs) if n is None]
+
+
+def declaration(typed, offsets, span, inputs, outputs, clobbers, checked):
+    guard = "callable /\\ " if checked else ""
+    extra = lengths(inputs)
+    variables = "".join(f" {name}" for name in extra)
+    witness = "?" + variables.lstrip() + ". " if extra else ""
+    exclusions = "".join(f"~(i = {n}) ==> " for n in clobbers)
     args = "r"
     for i, n in enumerate(inputs):
-        args = f"(UPDATE {args} {i} (r {n}))"
+        value = f"len{i}" if n is None else f"(r {n})"
+        args = f"(UPDATE {args} {i} {value})"
     values = "v" if len(outputs) == 1 else "v w"
     bindings = " /\\ ".join(f"u {n} = {v}" for n, v in zip(outputs, values.split()))
-    return typed + rf"""
-define input_registers (r:num -> num) = {args};
+    text = typed + rf"""
+define input_registers (r:num -> num){variables} = {args};
 
 primrec window_at:
   (!u z c pc m nf vf p (r:num -> num) h {values}.
     window_at (Mach u z c pc m nf vf) p r h {values} <=>
       pc = p + {span} /\ {bindings} /\ m = h /\
-      (!i. 16 <= i ==> ~scratch i ==> u i = r i));
+      (!i. 16 <= i ==> ~scratch i ==> {exclusions}u i = r i));
 
 define window_end p (r:num -> num) (h:num -> num) t =
   ?{values}. window_at t p r h {values} /\ agreed r h {values} h;
 
-define sliced image =
-  viable (\R W r h. admitted R W (input_registers r) h) /\
-  {offset} + {span} <= extent image /\
-  (!R W (r:num -> num) z c p (h:num -> num) nf vf.
+"""
+    membership = rf"{guard}viable (\R W r h. {witness}admitted R W (input_registers r{variables}) h)"
+    if len(offsets) > 1:
+        clauses = " /\\\n  ".join(f"copy_at image {i}" for i in offsets)
+        text += f"define copy_at image pos =\n{outcome('pos', span, variables)}\n"
+        return text + f"define sliced image =\n  {membership} /\\\n  {clauses};\n"
+    return text + f"define sliced image =\n  {membership} /\\\n{outcome(offsets[0], span, variables)}"
+
+
+def outcome(offset, span, variables):
+    return rf"""  {offset} + {span} <= extent image /\
+  (!R W (r:num -> num) z c p (h:num -> num) nf vf{variables}.
     aligned p ==> loaded image h p ==> p + extent image < WORD ==>
-    untouched W p (p + extent image) ==> admitted R W (input_registers r) h ==>
+    untouched W p (p + extent image) ==> admitted R W (input_registers r{variables}) h ==>
     ?t. reaches (within (p + {offset}) (p + {offset} + {span}) (fetch h)) R W (Mach r z c (p + {offset}) h nf vf) t /\
         runs R W (Mach r z c (p + {offset}) h nf vf) t /\
-        window_end (p + {offset}) (input_registers r) h t);
+        window_end (p + {offset}) (input_registers r{variables}) h t);
 """
 
 
-def placement(offset, span, inputs):
+def positions(parts, offsets):
+    proof = [r"""
+theorem suffix_load: !x y h p.
+  loaded (join x y) h p ==> loaded y h (p + extent x)
+proof
+  intro
+  have both "loaded x h p /\ loaded y h (p + extent x)" { apply grouped_load; assumption }
+  cases both; assumption
+qed
+"""]
+    for i, offset in enumerate(offsets):
+        tail = chain(parts[2 * i + 1:])
+        if i:
+            base = f"p + {offsets[i - 1]} + extent active_span"
+            prev = f"apply suffix_load; apply position{i - 1}; assumption"
+        else:
+            base = "p"
+            prev = "unfold_at h1 [containing_parts]; assumption"
+        proof.append(rf"""
+theorem position{i}: !h p. loaded containing h p ==> loaded ({tail}) h (p + {offset})
+proof
+  intro
+  have addr "p + {offset} = {base} + extent gap{i}" {{ rewrite [gap{i}_size, active_span_size]; arith }}
+  rewrite [addr]; apply suffix_load; {prev}
+qed
+
+theorem copy{i}: !h p. loaded containing h p ==> loaded active_span h (p + {offset})
+proof
+  intro
+  have both "loaded active_span h (p + {offset}) /\ loaded ({chain(parts[2 * i + 2:])}) h (p + {offset} + extent active_span)"
+    {{ apply grouped_load; apply position{i}; assumption }}
+  cases both; assumption
+qed
+""")
+    return "".join(proof)
+
+
+def repeat_at(offsets):
+    items = []
+    for i, offset in enumerate(offsets):
+        check = f"""apply safe_copy
+    {{ rewrite [containing_size]; arith }}
+    {{ intro; unfold_at h1 [aligned_def]; unfold [aligned_def]; exists "k + {offset // 4}"; arith }}
+    {{ apply copy{i} }}"""
+        items.append(f"split {{ {check} }}" if i + 1 < len(offsets) else check)
+    return "\n  ".join(items)
+
+
+def safe_copy(span):
+    return rf"""
+theorem safe_copy: !pos.
+  pos + {span} <= extent containing ==>
+  (!p. aligned p ==> aligned (p + pos)) ==>
+  (!h p. loaded containing h p ==> loaded active_span h (p + pos)) ==>
+  copy_at containing pos
+proof
+  intro
+  unfold [copy_at_def]; split {{ assumption }}
+  intro
+  have aligned_entry "aligned (p + pos)" {{ apply h2; assumption }}
+  have ready "installed (list0 Nil) (fetch h) (p + pos)"
+    {{ apply region_installed {{ assumption }} {{ apply h3; assumption }} }}
+{run_proof("pos", span, "h7")}
+qed
+"""
+
+
+def placement(offsets, span, inputs, checks):
+    facts = "".join(f", fact_input_{i}" for i in range(checks))
+    guard = f"split {{ simp [callable_def, inhabited{facts}] }}\n  " if checks else ""
+    variables = "".join(f" {name}" for name in lengths(inputs))
+    witnesses = "".join(f' "r {i}"' for i, n in enumerate(inputs) if n is None)
     initial = "r"
     for i, n in enumerate(inputs):
-        initial = f"(UPDATE {initial} {n} (r {i}))"
-    return rf"""
+        if n is not None:
+            initial = f"(UPDATE {initial} {n} (r {i}))"
+    opening = rf"""
 theorem region_installed: !h p.
   aligned p /\ loaded active_span h p ==> installed (list0 Nil) (fetch h) p
 proof
   unfold [active_span_def, list0_def]
-  repeat {{ apply load_word {{ compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] }} }}
+  repeat {{ apply load_word {{ compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def] | simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, wdecode_def, reg_def, sext_def, word_def] }} }}
   intro; apply load_nil >> assumption
 qed
 
-theorem region_entry: !p (r:num -> num) (h:num -> num) z c nf vf.
-  at0 p (input_registers r) h (Mach r z c p h nf vf)
+theorem region_entry: !p (r:num -> num) (h:num -> num) z c nf vf{variables}.
+  at0 p (input_registers r{variables}) h (Mach r z c p h nf vf)
 proof
   intro; apply arrive0 >> {{ simp [input_registers_def, UPDATE_def] >> {{ intro; ifs >> {{ arith | simp }} }} }}
 qed
 
-theorem checked_slice: sliced containing
+"""
+    if len(offsets) > 1:
+        opening += safe_copy(span)
+    start = opening + rf"""theorem checked_slice: sliced containing
 proof
   unfold [sliced_def]
-  split
+  {guard}split
   {{ unfold [viable_def]; note live inhabited; unfold_at live [available_def]
-    exists "{initial}" "h"; unfold_at h1 [admitted_def]
+    exists "{initial}" "h"{witnesses}; unfold_at h1 [admitted_def]
     simp [admitted_def, input_registers_def, UPDATE_def] >> {{ conjs >> assumption }} }}
-  rewrite [containing_size]
+"""
+    if len(offsets) > 1:
+        return start + "  " + repeat_at(offsets) + "\nqed\n"
+    offset = offsets[0]
+    return start + rf"""  rewrite [containing_size]
   split {{ arith }}
   intro
   have aligned_entry "aligned (p + {offset})" {{ unfold_at h1 [aligned_def]; unfold [aligned_def]; exists "k + {offset//4}"; arith }}
@@ -208,13 +367,17 @@ proof
   unfold_at pieces [before_span_size]
   have ready "installed (list0 Nil) (fetch h) (p + {offset})"
     {{ apply region_installed {{ assumption }} {{ have both "loaded active_span h (p + {offset}) /\ loaded after_span h (p + {offset} + extent active_span)" {{ apply grouped_load; assumption }}; cases both; assumption }} }}
-  have protected "untouched W (p + {offset}) (p + {offset} + {span})"
-    {{ unfold [untouched_def]; intro; unfold_at h4 [untouched_def]; apply h4 "q" >> {{ arith | assumption }} }}
+{run_proof(offset, span, "h4")}
+qed
+"""
+
+
+def run_proof(offset, span, untouched):
+    return rf"""  have protected "untouched W (p + {offset}) (p + {offset} + {span})"
+    {{ unfold [untouched_def]; intro; unfold_at {untouched} [untouched_def]; apply {untouched} "q" >> {{ arith | assumption }} }}
   have inside "installed (list0 Nil) (within (p + {offset}) (p + {offset} + {span}) (fetch h)) (p + {offset})"
     {{ apply installed_within {{ assumption }} {{ arith }} {{ unfold [list0_def, size_def]; arith }} }}
   have ready_here "ready0 (within (p + {offset}) (p + {offset} + {span}) (fetch h)) (p + {offset})"
     {{ unfold [ready0_def]; have ready_pair "code0 (within (p + {offset}) (p + {offset} + {span}) (fetch h)) (p + {offset}) /\ installed Nil (within (p + {offset}) (p + {offset} + {span}) (fetch h)) (p + {offset} + {span})" {{ apply cut0; assumption }}; cases ready_pair; assumption }}
   apply from_returns {{ assumption }}
-  apply run_window {{ assumption }} {{ arith }} {{ assumption }} {{ apply region_entry }}
-qed
-"""
+  apply run_window {{ assumption }} {{ arith }} {{ assumption }} {{ apply region_entry }}"""

@@ -21,6 +21,8 @@ static int trial(W n, int reverse, int mode) {
         if (mode == 2) v = UINT64_MAX - (n - i) / 19;
         if (mode == 3) v = 0;
         if (mode == 4) v = (i / 257) << 54;
+        if (mode == 5) v = (i + 1) / 16;
+        if (mode == 6) v = i < n - 3 ? i / 32 : UINT64_MAX - 1;
         a[reverse ? n - 1 - i : i] = v;
     }
     for (W i = 0; i < QUERIES; i++) {
@@ -52,10 +54,10 @@ static int trial(W n, int reverse, int mode) {
 }
 
 int main(void) {
-    W sizes[] = {21, 2047, 2048, 2049, 65535, 65536, 65537, MAX};
+    W sizes[] = {21, 2047, 2048, 2049, 4095, 4096, 4097, 8191, 8192, 8193, 65535, 65536, 65537, MAX};
     for (W k = 0; k < sizeof(sizes) / sizeof(*sizes); k++) {
         for (int reverse = 0; reverse < 2; reverse++) {
-            for (int mode = 0; mode < 5; mode++) {
+            for (int mode = 0; mode < 7; mode++) {
                 int result = trial(sizes[k], reverse, mode);
                 if (result) return result;
             }

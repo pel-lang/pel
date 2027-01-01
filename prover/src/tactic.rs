@@ -1765,7 +1765,7 @@ impl Context {
             return Thm::assume(t);
         }
         let known = self.thms.get(name).cloned();
-        known.or_else(|| crate::replay::definition(name)).ok_or_else(|| format!("unknown fact {name}"))
+        known.or_else(|| self.thms.definition(name)).ok_or_else(|| format!("unknown fact {name}"))
     }
 
     fn parse(&self, g: &Goal, text: &str, want: Option<&Type>) -> Res<Term> {

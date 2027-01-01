@@ -1,0 +1,9 @@
+fn refine(left: &[u64], right: &[u64], a: usize, b: usize, x: usize, y: usize, d: usize, e: usize) -> (usize, usize) {
+    let mut i = a;
+    let mut j = b;
+    if left[i] <= x { i = i + d; }
+    if left[j] <= y { j = j + d; }
+    if right[i] <= x { i = i + e; }
+    if right[j] <= y { j = j + e; }
+    return (i, j);
+}

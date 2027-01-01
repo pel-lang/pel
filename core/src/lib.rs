@@ -42,6 +42,11 @@ pub fn page(contract: &str, source: Option<&str>) -> Result<(String, Option<Stri
     contract::page::Page::of(&function)?.write(made.as_ref())
 }
 
+pub fn window_policy(contract: &str) -> Result<String, String> {
+    let function = flow::adopt::window_declaration(contract)?;
+    contract::page::Page::of(&function)?.window()
+}
+
 pub use flow::Goal;
 
 pub const VECTORS: &str =

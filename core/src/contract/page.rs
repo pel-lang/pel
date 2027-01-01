@@ -35,6 +35,18 @@ impl Made {
 }
 
 impl Declaration {
+    pub(crate) fn input_obligations(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.checks.iter().enumerate().map(|(i, check)| {
+            self.obligation(
+                check,
+                &format!("input_{i}"),
+                None,
+                &Consequences::default(),
+                &LoopFacts::default(),
+            )
+        })
+    }
+
     fn signed(&self) -> bool {
         let whole = [
             self.library.definitions.clone(),
@@ -94,31 +106,39 @@ impl Page {
         }
     }
 
+    pub fn window(&self) -> Result<String, String> {
+        self.render(None, None, str::to_owned)
+            .map(|(policy, _)| policy)
+    }
+
     pub fn write(&self, made: Option<&Made>) -> Result<(String, Option<String>), String> {
+        let narrow = Narrow::arguments(&self.law.signature, false);
+        self.render(made, narrow, |text| self.law.own(text))
+    }
+
+    fn render(
+        &self,
+        made: Option<&Made>,
+        narrow: Option<Narrow>,
+        names: impl Fn(&str) -> String,
+    ) -> Result<(String, Option<String>), String> {
         let law = &self.law;
         let second = self.second();
-        let mut policy = law.own(&law.library.definitions);
+        let mut policy = names(&law.library.definitions);
         writeln!(
             policy,
             "define asked (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
 define wanted (r:num -> num) (h:num -> num) (answer:num) {second}(after:num -> num) = {};
 define available = ?r h. asked (\\i. T) (\\i. T) r h;",
-            law.own(&law.admitted()),
-            law.own(&law.published(&law.clauses()))
+            names(&law.admitted()),
+            names(&law.published(&law.clauses()))
         )
         .unwrap();
         let mut proof = String::new();
         let mut terms = vec!["available".to_string()];
         let mut known = vec!["callable_def".to_string(), "witness_request".to_string()];
-        for (i, check) in law.checks.iter().enumerate() {
+        for (i, (demand, steps)) in law.input_obligations().enumerate() {
             let name = format!("input_{i}");
-            let (demand, steps) = law.obligation(
-                check,
-                &name,
-                None,
-                &Consequences::default(),
-                &LoopFacts::default(),
-            );
             policy.push_str(&demand);
             proof.push_str(&steps);
             terms.push(format!("obligation_{name}"));
@@ -136,7 +156,6 @@ define available = ?r h. asked (\\i. T) (\\i. T) r h;",
             known.push(format!("witness_met{i}"));
         }
         writeln!(policy, "define callable = {};", terms.join(" /\\ ")).unwrap();
-        let narrow = Narrow::arguments(&law.signature, false);
         if let Some(narrow) = &narrow {
             policy = narrow.widened(&policy, second);
         }

@@ -430,6 +430,7 @@ impl Emit<'_> {
     fn expr(&mut self, d: u32, op: Expr) {
         match op {
             Expr::Copy(a) => self.assign(d, self.source(a)),
+            Expr::Materialize(n) => self.number(d, n),
             Expr::Static(id) => {
                 let name = self.image.constants[id].name.clone();
                 self.relocated(0x90000000 | d, &name, Kind::Page21);

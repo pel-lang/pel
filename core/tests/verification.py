@@ -12787,6 +12787,52 @@ pub fn count_chars(s: &[u8]) -> usize
         bounded = source.replace(b"b > 0", b"b > 0, a <= 4294967295, b <= 4294967295")
         self.foreign(bounded, "residue", "1ac10808 9ba18100 d65f03c0", (), ((1, 0x9BA88020),))
 
+    def test_vector_sum_reduces_to_the_selected_lane_size(self):
+        for bits, words in ((8, "4e31ba10 0e013e00"), (16, "4e71ba10 0e023e00"), (32, "4eb1ba10 0e043e00")):
+            name = f"sum{bits}"
+            n = 128 // bits
+            expr = " + ".join(f"data[{i}]" for i in range(n))
+            value = f"({expr}) % {1 << bits}"
+            source = f"""pub fn {name}(data: &[u{bits}]) -> usize
+    requires data.len() >= {n}
+    ensures result == {value}
+{{
+    return {value};
+}}
+"""
+            self.foreign(source.encode(), name, f"3dc00010 {words} d65f03c0", ((2, 0x0E053E00),), ())
+
+    def test_vector_negation_extracts_a_modular_lane(self):
+        for bits, value, words in (
+            (8, "(256 - data[11]) % 256", "6e20ba10 0e173e00"),
+            (16, "(65536 - data[5]) % 65536", "6e60ba11 0e163e20"),
+            (32, "(4294967296 - data[3]) % 4294967296", "6ea0ba14 0e1c3e80"),
+            (64, "0.wrapping_sub(data[1])", "6ee0ba15 4e183ea0"),
+        ):
+            name = f"neg{bits}"
+            source = f"pub fn {name}(data: &[u{bits}]) -> usize requires data.len() >= {128 // bits} ensures result == {value} {{ return {value}; }}"
+            wrong = ((1, 0x4E20BA10), (1, 0x6E205A10), (2, 0x0E153E00)) if bits == 8 else ()
+            self.foreign(source.encode(), name, f"3dc00010 {words} d65f03c0", wrong, ())
+
+    def test_vector_negation_counts_comparison_masks(self):
+        source = b"""spec fn hit(v: usize) -> usize { if v == 10 { 1 } else { 0 } }
+pub fn column4(data: &[u8]) -> usize
+    requires data.len() >= 64
+    ensures result == hit(data[11]) + hit(data[27]) + hit(data[43]) + hit(data[59])
+{
+    let mut n = 0;
+    if data[11] == 10 { n += 1; }
+    if data[27] == 10 { n += 1; }
+    if data[43] == 10 { n += 1; }
+    if data[59] == 10 { n += 1; }
+    return n;
+}
+"""
+        loads = "3dc00010 3dc00411 3dc00812 3dc00c13"
+        masks = "4f00e554 6e348e10 6e348e31 6e348e52 6e348e73"
+        count = "4e318610 4e338652 4e328610 6e20ba10 0e173e00 d65f03c0"
+        self.foreign(source, "column4", f"{loads} {masks} {count}", ((12, 0x6E205A10),), ())
+
     def test_scalar_forms_of_another_compiler(self):
         for name, source, right in (
             ("sub1", "pub fn sub1(a: usize, b: usize) -> usize requires b <= a ensures result == a - b { return a - b; }", "cb010000 d65f03c0"),

@@ -1,5 +1,7 @@
 mod pack;
 pub mod segment;
+mod vocabulary;
+pub use vocabulary::Vocabulary;
 
 use crate::term::{FxMap, Kind, Name, Term, Type};
 use crate::thm::{events_from, Event, Step, Thm};

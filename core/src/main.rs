@@ -106,6 +106,16 @@ fn evidence(image: &[u8], source: &str, out: &Path) -> Result<(), String> {
     save(out, &[("candidate.thy", proof.as_bytes())])
 }
 
+fn has_invariant(lines: &[pel_core::parse::Line]) -> bool {
+    use pel_core::parse::Stmt;
+    lines.iter().any(|line| match &line.1 {
+        Stmt::Invariant(claims) => !claims.is_empty(),
+        Stmt::For(_, _, _, body) | Stmt::While(_, body) | Stmt::Loop(body) => has_invariant(body),
+        Stmt::If(_, yes, no) => has_invariant(yes) || has_invariant(no),
+        _ => false,
+    })
+}
+
 fn adopted(bytes: &[u8], source: &str, goal: Goal) -> Result<Box<Unit>, String> {
     let differs = "the image differs from the compiled control graph";
     let function = pel_core::parse::parse(source)?;
@@ -116,24 +126,35 @@ fn adopted(bytes: &[u8], source: &str, goal: Goal) -> Result<Box<Unit>, String> 
         pel_core::flow::adopt::unreduced();
     }
     pel_core::flow::adopt::give(body.unwrap_or(bytes).to_vec());
-    let mut found: Option<(Result<pel_core::Route, String>, usize)> = None;
-    for shape in pel_core::flow::adopt::shapes(&function) {
+    let [signature, direct, ..] = pel_core::flow::adopt::SHAPES;
+    let read = |shape| {
         pel_core::flow::adopt::turn(shape);
         let next = pel_core::route(source, goal);
         let far = match pel_core::flow::adopt::reached() {
-            _ if !function.hollow() && shape == pel_core::flow::adopt::SHAPES[0] => 0,
+            _ if !function.hollow() && shape == signature => 0,
             far => far,
         };
-        let whole = matches!(&next, Ok(pel_core::Route::Graph(unit)) if unit.whole());
-        let better = match &found {
-            None => true,
-            Some((made, near)) => whole || made.is_err() && (next.is_ok() || far >= *near),
-        };
-        if better {
-            found = Some((next, far));
-        }
-        if whole {
-            break;
+        (next, far)
+    };
+    let mut guided = has_invariant(&function.body).then(|| read(direct));
+    let mut found = guided.take_if(|(result, _)| {
+        matches!(result, Ok(pel_core::Route::Graph(unit)) if unit.whole() && unit.image == bytes)
+    });
+    if found.is_none() {
+        for shape in pel_core::flow::adopt::shapes(&function) {
+            let trial = guided.take_if(|_| shape == direct);
+            let (next, far) = trial.unwrap_or_else(|| read(shape));
+            let done = matches!(&next, Ok(pel_core::Route::Graph(unit)) if unit.whole());
+            let better = match &found {
+                None => true,
+                Some((made, near)) => done || made.is_err() && (next.is_ok() || far >= *near),
+            };
+            if better {
+                found = Some((next, far));
+            }
+            if done {
+                break;
+            }
         }
     }
     let made = found.map_or(Err(pel_core::OPEN.into()), |f| f.0);
@@ -416,7 +437,7 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             return Ok(());
         }
     }
-    if let [_, action, image, source, out, inputs, result] = argv.as_slice() {
+    if let [_, action, image, source, out, inputs, result, extra @ ..] = argv.as_slice() {
         if matches!(action.as_str(), "window" | "guided-window") {
             let bytes = fs::read(image).map_err(|e| e.to_string())?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
@@ -425,6 +446,11 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
                 bytes,
                 inputs,
                 result,
+                match extra {
+                    [] => "",
+                    [list] => list.as_str(),
+                    _ => return Err("expected one list of extra clobbers".into()),
+                },
                 action == "guided-window",
             )?;
             return certificate(&unit, Path::new(out), mapped);
@@ -797,6 +823,10 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
     let out = Path::new(out);
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let src = fs::read_to_string(input).map_err(|e| e.to_string())?;
+    if action == "definition-equations" {
+        let page = pel_core::parse::equations(&src)?;
+        return save(out, &[("equations.peli", page.as_bytes())]);
+    }
     if action == "definition-requires" {
         let proposal = pel_core::parse::suggest_requires(&src)?;
         let mut edits = String::new();
@@ -904,6 +934,10 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
                 ("calls.tsv", calls.as_bytes()),
             ],
         );
+    }
+    if action == "window-page" {
+        let policy = pel_core::window_policy(&src)?;
+        return save(out, &[("policy.thy", policy.as_bytes())]);
     }
     if action == "page" {
         let source = callers.first().map(fs::read_to_string).transpose();

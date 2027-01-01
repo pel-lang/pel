@@ -1,9 +1,10 @@
 use super::super::super::machine::*;
 use super::super::{single, target, Location, Writer};
 use super::{Other, Position, Scan};
-use crate::ir::{checked_success, End, Graph, Op, Slot, Value, WORD};
+use crate::ir::{End, Op, Slot, Value};
+use crate::range::increment::counter;
 use crate::range::transfer::Scalar;
-use crate::tree::{Binary, Type, WordOp};
+use crate::tree::Type;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Plan {
@@ -16,38 +17,19 @@ struct Plan {
     tally: Option<(Slot, bool)>,
 }
 
-fn counter(g: &Graph, action: Label, next: Label) -> Option<(Slot, bool)> {
-    let b = &g.blocks[action];
-    let [x, y, sum, rest @ ..] = b.steps.as_slice() else {
-        return None;
-    };
-    let (slot, a, one) = match (&x.op, &y.op) {
-        (&Op::Load(p), Op::Constant(1)) => (p, x.value?, y.value?),
-        (Op::Constant(1), &Op::Load(p)) => (p, y.value?, x.value?),
-        _ => return None,
-    };
-    let Op::Binary(op, l, r) = sum.op else {
-        return None;
-    };
-    if g.places[slot].ty != WORD || !((l, r) == (a, one) || (l, r) == (one, a)) {
-        return None;
-    }
-    let (steps, exit, checked) = match (op, b.end) {
-        (Binary::Add, End::Branch(test, yes, _))
-            if rest.len() == 2 && checked_success(b, test).is_some() =>
-        {
-            let bind = &g.blocks[yes];
-            (&bind.steps[..], bind.end, true)
+fn has_tally_room(body: &Body, mut initial: Arg) -> bool {
+    for op in body.blocks[body.at].ops.iter().rev() {
+        let Var(r) = initial else { break };
+        let mut written = false;
+        op.defs(|d| written |= r == d);
+        if written {
+            let Inst::Set(_, Expr::Copy(x)) = op else {
+                return false;
+            };
+            initial = *x;
         }
-        (Binary::Word(WordOp::WrapAdd), _) if sum.error.is_none() => (rest, b.end, false),
-        _ => return None,
-    };
-    let [bind] = steps else { return None };
-    let End::Jump(to) = exit else { return None };
-    let result = sum.value?;
-    (matches!(bind.op, Op::Bind(p,v) if (p,v)==(slot,result))
-        && crate::range::scan::skips(g, to, next))
-    .then_some((slot, checked))
+    }
+    matches!(initial, Num(n) if n <= u64::MAX - i64::MAX as u64)
 }
 
 struct Carry {
@@ -244,17 +226,26 @@ impl Writer<'_, '_> {
         };
         let it = scan.iteration;
         let (lo, hi) = (self.v(it.low), self.v(it.high));
+        let check_total = plan
+            .tally
+            .filter(|&(_, checked)| checked)
+            .map(|(p, _)| self.read(p)[0])
+            .filter(|&initial| !has_tally_room(&self.b, initial));
         let head = fallback;
         let fallback = self.b.block();
         let allowed = self.b.reg();
         self.b.set(allowed, Expr::Copy(Num(0)));
-        self.guard(Test(Cc::Lo, lo, hi), fallback);
-        let span = self.b.math(Alu::Sub, hi, lo);
-        self.guard(Test(Cc::Hs, span, Num(16)), fallback);
+        let read_only = plan.outputs.is_empty();
+        if !read_only {
+            self.guard(Test(Cc::Lo, lo, hi), fallback);
+            let span = self.b.math(Alu::Sub, hi, lo);
+            self.guard(Test(Cc::Hs, span, Num(16)), fallback);
+        }
         if !scan.left.in_bounds {
             self.guard(Test(Cc::Ls, hi, plan.length), fallback);
         }
-        if matches!(plan.key, Var(_)) {
+        if matches!(scan.right, Other::Scalar(Scalar::Slot(p)) if !read_only || self.g.places[p].ty.maximum() > 255)
+        {
             self.guard(Test(Cc::Ls, plan.key, Num(255)), fallback);
         }
         for &p in &plan.outputs {
@@ -275,9 +266,9 @@ impl Writer<'_, '_> {
             self.guard(Test(Cc::Hs, a, hi), fallback);
             self.guard(Test(Cc::Hs, b, bytes), fallback);
         }
-        if let Some((p, true)) = plan.tally {
+        if let Some(current) = check_total {
+            let span = self.b.math(Alu::Sub, hi, lo);
             let remaining = self.b.math(Alu::Sub, Num(u64::MAX), span);
-            let current = self.read(p)[0];
             self.guard(Test(Cc::Ls, current, remaining), fallback);
         }
         self.b.set(allowed, Expr::Copy(hi));

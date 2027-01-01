@@ -109,6 +109,98 @@ class WithoutSearch(unittest.TestCase):
                     self.assertEqual(self.invoke(app, path, str(width)).stdout, stats)
                 self.invoke(app, path, "NaN", status=1)
 
+    def test_count_bytes_in_the_linked_stream_reader(self):
+        project = ROOT / "examples/count"
+        declaration = self.root / "expected.peli"
+        declaration.write_text("""spec fn counting(s: &[u8], x: u8, n: usize) -> usize {
+    if n == 0 { 0 } else { counting(s, x, n - 1) + if s[n - 1] == x { 1 } else { 0 } }
+}
+fn occurrences(data: &[u8], byte: u8) -> usize
+    stack 0
+    ensures result == counting(data, byte, data.len());
+""")
+        claims = []
+        for name, flags in (("default", []), ("ordinary", ["--without-search"])):
+            base = self.root / name
+            base.mkdir()
+            app, obj, proof = base / "count", base / "objects", base / "proof"
+            self.invoke(PEL, "build", project, *flags, "--objects", obj, "-o", app)
+            for args, token, data in (
+                ([], 10, b""),
+                ([], 10, b"\n" * 65 + b"last"),
+                (["0"], 0, bytes(range(256)) * 256 + b"\0\0"),
+                (["255"], 255, b"\xff" * 65535),
+            ):
+                answer = subprocess.check_output([app, *args], input=data, timeout=10)
+                self.assertEqual(answer, f"{data.count(bytes([token]))}\n".encode())
+            self.invoke(app, "256", status=1)
+            result = self.invoke(PEL, "check", project, "occurrences", *flags, "--exact-result",
+                                 "--out", proof, "--json")
+            report = json.loads(result.stdout)
+            self.assertEqual(report["program_status"], "open")
+            self.assertGreater(report["direct_branches"], 0)
+            self.assertTrue(report["component"]["accepted"])
+            receipt = report["component"]["receipt"]
+            self.assertEqual(report["declaration"], declaration.read_text())
+            verified = self.invoke(PEL, "verify", proof, declaration, "--object", obj / "pel.program.o",
+                                   "--program", app, "--json")
+            self.assertEqual(json.loads(verified.stdout)["receipt"]["Image"], receipt["Image"])
+            claims.append(receipt)
+        a, b = claims
+        self.assertEqual(a["Interface"], b["Interface"])
+        self.assertNotEqual(a["Image"], b["Image"])
+        declaration.write_text(declaration.read_text().replace("== x", "!= x"))
+        rejected = self.invoke(PEL, "verify", proof, declaration, "--object", obj / "pel.program.o",
+                               "--program", app, "--json", status=1)
+        self.assertFalse(json.loads(rejected.stdout)["accepted"])
+
+    def test_complement_count_is_checked_through_the_tail(self):
+        self.source.write_text("""pub fn count(data: &[u8]) -> usize {
+    let mut n = 7;
+    for i in 0..data.len() {
+        if data[i] != 1 { n = n + 1; }
+    }
+    return n;
+}
+
+fn main() -> error {
+    if count("") != 7 { return 1; }
+    if count("ab") != 9 { return 2; }
+    return 0;
+}
+""")
+        result = self.invoke(PEL, "check", self.root, "count", "--exact-result", "--json")
+        report = json.loads(result.stdout)
+        self.assertTrue(report["component"]["accepted"])
+        self.assertIn("!= x", report["declaration"])
+        self.assertIn("7 + counting", report["declaration"])
+
+    def test_large_initial_count_needs_room_for_every_hit(self):
+        source = """pub fn count(data: &[u8]) -> usize {
+    let mut n = 9223372036854775845;
+    for i in 0..data.len() {
+        if data[i] > 255 {
+            let previous = n;
+            n = 1 + previous;
+        }
+    }
+    return n;
+}
+
+fn main() -> error {
+    if count("abc") != 9223372036854775845 { return 1; }
+    return 0;
+}
+"""
+        for limit, status in ((255, 0), (254, 1)):
+            self.source.write_text(source.replace("> 255", f"> {limit}"))
+            result = self.invoke(PEL, "check", self.root, "count", "--exact-result", "--json", status=status)
+            report = json.loads(result.stdout)
+            self.assertIn(f"counting(data, {limit}, data.len()) <=", report["declaration"])
+            self.assertEqual(report["component"]["accepted"], not status)
+            if status:
+                self.assertIn("cannot exclude a trap", report["component"]["reason"])
+
     def test_ordinary_and_checked_images_follow_the_selected_mode(self):
         results = []
         for name, flags in (("default", []), ("ordinary", ["--without-search"])):

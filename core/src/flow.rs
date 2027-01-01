@@ -1651,23 +1651,6 @@ impl Flow {
         self.ids.keys().filter(swaps).count() > 1
     }
 
-    fn worded(&self) -> bool {
-        if self
-            .ids
-            .keys()
-            .any(|n| matches!(n, Node::Lane(act::Act::Sub, ..)))
-        {
-            return true;
-        }
-        self.ids.keys().any(|n| match n {
-            Node::Bits(op, ..) => {
-                !op.joins() && !matches!(op, Logic::Leading | Logic::Trailing | Logic::Mirror)
-            }
-            Node::Sub(a, _) => self.turned && self.number(*a) == Some(u64::MAX),
-            _ => false,
-        })
-    }
-
     fn operate(&mut self, op: Op, a: Term, b: Term) -> Result<Node, String> {
         if let Some((x, y)) = self.number(a).zip(self.number(b)) {
             let found = match op {

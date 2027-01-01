@@ -37,7 +37,7 @@ mod told;
 pub(crate) mod turn;
 mod vector;
 use crate::model::{Access, Cmp, Part, Signature, Size, Unit, Width};
-pub use definition::{define, definition_example, suggest_requires, Definition, Suggested};
+pub use definition::{define, definition_example, equations, suggest_requires, Definition, Suggested};
 use definitions::Definitions;
 use head::Count;
 pub use nest::conditional;

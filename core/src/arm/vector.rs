@@ -37,6 +37,7 @@ pub(crate) enum Single {
     Long(Double, Size, bool, [Reg; 3]),
     Narrow(bool, Size, bool, [Reg; 3]),
     Not(bool, Reg, Reg),
+    Neg(Size, Reg, Reg),
     Halves(Reg, Reg),
     Fixed(Size, bool, Reg, u64),
     Grow(Size, bool, Reg, Reg),
@@ -99,6 +100,12 @@ impl Single {
         let found = match (name, all) {
             ("Wnot", [..]) => Self::Not(true, v(0), v(1)),
             ("Wlow", &[2, ..]) => Self::Not(false, v(4), v(5)),
+            ("Wsign", &[1, size, _, _]) => {
+                let size = [Size::Byte, Size::Half, Size::Word, Size::Double]
+                    .get(size as usize)
+                    .copied()?;
+                Self::Neg(size, v(2), v(3))
+            }
             ("Whalves", [..]) => Self::Halves(v(0), v(1)),
             ("Wconst", &[whole, op, kind, bits, _]) => {
                 let (size, x) = shortest(fixed(op == 1, kind, bits));
@@ -140,7 +147,7 @@ impl Single {
     pub(crate) fn written(self) -> Reg {
         match self {
             Self::Not(_, d, _) | Self::Grow(_, _, d, _) | Self::Out(d, _) => d,
-            Self::In(d, _) | Self::Set(d, _) | Self::Halves(d, _) => d,
+            Self::In(d, _) | Self::Set(d, _) | Self::Halves(d, _) | Self::Neg(_, d, _) => d,
             Self::Fixed(_, _, d, _) | Self::Long(.., [d, ..]) => d,
             Self::Narrow(.., [d, ..]) => d,
         }
@@ -149,7 +156,7 @@ impl Single {
     pub(crate) fn used(self) -> Vec<Reg> {
         match self {
             Self::Not(.., n) | Self::Grow(.., n) | Self::Out(_, n) | Self::In(_, n) => vec![n],
-            Self::Halves(_, n) => vec![n],
+            Self::Halves(_, n) | Self::Neg(_, _, n) => vec![n],
             Self::Fixed(..) => Vec::new(),
             Self::Long(Double::Gather, .., all) => vec![all[1], all[2], all[0]],
             Self::Narrow(_, _, true, all) => vec![all[1], all[2], all[0]],
@@ -192,6 +199,7 @@ pub enum Vector {
     Set(Reg, Reg),
     Sum(Size, Reg, Reg),
     SumSigned(Size, Reg, Reg),
+    AddAcross(Size, Reg, Reg),
     Largest(Size, Reg, Reg),
     Left(Size, Reg, Reg, u8),
     Right(Size, Reg, Reg, u8),
@@ -284,11 +292,11 @@ impl Vector {
             let right = (1..=bits).map(move |k| Right(size, d, n, k));
             let takes = (0..16 / size.bytes() as u8).map(move |i| Take(size, reg(0), n, i));
             let spread = Spread(size, d, reg(5));
-            let largest = (size != Size::Double).then_some(Largest(size, d, n));
+            let reductions = [Largest(size, d, n), AddAcross(size, d, n)];
             left.chain(right)
                 .chain(takes)
                 .chain([spread])
-                .chain(largest)
+                .chain(reductions.into_iter().filter(move |_| size != Size::Double))
         });
         let found = threes.chain(turns).find(|op| op.encode() == word)?;
         let same = super::table::meaning(word).is_some_and(|x| x.text() == found.term());
@@ -302,7 +310,7 @@ impl Vector {
             Three(op, _, d, n, m) if op.tied() => vec![d, n, m],
             Three(_, _, _, n, m) | Product(_, _, _, n, m) => vec![n, m],
             Spread(_, _, n) | Take(_, _, n, _) => vec![n],
-            Left(_, _, n, _) | Right(_, _, n, _) | Largest(_, _, n) => vec![n],
+            Left(_, _, n, _) | Right(_, _, n, _) | Largest(_, _, n) | AddAcross(_, _, n) => vec![n],
             _ => Vec::new(),
         }
     }
@@ -322,6 +330,7 @@ impl Vector {
             Spread(_, d, _) | Take(_, d, ..) | Set(d, _) => Some(d),
             Sum(_, d, _)
             | SumSigned(_, d, _)
+            | AddAcross(_, d, _)
             | Largest(_, d, _)
             | Left(_, d, ..)
             | Right(_, d, ..) => Some(d),
@@ -363,6 +372,7 @@ impl Vector {
             Take(size @ Size::Double, d, n, i) => 0x4e003c00 | lane(size, i) | two(x(d), v(n)),
             Take(size, d, n, i) => 0x0e003c00 | lane(size, i) | two(x(d), v(n)),
             SumSigned(size, d, n) => 0x4e303800 | (size as u32) << 22 | two(v(d), v(n)),
+            AddAcross(size, d, n) => 0x4e31b800 | (size as u32) << 22 | two(v(d), v(n)),
             Sum(size, d, n) => 0x6e303800 | (size as u32) << 22 | two(v(d), v(n)),
             Largest(size, d, n) => 0x6e30a800 | (size as u32) << 22 | two(v(d), v(n)),
             Left(size, d, n, k) => 0x4f005400 | (bits(size) + u32::from(k)) << 16 | two(v(d), v(n)),
@@ -415,6 +425,7 @@ impl Vector {
             }
             SumSigned(size, d, n) => wide(format!("Wsum 0 {} {} {}", size as u8, v(d), v(n))),
             Sum(size, d, n) => wide(format!("Wsum 1 {} {} {}", size as u8, v(d), v(n))),
+            AddAcross(size, d, n) => wide(format!("Wadds {} {} {}", size as u8, v(d), v(n))),
             Largest(size, d, n) => wide(format!("Wmost 1 0 {} {} {}", size as u8, v(d), v(n))),
             Left(Size::Word, d, n, k) => format!("Vector (Vshl4 {} {} {k})", v(d), v(n)),
             Left(size, d, n, k) => {
@@ -546,6 +557,10 @@ mod tests {
                 add(
                     Vector::SumSigned(size, v(d), v(n)),
                     format!("saddlv {up}{d}, v{n}.{all}"),
+                );
+                add(
+                    Vector::AddAcross(size, v(d), v(n)),
+                    format!("addv {one}{d}, v{n}.{all}"),
                 );
                 add(
                     Vector::Largest(size, v(d), v(n)),

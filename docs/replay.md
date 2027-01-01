@@ -152,6 +152,22 @@ digest you selected. The receipt gives the size of the complete symbol
 in `Bytes`. The claim covers the instruction range you reviewed. The
 path into the loop, the next branch and the other lookup paths remain open.
 
+When a site uses a slice, check whether its length names a register.
+A null slot quantifies the length independently of the register file.
+Review any extra registers listed in `clobbers`. The proof leaves
+their values unconstrained at exit unless they are named results.
+
+For repeated instructions, review the definition of `copy_at`. Check
+that `sliced` includes a conjunct for every offset you selected. Each
+conjunct assumes entry at that address. A proof for several copies
+leaves the code between them open. Approve the complete list before
+pinning the claim.
+
+A producer can omit unused lemmas. This changes the evidence digest,
+file count and step count. The recipient still chooses the claim and
+executable independently and checks every dependency of the result.
+A missing step leaves the submission unverified.
+
 ## Check a linked interval
 
 [The ELF reader](../examples/phnum) calls `count_offset` from `phnum`.

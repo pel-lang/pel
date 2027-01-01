@@ -16,6 +16,7 @@ mod manner;
 mod pattern;
 mod position;
 pub mod process;
+mod reduction;
 mod rooms;
 mod span;
 mod sparse;
@@ -913,25 +914,6 @@ fn calls(out: &str, shelf: &str) -> bool {
         .any(|w| names.contains(w) && !own.contains(w))
 }
 
-fn supply(out: &mut String, shelves: &[&str]) {
-    let word = |c: char| !c.is_ascii_alphanumeric() && c != '_';
-    let mut used = out.split(word).map(str::to_string).collect::<BTreeSet<_>>();
-    let mut at = 0;
-    let held = shelves.iter().map(|text| {
-        let own = out[at..].starts_with(text);
-        at += if own { text.len() } else { 0 };
-        own
-    });
-    let held = held.collect::<Vec<_>>();
-    for (text, own) in shelves.iter().zip(held).rev() {
-        at -= if own { text.len() } else { 0 };
-        if !own && heads(text).any(|name| used.contains(name)) {
-            used.extend(text.split(word).map(str::to_string));
-            out.insert_str(at, text);
-        }
-    }
-}
-
 pub(super) fn unit(
     parts: &mut [Part],
     data: &Data,
@@ -985,21 +967,6 @@ pub(super) fn unit(
     };
     if goal == Goal::Execution && (kernel.is_some() || data.front().is_some()) {
         return Err("expected functions without stack clearing or system calls".into());
-    }
-    if parts.iter().any(|p| p.flow.bitwise()) {
-        out.push_str(BITS);
-    }
-    if parts.iter().any(|p| p.flow.worded()) {
-        out.push_str(WORDS);
-    }
-    if parts.iter().any(|p| {
-        p.flow
-            .arithmetic_steps
-            .values()
-            .any(|step| step.quotient().is_some())
-            || p.flow.ids.values().any(|&x| p.flow.upper(x).is_some())
-    }) {
-        out.push_str(PRODUCTS);
     }
     if parts.iter().any(|p| p.flow.turned_twice()) {
         out.push_str(turn::TURNS);
@@ -1058,6 +1025,9 @@ pub(super) fn unit(
     if !feedback {
         if super::adopt::window().is_some() {
             out.push_str(&public.witness("inhabited", "available", "admitted", 0)?);
+            for (_, steps) in public.input_obligations() {
+                out.push_str(&steps);
+            }
         } else {
             entry = public.witness("inhabited", "possible", "admitted", 0)?;
         }
@@ -1073,29 +1043,25 @@ pub(super) fn unit(
     let classes = parts.iter().flat_map(|p| &p.flow.classes);
     let classes = classes.map(glide::definition).collect::<BTreeSet<_>>();
     out.extend(classes);
+    let mut operations = Vec::new();
     if laned || parts.iter().any(|p| !p.flow.spots.is_empty()) {
         out.push('\n');
-        out.push_str(ADDRESSES);
+        operations.push(ADDRESSES);
     }
     if laned {
-        out.push('\n');
-        out.push_str(vector::RULES);
+        operations.push(vector::RULES);
+        if parts.iter().any(|p| reduction::needed(&p.flow, &p.code)) {
+            operations.push(reduction::RULES);
+        }
         let ratios = parts.iter().any(|p| !p.flow.lane_steps.is_empty());
-        if parts.iter().any(|p| !p.code.flat.is_empty()) {
-            out.push('\n');
-            out.push_str(foreign::vector::RULES);
-        } else if ratios {
-            out.push('\n');
-            out.push_str(&library::imports(
-                &[foreign::vector::RULES],
-                ["step_long_mul spread_grown lane_high"],
-            ));
+        if ratios || parts.iter().any(|p| !p.code.flat.is_empty()) {
+            operations.push(foreign::vector::RULES);
         }
         if ratios {
-            out.push('\n');
-            out.push_str(include_str!("../../proof/ratios.thy"));
+            operations.push(include_str!("../../proof/ratios.thy"));
         }
     }
+    let operations_at = out.len();
     let front = data.front();
     if front.is_some() {
         out.push('\n');
@@ -1428,6 +1394,10 @@ pub(super) fn unit(
     out.push_str(&rest);
     let sifted = super::bytes::theorems(&out);
     out.insert_str(shared, &sifted);
+    if !operations.is_empty() {
+        let imports = library::imports(&operations, [&out[operations_at..]]);
+        out.insert_str(operations_at, &imports);
+    }
     let row = |(n, text): (&usize, &String)| format!("{n}\u{1f}{text}\n");
     let reasons = told.iter().map(row).chain(places).collect();
     let mut out = super::spec::prune(&std::mem::take(&mut out));
@@ -1444,7 +1414,8 @@ pub(super) fn unit(
     if let Some((steps, _)) = &execution {
         library::local_definitions(&mut out, steps);
     }
-    supply(&mut out, &[BITS, WORDS, PRODUCTS]);
+    let arithmetic = library::imports(&[BITS, WORDS, PRODUCTS], [out.as_str()]);
+    out.insert_str(0, &arithmetic);
     let flat = parts.iter().any(|p| !p.code.flat.is_empty());
     if flat || calls(&out, FOREIGN) {
         let batches = if super::adopt::batched() { BATCHES } else { "" };
@@ -2267,7 +2238,12 @@ qed"#,
             ""
         };
         let low = if lowered { "~(j = 31) ==> " } else { "" };
-        format!("!j. 16 <= j ==> ~scratch j ==> {link}{low}u j = r j")
+        let extra = super::adopt::window()
+            .into_iter()
+            .flat_map(|w| &w.clobbers)
+            .map(|r| format!("~(j = {r}) ==> "))
+            .collect::<String>();
+        format!("!j. 16 <= j ==> ~scratch j ==> {link}{low}{extra}u j = r j")
     }
 
     fn admitted(&self) -> String {
@@ -3196,7 +3172,11 @@ qed"#,
             .collect::<String>();
         let ends = self.law.ends();
         let mut script = format!("  {TRY}\n");
-        if self.flow.rich || self.flow.bitwise() || self.flow.laned() {
+        if let Some(direct) = claim.and_then(|goal| {
+            reduction::proof(self.flow, self.code, &self.law.signature, known, goal)
+        }) {
+            script = direct;
+        } else if self.flow.rich || self.flow.bitwise() || self.flow.laned() {
             if let Some(claim) = claim {
                 let globals = self.flow.globals.clone();
                 if let Some(found) = self.search(known, &globals, claim) {
@@ -3675,7 +3655,7 @@ qed"#,
                     i += 2;
                     continue;
                 }
-                Insn::Vector(first) if self.joins(m, i) => {
+                Insn::Vector(first) if self.joins(m, i, first) => {
                     self.joined(m, i, at, first, code.get(i + 1))?;
                     i += 2;
                     continue;

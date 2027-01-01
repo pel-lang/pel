@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 struct Book {
     text: Arc<str>,
@@ -25,18 +25,38 @@ pub struct Cache {
 }
 
 #[derive(Clone)]
-pub struct Prefix(Vec<(String, Arc<str>, Arc<reader::Plan>)>);
+struct Header {
+    vocabulary: Arc<pel_hol::trace::Vocabulary>,
+    counter: usize,
+}
+
+#[derive(Clone, Default)]
+enum Mode {
+    #[default]
+    Ordinary,
+    Capture(Arc<OnceLock<Option<Header>>>),
+    Restore(Header),
+}
+
+#[derive(Clone)]
+pub struct Prefix(Vec<(String, Arc<str>, Arc<reader::Plan>)>, Mode);
 
 impl Prefix {
     pub fn shared(&self, out: &str) -> Option<Self> {
+        if matches!(self.1, Mode::Restore(_)) {
+            return None;
+        }
         let dir = std::path::Path::new(out).parent()?;
         let entries: Vec<_> = self.0.iter()
             .take_while(|(path,_,_)| std::path::Path::new(path).parent()!=Some(dir))
             .cloned().collect();
-        (!entries.is_empty()).then_some(Self(entries))
+        (!entries.is_empty()).then_some(Self(entries, Mode::Ordinary))
     }
 
     pub fn stable(&self, previous: Option<&Self>) -> Option<Self> {
+        if matches!(self.1, Mode::Restore(_)) {
+            return None;
+        }
         let mut local = false;
         let count = self.0.iter().enumerate().take_while(|(i, (path, text, _))| {
             local |= path.ends_with("_face.lib") || path.ends_with("_shape.lib");
@@ -47,19 +67,29 @@ impl Prefix {
                 path == name && (Arc::ptr_eq(text, prior) || text == prior)
             })
         }).count();
-        (count != 0).then(|| Self(self.0[..count].to_vec()))
+        (count != 0).then(|| Self(self.0[..count].to_vec(), Mode::Ordinary))
     }
 
     pub fn common(&self) -> Option<Self> {
+        if matches!(self.1, Mode::Restore(_)) {
+            return None;
+        }
         let dir = std::path::Path::new(&self.0.first()?.0).parent()?;
         let entries: Vec<_> = self.0.iter()
             .take_while(|(path, _, _)| std::path::Path::new(path).parent() == Some(dir))
             .cloned().collect();
-        (!entries.is_empty()).then_some(Self(entries))
+        (!entries.is_empty()).then_some(Self(entries, Mode::Ordinary))
     }
 
     pub fn weight(&self) -> usize {
         self.0.iter().map(|(path, text, _)| 128 + path.len() + text.len()).sum()
+    }
+
+    pub fn capture(mut self) -> Self {
+        if self.weight() <= 4 << 20 && matches!(self.1, Mode::Ordinary) {
+            self.1 = Mode::Capture(Default::default());
+        }
+        self
     }
 
     pub fn signature(&self) -> Option<Self> {
@@ -71,23 +101,43 @@ impl Prefix {
             return None;
         }
         let mut rows = Vec::new();
+        let header = match &self.1 {
+            Mode::Capture(slot) => slot.get().and_then(Option::as_ref),
+            _ => None,
+        };
         let mut reduced = false;
         for (path, text, plan) in &self.0 {
-            let mut signature = plan.select(reads)?;
+            let mut signature = plan.select(reads, header.is_none())?;
             if rows.len() + 1 == self.0.len() {
-                signature.counter = reads.map(|r| r.counter);
+                signature.counter = reads.map(|r| r.counter).or_else(|| header.map(|h| h.counter));
             }
             reduced |= signature.omits_facts();
             rows.push((path.clone(), text.clone(), Arc::new(signature)));
         }
-        reduced.then_some(Self(rows))
+        reduced.then(|| Self(rows, header.cloned().map(Mode::Restore).unwrap_or_default()))
     }
 
     pub fn prepare(&self) -> Res<Script> {
         pel_hol::trace::prepare_imports()?;
         let mut s = Script::new()?;
+        if let Mode::Restore(header) = &self.1 {
+            if !header.vocabulary.install() {
+                return Err("changed import vocabulary".into());
+            }
+            s.ctx.thms.vocabulary = Some(header.vocabulary.clone());
+            crate::stats::count("restore vocabulary");
+        }
         for (_, _, plan) in &self.0 {
             plan.apply(&mut s)?;
+        }
+        if let Mode::Capture(slot) = &self.1 {
+            let header = slot.get_or_init(|| {
+                Some(Header {
+                    vocabulary: Arc::new(pel_hol::trace::Vocabulary::capture()?),
+                    counter: crate::derive::counter(),
+                })
+            });
+            s.ctx.thms.vocabulary = header.as_ref().map(|h| h.vocabulary.clone());
         }
         Ok(s)
     }
@@ -116,7 +166,7 @@ impl Cache {
             let plan = book.plan().ok()?.clone();
             rows.push((path.to_string(), book.text.clone(), plan));
         }
-        (!rows.is_empty()).then_some(Prefix(rows))
+        (!rows.is_empty()).then_some(Prefix(rows, Mode::Ordinary))
     }
 
     pub(super) fn entries(
@@ -283,6 +333,51 @@ mod cache_tests {
         assert!(facts.get("hidden").is_none());
         assert!(facts.check().is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_projected_prefix_keeps_types_but_never_supplies_a_definition_proof() -> Res<()> {
+        let text = "ta bool\nc T 0\ndefine hidden 0\nc hidden 0\nfact used false 1\nfact unused false 0\n";
+        let path = "model.lib".to_owned();
+        let mut cache = Cache::default();
+        cache.prepare(&[(&path, text.into())], &mut Default::default())?;
+        let prefix = cache.prefix([path.as_str()].into_iter()).unwrap().capture();
+        let full = prefix.clone();
+        let reads = std::thread::spawn(move || -> Res<_> {
+            let mut script = full.prepare()?;
+            let _observation = script.ctx.observe();
+            assert!(script.ctx.thms.get("used").is_some());
+            Ok(script.ctx.reads().unwrap())
+        })
+        .join()
+        .unwrap()?;
+        let plan = prefix.select(Some(&reads)).unwrap();
+        assert!(matches!(plan.1, Mode::Restore(_)));
+        assert!(plan.common().is_none());
+        assert!(plan.shared("out/own.lib").is_none());
+        assert!(plan.stable(None).is_none());
+        let mut script = plan.prepare()?;
+        assert_eq!(crate::derive::counter(), reads.counter);
+        assert_eq!(const_type("hidden"), Some(Type::bool()));
+        assert!(crate::replay::definition("hidden_def").is_none());
+        assert!(script.ctx.thms.get("used").is_some());
+        let _observation = script.ctx.observe();
+        load(&mut script, "ta bool\nc T 0\ndefine later 0\n")?;
+        let goal = crate::tactic::Goal { asms: Default::default(), concl: crate::syntax::term("T")? };
+        assert!(script.ctx.lookup(&goal, "later_def").is_ok());
+        script.ctx.thms.check()?;
+        assert!(script.ctx.lookup(&goal, "hidden_def").is_err());
+        assert!(script.ctx.thms.check().is_err());
+        std::thread::spawn(move || -> Res<_> {
+            let mut full = prefix.prepare()?;
+            let _observation = full.ctx.observe();
+            let goal = crate::tactic::Goal { asms: Default::default(), concl: crate::syntax::term("T")? };
+            assert!(full.ctx.lookup(&goal, "hidden_def").is_ok());
+            assert!(full.ctx.reads().is_none());
+            full.ctx.thms.check()
+        })
+        .join()
+        .unwrap()
     }
 
     #[test]

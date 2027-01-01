@@ -1,3 +1,4 @@
+mod constants;
 use super::machine::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,14 +16,17 @@ fn cost(b: &Body) -> Option<usize> {
     (size <= 224).then_some(size)
 }
 
+fn public_shape(body: &Body) -> bool {
+    body.public
+        && body.frame == 0
+        && body.params.len() <= 8
+        && body.input_bits == [64; 8]
+        && body.blocks.len() <= 96
+        && body.registers <= 384
+}
+
 fn reader(body: &Body) -> Option<Body> {
-    if !body.public
-        || body.frame != 0
-        || body.params.len() > 8
-        || body.input_bits != [64; 8]
-        || body.blocks.len() > 96
-        || body.registers > 384
-    {
+    if !public_shape(body) {
         return None;
     }
     let mut scans = false;
@@ -321,6 +325,7 @@ pub fn run(
             .filter(|(_, b)| !keep_calls.contains(&b.name))
             .map(|(i, b)| (b.name.clone(), i))
             .collect();
+        constants::run(&mut bodies, &ids, &mut budget, expanded);
         for i in 0..bodies.len() {
             let mut used = BTreeSet::new();
             if let Some((candidate, helpers)) =

@@ -24,7 +24,7 @@ mod store;
 mod suggest;
 
 pub use example::definition_example;
-pub use suggest::{suggest_requires, Suggested};
+pub use suggest::{equations, suggest_requires, Suggested};
 
 pub struct Definition {
     pub source: String,

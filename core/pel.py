@@ -42,6 +42,7 @@ from workplace import workplace
 BIN = ROOT / "target/release"
 TOOLS = ("pel-core", "pel-prover", "pel-receive")
 BESIDE = "beside.json"
+SITE_LIMIT = 32
 BREAKS = "a signal or the system can break such code"
 ABOUT = """Pel builds ARM64 programs and checks proofs about machine code.
 
@@ -250,9 +251,9 @@ def inspect_source(args):
         if len(names) != 1 or names[0] == "main" or not application.function_name(names[0]):
             raise Told(f"choose one function with pel {args.command} PROJECT NAME")
         if args.command == "define" and (
-            args.executable or args.example is not None or args.sample is not None or args.suggest_requires
+            args.executable or args.example is not None or args.sample is not None or args.suggest_requires or args.equations
         ):
-            raise Told("examples, executable models and suggested bounds need a standalone Pel source")
+            raise Told("examples, equations, executable models and suggested bounds need a standalone Pel source")
         if args.command == "goals" and args.seconds is not None:
             raise Told("--seconds limits standalone proof searches, project inspection lists open obligations")
         if args.through is not None and "." in names[0]:
@@ -460,6 +461,45 @@ def ordered_guide(path, name, executable):
                 read(out / "tail.peli"), read(out / "tail.pel"))
 
 
+def write_site_list(path, found, program):
+    from author.window import group
+
+    selected = {}
+    for i, site in enumerate(found):
+        selected.setdefault((site["symbol"], site["offset"], site["bytes"]), i)
+    if not selected:
+        raise Rejected("no matching instruction ranges for --site-list")
+    if len(selected) > SITE_LIMIT:
+        raise Told(f"more than {SITE_LIMIT} ranges, narrow the search with --within or select sites from --out")
+    entries = group(program, (found[i] for i in selected.values()))
+    with path.open("x", encoding="ascii") as out:
+        out.write(json.dumps(entries, indent=2) + "\n")
+    return list(selected.values())
+
+
+def site_selection(args):
+    if args.site:
+        return [read(path) for path in args.site]
+    limit = SITE_LIMIT * 4096
+    with args.site_list.open("rb") as file:
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise Rejected(f"--site-list takes at most {limit} bytes")
+    return data
+
+
+def site_mappings(data):
+    from author.window import unique
+    try:
+        items = json.loads(data.decode("ascii"), object_pairs_hook=unique)
+        if (not isinstance(items, list) or not 1 <= len(items) <= SITE_LIMIT or
+                any(not isinstance(item, dict) for item in items)):
+            raise ValueError
+        return [(json.dumps(item) + "\n").encode("ascii") for item in items]
+    except (ValueError, RecursionError):
+        raise Rejected(f"--site-list needs a JSON array of 1 to {SITE_LIMIT} site objects with distinct fields") from None
+
+
 def sites(args):
     from author import discover, expression_sites, loop_sites, window
     import offer
@@ -487,6 +527,10 @@ def sites(args):
         found = discover.proposals(executable, page.name, window.parameters(page), args.within, results=results)
     if read(args.program) != executable or guide is None and read(args.file) != text:
         raise Rejected("inputs changed while finding instruction ranges")
+    if args.site_list:
+        if after_probe:
+            raise Told("these loops need a separate entry condition after the first probe, use --out")
+        selected = write_site_list(args.site_list, found, executable)
     if args.out and found:
         if args.out.is_symlink():
             raise Told(f"choose a new directory for the sites: {args.out}")
@@ -501,6 +545,8 @@ def sites(args):
                 (out / f"{i}.json").write_text(json.dumps(site, indent=2) + "\n")
     if args.json:
         report = dict(reference=page.name, proposals=found)
+        if args.site_list:
+            report["selected"] = selected
         if after_probe:
             report["after_probe"] = dict(indices=after_probe)
         if guide is not None:
@@ -509,17 +555,26 @@ def sites(args):
                 report["after_probe"].update(declaration=tail_text.decode(), guide=tail_guide.decode())
         print(json.dumps(report, indent=2))
     elif found:
-        print("Possible instruction ranges. Each requires a separate proof.")
-        for i, site in enumerate(found):
+        print("Possible instruction ranges. Each needs a proof.")
+        shown = [found[i] for i in selected] if args.site_list else found
+        for i, site in enumerate(shown):
             offset = site["offset"]
-            registers = ", ".join(f"x{n}" for n in site["inputs"])
+            registers = ", ".join("length" if n is None else f"x{n}" for n in site["inputs"])
             outputs = site["output"] if results == 2 else [site["output"]]
             returned = ", ".join(f"x{n}" for n in outputs)
             path = args.out / f"{i}.json" if args.out else i
             print(f"{path}  {site['symbol']} [{offset}, {offset + site['bytes']})  {registers} -> {returned}")
+            if None in site["inputs"]:
+                print("  an unbound slice length is quantified at entry")
+            if site.get("clobbers"):
+                print("  additional clobbers " + ", ".join(f"x{n}" for n in site["clobbers"]))
             if i in after_probe:
                 print("  the loop starts at index 1. Check that the first element exists and was skipped.")
-        if not args.out:
+        if args.site_list:
+            print(f"review {args.site_list} before checking the first mapping for each range")
+            if guide is not None:
+                print("use --out DIR to write the proposed declaration and guide")
+        elif not args.out:
             print("use --out DIR to write each proposal to a JSON file")
         elif guide is None and args.loops:
             print("review each mapping and supply a loop proof with --guide FILE.pel")
@@ -542,29 +597,35 @@ def linked_site(args):
 
     ready()
     produce = args.command == "check"
+    flag = "--site-list" if args.site_list else "--site"
     if not args.program or args.file.suffix != ".peli":
-        raise Told("--site requires a .peli declaration and --program FILE")
-    allowed = {"work", "command", "file", "site", "program", "python", "json", "verbose"}
+        raise Told(f"{flag} requires a .peli declaration and --program FILE")
+    allowed = {"work", "command", "file", "site", "site_list", "program", "python", "json", "verbose"}
     allowed.update(("out", "seconds", "guide") if produce else ("bundle",))
     for name, value in vars(args).items():
         if name not in allowed and (value or name in ("stack_bytes", "find", "jobs") and value is not None):
-            raise Told(f"--site cannot be combined with --{name.replace('_', '-')}")
+            raise Told(f"{flag} cannot be combined with --{name.replace('_', '-')}")
     if produce and args.seconds is not None and args.seconds < 0:
         raise Told("--seconds takes a number from 0 on")
     if produce and args.out and (args.out.exists() or args.out.is_symlink()):
         raise Told(f"choose a new directory for the proof: {args.out}")
-    multiple = len(args.site) > 1
-    report = dict(scope="linked-sites" if multiple else "linked-site", program_status="open", entry_status="assumed")
+    multiple = args.site_list is not None or len(args.site) > 1
+    report = {}
     try:
         text = read(args.file)
         page = component.declared(text)
         executable = read(args.program)
         guide = read(args.guide) if produce and args.guide is not None else None
-        mappings = [read(file) for file in args.site]
+        selection = site_selection(args)
+        mappings = site_mappings(selection) if args.site_list else selection
+        multiple = len(mappings) > 1
         sites = [window.Site.select(executable, page, data, guide=guide) for data in mappings]
+        points = [(s.symbol, offset, s.size, s.inputs, s.outputs) for s in sites for offset in s.offsets]
+        if args.site_list and len(points) > SITE_LIMIT:
+            raise Rejected(f"--site-list takes at most {SITE_LIMIT} instruction ranges")
+        if len(set(points)) != len(points):
+            raise Rejected("each site must select a distinct instruction range or register mapping")
         if multiple:
-            if len({(s.symbol, s.offset, s.size, s.inputs, s.outputs) for s in sites}) != len(sites):
-                raise Rejected("each --site must select a distinct instruction range or register mapping")
             report["sites"] = [json.loads(data) for data in mappings]
         else:
             report["site"] = json.loads(mappings[0])
@@ -583,7 +644,7 @@ def linked_site(args):
                 result = linked.check(BIN, directory, text, sites[0], executable, args.python, produce)
             if guide is not None and read(args.guide) != guide:
                 raise Rejected("the proof guide changed during the instruction check")
-            if [read(file) for file in args.site] != mappings or read(args.file) != text or read(args.program) != executable:
+            if site_selection(args) != selection or read(args.file) != text or read(args.program) != executable:
                 raise Rejected("inputs changed during the instruction check")
             if produce:
                 for i, data in enumerate(mappings):
@@ -597,6 +658,7 @@ def linked_site(args):
             elif "sites" in report and (match := re.match(r"site ([0-9]{1,8}):", reason)):
                 reason += declaration_hint(args.bundle, text, int(match[1]))
         result = dict(accepted=False, reason=reason)
+    report = dict(scope="linked-sites" if multiple else "linked-site", program_status="open", entry_status="assumed", **report)
     if produce:
         report["component"] = result
     else:
@@ -607,16 +669,21 @@ def linked_site(args):
         entries = result["ranges"] if multiple else [result]
         for site, entry in zip(sites, entries, strict=True):
             r = entry["receipt"]
-            before = ", ".join(f"x{x}" for x in site.inputs)
-            print(f"verified bytes [{site.offset}, {site.offset + site.size}) in {site.symbol} ({r['Bytes']} bytes)")
+            before = ", ".join("length" if x is None else f"x{x}" for x in site.inputs)
+            for at in site.offsets:
+                print(f"verified bytes [{at}, {at + site.size}) in {site.symbol} ({r['Bytes']} bytes)")
             after = ", ".join(f"x{x}" for x in site.outputs)
             print(f"inputs {before}, result {after}, memory unchanged")
+            if None in site.inputs:
+                print("each unbound slice length is quantified at entry")
+            if site.clobbers:
+                print("additional clobbers " + ", ".join(f"x{n}" for n in site.clobbers))
             print(f"claim {r['Claim']}")
         print(f"program {entries[0]['receipt']['Linked']}")
         if produce and args.out:
             print(f"wrote {args.out} with {len(sites)} separate proofs" if multiple else
                   f"wrote {args.out} with the declaration, site, program, policy and proof")
-        print("assumes entry at each selected offset with the declared inputs" if multiple else
+        print("assumes entry at each selected offset with the declared inputs" if len(points) > 1 else
               "assumes entry at the selected offset with the declared inputs")
         print("reachability and the rest of the program remain open")
     else:
@@ -2284,6 +2351,13 @@ def inspection_options(p):
     p.add_argument("--without-search", action="store_true", help="inspect the program object built without optimization search")
 
 
+class SiteList(argparse.Action):
+    def __call__(self, parser, args, value, option_string=None):
+        if args.site_list is not None:
+            parser.error("use a single --site-list file")
+        args.site_list = value
+
+
 def parser():
     top = argparse.ArgumentParser(prog="pel", description=ABOUT, formatter_class=argparse.RawDescriptionHelpFormatter, usage=argparse.SUPPRESS, add_help=False)
     top.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
@@ -2300,9 +2374,11 @@ def parser():
                                    epilog=intro + "\n\n" + "\n".join("  " + e for e in example),
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
         if name == "check":
-            made.add_argument("--guide", type=Path, metavar="FILE.pel", help="supply loop invariants and control flow to the prover for --site")
+            made.add_argument("--guide", type=Path, metavar="FILE.pel", help="supply loop invariants and control flow to the prover for --site or --site-list")
         if name in ("check", "verify"):
-            made.add_argument("--site", action="append", type=Path, metavar="FILE.json", help="check an instruction range and register mapping in --program, repeat for more ranges against the same declaration")
+            ranges = made.add_mutually_exclusive_group()
+            ranges.add_argument("--site", action="append", type=Path, metavar="FILE.json", help="check an instruction range and register mapping in --program, repeat for more ranges against the same declaration")
+            ranges.add_argument("--site-list", action=SiteList, type=Path, metavar="FILE.json", help="check a JSON array of sites in order against the same declaration and --program")
             made.add_argument("--infer-stack", action="store_true", help="with --execution, compute a missing stack bound from your local source and keep a declared bound")
             made.add_argument("--stack-bytes", type=int, metavar="N", help="with --infer-stack, require exactly N stack bytes for each selected function")
         if name in ("build", "run", "check"):
@@ -2324,6 +2400,7 @@ def parser():
         "pel define core/examples/advance.pel advance --example sent=7 total=20 written=3",
         "pel define core/examples/advance.pel advance --sample 32",
         "pel define core/examples/advance.pel advance --suggest-requires",
+        "pel define examples/location/reference/steps.pel --equations",
     ])
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="*", metavar="NAME")
@@ -2332,6 +2409,7 @@ def parser():
     mode.add_argument("--example", nargs="*", metavar="NAME=VALUE",
                       help="try supplied inputs or the source example on the guarded definition")
     mode.add_argument("--sample", metavar="N", help="try up to N deterministic examples (1 to 256)")
+    mode.add_argument("--equations", action="store_true", help="propose input bounds and result equations for a read-only calculation")
     mode.add_argument("--suggest-requires", action="store_true", help="suggest additional input bounds for review without editing the source")
     p.add_argument("--json", action="store_true", help="show a project proposal or suggested edits as JSON")
     p.set_defaults(watch=False)
@@ -2396,12 +2474,13 @@ def parser():
     inspection_options(p)
     p.add_argument("--json", action="store_true", help="report open obligations or gaps and input hashes as JSON")
 
-    p = command("sites", sites, "Find possible instruction ranges for a leaf, a result expression or an ordered loop. Review each mapping before proving it.", [
+    p = command("sites", sites, "Find possible instruction ranges for a leaf, a result expression or a loop. Review each mapping before proving it.", [
         "pel build examples/size_diff -o report",
         "pel sites examples/size_diff/difference.peli --program report --out matches",
         "pel check examples/size_diff/difference.peli --program report --site matches/0.json --out proof",
         "pel build examples/location -o locations",
         "pel sites examples/location after --program locations --out searches",
+        "pel sites examples/location/reference/count.peli --expressions --program locations --out ranges",
         "pel build examples/records -o records",
         "pel sites examples/records/pop.peli --expressions --program records --out counts",
     ])
@@ -2409,10 +2488,12 @@ def parser():
     p.add_argument("name", nargs="?", metavar="NAME", help="propose a loop proof from this public function in a program")
     kind = p.add_mutually_exclusive_group()
     kind.add_argument("--loops", action="store_true", help="look for loops using the input types in a .peli declaration")
-    kind.add_argument("--expressions", action="store_true", help="look for arithmetic from the result equations in a .peli declaration")
+    kind.add_argument("--expressions", action="store_true", help="find arithmetic, indexed selections or byte counts from the result equations in a .peli declaration")
     p.add_argument("--program", type=Path, required=True, metavar="FILE", help="search this linked executable")
     p.add_argument("--within", metavar="SYMBOL", help="restrict the search to one containing symbol")
-    p.add_argument("--out", type=Path, metavar="DIR", help="write proposals to a new directory if any are found")
+    output = p.add_mutually_exclusive_group()
+    output.add_argument("--out", type=Path, metavar="DIR", help="write proposals to a new directory if any are found")
+    output.add_argument("--site-list", action=SiteList, type=Path, metavar="FILE.json", help="write one mapping per range, grouping identical copies in a new JSON array")
     p.add_argument("--json", action="store_true")
 
     p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", [
@@ -2518,10 +2599,10 @@ def main():
             return sites(args)
         if args.command in ("define", "goals"):
             return inspect_source(args)
-        if args.command == "check" and args.guide is not None and args.site is None:
-            raise Told("--guide requires --site")
-        if args.command in ("check", "verify") and args.site is not None:
+        if args.command in ("check", "verify") and (args.site or args.site_list):
             return linked_site(args)
+        if args.command == "check" and args.guide is not None:
+            raise Told("--guide requires --site or --site-list")
         if args.command in ("check", "verify") and args.through is not None:
             return direct_call(args)
         if args.command == "check" and args.requests:

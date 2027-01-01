@@ -1,0 +1,16 @@
+fn refine(left: &[u64], right: &[u64], a: usize, b: usize, x: usize, y: usize, d: usize, e: usize) -> (usize, usize)
+    stack 0
+    requires a < left.len(), b < left.len(),
+             a <= 18446744073709551615 - d,
+             b <= 18446744073709551615 - d,
+             a + d < right.len(), b + d < right.len(),
+             a + d <= 18446744073709551615 - e,
+             b + d <= 18446744073709551615 - e
+    ensures left[a] <= x && right[a + d] <= x ==> result.0 == a + d + e,
+            left[a] <= x && right[a + d] > x ==> result.0 == a + d,
+            left[a] > x && right[a] <= x ==> result.0 == a + e,
+            left[a] > x && right[a] > x ==> result.0 == a,
+            left[b] <= y && right[b + d] <= y ==> result.1 == b + d + e,
+            left[b] <= y && right[b + d] > y ==> result.1 == b + d,
+            left[b] > y && right[b] <= y ==> result.1 == b + e,
+            left[b] > y && right[b] > y ==> result.1 == b;

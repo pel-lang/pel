@@ -17,15 +17,7 @@ fn compared(steps: &[Scalar], mut head: usize) -> Option<(usize, Reg, Reg)> {
 }
 
 impl Walk<'_> {
-    pub(super) fn interval(
-        &self,
-        head: usize,
-        cycle: &BTreeSet<usize>,
-        mut carried: Vec<Reg>,
-    ) -> Option<Vec<Reg>> {
-        if !matches!(carried.len(), 2 | 3) {
-            return None;
-        }
+    pub(super) fn loop_bounds(&self, head: usize, cycle: &BTreeSet<usize>) -> Option<(Reg, Reg)> {
         let (head, a, b) = compared(self.steps, head)?;
         let Scalar::Test(cond, _) = *self.steps.get(head + 1)? else {
             return None;
@@ -36,6 +28,19 @@ impl Walk<'_> {
             (false, true, 9) | (true, false, 8) => (b, a),
             _ => return None,
         };
+        Some((lo, hi))
+    }
+
+    pub(super) fn interval(
+        &self,
+        head: usize,
+        cycle: &BTreeSet<usize>,
+        mut carried: Vec<Reg>,
+    ) -> Option<Vec<Reg>> {
+        if !matches!(carried.len(), 2 | 3) {
+            return None;
+        }
+        let (lo, hi) = self.loop_bounds(head, cycle)?;
         if lo == hi || !carried.contains(&lo) || !carried.contains(&hi) {
             return None;
         }
