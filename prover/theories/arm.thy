@@ -89,7 +89,8 @@ datatype winstr =
   | Wmove num num num num num num
   | Wtwins num num num num num num num
   | Wmore num num num num num num num num
-  | Wnarrow num num num num num num num;
+  | Wnarrow num num num num num num num
+  | Waddp num num num num;
 
 datatype instr =
     Movz num num
@@ -757,6 +758,10 @@ define wmix c k (x:num -> num) (y:num -> num) i =
     (if MOD i 2 = 0 then x (2 * DIV i 2 + DIV c 4) else y (2 * DIV i 2 + DIV c 4))
   else if MOD i 2 = 0 then x (DIV c 4 * DIV 8 k + DIV i 2) else y (DIV c 4 * DIV 8 k + DIV i 2);
 
+define waddp k (x:num -> num) (y:num -> num) i =
+  if i < DIV 8 k then x (2 * i) + x (2 * i + 1)
+  else y (2 * DIFF i (DIV 8 k)) + y (2 * DIFF i (DIV 8 k) + 1);
+
 define wsign b v = if wtop b v then v + DIFF WORD (pow2 b) else v;
 
 define wbytes s = pow2 s;
@@ -1065,7 +1070,9 @@ primrec wgo:
   (!q a l m o e t n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wmore q a l m o e t n) R W r z c p h nf vf =
     wmore l (wmixed o) (wcount o) (wbyte e) (8 * (q + 1)) t n (r n) (WADD (r n) (if a = 0 then 0 else if m = 31 then 8 * (q + 1) * wcount o else r m)) R W r z c p h nf vf) /\
   (!q u o e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wnarrow q u o e d n m) R W r z c p h nf vf =
-    wset r d (whalf q (lanes r d) (wput (wbyte e) (\i. wround u o (wbyte e) (wlane (2 * wbyte e) (lanes r n) i) (wlane (2 * wbyte e) (lanes r m) i)))) z c p h nf vf);
+    wset r d (whalf q (lanes r d) (wput (wbyte e) (\i. wround u o (wbyte e) (wlane (2 * wbyte e) (lanes r n) i) (wlane (2 * wbyte e) (lanes r m) i)))) z c p h nf vf) /\
+  (!e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Waddp e d n m) R W r z c p h nf vf =
+    wset r d (wput (wbyte e) (waddp (wbyte e) (wlane (wbyte e) (lanes r n)) (wlane (wbyte e) (lanes r m)))) z c p h nf vf);
 
 primrec go:
   (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. go (Movz d n) R W r z c p h nf vf = 

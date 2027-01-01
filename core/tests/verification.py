@@ -722,9 +722,13 @@ pub fn fill_and_read(key: &[u8], out: &mut [u8]) -> usize
                 (scalar,) = self.session.compiler.render(
                     ("body.bin",), "compile-scalar", source, OUTPUT
                 )
-                slow = self.session.check(source, image=scalar)
+                other = self.work / ("scalar-" + name)
+                slow = self.session.check(source, image=scalar, output=other)
+                received = self.session.receive(source, other, image=scalar)
                 for field in ("Input", "Reference", "Demands", "Source"):
                     self.assertEqual(fast[field], slow[field])
+                    self.assertEqual(received[field], slow[field])
+                self.assertEqual(received["Image"], digest(scalar))
                 self.assertNotEqual(fast["Image"], slow["Image"])
                 self.assertLess(fast["Bytes"], slow["Bytes"])
                 with self.assertRaises(Rejected):
@@ -10920,8 +10924,11 @@ spec fn marked(sizes: &[u8], n: usize, out: &[u8]) -> bool {
             b"{\n    let mut i = 0;\n    while i < s.len() && s[i] != 10 { i = i + 1; }\n    return i;\n}\n"
         )
         with mock.patch.dict(os.environ, PEL_FIND="0"), Session(BIN, ROOT / "prover/theories") as session:
-            self.assertGreater(session.check(source)["Bytes"], 300)
-            with self.assertRaises(Rejected):
+            (image,) = session.compiler.render(("body.bin",), "compile", source, OUTPUT)
+            words = struct.iter_unpack("<I", image)
+            self.assertTrue(any(w & 0xFFE0FC00 == 0x6E208C00 for (w,) in words))
+            self.assertEqual(session.check(source)["Image"], digest(image))
+            with self.assertRaisesRegex(Rejected, r"cannot prove postcondition .*s\[j\] != 11"):
                 session.check(source.replace(b"s[j] != 10", b"s[j] != 11"))
 
     def test_loops_without_invariants_in_blocks(self):
@@ -12811,6 +12818,53 @@ pub fn count_chars(s: &[u8]) -> usize
             wrong = ((1, 0x4E31BA10), (2, 0x0E013E00), (2, 0x0E063E00)) if bits == 8 else ()
             self.foreign(source.encode(), name, f"3dc00010 {words} d65f03c0", wrong, ())
 
+    def test_vector_pairwise_add_writes_both_halves(self):
+        for bits, pair, store in (
+            (8, 0x4E31BE10, "3d800030"),
+            (16, 0x4E71BE11, "3d800031"),
+            (32, 0x4EB1BE12, "3d800032"),
+            (64, 0x4EF1BE1F, "3d80003f"),
+        ):
+            n = 128 // bits
+            value = f"(data[2 * i] + data[2 * i + 1]) % {1 << bits}" if bits < 64 else "data[2 * i].wrapping_add(data[2 * i + 1])"
+            law = f"""fn pairs(data: &[u{bits}; {2 * n}], out: &mut [u{bits}; {n}]) -> usize
+    ensures result == 0, forall i in 0..{n}: out[i] == {value}"""
+            source = (law + f" {{ for i in 0..{n} {{ out[i] = {value}; }} return 0; }}").encode()
+            page = (law + ";").encode()
+            words = f"3dc00010 3dc00411 {pair:08x} {store} d2800000 d65f03c0"
+            code = forms.image(words)
+            out = self.work / f"pairs{bits}"
+            with self.subTest(bits=bits):
+                self.session.check(source, code, interface=page, output=out, compact=True)
+                received = self.session.receive(None, out, image=code, interface=page)
+                self.assertEqual(received["Image"], digest(code))
+                self.assertEqual(received["Interface"], digest(page))
+                with self.assertRaisesRegex(Rejected, "does not prove this contract"):
+                    self.session.receive(None, out, interface=page.replace(b"2 * i + 1", b"2 * i"))
+                bad = forms.image(forms.changed(words, 2, pair ^ 0x10000))
+                with self.assertRaisesRegex(Rejected, "differ from the proved image"):
+                    self.session.receive(None, out, image=bad, interface=page)
+                with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                    self.session.check(source, bad, interface=page)
+            if bits == 8:
+                for op, reason in (
+                    (0x4E30BE30, "cannot prove postcondition"),
+                    (0x4E71BE10, "cannot prove postcondition"),
+                    (0x4E318610, "cannot prove postcondition"),
+                    (0x4E3FBE10, "reads register v31"),
+                    (0x4E31BFF0, "reads register v31"),
+                    (0x0E31BE10, "word 0e31be10"),
+                    (0x6E31BE10, "word 6e31be10"),
+                ):
+                    with self.subTest(op=hex(op)), self.assertRaisesRegex(Rejected, reason):
+                        self.session.check(source, forms.image(forms.changed(words, 2, op)), interface=page)
+
+    def test_vector_pairwise_add_in_place(self):
+        value = "(" + " + ".join(f"data[{i}]" for i in range(8)) + ") % 256"
+        source = f"pub fn eight(data: &[u8; 16]) -> usize ensures result == {value} {{ return {value}; }}"
+        words = "3dc00010 4e30be10 4e30be10 4e30be10 0e013e00 d65f03c0"
+        self.foreign(source.encode(), "eight", words, ((3, 0x4E308610),), ())
+
     def test_consecutive_vector_tables_read_the_last_byte(self):
         for end, words, shorter in (
             (32, "3dc0001e 3dc0041f 4f00e7f8 4e1823de 0e013fc0", 0x4E1803DE),
@@ -12974,6 +13028,57 @@ pub fn equal_fold(a: &[u8], b: &[u8]) -> bool
         right += " 12001d08 11008086 12001ce7 1a833103 12001cc6 710068ff 1a8430c4 6b03009f 54fffdc0 52800000 d65f03c0 52800020 d65f03c0"
         wrong = ((3, 0xEB05005F), (9, 0x1100806A), (12, 0x710064DF), (19, 0x1A849084), (21, 0x54FFFDC1), (22, 0x52800020))
         self.foreign(source, "equal_fold", right, wrong, ())
+
+    def test_a_literal_shared_by_vector_and_scalar_search(self):
+        source = b"""fn position(data: &[u8], start: usize) -> usize
+    ensures result <= data.len(),
+        result < data.len() ==> data[result] == 16,
+        start <= data.len() ==> start <= result,
+        data.len() <= start ==> result == data.len(),
+        forall j in start..result: data[j] != 16
+{
+    for i in start..data.len() {
+        if data[i] == 16 { return i; }
+    }
+    return data.len();
+}
+"""
+        code = "aa0103e3 aa0003e1 eb03005f 54000342 cb020060 f100401f 540003c3 d1004064 aa0203e0 8b000022"
+        code += " %08x 4e010db4 3dc00050 6e348e10 0f0c8610 9e660202 b50001e2 91004000 eb04001f 54000048"
+        code += " 17fffff5 eb03001f 540000e2 38606822 %08x 54000041 d65f03c0 91000400 17fffff9 aa0303e0"
+        code += " d65f03c0 dac00042 dac01042 d342fc42 8b020000 17fffff2 aa0203e0 17fffff0"
+
+        def image(vector, scalar):
+            return forms.image(code % (0xD280000D | vector << 5, 0xF100005F | scalar << 10))
+
+        saved = []
+        for marker in (16, 255):
+            claim = source.replace(b"16", str(marker).encode())
+            body = image(marker, marker)
+            out = self.work / f"search-{marker}"
+            proof = self.session.check(claim, body, output=out)
+            self.assertEqual(proof["Image"], digest(body))
+            self.assertTrue(self.session.receive(claim, out, image=body)["OK"])
+            script = (out / "candidate.thy").read_text()
+            start = script.index("define search_agreed ")
+            end = script.index("theorem unit0:")
+            decoder = script[script.index("theorem decode_group:"):script.index("theorem decode_image:")]
+            saved.append((script[start:end], decoder))
+        self.assertEqual(*saved)
+        more = source.replace(b"== 16,", b"== 16, result < data.len() ==> data[result] <= 16,")
+        self.assertTrue(self.session.check(more, image(16, 16))["OK"])
+        with self.assertRaises(Rejected):
+            self.session.check(more.replace(b"<= 16,", b"< 16,"), image(16, 16))
+        opposite = forms.image((code % (0xD280020D, 0xF100405F)).replace("54000041", "54000040"))
+        with self.assertRaises(Rejected) as refused:
+            self.session.check(source, opposite)
+        self.assertNotIn("a0", str(refused.exception))
+        self.assertNotIn("16 < 256", str(refused.exception))
+        for v, s in ((16, 255), (255, 16), (255, 255), (272, 272)):
+            with self.subTest(vector=v, scalar=s), self.assertRaises(Rejected):
+                self.session.check(source, image(v, s))
+        with self.assertRaises(Rejected):
+            self.session.receive(source, self.work / "search-16", image=image(255, 255))
 
     def test_a_search_of_another_compiler(self):
         source = b"""lemma sorted(v: &[u32], i: usize, n: usize)
@@ -13942,18 +14047,30 @@ pub fn equal(a: &[u8], b: &[u8]) -> bool
         rows = [part for part in parts if part.startswith("theorem cpu_")]
         head = "".join(part for part in parts if not part.startswith("theorem cpu_"))
         self.assertGreater(len(rows), 1000)
+        pairs = {}
+        for row in rows:
+            word = re.search(r"\bdecode (\d+)", row)
+            if word and int(word[1]) & 0xFF20FC00 == 0x4E20BC00:
+                pairs[int(word[1]) >> 22 & 3] = row
+        self.assertEqual(set(pairs), {0, 1, 2, 3})
         path = self.work / "cpu.thy"
         for at in range(0, len(rows), 200):
             path.write_text(head + "".join(rows[at : at + 200]))
             done = prove("cpu", path)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        for row in rows[:3]:
-            right = re.search(r"\bp = (\d+)", row)
-            wrong = row[: right.start(1)] + str(int(right[1]) + 4) + row[right.end(1) :]
+
+        def refuse(row, pattern, change):
+            right = re.search(pattern, row)
+            wrong = row[: right.start(1)] + str(change(int(right[1]))) + row[right.end(1) :]
             path.write_text(head + wrong)
             done = prove("cpu", path)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("unsolved goal", done.stdout + done.stderr)
+
+        for row in rows[:3]:
+            refuse(row, r"\bp = (\d+)", lambda p: p + 4)
+        for row in pairs.values():
+            refuse(row, r"\bm \d+ = (\d+)", lambda byte: byte ^ 1)
 
     def test_decoding_is_generated(self):
         made = subprocess.run([sys.executable, "-IB", "hol/mkdecode.py"], cwd=ROOT, check=True, capture_output=True)

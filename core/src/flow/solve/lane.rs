@@ -790,12 +790,17 @@ impl Solver<'_> {
                 let two = self.flow.term(Node::Mul(two, b));
                 self.flow.term(Node::Add(one, two))
             }
-            Act::Add | Act::Sub | Act::Mul => {
+            Act::Add | Act::Sub | Act::Mul | Act::Pairs => {
+                let [a, b] = match act {
+                    Act::Pairs => [Act::Even, Act::Odd]
+                        .map(|op| self.flow.term(Node::Lane(op, size, [a, b, zero]))),
+                    _ => [a, b],
+                };
                 let (a, b) = (part(self.flow, a), part(self.flow, b));
                 let limit = u64::try_from(size.limit()).ok();
                 let limit = limit.map(|n| self.flow.constant(n));
                 let node = match (act, limit) {
-                    (Act::Add, _) => Node::Add(a, b),
+                    (Act::Add | Act::Pairs, _) => Node::Add(a, b),
                     (Act::Mul, _) => Node::Mul(a, b),
                     _ => Node::Bits(Logic::Minus, a, b),
                 };
@@ -874,7 +879,7 @@ impl Solver<'_> {
                 };
                 format!("have whole \"lane_at {code} {shown} {d} 0 = (if {a} < {b} then {yes} else {no})\" {{ {head} }}; have both \"(if {a} < {b} then {yes} else {no}) = {}\" {{ {{ apply {rule} }} | {{ note parts {rule} \"{a}\" \"{b}\"; arith }} }}; rewrite [whole, both]", self.flow.show(y, &plain))
             }
-            Act::Add => head,
+            Act::Add | Act::Pairs => head,
             Act::Right(n) if u64::from(n) + 1 == 8 * k && self.test(first, size, index).is_some() => {
                 let (_, rule, shown, form) = self.test(first, size, index).expect("a comparison");
                 let own = format!("lane_at {code} {shown} {d} 0");

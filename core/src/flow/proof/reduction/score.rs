@@ -25,8 +25,7 @@ fn abstracted(flow: &Flow, input: Term, value: Term) -> String {
     Abstraction { flow, input }.show(value, &plain)
 }
 
-pub(in crate::flow::proof) const RULES: [&str; 4] = [
-    include_str!("../../../../proof/packed.thy"),
+pub(in crate::flow::proof) const RULES: [&str; 3] = [
     include_str!("../../../../proof/score_maps.thy"),
     include_str!("../../../../proof/score_bands.thy"),
     include_str!("../../../../proof/scores.thy"),
@@ -451,24 +450,8 @@ pub(super) fn score(
         Some((v, size, x, carried(flow, known, y)?))
     };
     let (v, size, sum, summary) = extract(a, b).or_else(|| extract(b, a))?;
-    let Node::Spec(function, list) = flow.node(summary) else {
-        return None;
-    };
-    let def = &flow.specs[function];
-    let index = def.descent?;
-    let cursor = flow.actual_word(list, index)?;
-    let mut counter = Counter {
-        flow,
-        signature,
-        function,
-        args: flow.words(list, &plain),
-        index,
-        origin: Some(cursor),
-        predicate: None,
-        complement: false,
-        blocks: 11,
-        offsets: vec![],
-    };
+    let (mut counter, cursor) = Counter::from_spec(flow, signature, summary, 11)?;
+    counter.origin = Some(cursor);
     let mut model = None;
     let whole = counter.priced(v, size, &mut model)?;
     counter.offsets.sort_unstable();
@@ -477,7 +460,7 @@ pub(super) fn score(
         return None;
     }
     let bytes = model?;
-    let name = &def.name;
+    let name = &flow.specs[counter.function].name;
     let f = counter.call("j");
     let cost = bytes
         .costs

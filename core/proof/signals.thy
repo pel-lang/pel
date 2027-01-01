@@ -365,7 +365,8 @@ primrec wkeeps_sp:
   (!x0 x1 x2 x3 x4 x5. wkeeps_sp (Wmove x0 x1 x2 x3 x4 x5) <=> ~(x4 = 31)) /\
   (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wtwins x0 x1 x2 x3 x4 x5 x6) <=> ~(x5 = 31)) /\
   (!x0 x1 x2 x3 x4 x5 x6 x7. wkeeps_sp (Wmore x0 x1 x2 x3 x4 x5 x6 x7) <=> ~(x7 = 31)) /\
-  (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wnarrow x0 x1 x2 x3 x4 x5 x6) <=> T);
+  (!x0 x1 x2 x3 x4 x5 x6. wkeeps_sp (Wnarrow x0 x1 x2 x3 x4 x5 x6) <=> T) /\
+  (!x0 x1 x2 x3. wkeeps_sp (Waddp x0 x1 x2 x3) <=> T);
 
 primrec keeps_sp:
   (!x0 x1. keeps_sp (Movz x0 x1) <=> ~(x0 = 31)) /\

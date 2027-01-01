@@ -53,6 +53,7 @@ define wdecode w =
   if (MOD (DIV w 8388608) 128 = 89 \/ MOD (DIV w 8388608) 128 = 91) /\ ~(DIV w 1073741824 = 3) /\ ~((MOD (DIV w 4194304) 2) = 1 /\ (MOD w 32) = (MOD (DIV w 1024) 32)) then Wide (Wtwins (DIV w 1073741824) (MOD (DIV w 4194304) 2) (MOD (DIV w 16777216) 2) (MOD w 32) (MOD (DIV w 1024) 32) (MOD (DIV w 32) 32) (MOD (DIV w 32768) 128)) else
   if DIV w 2147483648 = 0 /\ MOD (DIV w 16777216) 64 = 12 /\ MOD (DIV w 2097152) 2 = 0 /\ ((MOD (DIV w 8388608) 2) = 1 \/ (MOD (DIV w 65536) 32) = 0) /\ ((MOD (DIV w 4096) 16) = 0 \/ (MOD (DIV w 4096) 16) = 4 \/ (MOD (DIV w 4096) 16) = 8 \/ (MOD (DIV w 4096) 16) = 2 \/ (MOD (DIV w 4096) 16) = 6 \/ (MOD (DIV w 4096) 16) = 7 \/ (MOD (DIV w 4096) 16) = 10) /\ ~((MOD (DIV w 1024) 4) = 3 /\ (MOD (DIV w 1073741824) 2) = 0 /\ ((MOD (DIV w 4096) 16) = 0 \/ (MOD (DIV w 4096) 16) = 4 \/ (MOD (DIV w 4096) 16) = 8)) then Wide (Wmore (MOD (DIV w 1073741824) 2) (MOD (DIV w 8388608) 2) (MOD (DIV w 4194304) 2) (MOD (DIV w 65536) 32) (MOD (DIV w 4096) 16) (MOD (DIV w 1024) 4) (MOD w 32) (MOD (DIV w 32) 32)) else
   if DIV w 2147483648 = 0 /\ MOD (DIV w 16777216) 32 = 14 /\ MOD (DIV w 2097152) 2 = 1 /\ ((MOD (DIV w 1024) 64) = 16 \/ (MOD (DIV w 1024) 64) = 24) /\ ~((MOD (DIV w 4194304) 4) = 3) then Wide (Wnarrow (MOD (DIV w 1073741824) 2) (MOD (DIV w 536870912) 2) (MOD (DIV w 4096) 16) (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
+  if DIV w 16777216 = 78 /\ MOD (DIV w 2097152) 2 = 1 /\ MOD (DIV w 1024) 64 = 47 then Wide (Waddp (MOD (DIV w 4194304) 4) (MOD w 32) (MOD (DIV w 32) 32) (MOD (DIV w 65536) 32)) else
   Undefined;
 
 define decode w =
@@ -307,7 +308,8 @@ primrec wencode:
   (!k l a t n i. wencode (Wmove k l a t n i) = 1006633984 + (if k = 4 then 8388608 else 1073741824 * k) + 4194304 * l + 4096 * i + 2048 * a + 32 * n + t) /\
   (!s l a t u n i. wencode (Wtwins s l a t u n i) = 746586112 + 1073741824 * s + 16777216 * a + 4194304 * l + 32768 * i + 1024 * u + 32 * n + t) /\
   (!q a l m o e t n. wencode (Wmore q a l m o e t n) = 201326592 + 1073741824 * q + 8388608 * a + 4194304 * l + 65536 * m + 4096 * o + 1024 * e + 32 * n + t) /\
-  (!q u o e d n m. wencode (Wnarrow q u o e d n m) = 236978176 + 1073741824 * q + 536870912 * u + 4194304 * e + 65536 * m + 4096 * o + 32 * n + d);
+  (!q u o e d n m. wencode (Wnarrow q u o e d n m) = 236978176 + 1073741824 * q + 536870912 * u + 4194304 * e + 65536 * m + 4096 * o + 32 * n + d) /\
+  (!e d n m. wencode (Waddp e d n m) = 1310768128 + 4194304 * e + 65536 * m + 32 * n + d);
 
 primrec encode:
   (!d n. encode (Movz d n) = 3531603968 + 32 * n + d) /\
@@ -630,6 +632,7 @@ proof
   { intro; rewrite [wgo_def]; apply wmoved_memory; assumption }
   { intro; rewrite [wgo_def]; apply wpaired_memory; assumption }
   { intro; rewrite [wgo_def]; apply wmore_memory; assumption }
+  { intro; rewrite [wgo_def, wset_def, memory_def] }
   { intro; rewrite [wgo_def, wset_def, memory_def] }
 qed
 

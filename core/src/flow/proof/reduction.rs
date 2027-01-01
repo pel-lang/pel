@@ -1,13 +1,16 @@
+pub(super) mod marks;
 pub(super) mod score;
 use super::{plain, Claim, Fact, Flow, Known, Node, Slot, Term};
 use crate::arm::{Insn, Vector};
 use crate::flow::act::Act;
 use crate::model::{Cmp, Region, Signature, Size};
 
+pub(super) const PACKED: &str = include_str!("../../../proof/packed.thy");
 pub(super) const RULES: &str = include_str!("../../../proof/reductions.thy");
 
 pub(super) fn needed(flow: &Flow, code: &super::Code) -> bool {
     score::needed(flow, code)
+        || marks::needed(flow, code)
         || !flow.specs.is_empty()
             && code
                 .flat
@@ -34,7 +37,33 @@ struct Range {
     proof: String,
 }
 
-impl Counter<'_> {
+impl<'a> Counter<'a> {
+    fn from_spec(
+        flow: &'a Flow,
+        signature: &'a Signature,
+        summary: Term,
+        blocks: usize,
+    ) -> Option<(Self, Term)> {
+        let Node::Spec(function, list) = flow.node(summary) else {
+            return None;
+        };
+        let index = flow.specs[function].descent?;
+        let cursor = flow.actual_word(list, index)?;
+        let counter = Self {
+            flow,
+            signature,
+            function,
+            index,
+            args: flow.words(list, &plain),
+            origin: None,
+            predicate: None,
+            complement: false,
+            offsets: Vec::new(),
+            blocks,
+        };
+        Some((counter, cursor))
+    }
+
     fn declared_count(&self, n: &str) -> String {
         let mut args = self.args.clone();
         args[self.index] = n.into();
@@ -242,6 +271,11 @@ pub(super) fn proof(
         Node::Wrap(x) => x,
         _ => result,
     };
+    if op == Cmp::Eq {
+        if let Some(proof) = marks::proof(flow, signature, value, answer) {
+            return Some(proof);
+        }
+    }
     if let Some(proof) = score::score(flow, signature, known, value, op) {
         return Some(proof);
     }
@@ -255,24 +289,10 @@ pub(super) fn proof(
         Node::Mod(..) if op == Cmp::Eq => ((masked_sum(flow, value)?, None), answer, false),
         _ => return None,
     };
-    let Node::Spec(function, list) = flow.node(summary) else {
-        return None;
-    };
-    let def = &flow.specs[function];
-    let index = def.descent?;
-    let cursor = flow.actual_word(list, index)?;
-    let mut counter = Counter {
-        flow,
-        signature,
-        function,
-        args: flow.words(list, &plain),
-        index,
-        predicate: None,
-        complement: width.is_some(),
-        offsets: Vec::new(),
-        blocks: 2 * (usize::from(u8::MAX) / 16) - 1,
-        origin: step.then_some(cursor),
-    };
+    let blocks = 2 * (usize::from(u8::MAX) / 16) - 1;
+    let (mut counter, cursor) = Counter::from_spec(flow, signature, summary, blocks)?;
+    counter.complement = width.is_some();
+    counter.origin = step.then_some(cursor);
     let range = counter.part(mask)?;
     counter.offsets.sort_unstable();
     let count = (counter.offsets.len() * 16) as u64;
@@ -293,7 +313,7 @@ pub(super) fn proof(
     } else {
         test.clone()
     };
-    let name = &def.name;
+    let name = &flow.specs[counter.function].name;
     let mask = flow.show(mask, &plain);
     let Range { start, end, proof } = range;
     let mut tally = format!(

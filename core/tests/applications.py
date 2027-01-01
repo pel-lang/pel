@@ -1602,6 +1602,28 @@ fn main() -> error { if transform(3) == 11 { return 0; } return 1; }
             for invalid in [bad_name, bad_size]:
                 self.assertEqual(self.invoke(tool, before, invalid, status=1).stdout, b"")
 
+    def test_project_commands_load_only_the_build_driver(self):
+        entry = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+import cli
+
+try:
+    cli.command_line()
+finally:
+    loaded = {"pel", "verify", "component", "goals"} & sys.modules.keys()
+    if loaded:
+        raise AssertionError(loaded)
+"""
+        command = [sys.executable, "-ISB", "-c", entry, ROOT / "core"]
+        output = self.work / "two words"
+        self.invoke(*command, "build", EXAMPLE, "--without-search", "-o", output)
+        data = b"one\ntwo\n"
+        self.assertEqual(self.invoke(output, data=data).stdout, b"two\none\n")
+        self.assertEqual(self.invoke(*command, "run", EXAMPLE, data=data).stdout, b"two\none\n")
+        error = self.invoke(*command, "build", EXAMPLE, "--library", status=2)
+        self.assertIn(b"--library is unavailable for a program with fn main()", error.stderr)
+
     def test_run_binary_stream(self):
         result = self.invoke(PEL, "run", EXAMPLE, data=b"first\n\n\xff\x00\r\nlast")
         self.assertEqual(result.stdout, b"last\n\xff\x00\r\n\nfirst")

@@ -29,6 +29,7 @@ pub enum Act {
     SumSigned,
     Bits,
     Look,
+    Pairs,
 }
 
 pub(super) fn missing(size: Size, k: u64) -> String {

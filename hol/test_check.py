@@ -420,6 +420,22 @@ def attacks():
     print(f"{count} attacks rejected")
 
 
+def sealed_references():
+    proof = "seal 4095 0\nseal 4096 0\nbegin\nbegin\n"
+    proof += FACT.removeprefix("pel-hol-4\n")
+    proof += "seal 999999999 0\nSEALED 4095\nSEALED 4096\nSEALED 999999999\n"
+    proof += "TRANS 1 2\nTRANS 4 3\ntheorem across 5 4\n"
+    for marker in ("beg", "SEALED 409", "SEALED 999999999"):
+        split = proof.index(marker) + len(marker)
+        width = (1 << 16) - len(FACT + "v  0\n") - split
+        text = FACT + "v " + "p" * width + " 0\n" + proof
+        code, out = check(text, graph=True)
+        assert code == 0 and " across: " in out, out
+    for bad in ("04095", "+4095", "4095_", "1000000000"):
+        code, out = check(FACT + f"seal 4095 0\nSEALED {bad}\n", graph=True)
+        expect(code, out, "is not a number", bad)
+
+
 def mutations(path, count):
     lines = open(path).read().split("\n")
     _, good = check("\n".join(lines), end="")
@@ -445,5 +461,6 @@ def mutations(path, count):
 
 
 attacks()
+sealed_references()
 if len(sys.argv) > 1:
     mutations(sys.argv[1], int(sys.argv[2]))

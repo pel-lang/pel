@@ -526,6 +526,7 @@ proof
   { intro; rewrite [wgo_def]; apply wpaired_fine { unfold [WADD_def]; apply mod_less } { assumption } }
   { intro; rewrite [wgo_def]; apply wmore_fine { unfold [WADD_def]; apply mod_less } { assumption } }
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
 qed
 
 theorem go_fine: !i R W r z c p h nf vf. tame i /\ fine r h ==> fines (go i R W r z c p h nf vf)

@@ -1,15 +1,14 @@
 from contextlib import contextmanager, suppress
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from verify import ROOT, digest, sources
-
 
 def identity(data):
-    return {"bytes": len(data), "sha256": digest(data)}
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
 def frame(words):
@@ -54,6 +53,8 @@ def units(tool, selected, inputs, system):
 
 class Build:
     def __init__(self, folder, tool, path, entry, system, out):
+        from verify import ROOT, digest, sources
+
         self.tool = tool
         self.compiler = digest(tool.read_bytes())
         self.path = path
@@ -83,6 +84,8 @@ class Build:
         self.checks = checks or "none"
 
     def report(self, program):
+        from verify import digest, sources
+
         image = program.read_bytes()
         at = image.find(self.body)
         if not self.body or at < 0:

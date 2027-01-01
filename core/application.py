@@ -1,5 +1,4 @@
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass
 import functools
 import json
 import os
@@ -11,10 +10,11 @@ import sys
 import tempfile
 import time
 
-import component
 from activity import Activity
 from obligations import destination, identity, publish
-from verify import ROOT, SYSTEM, Rejected, digest
+from switches import ROOT
+
+SYSTEM = "macos" if sys.platform == "darwin" else "linux"
 
 
 class Usage(ValueError):
@@ -27,6 +27,8 @@ def main_source(text):
 
 
 def symbol_issue(error, name, unit=None):
+    import component
+
     if isinstance(error, component.Relocation) and unit and "." not in name:
         calls = set(unit.get("calls", ()))
         if len(calls) == 1:
@@ -213,6 +215,9 @@ def install(source, path):
 
 
 def library(args, source, policy):
+    import component
+    from verify import Rejected
+
     page = component.declared(policy)
     out = args.out or Path(page.name + ".o")
     head = out.with_suffix(".h")
@@ -368,18 +373,20 @@ class LastLink:
             self.previous = inputs, path.read_bytes()
 
 
-@dataclass
 class Generation:
-    process: subprocess.Popen
-    folder: Path
-    components: dict
-    reused: int
-    total: int
-    job: subprocess.Popen | None
-    exports: dict
-    confirmed: bool = False
+    def __init__(self, process, folder, components, reused, total, job, exports, confirmed=False):
+        self.process = process
+        self.folder = folder
+        self.components = components
+        self.reused = reused
+        self.total = total
+        self.job = job
+        self.exports = exports
+        self.confirmed = confirmed
 
     def program(self):
+        from verify import Rejected
+
         if self.job and self.job.wait():
             raise Rejected("link failed")
         return self.folder / "program"
@@ -398,6 +405,8 @@ class Generation:
         return self.exports.get(name, {})
 
     def claim(self, index, symbol, name):
+        from verify import Rejected
+
         if symbol:
             error = self.folder / f"claim-{index}.error"
             if error.exists():
@@ -516,6 +525,8 @@ def generations(args, out=None, *, proposal=None):
 
 
 def watch_build(args):
+    from verify import Rejected
+
     validate_options(args)
     if args.system != SYSTEM:
         raise Usage("build an executable on its target system")
@@ -626,6 +637,8 @@ def application(args, source):
             with keep_objects(args.objects, objects):
                 install(binary, out)
         else:
+            from verify import digest
+
             try:
                 output, target_path = destination(out), destination(args.obligations)
             except ValueError as e:

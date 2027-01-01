@@ -3,7 +3,7 @@ mod memory;
 pub(crate) mod pattern;
 mod traverse;
 use crate::arm::{Insn, Reg};
-use crate::contract::{address, call_law, Abi};
+use crate::contract::{address, call_law, Abi, Contract};
 use crate::model::{Access, Phase, Signature};
 use std::fmt::Write;
 
@@ -470,6 +470,15 @@ impl Proof<'_> {
             i += 1;
         }
     }
+}
+
+pub fn for_graph(contract: Contract, candidate: &str) -> String {
+    let script = contract.reference + &contract.demands + &contract.proof + candidate;
+    let names = crate::module::declared(&script)
+        .filter(|&name| name != "body" && !name.starts_with("checked_"))
+        .map(|name| (name, format!("tree_{name}")))
+        .collect();
+    crate::module::rename(&names, &script) + include_str!("../proof/tree.thy")
 }
 
 pub fn evidence(code: &[Insn], signature: &Signature) -> Result<String, String> {

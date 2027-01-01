@@ -14,6 +14,7 @@ pub(super) struct Titles {
     pub values: BTreeMap<usize, String>,
     pub states: BTreeMap<usize, (usize, Option<String>)>,
     pub formal: Vec<String>,
+    pub literal: Option<(Term, u16)>,
     pub fields: HashMap<Fact, String>,
     pub cells: BTreeMap<usize, Vec<(u64, String)>>,
     pub exits: Vec<(usize, usize)>,
@@ -25,6 +26,11 @@ pub(super) struct Titles {
 }
 
 impl Titles {
+    fn literal_of(&self, x: Term) -> Option<u16> {
+        let (term, value) = self.literal?;
+        (x == term).then_some(value)
+    }
+
     fn bound(&self) -> String {
         let names = self.args.values().chain(self.values.values());
         let names = names.chain(&self.formal);
@@ -378,6 +384,9 @@ impl Flow {
     }
 
     fn look(&self, x: Term, out: &mut Seen) {
+        if self.titles.literal_of(x).is_some() {
+            return;
+        }
         match self.node(x) {
             Node::Arg(_) | Node::Param(_) | Node::Answer(_) => {
                 out.names.insert(x);
@@ -611,6 +620,9 @@ impl<'a> Voice<'a> {
 
     pub fn term(&self, x: Term, tight: bool) -> String {
         let titles = &self.flow.titles;
+        if let Some(value) = titles.literal_of(x) {
+            return value.to_string();
+        }
         let join = |a: Term, op: &str, b: Term, close: bool| {
             let text = format!("{} {op} {}", self.term(a, close), self.term(b, true));
             if tight {

@@ -65,7 +65,7 @@ impl Scope {
     }
 }
 
-fn direct(g: &Graph, p: Slot) -> Option<&Place> {
+pub(super) fn direct(g: &Graph, p: Slot) -> Option<&Place> {
     let place = g.places.get(p)?;
     (place.address.is_none()
         && place.parent.is_none()
@@ -76,16 +76,16 @@ fn direct(g: &Graph, p: Slot) -> Option<&Place> {
 }
 
 #[derive(Default)]
-struct Region {
+pub(super) struct Region {
     storage: Option<Slot>,
     blocks: BTreeSet<Label>,
-    locals: BTreeSet<Slot>,
+    pub(super) locals: BTreeSet<Slot>,
     values: BTreeSet<Value>,
-    failures: BTreeSet<(Label, Value)>,
+    pub(super) failures: BTreeSet<(Label, Value)>,
 }
 
 impl Region {
-    fn block<'a>(&mut self, g: &'a Graph, at: Label) -> Option<&'a Block> {
+    pub(super) fn block<'a>(&mut self, g: &'a Graph, at: Label) -> Option<&'a Block> {
         let b = g.blocks.get(at)?;
         if self.blocks.len() >= 64
             || !self.blocks.insert(at)
@@ -301,7 +301,7 @@ impl Region {
         self.path(g, it, no, scope, skip, result)
     }
 
-    fn escapes(&self, g: &Graph) -> bool {
+    pub(super) fn escapes(&self, g: &Graph) -> bool {
         escapes(
             g,
             |p| self.locals.contains(&p),
@@ -312,7 +312,7 @@ impl Region {
     }
 }
 
-fn checked<'a>(
+pub(super) fn checked<'a>(
     g: &Graph,
     block: &'a Block,
     test: Value,
@@ -345,13 +345,16 @@ fn binding(steps: &[Step]) -> Option<(Slot, Value, &[Step])> {
     }
 }
 
-fn unit_stride(g: &Graph, it: Iteration) -> Option<()> {
+pub(crate) fn unit_stride(g: &Graph, it: Iteration) -> Option<Label> {
     let enter = g.blocks.get(it.enter)?;
     let (cursor, low, _) = binding(&enter.steps)?;
     let End::Jump(head) = enter.end else {
         return None;
     };
     let header = g.blocks.get(head)?;
+    let End::Branch(value, first, exit) = header.end else {
+        return None;
+    };
     let next = g.blocks.get(it.next)?;
     let (dest, inc, steps) = binding(&next.steps)?;
     let ([read, test], [one, add]) = (header.steps.as_slice(), steps) else {
@@ -367,12 +370,13 @@ fn unit_stride(g: &Graph, it: Iteration) -> Option<()> {
         && [read, test, one, add].iter().all(|s| s.error.is_none())
         && matches!(read.op, Op::Load(p) if p == cursor)
         && matches!(test.op, Op::Binary(Binary::Lt, x, y) if x == i && y == it.high)
-        && matches!(header.end, End::Branch(v, yes, _) if Some(v) == test.value && yes == it.first)
+        && test.value == Some(value)
+        && first == it.first
         && matches!(one.op, Op::Constant(1))
         && matches!(add.op, Op::Binary(Binary::Add, x, y) if x == i && y == unit)
         && add.value == Some(inc)
         && matches!(next.end, End::Jump(to) if to == head))
-    .then_some(())
+    .then_some(exit)
 }
 
 pub(crate) fn weighted(g: &Graph, it: Iteration) -> Option<Weighted> {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::contracts::same;
 use crate::ir::{Comparison, Iteration, Label, Slot};
-use crate::range::{classify, increment::Addition, transfer::Scalar};
+use crate::range::{classify, increment::Addition, retain, transfer::Scalar};
 use crate::tree::Unit;
 use std::fmt::Write;
 
@@ -95,12 +95,7 @@ impl Counter {
                 let mut condition = pattern
                     .intervals()
                     .map(|((op, value), end)| {
-                        let cmp = match op {
-                            Comparison::Eq => "==",
-                            Comparison::Ls => "<=",
-                            Comparison::Hs => ">=",
-                            _ => unreachable!(),
-                        };
+                        let cmp = operator(op);
                         let first = format!("s[n - 1] {cmp} {value}");
                         match end {
                             None => first,
@@ -144,6 +139,58 @@ impl Counter {
         Ok((definition, count))
     }
 
+    pub(super) fn retain(
+        &self,
+        g: &Graph,
+        it: Iteration,
+        dest: Slot,
+        hi: &Term,
+    ) -> Result<Derived> {
+        if !matches!(self.seed.node, Node::Literal(0))
+            || !matches!(&hi.node, Node::Length(t) if matches!(t.node, Node::Input(i) if i == dest))
+        {
+            return Err(UNSUPPORTED);
+        }
+        let filter = retain::analyze(g, it).ok_or(UNSUPPORTED)?;
+        if filter.count != self.slot || filter.storage != dest {
+            return Err(UNSUPPORTED);
+        }
+        let name = fresh(g, "kept");
+        let i = fresh(g, "i");
+        let j = fresh(g, "j");
+        let data = &g.contract.names[filter.storage];
+        let op = operator(filter.comparison);
+        let mut params = String::from("s: &[u8]");
+        let mut call = data.clone();
+        let mut prior = String::from("s");
+        let (key, operand) = match filter.key {
+            Scalar::Literal(n) => (n.to_string(), n.to_string()),
+            Scalar::Slot(slot) => {
+                let key = &g.contract.names[slot];
+                let ty =
+                    crate::contracts::page_type(g.sig.inputs[slot]).map_err(|_| UNSUPPORTED)?;
+                write!(params, ", x: {ty}").unwrap();
+                write!(call, ", {key}").unwrap();
+                prior.push_str(", x");
+                (key.clone(), String::from("x"))
+            }
+        };
+        let mut result = Derived::new(vec![
+            format!("result == old({name}({call}, {data}.len()))"),
+            format!("forall {i} in 0..{data}.len(): old({data}[{i}]) {op} {key} ==> {data}[old({name}({call}, {i}))] == old({data}[{i}])"),
+            format!("forall {j} in result..{data}.len(): {data}[{j}] == old({data}[{j}])"),
+        ])?;
+        result.definition = format!(
+            "spec fn {name}({params}, n: usize) -> usize {{
+    if n == 0 {{ 0 }} else {{
+        {name}({prior}, n - 1) + if s[n - 1] {op} {operand} {{ 1 }} else {{ 0 }}
+    }}
+}}
+"
+        );
+        Ok(result)
+    }
+
     pub(super) fn claim(
         &self,
         g: &Graph,
@@ -153,10 +200,7 @@ impl Counter {
         out: &mut Output,
     ) -> Result<Derived> {
         let c = &g.contract;
-        let mut name = String::from("counting");
-        while c.names.contains(&name) || g.symbol() == name {
-            name.push('_');
-        }
+        let name = fresh(g, "counting");
         let (definition, count, weighted) = match self.unit(g, it, path, hi, out, &name) {
             Ok((definition, count)) => (definition, count, false),
             Err(UNSUPPORTED) => {
@@ -180,6 +224,14 @@ impl Counter {
         result.definition = definition;
         Ok(result)
     }
+}
+
+fn fresh(g: &Graph, stem: &str) -> String {
+    let mut name = stem.to_owned();
+    while g.contract.names.contains(&name) || g.symbol() == name {
+        name.push('_');
+    }
+    name
 }
 
 fn weighted_definition(name: &str, increments: &[u8; 256]) -> Result<String> {
@@ -266,13 +318,16 @@ fn comparison<'a>(test: &'a Term, hi: &Term) -> Result<(&'a Term, &'static str, 
     {
         return Err(UNSUPPORTED);
     }
-    let operator = match cmp {
+    Ok((data, operator(cmp), key))
+}
+
+fn operator(cmp: Comparison) -> &'static str {
+    match cmp {
         Comparison::Eq => "==",
         Comparison::Ne => "!=",
         Comparison::Lo => "<",
         Comparison::Ls => "<=",
         Comparison::Hi => ">",
         Comparison::Hs => ">=",
-    };
-    Ok((data, operator, key))
+    }
 }

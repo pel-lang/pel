@@ -46,6 +46,16 @@ in a fresh session and also runs the Python checker. Choose a new output
 directory for each export. To check a different implementation, pass
 `--image FILE` at either step. The file contains raw little-endian instructions.
 
+For example, the verifier can follow AArch64 `ADDP` on two 128-bit vectors
+with `.16b`, `.8h`, `.4s` or `.2d` lanes. It adds adjacent lanes of the first
+input into the lower half and adjacent lanes of the second into the upper
+half. Both inputs are read before the destination changes. Each sum wraps
+at the lane width, so `addp v16.16b, v16.16b, v17.16b` maps the first two
+bytes of `v16` to their sum modulo 256 in byte 0 and the last two bytes of
+`v17` to their sum modulo 256 in byte 15. The 64-bit vector forms are
+unsupported. See `test_vector_pairwise_add_writes_both_halves` in the
+[verification tests](tests/verification.py) for a contract on every lane.
+
 ## What the recipient chooses
 
 Supply local source to reconstruct the [claim](../docs/reference.md#the-words-of-a-claim)

@@ -5,6 +5,7 @@ tested against other programs, and only some are proved, often in part.
 
 | Program | What it does | Proof |
 | --- | --- | --- |
+| [Remove NUL bytes](../../examples/denul) | filter a file or stream in place | output length, order and preservation of the buffer tail in `compact` |
 | [ELF header count](../../examples/phnum) | read the program header count in little-endian ELF32 and ELF64 | the caller's result through a direct call |
 | [Reading JSON](json.md) | text to a tape of values, numbers to the nearest double | the values are those of the text |
 | [Tail](tail.md) | keep the last lines of a stream in reusable blocks | pool creation and handle checks |

@@ -1,10 +1,173 @@
-use super::{place, plain, Code, Fact, Goal, Insn, Node, Part, Writer};
+use super::{
+    place, plain, Claim, Code, Data, End, Fact, Flow, Goal, Insn, Item, Node, Part, Term, Writer,
+    FORMAL,
+};
+use crate::arm::Vector;
+use crate::flow::act::Act;
 use crate::flow::solve::{choice, conjunction};
+use crate::model::{Cmp, Declaration, Size, Test, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+#[derive(Clone, Copy)]
+pub(super) struct SearchByte {
+    pub(super) literal: u16,
+    broadcast: usize,
+    compare: usize,
+    operand: Term,
+    spread: Term,
+}
+
+impl SearchByte {
+    fn shared_literal(part: &Part, data: &Data) -> Option<Self> {
+        let (flow, law, code) = (&part.flow, &part.law, &part.code);
+        if data.name() != "body"
+            || !data.gaps.is_empty()
+            || !data.entry.is_empty()
+            || !flow.bare
+            || !flow.titles.formal.is_empty()
+            || flow.answers != 1
+            || !flow.specs.is_empty()
+            || !flow.lemmas.is_empty()
+            || flow.ids.contains_key(&Node::Arg(FORMAL))
+            || !flow.ensures.is_empty()
+            || !flow.patterns.is_empty()
+            || !flow.found.is_empty()
+            || !law.requires.is_empty()
+            || law.reduction.is_some()
+            || law.derived.is_some()
+            || law.signature.has_writes()
+            || law.signature.placed().any(|b| b.table())
+            || law.signature.crew().is_some()
+            || code.frame != 0
+            || code.linked
+            || super::super::adopt::window().is_some()
+        {
+            return None;
+        }
+        let mut broadcast = None;
+        let mut compare = None;
+        for (i, pair) in code.flat.windows(2).enumerate() {
+            let (site, at, n) = match pair {
+                [Insn::Movz(d, n), Insn::Vector(Vector::Spread(Size::Byte, _, r))] if d == r => {
+                    (&mut broadcast, 4 * i, *n)
+                }
+                [Insn::Load(t, _, _, Size::Byte), Insn::Cmpi(r, n)] if t == r => {
+                    (&mut compare, 4 * i + 4, *n)
+                }
+                _ => continue,
+            };
+            if site.replace((at, n)).is_some() {
+                return None;
+            }
+        }
+        let (broadcast, literal) = broadcast?;
+        let (compare, other) = compare?;
+        if literal != other || !(1..=u16::from(u8::MAX)).contains(&literal) {
+            return None;
+        }
+        let operand = *flow.ids.get(&Node::Num(literal.into()))?;
+        let zero = *flow.ids.get(&Node::Num(0))?;
+        let vector = Node::Lane(Act::Spread, Size::Byte, [operand, zero, zero]);
+        let spread = *flow.ids.get(&vector)?;
+        let search = Self {
+            literal,
+            broadcast,
+            compare,
+            operand,
+            spread,
+        };
+        let compared = flow.nodes.iter().any(|node| matches!(*node, Node::Lane(Act::Equal, Size::Byte, [_, key, _]) if key == spread));
+        (compared && search.covered(law)).then_some(search)
+    }
+
+    fn covered(self, law: &Declaration) -> bool {
+        let scalar = |x| {
+            matches!(
+                law.value(x),
+                Value::Num(_) | Value::Argument(_) | Value::Answer(_) | Value::Bound
+            )
+        };
+        let plain = |Test(a, _, b)| scalar(a) && scalar(b);
+        let mut hit = None;
+        let mut prefix = None;
+        for clause in &law.laws {
+            if !clause.assumptions.iter().copied().all(plain) {
+                return false;
+            }
+            let test = clause.goal;
+            if plain(test) {
+                continue;
+            }
+            if !self.matches(law, test) {
+                return false;
+            }
+            let Value::Read(_, region, index, _) = law.value(test.0) else {
+                return false;
+            };
+            match (law.value(index), clause.range.is_some()) {
+                (Value::Answer(_), false) => hit = Some((region, test.1)),
+                (Value::Bound, true) => prefix = Some((region, test.1.invert())),
+                _ => return false,
+            }
+        }
+        hit.is_some() && hit == prefix
+    }
+
+    fn matches(self, law: &Declaration, Test(a, op, b): Test) -> bool {
+        matches!(op, Cmp::Eq | Cmp::Ne)
+            && matches!(law.value(a), Value::Read(_, _, _, Size::Byte))
+            && law.value(b) == Value::Num(self.literal.into())
+    }
+
+    pub(super) fn generalized(self, original: &Flow) -> Flow {
+        let mut flow = original.clone();
+        flow.memory = std::cell::RefCell::default();
+        let arg = flow.term(Node::Arg(FORMAL));
+        flow.titles.literal = Some((arg, self.literal));
+        let width = flow.constant(256);
+        flow.globals.push(Fact(arg, Cmp::Lt, width));
+        let vector = &mut flow.nodes[self.spread.0];
+        flow.ids.remove(vector);
+        let Node::Lane(_, _, [operand, ..]) = vector else {
+            unreachable!()
+        };
+        *operand = arg;
+        flow.ids.insert(*vector, self.spread);
+        let replace = |Fact(a, op, b): &mut Fact| {
+            if *b == self.operand
+                && matches!(op, Cmp::Eq | Cmp::Ne)
+                && matches!(flow.nodes[a.0], Node::Load(_, _, _, Size::Byte))
+            {
+                *b = arg;
+            }
+        };
+        for block in &mut flow.blocks {
+            if let Some(fact) = &mut block.via {
+                replace(fact);
+            }
+            if let End::Branch(fact, ..) = &mut block.end {
+                replace(fact);
+            }
+            for (_, claim) in &mut block.stated {
+                replace(&mut claim.goal);
+            }
+            for item in &mut block.items {
+                if let Item::Need(_, _, claim) = item {
+                    replace(&mut claim.goal);
+                }
+            }
+        }
+        for claim in &mut flow.asked {
+            replace(&mut claim.goal);
+        }
+        flow
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Positions {
+    pub(super) byte: Option<SearchByte>,
     sites: BTreeMap<usize, Site>,
     definitions: BTreeMap<String, usize>,
 }
@@ -16,7 +179,89 @@ struct Site {
 }
 
 impl Positions {
-    pub(super) fn for_root(parts: &[Part], goal: Goal, named: bool) -> Self {
+    pub(super) fn parameter(&self) -> &'static str {
+        if self.byte.is_some() {
+            " a0"
+        } else {
+            ""
+        }
+    }
+
+    pub(super) fn binder(&self) -> &'static str {
+        if self.byte.is_some() {
+            " (a0:num)"
+        } else {
+            ""
+        }
+    }
+
+    pub(super) fn value(&self) -> String {
+        self.byte
+            .map_or(String::new(), |b| format!(" {}", b.literal))
+    }
+
+    pub(super) fn bound(&self) -> Option<String> {
+        self.byte.map(|_| "a0 < 256".to_string())
+    }
+
+    pub(super) fn lifted(&self, at: usize) -> bool {
+        self.byte
+            .is_some_and(|b| at == b.broadcast || at == b.compare)
+    }
+
+    pub(super) fn result(&self, flow: &Flow, at: usize, x: Term) -> String {
+        match self.byte {
+            Some(b) if at == b.broadcast && x == b.operand => plain(super::Slot::Arg(FORMAL)),
+            _ => flow.show(x, &plain),
+        }
+    }
+
+    pub(super) fn immediate(&self, at: usize, n: u16) -> String {
+        if self.lifted(at) {
+            "a0".into()
+        } else {
+            n.to_string()
+        }
+    }
+
+    pub(super) fn clauses(&self, law: &Declaration) -> Vec<String> {
+        let mut terms = law.clauses();
+        if let Some(byte) = self.byte {
+            for (text, o) in terms.iter_mut().zip(&law.laws) {
+                if byte.matches(law, o.goal) {
+                    let quantified = if o.range.is_some() { "!j. " } else { "" };
+                    let mut tests = o
+                        .assumptions
+                        .iter()
+                        .map(|&t| law.predicate(t))
+                        .collect::<Vec<_>>();
+                    tests.push(crate::contract::comparison(
+                        o.goal.1,
+                        &law.formula(o.goal.0),
+                        "a0",
+                    ));
+                    *text = format!("({quantified}{})", tests.join(" ==> "));
+                }
+            }
+        }
+        terms
+    }
+
+    pub(super) fn postcondition(
+        &self,
+        flow: &mut Flow,
+        law: &Declaration,
+        i: usize,
+        claim: &mut Claim,
+    ) {
+        if let Some(byte) = self.byte {
+            if law.laws.get(i).is_some_and(|o| byte.matches(law, o.goal)) {
+                claim.goal.2 = flow.term(Node::Arg(FORMAL));
+            }
+        }
+    }
+
+    pub(super) fn for_root(parts: &[Part], data: &Data, goal: Goal, named: bool) -> Self {
         let [part] = parts else {
             return Self::default();
         };
@@ -26,11 +271,17 @@ impl Positions {
             || part.system.is_some()
             || part.inner.is_some()
             || code.base != 0
-            || !code.flat.is_empty()
             || !code.raw.is_empty()
-            || code.placed.len() < 3
-            || part.flow.order.iter().any(|&k| part.flow.repeats(k))
         {
+            return Self::default();
+        }
+        if !code.flat.is_empty() {
+            return Self {
+                byte: SearchByte::shared_literal(part, data),
+                ..Self::default()
+            };
+        }
+        if code.placed.len() < 3 || part.flow.order.iter().any(|&k| part.flow.repeats(k)) {
             return Self::default();
         }
         Self::placed_sites(code).unwrap_or_default()
@@ -151,6 +402,15 @@ impl Positions {
     }
 
     pub(super) fn instruction(&self, at: usize, op: Insn) -> String {
+        if let Some(b) = self.byte {
+            match op {
+                Insn::Movz(d, _) if at == b.broadcast => return format!("Movz {d} a0"),
+                Insn::Cmpi(n, _) if at == b.compare => {
+                    return format!("Ext (AddI 1 1 1 31 {n} a0)")
+                }
+                _ => {}
+            }
+        }
         let Some(d) = self.branch(at) else {
             return op.term();
         };

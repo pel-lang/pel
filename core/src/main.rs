@@ -78,7 +78,12 @@ fn contract(model: &Model, source: &str, out: &Path) -> Result<(), String> {
     save(out, &files)
 }
 
-fn evidence(image: &[u8], source: &str, out: &Path) -> Result<(), String> {
+fn evidence(
+    image: &[u8],
+    source: &str,
+    out: &Path,
+    external: Option<&Model>,
+) -> Result<(), String> {
     let function = pel_core::parse::parse(source)?;
     let sig = &function.signature;
     sig.exported(function.effects)?;
@@ -88,6 +93,17 @@ fn evidence(image: &[u8], source: &str, out: &Path) -> Result<(), String> {
     let image = image.ok_or("the image does not reduce its narrow arguments first")?;
     let code = pel_core::arm::inspect(image)?;
     let mut proof = pel_core::evidence::evidence(&code, sig)?;
+    if let Some(model) = external {
+        match pel_core::route(source, Goal::Outline)? {
+            pel_core::Route::Tree(selected) => contract(&selected, source, out)?,
+            pel_core::Route::Graph(mut unit) => {
+                let applied = model.contract()?;
+                unit.origins = Places::of(source).table(&applied.origins, '\t', 1);
+                proof = pel_core::evidence::for_graph(applied, &proof);
+                outline(&unit, out)?;
+            }
+        }
+    }
     if let Some(narrow) = narrow {
         proof = narrow.candidate(&proof);
     }
@@ -494,8 +510,8 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             let mut first = None;
             let said = !pel_core::parse::parse(&source)?.hollow();
             if let (true, Ok(model)) = (said, pel_core::reference(&source)) {
-                match evidence(&bytes, &source, out) {
-                    Ok(()) => return contract(&model, &source, out),
+                match evidence(&bytes, &source, out, Some(&model)) {
+                    Ok(()) => return Ok(()),
                     Err(e) if strange.iter().any(|word| e.contains(word)) => {}
                     Err(e) => first = Some(e),
                 }
@@ -598,7 +614,7 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
                 pel_core::Route::Tree(model) => {
                     let code = pel_core::module::Program::parse(&source, &[])?.compile()?;
                     let bytes = instructions(&code, out)?;
-                    evidence(&bytes, &source, out)?;
+                    evidence(&bytes, &source, out, None)?;
                     contract(&model, &source, out)
                 }
             };

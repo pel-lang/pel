@@ -1429,12 +1429,7 @@ impl<'a> Builder<'a> {
     }
 
     fn renew(&mut self, block: usize, call: Option<String>) {
-        let p = self.flow.params;
-        self.flow.params += 1;
-        self.flow.blocks[block].fresh = Some(p);
-        self.flow.titles.states.insert(p, (self.line, call));
-        let memory = self.flow.term(Node::Param(p));
-        self.remember(block, memory);
+        self.flow.renew_memory(block, self.line, call);
     }
 
     fn block(&mut self, above: Option<usize>, via: Option<Fact>) -> usize {
@@ -3081,6 +3076,18 @@ impl<'a> Builder<'a> {
 }
 
 impl Flow {
+    pub(super) fn renew_memory(&mut self, block: usize, line: usize, call: Option<String>) -> Term {
+        let id = self.params;
+        self.params += 1;
+        self.titles.states.insert(id, (line, call));
+        let memory = self.term(Node::Param(id));
+        let block = &mut self.blocks[block];
+        block.fresh = Some(id);
+        block.memory = Some(memory);
+        block.left = Some(memory);
+        memory
+    }
+
     pub(super) fn progress(&mut self, header: usize, args: &[Term]) -> Result<Fact, String> {
         let (high, low) = self.blocks[header].rank.ok_or("missing loop rank")?;
         let map = self.blocks[header]
