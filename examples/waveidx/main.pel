@@ -1,0 +1,81 @@
+use process: argument, argument_count;
+use file: open_file, file_size, read_exact_at;
+use digits: format_uint;
+use io: write_all;
+use roles: same, role;
+
+const HEX: &[u8] = "0123456789abcdef";
+const BAD_HEADER: usize = 1001;
+const SHORT_CHUNK: usize = 1002;
+
+fn label(code: usize) -> error with io {
+    if code == 1 { return write_all(1, "format\n"); }
+    if code == 2 { return write_all(1, "audio\n"); }
+    if code == 3 { return write_all(1, "count\n"); }
+    if code == 4 { return write_all(1, "group\n"); }
+    if code == 5 { return write_all(1, "playback\n"); }
+    if code == 6 { return write_all(1, "metadata\n"); }
+    if code == 7 { return write_all(1, "padding\n"); }
+    return write_all(1, "unknown\n");
+}
+
+fn row(offset: usize, size: usize, tag: &[u8]) -> error with io {
+    let mut out = local_array[u8](64);
+    let first = format_uint(out, offset, 10)?;
+    out[first] = 9;
+    let second = first + 1 + format_uint(out[first + 1..], size, 10)?;
+    out[second] = 9;
+    let mut pos = second + 1;
+    for i in 0..4 {
+        let byte = tag[i];
+        out[pos] = HEX[byte >> 4];
+        out[pos + 1] = HEX[byte & 15];
+        pos = pos + 2;
+    }
+    out[pos] = 9;
+    write_all(1, out[..pos + 1])?;
+    return label(role(tag));
+}
+
+fn inspect(path: &[u8]) -> error with io {
+    using file = open_file(path)?;
+    let length = file_size(file)?;
+    if length < 12 { return BAD_HEADER; }
+    let mut header = local_array[u8](12);
+    read_exact_at(file, 0, header)?;
+    if !same(header[..4], "RIFF") || !same(header[8..], "WAVE") { return BAD_HEADER; }
+    if header[4: le u32] != length - 8 { return BAD_HEADER; }
+
+    let mut offset = 12;
+    while offset < length {
+        if length - offset < 8 { return SHORT_CHUNK; }
+        read_exact_at(file, offset, header[..8])?;
+        let size = header[4: le u32];
+        let span = 8 + size + (size & 1);
+        if span > length - offset { return SHORT_CHUNK; }
+        row(offset, size, header[..4])?;
+        offset = offset + span;
+    }
+    return 0;
+}
+
+fn main() -> error with io {
+    if argument_count() != 1 {
+        write_all(2, "usage: waveidx FILE\n")?;
+        return 22;
+    }
+    let path = argument(0)?;
+    match try inspect(path) {
+        ok { return 0; }
+        error(code) {
+            if code == BAD_HEADER {
+                write_all(2, "waveidx: invalid RIFF/WAVE header or file size\n")?;
+            } else if code == SHORT_CHUNK {
+                write_all(2, "waveidx: incomplete chunk or missing pad byte\n")?;
+            } else {
+                write_all(2, "waveidx: file or output error\n")?;
+            }
+            return code;
+        }
+    }
+}

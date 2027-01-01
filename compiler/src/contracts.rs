@@ -3,7 +3,7 @@ mod ordered;
 pub(crate) use exact::{covered, Coverage};
 pub use ordered::{ordered_guide, OrderedGuide};
 
-use crate::ir::{Graph, Module, Signature, WORD};
+use crate::ir::{Graph, Module, Signature, StaticData, WORD};
 use crate::tree::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -690,12 +690,18 @@ fn render_page(
     if exact && g.contract.selected.is_some() {
         return Err("a selected declaration cannot be strengthened".into());
     }
-    let extra = if exact {
-        exact::clauses(g, functions)?
+    let extra = if exact && matches!(g.data, StaticData::Local(_)) {
+        exact::classifier::derive(g, symbol, functions)
+            .ok_or("exact result with static byte storage needs 1 to 48 literal comparisons with a common length (1, 2, 4 or 8 bytes), one mask and constant usize results")?
     } else {
-        exact::Derived::default()
+        let extra = if exact {
+            exact::clauses(g, functions)?
+        } else {
+            exact::Derived::default()
+        };
+        g.require_plain_image()?;
+        extra
     };
-    g.require_plain_image()?;
     if let Some(claim) = &g.contract.selected {
         if claim.stack != Some(stack) {
             return Err("cannot override a selected stack condition".into());

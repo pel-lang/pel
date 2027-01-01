@@ -3,7 +3,7 @@ pub mod adopt;
 mod alone;
 mod behavior;
 pub(crate) use behavior::prove_tree;
-pub use behavior::{behavior, Behavior};
+pub use behavior::{behavior, local_client, traversal, Behavior};
 mod blocks;
 mod build;
 mod bytes;

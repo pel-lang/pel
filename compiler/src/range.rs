@@ -9,6 +9,7 @@ mod exits;
 mod flow;
 pub(crate) mod increment;
 pub(crate) mod inputs;
+pub(crate) mod literals;
 mod order;
 mod overwrite;
 pub(crate) mod pattern;

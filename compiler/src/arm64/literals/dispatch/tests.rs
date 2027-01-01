@@ -32,26 +32,6 @@ fn plan(m: &Module, keep: &[String]) -> Option<Dispatch> {
 }
 
 #[test]
-fn only_exact_bit_constraints_are_usable() {
-    use super::super::Lane;
-    for mask in 0u8..=255 {
-        for value in 0u8..=255 {
-            if value & mask != value {
-                continue;
-            }
-            let table = std::array::from_fn(|x| x as u8 & mask == value);
-            assert_eq!(Lane::exact(table), Some(Lane { mask, value }));
-        }
-    }
-    assert_eq!(Lane::exact([false; 256]), None);
-    assert_eq!(Lane::exact(std::array::from_fn(|x| x < 7)), None);
-    assert_eq!(
-        Lane::exact(std::array::from_fn(|x| [0, 1, 2, 7].contains(&x))),
-        None
-    );
-}
-
-#[test]
 fn lengths_form_disjoint_groups_and_first_matches_win() {
     let m = program(CLASS);
     let p = plan(&m, &[]).unwrap();

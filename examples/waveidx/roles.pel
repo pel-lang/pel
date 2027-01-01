@@ -1,0 +1,24 @@
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn role(tag: &[u8]) -> usize {
+    if same(tag, "fmt ") { return 1; }
+    if same(tag, "data") { return 2; }
+    if same(tag, "fact") { return 3; }
+    if same(tag, "LIST") { return 4; }
+    if same(tag, "cue ") { return 5; }
+    if same(tag, "smpl") { return 5; }
+    if same(tag, "plst") { return 5; }
+    if same(tag, "inst") { return 5; }
+    if same(tag, "bext") { return 6; }
+    if same(tag, "iXML") { return 6; }
+    if same(tag, "cart") { return 6; }
+    if same(tag, "JUNK") { return 7; }
+    if same(tag, "PAD ") { return 7; }
+    return 0;
+}

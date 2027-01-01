@@ -1,10 +1,7 @@
-use super::{
-    Actual, Alu, Arg, Body, Cc, Exit, Expr, Graph, Key, Literals, Module, Num, Op, Test, Type, VIEW,
-};
+use super::{Alu, Arg, Body, Cc, Exit, Expr, Graph, Key, Literals, Module, Num, Test};
 use crate::arm64::machine::{Alternative, Label};
-use crate::ir::{Block, End};
 use crate::object::{Object, Symbol};
-use crate::tree::{Effects, ResultType};
+use crate::range::literals::cases;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Bucket {
@@ -18,21 +15,6 @@ pub(in crate::arm64) struct Dispatch {
     otherwise: u64,
 }
 
-fn constant(g: &Graph, block: &Block, ty: Type) -> Option<u64> {
-    let [s] = block.steps.as_slice() else {
-        return None;
-    };
-    let (Op::Constant(n), End::Return(Some(v), None)) = (&s.op, block.end) else {
-        return None;
-    };
-    let source = g.regs.get(v)?.ty;
-    (s.value == Some(v)
-        && s.error.is_none()
-        && (ty == source || (ty.number() && source.number() && source.maximum() <= ty.maximum()))
-        && *n <= ty.maximum())
-    .then_some(*n)
-}
-
 impl Literals {
     pub(in crate::arm64) fn dispatch(
         &mut self,
@@ -40,72 +22,18 @@ impl Literals {
         g: &Graph,
         keep: &[String],
     ) -> Option<Dispatch> {
-        let ResultType::Value(result) = g.sig.result else {
-            return None;
-        };
-        if g.sig.inputs != [VIEW]
-            || g.sig.by_address != [false]
-            || g.sig.parameters.len() != 1
-            || g.sig.parameters[0].ty != VIEW
-            || !result.scalar()
-            || g.sig.effects != Effects::Pure
-            || g.sig.output.is_some()
-            || g.sig.cleanup.is_some()
-            || g.interface.is_some()
-            || g.body != (0, 0)
-            || !g.contract.pre.is_empty()
-            || g.contract.selected.is_some()
-            || !g.input_checks.is_empty()
-            || !g.cleanup.is_empty()
-            || !g.iterations.is_empty()
-        {
+        if g.body != (0, 0) || !g.contract.pre.is_empty() {
             return None;
         }
         let mut groups = BTreeMap::new();
         let mut expanded = BTreeSet::new();
-        let mut at = 0;
         let mut count = 0;
-        let otherwise = loop {
-            let block = g.blocks.get(at)?;
-            if let Some(value) = constant(g, block, result) {
-                break value;
-            }
-            count += 1;
-            if count > 64 {
-                return None;
-            }
-            let [a, b, call] = block.steps.as_slice() else {
-                return None;
-            };
-            let (Op::Call(id, args), End::Branch(v, yes, no)) = (&call.op, block.end) else {
-                return None;
-            };
-            let [Actual::Value(left), Actual::Value(right)] = args.as_slice() else {
-                return None;
-            };
-            if call.error.is_some()
-                || call.value != Some(v)
-                || g.regs.get(v)?.ty != Type::Bool
-                || a.error.is_some()
-                || b.error.is_some()
-                || a.value != Some(*left)
-                || b.value != Some(*right)
-                || g.regs.get(*left)?.ty != VIEW
-                || g.regs.get(*right)?.ty != VIEW
-            {
-                return None;
-            }
-            let (fixed, literal) = match (&a.op, &b.op) {
-                (Op::Load(0), Op::Bytes(x)) => (1, x),
-                (Op::Bytes(x), Op::Load(0)) => (0, x),
-                _ => return None,
-            };
-            let name = module.graphs.get(*id)?.symbol();
+        let otherwise = cases(g, |id, fixed, literal, answer| {
+            let name = module.graphs.get(id)?.symbol();
             if keep.iter().any(|n| n == name) {
                 return None;
             }
-            let answer = constant(g, g.blocks.get(yes)?, result)?;
-            let key = self.key(module, *id, fixed, literal.as_slice())?;
+            let key = self.key(module, id, fixed, literal)?;
             let bucket = groups.entry(key.width).or_insert_with(|| Bucket {
                 key,
                 answers: BTreeMap::new(),
@@ -115,8 +43,9 @@ impl Literals {
             }
             bucket.answers.entry(key.value).or_insert(answer);
             expanded.insert(name.to_owned());
-            at = no;
-        };
+            count += 1;
+            Some(())
+        })?;
         if count < 3 {
             return None;
         }

@@ -571,9 +571,125 @@ def linked_declaration(data, symbol):
     raise Rejected("cannot identify the function name in the supplied contract")
 
 
+def linked_options(args, flag, allowed):
+    allowed.update(("work", "command", "file", "program", "python", "json", "verbose"))
+    produce = args.command == "check"
+    allowed.update(("out", "seconds") if produce else ("bundle",))
+    for name, value in vars(args).items():
+        if name not in allowed and (value or name in ("stack_bytes", "find", "jobs") and value is not None):
+            raise Told(f"{flag} cannot be combined with --{name.replace('_', '-')}")
+    if produce and args.seconds is not None and args.seconds < 0:
+        raise Told("--seconds takes a number from 0 on")
+
+
+@contextlib.contextmanager
+def linked_directory(args):
+    import offer
+
+    if args.command == "verify":
+        yield None, args.bundle
+        return
+    if args.out and args.out.is_symlink():
+        raise Rejected(f"choose a new directory for the proof: {args.out}")
+    target = offer.publish(args.out) if args.out else tempfile.TemporaryDirectory()
+    with limited(3600 if args.seconds is None else args.seconds, args.file) as word, target as directory:
+        yield word, Path(directory)
+
+
+def linked_symbol(args):
+    from author import linked
+    from author.classifier import Classifier
+
+    ready()
+    produce = args.command == "check"
+    source = produce and (args.file.is_dir() or args.file.suffix != ".peli")
+    allowed = {"symbol"}
+    if source:
+        if args.file.is_dir():
+            args.file = args.file / "main.pel"
+        if args.file.suffix != ".pel" or not application.main_source(read(args.file)):
+            raise Told("use --symbol with a program containing fn main()")
+        if not application.function_name(args.symbol) or args.symbol == "main":
+            raise Told("choose a helper by public name or module.name")
+        if bool(args.contract) == args.exact_result or args.contract and args.contract.suffix != ".peli":
+            raise Told("choose --contract FILE.peli or --exact-result for the selected function")
+        allowed.update(("contract", "exact_result", "without_search", "keep_call", "link", "host"))
+    elif args.file.suffix != ".peli" or not args.program:
+        raise Told("use --symbol with a .peli declaration and --program FILE")
+    linked_options(args, "--symbol", allowed)
+    contract = args.contract if source else args.file
+    report = dict(scope="linked-function", program_status="open", symbol=args.symbol)
+    try:
+        text = read(contract) if contract else None
+        executable = read(args.program) if args.program else None
+        with linked_directory(args) as (word, directory), contextlib.ExitStack() as stack:
+            if produce:
+                word.start_of(args.symbol)
+            if source:
+                args.function = [args.symbol]
+                builds = stack.enter_context(contextlib.closing(application.generations(args)))
+                state = next(builds)
+                if isinstance(state, str):
+                    raise Rejected(state)
+                unit = state.selected(args.symbol)
+                report.update(function=args.symbol, symbol=unit.get("symbol", args.symbol))
+                report.update({k: unit[k] for k in ("direct_branches", "inlined") if k in unit})
+                if contract is None:
+                    text, _ = state.claim(0, True, args.symbol)
+                    report.update(exact_result=True, declaration=text.decode("ascii"))
+                if executable is not None and executable != state.executable:
+                    raise Rejected("different executable in --program. Use the same source and build options")
+                executable = state.executable
+            try:
+                selected = Classifier.select_function(executable, component.declared(text), report["symbol"])
+            except component.MissingSymbol as error:
+                if source:
+                    raise Rejected(application.symbol_issue(error, args.symbol)) from None
+                raise
+            report.update(table=selected.table.name, entry_mod_4096=(selected.residue - selected.offset) % 4096)
+            result = linked.check(BIN, directory, text, selected, executable, args.python, produce)
+            if (source and not state.current() or contract and read(contract) != text
+                    or args.program and read(args.program) != executable):
+                raise Rejected("inputs changed while checking the function")
+    except (OSError, ValueError, Rejected, Unsaid) as error:
+        reason = shorten(error, args.verbose) if isinstance(error, Rejected) else str(error)
+        if not produce and isinstance(error, Rejected) and ".holproof: line " in reason:
+            reason = (reason if args.verbose else DAMAGED) + declaration_hint(args.bundle, text)
+        result = dict(accepted=False, reason=reason)
+    report["entry_status"] = "proved" if result["accepted"] else "open"
+    if produce:
+        report["component"] = result
+    else:
+        report.update(result)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        if "declaration" in report:
+            print("proposed contract")
+            print(report["declaration"], end="")
+        if result["accepted"]:
+            claim = result["receipt"]
+            print(f"verified {report['symbol']} from entry to return using {report['table']}")
+            print("assumes a readable slice in x0 and x1 and x30 outside the function")
+            print(f"requires the linked layout with protected code, entry at byte {report['entry_mod_4096']} "
+                  f"of a 4096-byte page and a readable table at entry + {selected.table.offset}")
+            print("the call site and the rest of the program remain open")
+            print(f"claim {claim['Claim']}")
+            print(f"program {claim['Linked']}")
+            if produce and args.out:
+                print(f"wrote {args.out} with the contract, policy, program and proof")
+                expected = contract or "expected.peli"
+                command = ["pel", "verify", str(args.out), str(expected), "--program",
+                           str(args.program or args.out / "program"), "--symbol", report["symbol"], "--python"]
+                print("review the declaration and select your own executable before replay")
+                print(shlex.join(command))
+        else:
+            print(f"function not proved\n{result['reason']}", file=sys.stderr)
+    return 0 if result["accepted"] else 1
+
+
 def linked_chain(args):
     from author import linked, pipeline, single
-    import offer
 
     ready()
     produce = args.command == "check"
@@ -603,34 +719,21 @@ def linked_chain(args):
     if len(functions) == 1 and not args.from_entry:
         raise Told("--chain with a single helper needs --from-entry")
     route = single.Single if len(functions) == 1 else pipeline.Pipeline
-    allowed = {"work", "command", "file", "program", "chain", "from_entry", "python", "json", "verbose"}
-    allowed.update(("out", "seconds") if produce else ("bundle",))
+    allowed = {"chain", "from_entry"}
     if source:
         allowed.update(("contract", "exact_result", "without_search", "keep_call", "link", "host"))
         if len(functions) == 1:
             allowed.add("entry")
     elif produce:
         allowed.add("from_proofs")
-    for name, value in vars(args).items():
-        if name not in allowed and (value or name in ("stack_bytes", "find", "jobs") and value is not None):
-            raise Told(f"--chain cannot be combined with --{name.replace('_', '-')}")
-    if produce and args.seconds is not None and args.seconds < 0:
-        raise Told("--seconds takes a number from 0 on")
+    linked_options(args, "--chain", allowed)
     contract = args.contract if source else args.file
     report = dict(scope="linked-chain", program_status="open", entry_status="assumed",
                   caller=caller, functions=functions)
     try:
         text = read(contract) if contract else None
         executable = read(args.program)
-        if produce:
-            if source and args.out and args.out.is_symlink():
-                raise Rejected(f"choose a new directory for the proof: {args.out}")
-            target = offer.publish(args.out) if args.out else tempfile.TemporaryDirectory()
-            timing = limited(3600 if args.seconds is None else args.seconds, args.file)
-        else:
-            target = contextlib.nullcontext(args.bundle)
-            timing = contextlib.nullcontext()
-        with timing as word, target as directory, contextlib.ExitStack() as stack:
+        with linked_directory(args) as (word, directory), contextlib.ExitStack() as stack:
             if source:
                 from author import source_chain
 
@@ -712,20 +815,16 @@ def linked_chain(args):
 
 def linked_site(args):
     from author import linked, window
-    import offer
 
     ready()
     produce = args.command == "check"
     flag = "--site-list" if args.site_list else "--site"
     if not args.program or args.file.suffix != ".peli":
         raise Told(f"{flag} requires a .peli declaration and --program FILE")
-    allowed = {"work", "command", "file", "site", "site_list", "program", "python", "json", "verbose"}
-    allowed.update(("out", "seconds", "guide") if produce else ("bundle",))
-    for name, value in vars(args).items():
-        if name not in allowed and (value or name in ("stack_bytes", "find", "jobs") and value is not None):
-            raise Told(f"{flag} cannot be combined with --{name.replace('_', '-')}")
-    if produce and args.seconds is not None and args.seconds < 0:
-        raise Told("--seconds takes a number from 0 on")
+    allowed = {"site", "site_list"}
+    if produce:
+        allowed.add("guide")
+    linked_options(args, flag, allowed)
     if produce and args.out and (args.out.exists() or args.out.is_symlink()):
         raise Told(f"choose a new directory for the proof: {args.out}")
     multiple = args.site_list is not None or len(args.site) > 1
@@ -750,14 +849,7 @@ def linked_site(args):
             report["sites"] = [json.loads(data) for data in mappings]
         else:
             report["site"] = json.loads(mappings[0])
-        if produce:
-            target = offer.publish(args.out) if args.out else tempfile.TemporaryDirectory()
-            timing = limited(3600 if args.seconds is None else args.seconds, args.file)
-        else:
-            target = contextlib.nullcontext(args.bundle)
-            timing = contextlib.nullcontext()
-        with timing, target as directory:
-            directory = Path(directory)
+        with linked_directory(args) as (_, directory):
             if multiple:
                 ranges = linked.check_sites(BIN, directory, text, sites, executable, args.python, produce)
                 result = dict(accepted=True, ranges=ranges)
@@ -2547,6 +2639,7 @@ def parser(argv=()):
     p = command("check", check, "Check machine-code claims or inspect the open obligations of a program with fn main().", [
         "pel check --types examples/cat",
         "pel check examples/packet --component load16",
+        "pel check examples/waveidx --symbol roles.role --keep-call roles.role --exact-result --out proof",
         "pel check examples/phnum phnum --through count_offset",
         "pel check examples/digits --contract examples/digits/output.peli --program render --chain digits ascii --out pair",
         "pel check core/examples/find_from.pel",
@@ -2641,6 +2734,8 @@ def execute(args):
             raise Told("--from-entry requires --chain")
         if args.command in ("check", "verify") and (args.chain or getattr(args, "from_proofs", None)):
             return linked_chain(args)
+        if args.command in ("check", "verify") and args.symbol is not None:
+            return linked_symbol(args)
         if args.command in ("check", "verify") and (args.site or args.site_list):
             return linked_site(args)
         if args.command == "check" and args.guide is not None:

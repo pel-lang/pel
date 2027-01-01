@@ -9,7 +9,9 @@ use sharing::Terms;
 use std::collections::BTreeSet;
 
 mod sharing;
+mod traversal;
 mod tree;
+pub use traversal::{local_client, traversal};
 pub(crate) use tree::prove_tree;
 
 #[derive(Default)]

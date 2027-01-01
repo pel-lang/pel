@@ -159,24 +159,28 @@ class Key:
 def read_key(page):
     if not page.parameters or len(page.ensures) != 1 or not getattr(page, "requires", ()):
         return None
-    data, kind = page.parameters[0]
-    if kind != "&[u8]" or len(page.parameters) not in (1, 2):
+    return parse_key(page.parameters, page.ensures[0], page.requires)
+
+
+def parse_key(parameters, expression, bounds):
+    data, kind = parameters[0]
+    if kind != "&[u8]" or len(parameters) not in (1, 2):
         return None
     num = r"(?:0[xX][0-9a-fA-F_]+|\d[\d_]*)"
     pattern = (rf"result\s*==\s*\w+\s*\(\s*({re.escape(data)}\s*\[\s*(\w+)"
-               rf"\s*(?::\s*le\s+u(16|32)\s*)?\](?:\s*&\s*({num}))?)\s*\)")
-    match = re.fullmatch(pattern, page.ensures[0].strip())
+               rf"\s*(?::\s*le\s+u(8|16|32)\s*)?\](?:\s*&\s*({num}))?)\s*\)")
+    match = re.fullmatch(pattern, expression.strip())
     if not match:
         return None
     expression, pos, bits, mask = match.groups()
     try:
-        if len(page.parameters) == 2:
-            if page.parameters[1] != (pos, "usize"):
+        if len(parameters) == 2:
+            if parameters[1] != (pos, "usize"):
                 return None
         elif int(pos, 0) < 0:
             return None
-        return Key(data, pos, len(page.parameters) == 2, int(bits or 8),
-                   None if mask is None else int(mask, 0), tuple(page.requires), expression)
+        return Key(data, pos, len(parameters) == 2, int(bits or 8),
+                   None if mask is None else int(mask, 0), tuple(bounds), expression)
     except ValueError:
         return None
 
@@ -282,6 +286,10 @@ def proposals(program: bytes, page, within: str | None = None) -> list[dict]:
     read = read_key(page)
     if read is None and not _classifier(page):
         return []
+    return matching(program, page, within, read)
+
+
+def matching(program, page, within, read):
     names = [within] if within is not None else sorted(component.retained_names(program))
     tables = None
     found = []

@@ -532,11 +532,20 @@ pub {head} with io {law}
         ]
         source = (root / "parse_index.pel").read_bytes()
         reverse = source.replace(b"c < b'0' || c > b'9'", b"c > b'9' || c < b'0'")
+        self.assertNotEqual(reverse, source)
         images = set()
         with Session(BIN, ROOT / "prover/theories") as session:
-            for name, impl in [("ascending", source), ("descending", reverse)]:
+            law = relation.read_bytes()
+            session.check(reverse, fold=law)
+            (scalar,) = session.compiler.render(
+                ("body.bin",), "compile-scalar", reverse, OUTPUT
+            )
+            for name, impl, image in (
+                ("ascending", source, None),
+                ("descending", reverse, scalar),
+            ):
                 export = self.work / (name + "-export")
-                session.check(impl, output=export, fold=relation.read_bytes())
+                session.check(impl, image=image, output=export, fold=law)
                 package = self.work / name
                 package.mkdir()
                 pack(export, package)
@@ -548,6 +557,8 @@ pub {head} with io {law}
         self.verify(selected, pin, switched)
         other = claim(root / "read_be32/word.pel", self.work / "word", "--fold")
         self.verify(other, pin, package, failure="differs from the selected claim")
+        shutil.copyfile(self.work / "ascending/body.bin", package / "body.bin")
+        self.verify(selected, pin, package, failure="differs from the proved image")
 
     def test_projected_search(self):
         contract = CORE / "examples/field_end/interface.peli"
@@ -904,6 +915,7 @@ pub {head} with io {law}
             packages[name] = self.work / (name + "-pack")
             packages[name].mkdir()
             pack(folder, packages[name])
+            shutil.rmtree(folder)
 
         tasks = []
         for name, (leaf, body) in fields.items():

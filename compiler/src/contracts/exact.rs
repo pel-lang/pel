@@ -1,5 +1,6 @@
 mod bounds;
 mod calls;
+pub(super) mod classifier;
 mod counted;
 mod reads;
 mod tally;

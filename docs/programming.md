@@ -724,6 +724,34 @@ checks the address calculation and the answer for every possible key,
 including a miss that maps to an occupied slot. It leaves the caller's
 choice of command length open.
 
+### Checking a classifier from entry to return
+
+The [WAV indexer](../examples/waveidx/README.md) classifies chunk IDs.
+All the names in its list have four bytes. A caller can pass a slice of
+any length. The function returns zero if the length differs or the name
+is absent.
+
+```sh
+pel define examples/waveidx roles.role --keep-call roles.role --exact-result
+```
+
+The declaration describes both length cases and keeps the first matching
+result, even for repeated keys. Review it before accepting the claim.
+Use `pel check` with `--symbol roles.role --exact-result` to prove the
+proposal or with `--symbol roles.role --contract FILE.peli` to check your
+own declaration. Supply the same build options and `--program FILE` to
+require an exact match with an existing executable. Without `--program`,
+Pel checks a fresh build. With `--out DIR`, it saves that executable and
+the proof together.
+
+The current proof producer recognizes a length guard followed by a
+single table lookup on one, two or four bytes, with an optional mask.
+The function takes one read-only byte slice, returns a `usize` and uses
+no stack. The result for other lengths must fit in 16 bits. Pel can
+propose declarations for additional cases, including eight-byte names.
+A proposal can succeed even when the machine code has no supported
+proof. The program still builds.
+
 ### Counting bytes in a vector loop
 
 The [line indexer](../examples/location/main.pel) counts one line plus

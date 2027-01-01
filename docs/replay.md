@@ -203,6 +203,18 @@ the selected range within the function. It assumes that the code and
 table are loaded at the stated separation and that the entry address
 has the stated remainder modulo 4096.
 
+For the [WAV indexer](../examples/waveidx/README.md), choose
+`--symbol pel_local_role` in place of `--site FILE` with
+`core/offer.py claim`. Review `classified_call` and use the same
+two-region format. The proof starts at function entry with the slice
+address in x0 and its length in x1. It reaches the incoming x30 with
+the result in x0, the same memory and registers from x16 up preserved.
+The return address must lie outside the function. The loaded code must
+be protected against writes, the table readable, and the address at
+entry plus eight must have the specified remainder modulo 4096. These
+conditions apply even when the length check skips the table. Reaching
+the function and continuing execution after return remain open.
+
 ## Check a linked interval
 
 [The ELF reader](../examples/phnum) calls `count_offset` from `phnum`.

@@ -112,6 +112,10 @@ const REST: &[(&str, &str)] = &[
     ),
     ("behavior/dispatch.rs", include_str!("behavior/dispatch.rs")),
     ("behavior/tree.rs", include_str!("behavior/tree.rs")),
+    (
+        "behavior/traversal.rs",
+        include_str!("behavior/traversal.rs"),
+    ),
     ("behavior/literals.rs", include_str!("behavior/literals.rs")),
     ("behavior/stack.rs", include_str!("behavior/stack.rs")),
     ("behavior.rs", include_str!("behavior.rs")),
@@ -239,6 +243,11 @@ const REST: &[(&str, &str)] = &[
     ),
     ("pack_mixed.thy", include_str!("../../proof/pack_mixed.thy")),
     ("pack_scan.thy", include_str!("../../proof/pack_scan.thy")),
+    ("traversal.thy", include_str!("../../proof/traversal.thy")),
+    (
+        "traversal_client.thy",
+        include_str!("../../proof/traversal_client.thy"),
+    ),
     ("pack_route.thy", include_str!("../../proof/pack_route.thy")),
     ("pack_edit.thy", include_str!("../../proof/pack_edit.thy")),
     (

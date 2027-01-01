@@ -14,6 +14,8 @@ class Lookup(window.Site):
     table: pipeline.Region
     residue: int
     predicate = "classified"
+    bindings = ("join_layout", "relocation", "run_span")
+    conclusion = "verified_lookup"
 
     @classmethod
     def select_table(cls, program, page, site, target):
@@ -83,6 +85,21 @@ define classified image =
 
         return policy, submit
 
+    def reading(self, text):
+        from author import lookup_sites
+
+        return lookup_sites.read_key(component.declared(text))
+
+    def edges(self, groups):
+        data = self.code.data
+        return (window.padding("earlier", data[:self.offset], groups),
+                window.padding("later", data[self.offset + self.size:], groups))
+
+    def result(self, head, key, checks):
+        from author import lookup_run
+
+        return lookup_run.conclude(self, head, key, checks)
+
     def produce_lookup(self, compiler, text, goal, checks, prover, imports, package):
         from author import lookup_run, lookup_sites, table_cells, table_law, window_piece
 
@@ -93,7 +110,7 @@ define classified image =
         steps = []
         head = 0
         if len(self.inputs) > 1:
-            read = lookup_sites.read_key(component.declared(text))
+            read = self.reading(text)
             if read is None or len(code) <= read.size:
                 raise Rejected("expected a lookup on a little-endian byte, halfword or word")
             head = read.size
@@ -114,10 +131,9 @@ define classified image =
                                          (key, address.dest, None), output, arithmetic, clobbers=self.clobbers))
         facts = table_cells.laws(data)
         cells, _ = prover.build("dictionary", [*imports, *steps], [facts.encode(), law.encode()])
-        bindings = ("join_layout", "relocation", "run_span")
-        helpers = [(pipeline.RULES / f"{part}.thy").read_bytes() for part in bindings]
+        helpers = [(pipeline.RULES / f"{part}.thy").read_bytes() for part in self.bindings]
         script = lookup_run.proof(self, name, checks, head, key, address)
-        result, _ = prover.build("lookup", [*imports, *steps, cells], [*helpers, script.encode()], "verified_lookup")
+        result, _ = prover.build("lookup", [*imports, *steps, cells], [*helpers, script.encode()], self.conclusion)
         (package / "body.bin").write_bytes(self.image)
         return (*steps, cells, result)
 
