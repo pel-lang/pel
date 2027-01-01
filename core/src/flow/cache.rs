@@ -31,6 +31,7 @@ const SEARCH: &[(&str, &str)] = &[
     ("scan.rs", include_str!("scan.rs")),
     ("signed.rs", include_str!("signed.rs")),
     ("solve.rs", include_str!("solve.rs")),
+    ("solve/byte_test.rs", include_str!("solve/byte_test.rs")),
     ("solve/digits.rs", include_str!("solve/digits.rs")),
     (
         "solve/digits/diagram.rs",
@@ -144,6 +145,14 @@ const REST: &[(&str, &str)] = &[
     ),
     ("proof/position.rs", include_str!("proof/position.rs")),
     ("proof/reduction.rs", include_str!("proof/reduction.rs")),
+    (
+        "proof/reduction/score.rs",
+        include_str!("proof/reduction/score.rs"),
+    ),
+    (
+        "proof/reduction/score/band.rs",
+        include_str!("proof/reduction/score/band.rs"),
+    ),
     ("proof/manner.rs", include_str!("proof/manner.rs")),
     ("proof/calm.rs", include_str!("proof/calm.rs")),
     ("proof/vector.rs", include_str!("proof/vector.rs")),
@@ -176,6 +185,13 @@ const REST: &[(&str, &str)] = &[
     ),
     ("foreign.thy", include_str!("../../proof/foreign.thy")),
     ("reductions.thy", include_str!("../../proof/reductions.thy")),
+    ("packed.thy", include_str!("../../proof/packed.thy")),
+    ("score_maps.thy", include_str!("../../proof/score_maps.thy")),
+    (
+        "score_bands.thy",
+        include_str!("../../proof/score_bands.thy"),
+    ),
+    ("scores.thy", include_str!("../../proof/scores.thy")),
     ("vectors.thy", include_str!("../../proof/vectors.thy")),
     ("halves.thy", include_str!("../../proof/halves.thy")),
     ("span.thy", include_str!("../../proof/span.thy")),

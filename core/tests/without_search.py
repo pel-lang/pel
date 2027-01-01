@@ -154,6 +154,136 @@ fn occurrences(data: &[u8], byte: u8) -> usize
                                "--program", app, "--json", status=1)
         self.assertFalse(json.loads(rejected.stdout)["accepted"])
 
+    def test_compound_byte_count_in_the_linked_function(self):
+        self.source.write_text("""pub fn whitespace(data: &[u8]) -> usize {
+    let mut n = 0;
+    for i in 0..data.len() {
+        let b = data[i];
+        if (9 <= b && b < 14) || b == 32 { n = n + 1; }
+    }
+    return n;
+}
+
+fn main() -> error with alloc {
+    let mut data = allocate[u8](256 + 17)?;
+    for i in 0..256 { data[i] = i; }
+    for i in 256..data.len() { data[i] = 32; }
+    if whitespace("") != 0 { return 1; }
+    if whitespace(data) != 6 + 17 { return 2; }
+    return 0;
+}
+""")
+        declaration = self.root / "expected.peli"
+        declaration.write_text("""spec fn counting(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        counting(s, n - 1) + if ((s[n - 1] >= 9 && s[n - 1] <= 13) || s[n - 1] == 32) { 1 } else { 0 }
+    }
+}
+fn whitespace(data: &[u8]) -> usize
+    stack 0
+    ensures result == counting(data, data.len());
+""")
+        for name, flags in (("ordinary", ["--without-search"]), ("simd", [])):
+            base = self.root / name
+            base.mkdir()
+            app, obj, proof = base / "app", base / "objects", base / "proof"
+            options = ("--keep-call", "whitespace", *flags)
+            self.invoke(PEL, "build", self.root, *options, "--objects", obj, "-o", app)
+            self.invoke(app)
+            result = self.invoke(PEL, "check", self.root, "whitespace", *options, "--exact-result",
+                                 "--out", proof, "--json")
+            report = json.loads(result.stdout)
+            self.assertEqual(report["program_status"], "open")
+            self.assertGreater(report["direct_branches"], 0)
+            self.assertTrue(report["component"]["accepted"])
+            words = struct.iter_unpack("<I", (proof / "body.bin").read_bytes())
+            opcodes = {word & 0xffe0fc00 for word, in words}
+            for opcode in (0x4e201c00, 0x4ea01c00):
+                self.assertEqual(opcode in opcodes, name == "simd")
+            verify = (PEL, "verify", proof, declaration, "--object", obj / "pel.program.o",
+                      "--program", app, "--json")
+            replay = json.loads(self.invoke(*verify, "--python").stdout)
+            self.assertTrue(replay["accepted"])
+            receipt = replay["receipt"]
+            self.assertTrue(receipt["Python"])
+            self.assertEqual(receipt["Replayed"], receipt["Steps"])
+            self.assertEqual(receipt["Linked"], report["component"]["receipt"]["Linked"])
+        declaration.write_text(declaration.read_text().replace("<= 13", "<= 12"))
+        rejected = json.loads(self.invoke(*verify, status=1).stdout)
+        self.assertFalse(rejected["accepted"])
+        self.assertIn("does not prove this contract", rejected["reason"])
+
+    def test_weighted_count_in_a_linked_program(self):
+        self.source.write_text("""pub fn escaped_len(data: &[u8]) -> usize
+    requires data.len() <= 65536
+{
+    let mut size = data.len();
+    for i in 0..data.len() {
+        let b = data[i];
+        if b == 34 || b == 39 { size = size + 5; }
+        else if b == 38 { size = size + 4; }
+        else if b == 60 || b == 62 { size = size + 3; }
+    }
+    return size;
+}
+
+fn main() -> error with alloc {
+    if escaped_len("x < y & z > w") != 23 { return 1; }
+    if escaped_len("'abc'") != 15 { return 2; }
+    let mut data = allocate[u8](256 + 17)?;
+    for i in 0..256 { data[i] = i; }
+    for i in 256..data.len() { data[i] = 34; }
+    if escaped_len(data) != 378 { return 3; }
+    return 0;
+}
+""")
+        policy = self.root / "expected.peli"
+        policy.write_text("""spec fn counting(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        counting(s, n - 1) +
+            if s[n - 1] == 34 { 5 }
+            else if s[n - 1] == 38 { 4 }
+            else if s[n - 1] == 39 { 5 }
+            else if s[n - 1] == 60 { 3 }
+            else if s[n - 1] == 62 { 3 }
+            else { 0 }
+    }
+}
+fn escaped_len(data: &[u8]) -> usize
+    stack 0
+    requires data.len() <= 65536
+    ensures data.len() + counting(data, data.len()) <= 18446744073709551615,
+        result == data.len() + counting(data, data.len());
+""")
+        for kind, flags in (("fast", []), ("plain", ["--without-search"])):
+            app = self.root / kind
+            obj = self.root / (kind + ".objects")
+            proof = self.root / (kind + ".proof")
+            args = ["--keep-call", "escaped_len", *flags]
+            self.invoke(PEL, "build", self.root, *args, "--objects", obj, "-o", app)
+            self.invoke(app)
+            check = self.invoke(PEL, "check", self.root, "escaped_len", "--exact-result",
+                                *args, "--out", proof, "--json")
+            report = json.loads(check.stdout)
+            self.assertGreater(report["direct_branches"], 0)
+            self.assertEqual(report["program_status"], "open")
+            self.assertEqual(report["declaration"], policy.read_text())
+            self.assertEqual(app.read_bytes(), (proof / "program").read_bytes())
+            words = struct.iter_unpack("<I", (proof / "body.bin").read_bytes())
+            lookup = any(word & 0xffe09c00 == 0x4e000000 for word, in words)
+            self.assertEqual(lookup, kind == "fast")
+            verify = [PEL, "verify", proof, policy, "--object", obj / "pel.program.o",
+                      "--program", app, "--json"]
+            answer = json.loads(self.invoke(*verify).stdout)
+            self.assertTrue(answer["accepted"])
+            self.assertEqual(answer["receipt"]["Linked"], report["component"]["receipt"]["Linked"])
+
+        source = self.source.read_text()
+        self.source.write_text(source.replace("    requires data.len() <= 65536\n", ""))
+        claim = self.invoke(PEL, "check", self.root, "escaped_len", "--exact-result",
+                            "--keep-call", "escaped_len", "--json", status=1)
+        self.assertIn(b"cannot exclude a trap", claim.stdout)
+
     def test_complement_count_is_checked_through_the_tail(self):
         self.source.write_text("""pub fn count(data: &[u8]) -> usize {
     let mut n = 7;

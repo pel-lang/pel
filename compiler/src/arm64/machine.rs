@@ -63,6 +63,13 @@ impl Probe {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ByteTest {
+    Compare(Cc, Arg),
+    Class(crate::range::scan::Mapping),
+    Prepared(crate::range::score::Score),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Expr {
     Probe(Probe),
     Bitmap {
@@ -74,8 +81,7 @@ pub enum Expr {
     },
     Tally {
         base: Arg,
-        key: Arg,
-        cc: Cc,
+        test: ByteTest,
         wide: bool,
     },
     Trailing(Arg),
@@ -160,9 +166,11 @@ impl Expr {
                 f(key);
                 f(weights);
             }
-            Self::Tally { base, key, .. } => {
+            Self::Tally { base, test, .. } => {
                 f(base);
-                f(key);
+                if let ByteTest::Compare(_, key) = test {
+                    f(key);
+                }
             }
             Self::Copy(a) | Self::Reverse(a, _) | Self::Trailing(a) | Self::Leading(a) => f(a),
             Self::Math(_, a, b) | Self::Flag(Test(_, a, b), _) => {

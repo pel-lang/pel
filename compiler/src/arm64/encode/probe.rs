@@ -1,4 +1,6 @@
+mod scores;
 use super::*;
+use crate::range::scan::Mapping;
 
 fn compare(cc: Cc, size: u32, masked: bool, a: u32, b: u32) -> u32 {
     let op = match cc {
@@ -13,6 +15,43 @@ fn compare(cc: Cc, size: u32, masked: bool, a: u32, b: u32) -> u32 {
         (a, b)
     };
     op | m << 16 | n << 5 | a
+}
+
+fn immediate(byte: u8) -> u32 {
+    splat(byte, 20)
+}
+
+fn splat(byte: u8, v: u32) -> u32 {
+    let n = u32::from(byte);
+    0x4f00e400 | (n >> 5) << 16 | (n & 31) << 5 | v
+}
+
+fn classify(plan: crate::range::pattern::Pattern, groups: u32, emit: &mut impl FnMut(u32)) {
+    let mut terms = plan.intervals().peekable();
+    let mut first = true;
+    while let Some(((cc, key), end)) = terms.next() {
+        let last = terms.peek().is_none();
+        emit(immediate(key));
+        if let Some(hi) = end {
+            emit(immediate(hi) + 1);
+        }
+        for j in 0..groups {
+            let input = 16 + j;
+            let saved = 24 + j;
+            let result = if last { input } else { saved };
+            let part = if first { result } else { 22 };
+            let dest = if end.is_some() { 23 } else { part };
+            emit(compare(cc, 0, true, input, 20) & !31 | dest);
+            if end.is_some() {
+                emit(compare(Cc::Ls, 0, true, input, 21) & !31 | 22);
+                emit(0x4e201c00 | 22 << 16 | 23 << 5 | part);
+            }
+            if !first {
+                emit(0x4ea01c00 | part << 16 | saved << 5 | result);
+            }
+        }
+        first = false;
+    }
 }
 
 impl Emit<'_> {
@@ -56,18 +95,15 @@ impl Emit<'_> {
         &mut self,
         d: u32,
         base: Arg,
-        key: Arg,
+        test: ByteTest,
         weights: Option<Arg>,
-        cc: Cc,
         wide: bool,
     ) {
         let p = self.read(base, 12);
-        let needle = match key {
-            Num(n) if n <= 255 => {
-                let n = n as u32;
-                0x4f00e400 | (n >> 5) << 16 | (n & 31) << 5 | 20
-            }
-            _ => 0x4e010c00 | self.read(key, 13) << 5 | 20,
+        let needle = match test {
+            ByteTest::Compare(_, Num(n)) if n <= 255 => immediate(n as u8),
+            ByteTest::Compare(_, key) => 0x4e010c00 | self.read(key, 13) << 5 | 20,
+            ByteTest::Class(_) | ByteTest::Prepared(_) => 0,
         };
         let w = weights.map(|x| self.read(x, 14));
         let mut emit = |word| self.put(word, Effect::Boundary);
@@ -79,13 +115,31 @@ impl Emit<'_> {
             emit(0x3dc00000 | p << 5 | 16);
             1
         };
-        emit(needle);
-        if let Some(w) = w {
-            emit(0x4e080c00 | w << 5 | 21);
-        }
-        for v in 16..16 + groups {
-            emit(compare(cc, 0, true, v, 20));
-        }
+        let inverted = match test {
+            ByteTest::Compare(cc, _) => {
+                emit(needle);
+                if let Some(w) = w {
+                    emit(0x4e080c00 | w << 5 | 21);
+                }
+                for v in 16..16 + groups {
+                    emit(compare(cc, 0, true, v, 20));
+                }
+                cc == Cc::Ne
+            }
+            ByteTest::Class(Mapping::Score(plan)) | ByteTest::Prepared(plan) => {
+                debug_assert!(w.is_none());
+                if matches!(test, ByteTest::Class(_)) {
+                    self.score_rows(plan);
+                }
+                self.scores(d, plan, groups);
+                return;
+            }
+            ByteTest::Class(Mapping::Pattern(plan)) => {
+                debug_assert!(w.is_none());
+                classify(plan, groups, &mut emit);
+                plan.inverted
+            }
+        };
         if weights.is_none() {
             if wide {
                 emit(0x4e318610);
@@ -95,14 +149,14 @@ impl Emit<'_> {
             emit(0x6e20ba10);
             emit(0x4e31ba10);
             emit(0x0e013e00 | d);
-            if cc == Cc::Ne {
+            if inverted {
                 emit(0xd2800000 | (16 * groups) << 5 | 13);
                 emit(0xcb000000 | d << 16 | 13 << 5 | d);
             }
             return;
         }
         for v in 16..16 + groups {
-            let op = if cc == Cc::Ne { 0x4e601c00 } else { 0x4e201c00 };
+            let op = if inverted { 0x4e601c00 } else { 0x4e201c00 };
             emit(op | v << 16 | 21 << 5 | v);
         }
         let pairs = |a: u32, b: u32| 0x4e20bc00 | b << 16 | a << 5 | a;

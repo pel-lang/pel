@@ -50,6 +50,18 @@ qed
 
 define counts_hits (f:num -> num) (p:num -> bool) = f 0 = 0 /\ (!i. f (i + 1) = (if p i then f i + 1 else f i));
 
+theorem and_choice: !(p:bool) (q:bool) (a:num) b.
+  (if p /\ q then a else b) = (if p then (if q then a else b) else b)
+proof intro; cases "p:bool" >> { cases "q:bool" >> { simp [h1, h2] } } qed
+
+theorem or_choice: !(p:bool) (q:bool) (a:num) b.
+  (if p \/ q then a else b) = (if p then a else (if q then a else b))
+proof intro; cases "p:bool" >> { cases "q:bool" >> { simp [h1, h2] } } qed
+
+theorem not_choice: !(p:bool) (a:num) b.
+  (if ~p then a else b) = (if p then b else a)
+proof intro; cases "p:bool" >> { simp [h1] } qed
+
 theorem equal_choice: !(a:num) b (x:num) y. (if a = b then x else y) = (if b = a then x else y)
 proof
   intro; cases "a = b"
@@ -139,6 +151,30 @@ proof
   { apply at_least "0" "1" "256" { simp [pow2_num] } { simp [pow2_num] } { arith } }
   have top "DIFF 256 1 = 255" { diffs; arith }
   rewrite [e, h2, h3, top]
+qed
+
+theorem block_and: !a b (p:bool) (q:bool) i. i < 16 ==>
+  lane_at 0 a i 0 = (if p then 255 else 0) ==> lane_at 0 b i 0 = (if q then 255 else 0) ==>
+  lane_at 0 (lane_and 0 a b 0) i 0 = (if p /\ q then 255 else 0)
+proof
+  intro
+  have e "lane_at 0 (lane_and 0 a b 0) i 0 = BAND (lane_at 0 a i 0) (lane_at 0 b i 0)"
+  { apply at_and "0" "1" "256" { simp [pow2_num] } { simp [pow2_num] } { arith } { arith } }
+  have all "BAND 0 0 = 0 /\ BAND 0 255 = 0 /\ BAND 255 0 = 0 /\ BAND 255 255 = 255"
+  { apply full_and "0" { arith } { simp [pow2_num] } }
+  rewrite [e, h2, h3]; cases "p:bool" >> { cases "q:bool" >> { simp [h4, h5, all] } }
+qed
+
+theorem block_or: !a b (p:bool) (q:bool) i. i < 16 ==>
+  lane_at 0 a i 0 = (if p then 255 else 0) ==> lane_at 0 b i 0 = (if q then 255 else 0) ==>
+  lane_at 0 (lane_or 0 a b 0) i 0 = (if p \/ q then 255 else 0)
+proof
+  intro
+  have e "lane_at 0 (lane_or 0 a b 0) i 0 = BOR (lane_at 0 a i 0) (lane_at 0 b i 0)"
+  { apply at_or "0" "1" "256" { simp [pow2_num] } { simp [pow2_num] } { arith } { arith } }
+  have all "BOR 0 0 = 0 /\ BOR 0 255 = 255 /\ BOR 255 0 = 255 /\ BOR 255 255 = 255"
+  { apply full_or "0" { arith } { simp [pow2_num] } }
+  rewrite [e, h2, h3]; cases "p:bool" >> { cases "q:bool" >> { simp [h4, h5, all] } }
 qed
 
 theorem count_window: !v f p n m. counts_hits f p ==> n + 16 = m ==>

@@ -1,8 +1,9 @@
 use super::super::super::machine::*;
 use super::super::{single, target, Location, Writer};
-use super::{Other, Position, Scan};
-use crate::ir::{End, Op, Slot, Value};
+use super::{Class, Other, Position, Scan};
+use crate::ir::{End, Iteration, Op, Slot, Value};
 use crate::range::increment::counter;
+use crate::range::scan::Mapping;
 use crate::range::transfer::Scalar;
 use crate::tree::Type;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,11 +11,16 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Plan {
     base: Arg,
     length: Arg,
-    key: Arg,
-    action: Label,
-    current: Value,
+    test: ByteTest,
+    in_bounds: bool,
+    guard_key: bool,
     outputs: BTreeSet<Slot>,
-    tally: Option<(Slot, bool)>,
+    action: Action,
+}
+
+enum Action {
+    Count(Slot, bool),
+    Visit(Label, Value),
 }
 
 fn has_tally_room(body: &Body, mut initial: Arg) -> bool {
@@ -47,7 +53,6 @@ enum Work {
 struct Windows {
     resume: Reg,
     high: Arg,
-    cc: Cc,
     work: Work,
 }
 
@@ -154,15 +159,19 @@ impl Writer<'_, '_> {
             }
             outputs.insert(p);
         }
-        let tally = counter(g, action, it.next);
+        let action = match counter(g, action, it.next) {
+            Some((slot, checked)) => Action::Count(slot, checked),
+            None => Action::Visit(action, current),
+        };
         Some(Plan {
             base,
             length,
-            key,
+            test: ByteTest::Compare(scan.active, key),
+            in_bounds: scan.left.in_bounds,
+            guard_key: changing
+                .is_some_and(|p| !outputs.is_empty() || g.places[p].ty.maximum() > 255),
             action,
-            current,
             outputs,
-            tally,
         })
     }
 
@@ -181,14 +190,11 @@ impl Writer<'_, '_> {
         self.b.at = from;
         self.guard(Test(Cc::Lo, Var(resume), bound), rest);
         let base = self.b.index(plan.base, Var(resume), 1);
-        let key = plan.key;
-        let cc = windows.cc;
         match &windows.work {
             Work::Add(p) => {
                 let hits = self.b.value(Expr::Tally {
                     base,
-                    key,
-                    cc,
+                    test: plan.test,
                     wide,
                 });
                 let old = self.read(*p)[0];
@@ -199,6 +205,9 @@ impl Writer<'_, '_> {
                 self.b.end(Exit::Jump(from));
             }
             Work::Act(w) => {
+                let ByteTest::Compare(cc, key) = plan.test else {
+                    unreachable!()
+                };
                 self.b.set(
                     w.bits,
                     Expr::Bitmap {
@@ -224,13 +233,54 @@ impl Writer<'_, '_> {
         let Some(plan) = self.event_plan(scan, fallback) else {
             return false;
         };
-        let it = scan.iteration;
+        self.windows(scan.iteration, plan, fallback);
+        true
+    }
+
+    pub(in crate::arm64::lower) fn count_class(&mut self, class: Class, head: Label) -> bool {
+        let it = class.iteration;
+        let p = class.slot;
+        let Location::Local([base, length]) = self.locations[class.input.at.storage] else {
+            return false;
+        };
+        let Some(first) = self.g.blocks[head].steps.first() else {
+            return false;
+        };
+        if head <= it.enter
+            || self.continuations.contains_key(&head)
+            || !matches!(self.locations[it.cursor], Location::Local(_))
+            || !matches!(self.locations[p], Location::Local(_))
+            || p == it.cursor
+            || !matches!(self.g.blocks[head].end, End::Branch(_, yes, _) if yes == it.first)
+            || !matches!(first.op, Op::Load(q) if q == it.cursor)
+            || !matches!(self.g.blocks[it.next].end, End::Jump(to) if to == head)
+        {
+            return false;
+        }
+        let plan = Plan {
+            base,
+            length,
+            test: ByteTest::Class(class.map),
+            in_bounds: class.input.in_bounds,
+            guard_key: false,
+            action: Action::Count(p, class.checked),
+            outputs: BTreeSet::new(),
+        };
+        self.windows(it, plan, head);
+        true
+    }
+
+    fn windows(&mut self, it: Iteration, plan: Plan, fallback: Label) {
         let (lo, hi) = (self.v(it.low), self.v(it.high));
-        let check_total = plan
-            .tally
-            .filter(|&(_, checked)| checked)
-            .map(|(p, _)| self.read(p)[0])
-            .filter(|&initial| !has_tally_room(&self.b, initial));
+        let maximum = match plan.test {
+            ByteTest::Class(Mapping::Score(score)) => u64::from(score.maximum),
+            _ => 1,
+        };
+        let check_total = match plan.action {
+            Action::Count(p, true) => Some(self.read(p)[0]),
+            _ => None,
+        }
+        .filter(|&initial| maximum != 1 || !has_tally_room(&self.b, initial));
         let head = fallback;
         let fallback = self.b.block();
         let allowed = self.b.reg();
@@ -241,12 +291,14 @@ impl Writer<'_, '_> {
             let span = self.b.math(Alu::Sub, hi, lo);
             self.guard(Test(Cc::Hs, span, Num(16)), fallback);
         }
-        if !scan.left.in_bounds {
+        if !plan.in_bounds {
             self.guard(Test(Cc::Ls, hi, plan.length), fallback);
         }
-        if matches!(scan.right, Other::Scalar(Scalar::Slot(p)) if !read_only || self.g.places[p].ty.maximum() > 255)
-        {
-            self.guard(Test(Cc::Ls, plan.key, Num(255)), fallback);
+        if plan.guard_key {
+            let ByteTest::Compare(_, key) = plan.test else {
+                unreachable!()
+            };
+            self.guard(Test(Cc::Ls, key, Num(255)), fallback);
         }
         for &p in &plan.outputs {
             let [out, n] = self.read(p);
@@ -268,17 +320,23 @@ impl Writer<'_, '_> {
         }
         if let Some(current) = check_total {
             let span = self.b.math(Alu::Sub, hi, lo);
-            let remaining = self.b.math(Alu::Sub, Num(u64::MAX), span);
-            self.guard(Test(Cc::Ls, current, remaining), fallback);
+            if maximum == 1 {
+                let remaining = self.b.math(Alu::Sub, Num(u64::MAX), span);
+                self.guard(Test(Cc::Ls, current, remaining), fallback);
+            } else {
+                let remaining = self.b.math(Alu::Sub, Num(u64::MAX), current);
+                let capacity = self.b.math(Alu::Div, remaining, Num(maximum));
+                self.guard(Test(Cc::Ls, span, capacity), fallback);
+            }
         }
         self.b.set(allowed, Expr::Copy(hi));
         self.b.end(Exit::Jump(fallback));
         self.b.at = fallback;
         let resume = self.b.reg();
         self.b.set(resume, Expr::Copy(lo));
-        let work = match plan.tally {
-            Some((p, _)) => Work::Add(p),
-            None => {
+        let work = match plan.action {
+            Action::Count(p, _) => Work::Add(p),
+            Action::Visit(_, _) => {
                 let bits = self.b.reg();
                 let origin = self.b.reg();
                 self.b.set(bits, Expr::Copy(Num(0)));
@@ -295,7 +353,6 @@ impl Writer<'_, '_> {
         let windows = Windows {
             resume,
             high: Var(allowed),
-            cc: scan.active,
             work,
         };
         let rest = self.b.block();
@@ -304,7 +361,7 @@ impl Writer<'_, '_> {
         self.b.end(Exit::Jump(full));
         self.b.at = rest;
         self.store(it.cursor, single(Var(resume)));
-        if let Work::Act(w) = windows.work {
+        if let (Work::Act(w), Action::Visit(action, current)) = (windows.work, plan.action) {
             let scalar = self.b.block();
             self.continuations.insert(head, scalar);
             self.b
@@ -315,14 +372,12 @@ impl Writer<'_, '_> {
             let least = self.b.value(Expr::Trailing(Var(w.bits)));
             let position = self.b.math(Alu::Add, Var(w.origin), least);
             self.store(it.cursor, single(position));
-            self.b
-                .set(target(self.v(plan.current)), Expr::Copy(position));
+            self.b.set(target(self.v(current)), Expr::Copy(position));
             let clear = self.b.math(Alu::Sub, Var(w.bits), Num(1));
             self.b.set(w.bits, Expr::Math(Alu::And, Var(w.bits), clear));
-            self.b.end(Exit::Jump(plan.action));
+            self.b.end(Exit::Jump(action));
         } else {
             self.b.end(Exit::Jump(head));
         }
-        true
     }
 }

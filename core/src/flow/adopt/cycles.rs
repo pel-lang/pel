@@ -4,7 +4,8 @@ use super::*;
 struct Prefix {
     function: usize,
     list: usize,
-    seed: u64,
+    seed: Option<Term>,
+    rate: u64,
 }
 
 impl Prefix {
@@ -22,8 +23,9 @@ impl Prefix {
                 _ => return None,
             };
             let (term, seed) = match flow.node(term) {
-                Node::Add(a, b) => (a, flow.number(b)?),
-                _ => (term, 0),
+                Node::Add(a, b) if matches!(flow.node(b), Node::Spec(..)) => (b, Some(a)),
+                Node::Add(a, b) => (a, Some(b)),
+                _ => (term, None),
             };
             let Node::Spec(function, list) = flow.node(term) else {
                 return None;
@@ -40,6 +42,29 @@ impl Prefix {
                     Actual::Scalar(_) => 1,
                 })
                 .sum();
+            if seed.is_some_and(|x| x != *n && flow.number(x).is_none()) {
+                return None;
+            }
+            let rate = flow.specs[function]
+                .step
+                .terms()
+                .into_iter()
+                .filter_map(|x| {
+                    let Node::Add(a, b) = flow.node(x) else {
+                        return None;
+                    };
+                    match (flow.node(a), flow.node(b)) {
+                        (Node::Spec(k, _), Node::Num(n)) | (Node::Num(n), Node::Spec(k, _))
+                            if k == function =>
+                        {
+                            Some(n)
+                        }
+                        _ => None,
+                    }
+                })
+                .max()
+                .unwrap_or(1)
+                .max(1);
             (index == width
                 && others
                     .iter()
@@ -48,6 +73,7 @@ impl Prefix {
                 function,
                 list,
                 seed,
+                rate,
             })
         })
     }
@@ -57,11 +83,9 @@ impl Prefix {
         *args.last_mut().unwrap() = Actual::Scalar(cursor);
         let list = flow.list(args);
         let value = flow.term(Node::Spec(self.function, list));
-        let seed = flow.constant(self.seed);
-        if self.seed == 0 {
-            value
-        } else {
-            flow.term(Node::Add(value, seed))
+        match self.seed {
+            Some(seed) => flow.term(Node::Add(value, seed)),
+            None => value,
         }
     }
 }
@@ -153,8 +177,7 @@ impl Walk<'_> {
                     return None;
                 }
                 let total = *registers.iter().find(|&&r| r != cursor)?;
-                let rate = paces(cycle.iter().map(|&i| self.steps[i]));
-                let stride = u64::try_from(*rate.get(&cursor)?).ok().filter(|&n| n > 0)?;
+                let stride = self.stride(head, &cycle, cursor)?;
                 return Some(Scan {
                     registers: vec![cursor, total],
                     fold: Some((stop, stride)),
@@ -297,9 +320,20 @@ impl Walk<'_> {
                     return Err(Wrong::Not("expected a single reduction input".into()));
                 };
                 let room = self.flow.extent(buffer.region);
-                let seed = self.flow.constant(prefix.seed);
-                let top = self.flow.term(Node::Add(seed, p));
-                let ceiling = self.flow.constant((TOP - 1).saturating_add(prefix.seed));
+                let seed = prefix.seed.unwrap_or_else(|| self.flow.constant(0));
+                let rate = self.flow.constant(prefix.rate);
+                let distance = if prefix.rate == 1 {
+                    p
+                } else {
+                    self.flow.term(Node::Mul(p, rate))
+                };
+                let top = self.flow.term(Node::Add(seed, distance));
+                let fixed = self.flow.number(seed);
+                let ceiling = self.flow.constant(
+                    (TOP - 1)
+                        .saturating_mul(prefix.rate)
+                        .saturating_add(fixed.unwrap_or(TOP - 1)),
+                );
                 facts.push(Fact(p, Cmp::Le, room));
                 facts.push(Fact(terms[1], Cmp::Le, top));
                 facts.push(Fact(terms[1], Cmp::Le, ceiling));
@@ -313,8 +347,8 @@ impl Walk<'_> {
                         guards: vec![Fact(bound, Cmp::Gt, zero)],
                         goal: Fact(limit, Cmp::Le, room),
                     });
-                    if prefix.seed > TOP {
-                        let room = (u64::MAX - prefix.seed).saturating_sub(stride - 1);
+                    if let Some(seed) = fixed.filter(|&x| x > TOP) {
+                        let room = ((u64::MAX - seed) / prefix.rate).saturating_sub(stride - 1);
                         let ceiling = self.flow.constant(room);
                         facts.push(Fact(bound, Cmp::Le, ceiling));
                     }

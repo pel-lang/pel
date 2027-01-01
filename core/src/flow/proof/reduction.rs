@@ -1,3 +1,4 @@
+pub(super) mod score;
 use super::{plain, Claim, Fact, Flow, Known, Node, Slot, Term};
 use crate::arm::{Insn, Vector};
 use crate::flow::act::Act;
@@ -6,11 +7,12 @@ use crate::model::{Cmp, Region, Signature, Size};
 pub(super) const RULES: &str = include_str!("../../../proof/reductions.thy");
 
 pub(super) fn needed(flow: &Flow, code: &super::Code) -> bool {
-    !flow.specs.is_empty()
-        && code
-            .flat
-            .iter()
-            .any(|op| matches!(op, Insn::Vector(Vector::AddAcross(Size::Byte, ..))))
+    score::needed(flow, code)
+        || !flow.specs.is_empty()
+            && code
+                .flat
+                .iter()
+                .any(|op| matches!(op, Insn::Vector(Vector::AddAcross(Size::Byte, ..))))
 }
 
 struct Counter<'a> {
@@ -56,6 +58,11 @@ impl Counter<'_> {
         }
     }
 
+    fn byte(region: Region, index: &str) -> String {
+        let base = plain(Slot::Arg(region.0));
+        format!("h ({base} + {index})")
+    }
+
     fn read(&self, region: Region, at: u64) -> (String, String) {
         let base = plain(Slot::Arg(region.0));
         let len = self.signature.room(region);
@@ -71,7 +78,7 @@ impl Counter<'_> {
               {{ apply lane_get "{base}" "{len}" >> {{ assumption | arith }} }}
               {simplify}assumption"#
         );
-        (format!("h ({base} + j)"), step)
+        (Self::byte(region, "j"), step)
     }
 
     fn operand(&self, x: Term, offset: &mut Option<u64>) -> Option<(String, String)> {
@@ -96,6 +103,43 @@ impl Counter<'_> {
         }
     }
 
+    fn mask(
+        &self,
+        x: Term,
+        offset: &mut Option<u64>,
+        fuel: &mut usize,
+    ) -> Option<(String, String)> {
+        *fuel = fuel.checked_sub(1)?;
+        let Node::Lane(op, Size::Byte, [a, b, _]) = self.flow.node(x) else {
+            return None;
+        };
+        if matches!(op, Act::And | Act::Or) {
+            let (left, first) = self.mask(a, offset, fuel)?;
+            let (right, second) = self.mask(b, offset, fuel)?;
+            let (rule, connective) = if op == Act::And {
+                ("and", r"/\")
+            } else {
+                ("or", r"\/")
+            };
+            return Some((
+                format!("({left}) {connective} ({right})"),
+                format!("apply block_{rule} {{ assumption }} {{ {first} }} {{ {second} }}"),
+            ));
+        }
+        let (lhs, first) = self.operand(a, offset)?;
+        let (rhs, second) = self.operand(b, offset)?;
+        let (rule, test) = match op {
+            Act::Equal => ("equal", format!("{lhs} = {rhs}")),
+            Act::Above => ("above", format!("{rhs} < {lhs}")),
+            Act::Least => ("least", format!("{rhs} <= {lhs}")),
+            _ => return None,
+        };
+        Some((
+            test,
+            format!("apply block_{rule} {{ assumption }} {{ {first} }} {{ {second} }}"),
+        ))
+    }
+
     fn part(&mut self, x: Term) -> Option<Range> {
         self.blocks = self.blocks.checked_sub(1)?;
         let Node::Lane(op, Size::Byte, [a, b, _]) = self.flow.node(x) else {
@@ -111,14 +155,7 @@ impl Counter<'_> {
             });
         }
         let mut offset = None;
-        let (lhs, first) = self.operand(a, &mut offset)?;
-        let (rhs, second) = self.operand(b, &mut offset)?;
-        let (rule, test) = match op {
-            Act::Equal => ("equal", format!("{lhs} = {rhs}")),
-            Act::Above => ("above", format!("{rhs} < {lhs}")),
-            Act::Least => ("least", format!("{rhs} <= {lhs}")),
-            _ => return None,
-        };
+        let (test, proof) = self.mask(x, &mut offset, &mut 31)?;
         if self.predicate.get_or_insert_with(|| test.clone()) != &test {
             return None;
         }
@@ -135,7 +172,7 @@ impl Counter<'_> {
             proof: format!(
                 r#"apply count_window "{v}" "\j. {f}" "\j. {test}" "{from}" "{to}"
           {{ assumption }} {{ arith }}
-          {{ intro; apply block_{rule} {{ assumption }} {{ {first} }} {{ {second} }} }}"#
+          {{ intro; {proof} }}"#
             ),
         })
     }
@@ -182,7 +219,8 @@ fn carried(flow: &Flow, known: &Known, total: Term) -> Option<Term> {
                 return None;
             };
             let term = match flow.node(value) {
-                Node::Add(a, b) if flow.number(b).is_some() => a,
+                Node::Add(a, _) if matches!(flow.node(a), Node::Spec(..)) => a,
+                Node::Add(_, b) if matches!(flow.node(b), Node::Spec(..)) => b,
                 _ => value,
             };
             matches!(flow.node(term), Node::Spec(..)).then_some(term)
@@ -204,6 +242,9 @@ pub(super) fn proof(
         Node::Wrap(x) => x,
         _ => result,
     };
+    if let Some(proof) = score::score(flow, signature, known, value, op) {
+        return Some(proof);
+    }
     let ((mask, width), summary, step) = match flow.node(value) {
         Node::Add(a, b) if matches!(op, Cmp::Eq | Cmp::Le) => {
             let (mask, total) = increment(flow, b)
@@ -257,7 +298,7 @@ pub(super) fn proof(
     let Range { start, end, proof } = range;
     let mut tally = format!(
         r#"  have tally "counts_hits (\j. {claimed}) (\j. {predicate})"
-  {{ unfold [counts_hits_def]; split >> {{ intro; rewrite [{name}_unfold] >> {{ apply equal_choice }} }} }}"#
+  {{ unfold [counts_hits_def]; split >> {{ intro; rewrite [{name}_unfold, and_choice, or_choice, not_choice] >> {{ apply equal_choice }} }} }}"#
     );
     if step {
         let sum = format!("MOD (lane_sum 0 (lane_sub 0 (lane_spread 0 0 0 0) {mask} 0) 0 0) 256");

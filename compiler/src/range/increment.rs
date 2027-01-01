@@ -13,11 +13,11 @@ pub(crate) struct Addition<'a> {
 
 impl<'a> Addition<'a> {
     pub fn at(g: &'a Graph, action: Label, next: Label) -> Option<Self> {
-        let block = &g.blocks[action];
+        let block = g.blocks.get(action)?;
         let (prefix, sum, bind, to, overflow) = match block.end {
             End::Branch(test, pass, fail) => {
                 let sum = checked_success(block, test)?;
-                let success = &g.blocks[pass];
+                let success = g.blocks.get(pass)?;
                 let ([bind], End::Jump(to)) = (success.steps.as_slice(), success.end) else {
                     return None;
                 };
@@ -53,8 +53,8 @@ impl<'a> Addition<'a> {
             || bind.error.is_some()
             || bind.value.is_some()
             || sum.value != Some(result)
-            || g.regs[result].ty != WORD
-            || g.places[slot].ty != WORD
+            || g.regs.get(result)?.ty != WORD
+            || g.places.get(slot)?.ty != WORD
             || !skips(g, to, next)
         {
             return None;
@@ -67,27 +67,41 @@ impl<'a> Addition<'a> {
         })
     }
 
+    fn amount(&self, read: impl Fn(Value) -> Option<Scalar>) -> Option<u64> {
+        match self.operands.map(read) {
+            [Some(Scalar::Literal(n)), Some(Scalar::Slot(p))]
+            | [Some(Scalar::Slot(p)), Some(Scalar::Literal(n))]
+                if p == self.slot =>
+            {
+                Some(n)
+            }
+            _ => None,
+        }
+    }
+
     pub fn by_one(&self, read: impl Fn(Value) -> Option<Scalar>) -> bool {
-        matches!(self.operands.map(read),
-            [Some(Scalar::Literal(1)), Some(Scalar::Slot(p))]
-            | [Some(Scalar::Slot(p)), Some(Scalar::Literal(1))] if p == self.slot)
+        self.amount(read) == Some(1)
     }
 }
 
-pub(crate) fn counter(g: &Graph, action: Label, next: Label) -> Option<(Slot, bool)> {
-    let update = Addition::at(g, action, next)?;
-    let mut locals = BTreeMap::new();
+pub(super) fn increment(
+    g: &Graph,
+    update: &Addition<'_>,
+    locals: &mut BTreeSet<Slot>,
+    maximum: u8,
+) -> Option<u8> {
+    let mut bindings = BTreeMap::new();
     let mut values = BTreeMap::new();
     for s in update.prefix {
         if s.error.is_some() {
             return None;
         }
         let value = match s.op {
-            Op::Constant(1) => Scalar::Literal(1),
+            Op::Constant(n) if n > 0 && n <= u64::from(maximum) => Scalar::Literal(n),
             Op::Load(p) if p == update.slot => Scalar::Slot(p),
-            Op::Load(p) => *locals.get(&p)?,
+            Op::Load(p) => *bindings.get(&p)?,
             Op::Bind(p, v) => {
-                let local = &g.places[p];
+                let local = g.places.get(p)?;
                 if p == update.slot
                     || p < g.sig.inputs.len()
                     || local.mutable
@@ -97,34 +111,27 @@ pub(crate) fn counter(g: &Graph, action: Label, next: Label) -> Option<(Slot, bo
                     || local.home.is_some()
                     || local.reborrow.is_some()
                     || s.value.is_some()
-                    || locals.insert(p, *values.get(&v)?).is_some()
+                    || !locals.insert(p)
                 {
                     return None;
                 }
+                bindings.insert(p, *values.get(&v)?);
                 continue;
             }
             _ => return None,
         };
         let v = s.value?;
-        if g.regs[v].ty != WORD || values.insert(v, value).is_some() {
+        if g.regs.get(v)?.ty != WORD || values.insert(v, value).is_some() {
             return None;
         }
     }
-    if !update.by_one(|v| values.get(&v).copied()) {
-        return None;
-    }
-    if escapes(g, action, &locals, update.overflow) {
-        return None;
-    }
-    Some((update.slot, update.overflow.is_some()))
+    u8::try_from(update.amount(|v| values.get(&v).copied())?).ok()
 }
 
-fn escapes(
-    g: &Graph,
-    action: Label,
-    locals: &BTreeMap<Slot, Scalar>,
-    overflow: Option<(Label, Value)>,
-) -> bool {
+pub(crate) fn counter(g: &Graph, action: Label, next: Label) -> Option<(Slot, bool)> {
+    let update = Addition::at(g, action, next)?;
+    let mut locals = BTreeSet::new();
+    increment(g, &update, &mut locals, 1)?;
     let block = &g.blocks[action];
     let pass = match block.end {
         End::Branch(_, pass, _) => Some(pass),
@@ -135,7 +142,25 @@ fn escapes(
         .iter()
         .flat_map(|step| step.value.into_iter().chain(step.error))
         .collect();
-    let slot = |p| locals.contains_key(&p);
+    if escapes(
+        g,
+        |p| locals.contains(&p),
+        &values,
+        |i| i == action || Some(i) == pass,
+        |i, v| Some((i, v)) == update.overflow,
+    ) {
+        return None;
+    }
+    Some((update.slot, update.overflow.is_some()))
+}
+
+pub(super) fn escapes(
+    g: &Graph,
+    slot: impl Fn(Slot) -> bool + Copy,
+    values: &BTreeSet<Value>,
+    inside: impl Fn(Label) -> bool,
+    failure: impl Fn(Label, Value) -> bool,
+) -> bool {
     let value = |v| values.contains(&v);
     if g.places.iter().any(|p| {
         p.parent.is_some_and(slot)
@@ -146,15 +171,16 @@ fn escapes(
         return true;
     }
     g.blocks.iter().enumerate().any(|(i, b)| {
-        if i == action || Some(i) == pass {
+        if inside(i) {
             return false;
         }
-        let used = match b.end {
-            End::Fail(v) => value(v) && Some((i, v)) != overflow,
-            End::Branch(v, ..) => value(v),
-            End::Return(v, e) => v.is_some_and(value) || e.is_some_and(value),
-            End::Open | End::Jump(_) => false,
-        };
+        let used = b.unwind.is_some_and(slot)
+            || match b.end {
+                End::Fail(v) => value(v) && !failure(i, v),
+                End::Branch(v, ..) => value(v),
+                End::Return(v, e) => v.is_some_and(value) || e.is_some_and(value),
+                End::Open | End::Jump(_) => false,
+            };
         used || b.steps.iter().any(|s| match &s.op {
             Op::Constant(_) | Op::Bytes(_) => false,
             Op::Load(p)

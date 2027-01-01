@@ -2,7 +2,7 @@ use super::{place, touched, Simulation, Writer, TRY};
 use crate::arm::{Double, Insn, Reg, Single, Trio, Vector, SLOT};
 use crate::contract::address;
 use crate::flow::act::Act;
-use crate::flow::solve::lane::masked;
+use crate::flow::solve::lane::{limited, masked};
 use crate::flow::{plain, Node, Term};
 use crate::model::Size;
 use std::fmt::Write;
@@ -47,6 +47,23 @@ impl Trio {
 }
 
 impl Writer<'_> {
+    pub(super) fn derived_lane(&self, answer: &[Term]) -> Option<String> {
+        let test = self.law.derived?;
+        let crate::model::Value::Num(limit) = self.law.value(test.2) else {
+            return None;
+        };
+        let &[x] = answer else {
+            return None;
+        };
+        let Node::Lane(act @ (Act::At | Act::Sum), size, _) = self.flow.node(x) else {
+            return None;
+        };
+        if !test.1.test(act.most(size), u128::from(limit)) {
+            return None;
+        }
+        limited(self.flow, x)
+    }
+
     pub(super) fn seat(&self, state: &str, x: Term, r: Reg) -> (String, String) {
         let value = self.flow.show(x, &plain);
         match self.flow.wide.contains(&x) {
@@ -96,9 +113,12 @@ impl Writer<'_> {
             (Vector::Right(size, d, n, k), Some(x)) => {
                 self.shifted(m, at, x, (size, k, false), [d, n])
             }
-            (Vector::Largest(size, d, n) | Vector::AddAcross(size, d, n), Some(x)) => {
-                self.reduction(m, at, x, size, [d, n])
-            }
+            (
+                Vector::Largest(size, d, n)
+                | Vector::AddAcross(size, d, n)
+                | Vector::Sum(size, d, n),
+                Some(x),
+            ) => self.reduction(m, at, x, size, [d, n]),
             (Vector::Take(size, d, n, k), Some(x)) => self.taken(m, at, x, (size, k), [d, n]),
             (Vector::Three(Trio::Or, Size::Byte, d, n, r), None) if n == r => {
                 self.doubled(m, at, d, n)
@@ -390,25 +410,31 @@ impl Writer<'_> {
         let Node::Lane(Act::Join, Size::Double, [low, ..]) = self.flow.node(x) else {
             return Err(crate::VECTORS.into());
         };
-        let (v, step, limit, proof) = match self.flow.node(low) {
-            Node::Lane(Act::Largest, _, [v, ..]) => (v, "step_largest", String::new(), ""),
+        let (v, step, limit) = match self.flow.node(low) {
+            Node::Lane(Act::Largest, _, [v, ..]) => (v, "step_largest", None),
+            Node::Lane(Act::Sum, _, [v, ..]) => {
+                (v, "step_widen_sum", Some(1u128 << (16 * size.bytes())))
+            }
             Node::Mod(sum, _) => {
                 let Node::Lane(Act::Sum, _, [v, ..]) = self.flow.node(sum) else {
                     return Err(crate::VECTORS.into());
                 };
-                (
-                    v,
-                    "step_add_across",
-                    format!(" \"{}\"", size.limit()),
-                    " { simp [pow2_num] }",
-                )
+                (v, "step_add_across", Some(size.limit()))
             }
             _ => return Err(crate::VECTORS.into()),
+        };
+        let (limit, proof) = match limit {
+            Some(cap) => (format!(" \"{cap}\""), " { simp [pow2_num] }"),
+            None => (String::new(), ""),
         };
         let [a, value] = [v, x].map(|x| self.flow.show(x, &plain));
         let (s, k, read, next) = (size as u8, size.bytes(), self.lookup(m), place(at + 4));
         let [t, n] = [d, n].map(|r| r - SLOT);
         self.line(format!("apply {step} \"{s}\" \"{k}\"{limit} \"{t}\" \"{n}\" \"{a}\" \"{next}\" {{ assumption }} {{ apply wadd_small >> arith }} {{ simp [pow2_num] }}{proof} {{ arith }} {read}"));
+        if matches!(self.flow.node(low), Node::Lane(Act::Sum, ..)) {
+            let bound = limited(self.flow, low).ok_or(crate::VECTORS)?;
+            self.line(format!("{{ {bound} }}"));
+        }
         m.write(d, format!("(vall {value})"));
         Ok(())
     }
@@ -452,11 +478,18 @@ impl Writer<'_> {
     ) -> Result<(), String> {
         let value = self.flow.show(x, &plain);
         let (v, reduced) = match self.flow.node(x) {
-            Node::Lane(Act::At, _, [v, ..]) => (self.flow.show(v, &plain), false),
+            Node::Lane(Act::At, _, [v, ..]) => (self.flow.show(v, &plain), None),
             Node::Mod(_, cap)
                 if i == 0 && self.flow.number(cap).map(u128::from) == Some(size.limit()) =>
             {
-                (format!("(lane_join 3 {value} 0 0)"), true)
+                (
+                    format!("(lane_join 3 {value} 0 0)"),
+                    Some("apply mod_under; arith".into()),
+                )
+            }
+            Node::Lane(Act::Sum, from, _) if i == 0 && Act::Sum.most(from) < size.limit() => {
+                let bound = limited(self.flow, x).ok_or(crate::VECTORS)?;
+                (format!("(lane_join 3 {value} 0 0)"), Some(bound))
             }
             _ => return Err("missing lane of a vector".into()),
         };
@@ -469,9 +502,9 @@ impl Writer<'_> {
             (Size::Double, _) => format!("apply step_take_high \"{d}\" \"{t}\" \"{v}\" \"{next}\" {{ assumption }} {step} {read}"),
             _ => format!("apply step_take \"{s}\" \"{k}\" \"{i}\" \"{}\" \"{d}\" \"{t}\" \"{v}\" \"{next}\" {{ assumption }} {step} {{ arith }} {{ simp [pow2_num] }} {{ simp [wunit_def] }} {{ arith }} {{ arith }} {{ arith }} {read}", (2 * i + 1) << s),
         });
-        if reduced {
+        if let Some(bound) = reduced {
             let cap = size.limit();
-            self.line(format!("have residue{at} \"{value} < {cap}\" {{ apply mod_under; arith }}\n  have first{at} \"lane_at {s} {v} 0 0 = {value}\" {{ apply join_first \"{s}\" \"{k}\" \"{cap}\" >> {{ assumption | simp [pow2_num] | arith }} }}\n  rewrite [first{at}]"));
+            self.line(format!("have residue{at} \"{value} < {cap}\" {{ {bound} }}\n  have first{at} \"lane_at {s} {v} 0 0 = {value}\" {{ apply join_first \"{s}\" \"{k}\" \"{cap}\" >> {{ assumption | simp [pow2_num] | arith }} }}\n  rewrite [first{at}]"));
         } else if !self.code.flat.is_empty() {
             self.lane_fits(at, &value, size);
         }
