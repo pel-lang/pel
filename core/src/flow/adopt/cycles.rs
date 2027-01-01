@@ -1,5 +1,71 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+struct Prefix {
+    function: usize,
+    list: usize,
+    seed: u64,
+}
+
+impl Prefix {
+    fn inferred(flow: &Flow) -> Option<Self> {
+        flow.ensures.iter().find_map(|clause| {
+            if !clause.is_plain() {
+                return None;
+            }
+            let Fact(a, Cmp::Eq, b) = clause.goal else {
+                return None;
+            };
+            let term = match (flow.node(a), flow.node(b)) {
+                (Node::Answer(0), _) => b,
+                (_, Node::Answer(0)) => a,
+                _ => return None,
+            };
+            let (term, seed) = match flow.node(term) {
+                Node::Add(a, b) => (a, flow.number(b)?),
+                _ => (term, 0),
+            };
+            let Node::Spec(function, list) = flow.node(term) else {
+                return None;
+            };
+            let index = flow.specs[function].descent?;
+            let args = &flow.lists[list];
+            let (Actual::Scalar(n), others) = args.split_last()? else {
+                return None;
+            };
+            let width: usize = others
+                .iter()
+                .map(|v| match v {
+                    Actual::Slice(..) => 3,
+                    Actual::Scalar(_) => 1,
+                })
+                .sum();
+            (index == width
+                && others
+                    .iter()
+                    .any(|v| matches!(v, Actual::Slice(.., len) if len == n)))
+            .then_some(Self {
+                function,
+                list,
+                seed,
+            })
+        })
+    }
+
+    fn at(self, flow: &mut Flow, cursor: Term) -> Term {
+        let mut args = flow.lists[self.list].clone();
+        *args.last_mut().unwrap() = Actual::Scalar(cursor);
+        let list = flow.list(args);
+        let value = flow.term(Node::Spec(self.function, list));
+        let seed = flow.constant(self.seed);
+        if self.seed == 0 {
+            value
+        } else {
+            flow.term(Node::Add(value, seed))
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Scan {
     registers: Vec<Reg>,
@@ -7,9 +73,19 @@ pub(super) struct Scan {
     broadcasts: BTreeSet<(Reg, u64)>,
     block: Option<usize>,
     checks_only: bool,
+    fold: Option<(Reg, u64)>,
+    prefix: Option<Prefix>,
+    bounds: Vec<(Reg, u64)>,
 }
 
 impl Walk<'_> {
+    pub(super) fn holds_input(&self, x: Term) -> bool {
+        self.scans
+            .values()
+            .filter_map(|s| s.prefix)
+            .any(|prefix| self.flow.lists[prefix.list].contains(&Actual::Scalar(x)))
+    }
+
     pub(super) fn scans(&self) -> BTreeMap<usize, Scan> {
         let sig = &self.law.signature;
         if !self.flow.bare
@@ -17,16 +93,34 @@ impl Walk<'_> {
             || sig.has_writes()
             || !sig.twins.is_empty()
             || !sig.returned.is_empty()
-            || self.flow.answers != 1
+            || !(1..=2).contains(&self.flow.answers)
             || self.flow.words != 0
         {
             return BTreeMap::new();
         }
-        self.heads
+        let mut scans = self
+            .heads
             .iter()
             .copied()
             .filter_map(|head| Some((head, self.scan(head)?)))
-            .collect()
+            .collect::<BTreeMap<_, _>>();
+        let bounds = scans
+            .values()
+            .filter(|s| s.prefix.is_some())
+            .filter_map(|s| s.fold)
+            .filter(|&(_, stride)| stride > 1)
+            .collect::<BTreeSet<_>>();
+        for (&head, scan) in &mut scans {
+            if scan.prefix.is_some() {
+                for &(bound, stride) in &bounds {
+                    if self.live[head].contains(&bound) && !scan.registers.contains(&bound) {
+                        scan.bounds.push((bound, stride));
+                        scan.registers.push(bound);
+                    }
+                }
+            }
+        }
+        scans
     }
 
     fn scan(&self, head: usize) -> Option<Scan> {
@@ -51,6 +145,45 @@ impl Walk<'_> {
             .collect::<Vec<_>>();
         if registers.iter().any(|&r| r >= SLOT) {
             return None;
+        }
+        if self.flow.answers == 1 && registers.len() == 2 {
+            if let Some(prefix) = Prefix::inferred(self.flow) {
+                let (cursor, stop) = self.loop_bounds(head, &cycle)?;
+                if !registers.contains(&cursor) || changed.contains(&stop) {
+                    return None;
+                }
+                let total = *registers.iter().find(|&&r| r != cursor)?;
+                let rate = paces(cycle.iter().map(|&i| self.steps[i]));
+                let stride = u64::try_from(*rate.get(&cursor)?).ok().filter(|&n| n > 0)?;
+                return Some(Scan {
+                    registers: vec![cursor, total],
+                    fold: Some((stop, stride)),
+                    prefix: Some(prefix),
+                    ..Scan::default()
+                });
+            }
+        }
+        if self.flow.answers == 2 {
+            let window = window()?;
+            let (cursor, stop) = self.loop_bounds(head, &cycle)?;
+            let [total, end] = *window.outputs.as_slice() else {
+                return None;
+            };
+            if end != cursor
+                || registers.len() != 2
+                || !registers.contains(&cursor)
+                || !registers.contains(&total)
+                || changed.contains(&stop)
+            {
+                return None;
+            }
+            let rate = paces(cycle.iter().map(|&i| self.steps[i]));
+            let stride = u64::try_from(*rate.get(&cursor)?).ok().filter(|&n| n > 0)?;
+            return Some(Scan {
+                registers: vec![cursor, total],
+                fold: Some((stop, stride)),
+                ..Scan::default()
+            });
         }
         let &[cursor] = registers.as_slice() else {
             return Some(Scan {
@@ -89,6 +222,9 @@ impl Walk<'_> {
             broadcasts,
             block: None,
             checks_only,
+            fold: None,
+            prefix: None,
+            bounds: Vec::new(),
         })
     }
 
@@ -128,7 +264,16 @@ impl Walk<'_> {
             let end = self.flow.blocks[from].end.clone();
             let k = self.flow.fork(None, None, from);
             let mut terms = Vec::new();
-            for (&r, role) in scan.registers.iter().zip(["index", "end", "candidate"]) {
+            let middle = if scan.fold.is_some() { "total" } else { "end" };
+            let roles =
+                ["index", middle]
+                    .into_iter()
+                    .chain(std::iter::repeat(if scan.prefix.is_some() {
+                        "bound"
+                    } else {
+                        "candidate"
+                    }));
+            for (&r, role) in scan.registers.iter().zip(roles) {
                 let id = self.flow.params;
                 self.flow.params += 1;
                 let x = self.flow.term(Node::Param(id));
@@ -146,7 +291,51 @@ impl Walk<'_> {
             {
                 facts.push(Fact(initial[0], Cmp::Le, p));
             }
-            if terms.len() > 1 {
+            let mut required = Vec::new();
+            if let Some(prefix) = scan.prefix {
+                let [buffer] = self.law.signature.buffers.as_slice() else {
+                    return Err(Wrong::Not("expected a single reduction input".into()));
+                };
+                let room = self.flow.extent(buffer.region);
+                let seed = self.flow.constant(prefix.seed);
+                let top = self.flow.term(Node::Add(seed, p));
+                let ceiling = self.flow.constant((TOP - 1).saturating_add(prefix.seed));
+                facts.push(Fact(p, Cmp::Le, room));
+                facts.push(Fact(terms[1], Cmp::Le, top));
+                facts.push(Fact(terms[1], Cmp::Le, ceiling));
+                let zero = self.flow.constant(0);
+                for (&(_, stride), &bound) in scan.bounds.iter().zip(&terms[2..]) {
+                    let margin = self.flow.constant(stride - 1);
+                    let limit = self.flow.term(Node::Add(bound, margin));
+                    facts.push(Fact(limit, Cmp::Le, max));
+                    required.push(Claim {
+                        bound: None,
+                        guards: vec![Fact(bound, Cmp::Gt, zero)],
+                        goal: Fact(limit, Cmp::Le, room),
+                    });
+                    if prefix.seed > TOP {
+                        let room = (u64::MAX - prefix.seed).saturating_sub(stride - 1);
+                        let ceiling = self.flow.constant(room);
+                        facts.push(Fact(bound, Cmp::Le, ceiling));
+                    }
+                }
+            } else if let Some((bound, stride)) = scan.fold {
+                let end = self.held(&state, bound, head)?;
+                let extra = self.flow.constant(stride - 1);
+                let cap = self.flow.term(Node::Add(end, extra));
+                facts.push(Fact(cap, Cmp::Le, max));
+                facts.push(Fact(p, Cmp::Le, cap));
+                if let [buffer] = self.law.signature.buffers.as_slice() {
+                    let room = self.flow.extent(buffer.region);
+                    facts.push(Fact(p, Cmp::Le, room));
+                }
+                let width = self.flow.constant(stride);
+                let residue = self.flow.term(Node::Mod(p, width));
+                let zero = self.flow.constant(0);
+                facts.push(Fact(residue, Cmp::Eq, zero));
+                let top = self.flow.term(Node::Add(initial[1], p));
+                facts.push(Fact(terms[1], Cmp::Le, top));
+            } else if terms.len() > 1 {
                 for pair in terms.windows(2) {
                     facts.push(Fact(pair[0], Cmp::Le, pair[1]));
                 }
@@ -185,15 +374,19 @@ impl Walk<'_> {
                     facts.push(Fact(p, Cmp::Le, upper));
                 }
             }
-            let mut stated = facts
-                .into_iter()
-                .map(|f| (line, Claim::from(f)))
-                .collect::<Vec<_>>();
+            let mut stated = if scan.fold.is_some() {
+                self.flow.blocks[self.flow.order[0]].stated.clone()
+            } else {
+                Vec::new()
+            };
+            stated.extend(required.into_iter().map(|c| (line, c)));
+            stated.extend(facts.into_iter().map(|f| (line, Claim::from(f))));
             let memory = self.flow.term(Node::Memory);
             let goals = self.flow.asked.iter().chain(&self.flow.ensures);
             let goals = goals
                 .filter(|c| {
-                    !scan.checks_only
+                    scan.fold.is_none()
+                        && !scan.checks_only
                         && c.bound
                             .is_some_and(|(_, _, hi)| matches!(self.flow.node(hi), Node::Answer(0)))
                 })
@@ -210,7 +403,20 @@ impl Walk<'_> {
                     }
                 }
             }
-            if let [_, hi] = terms[..] {
+            if let Some(prefix) = scan.prefix {
+                let expected = prefix.at(self.flow, p);
+                stated.push((line, Fact(terms[1], Cmp::Eq, expected).into()));
+            } else if scan.fold.is_some() {
+                let goals = self.flow.ensures.clone();
+                for clause in goals {
+                    if clause.is_plain() && clause.goal.1 == Cmp::Eq {
+                        let invariant = self.flow.finished(&clause, &[terms[1], p], memory);
+                        if !stated.iter().any(|(_, c)| *c == invariant) {
+                            stated.push((line, invariant));
+                        }
+                    }
+                }
+            } else if let [_, hi] = terms[..] {
                 let upper = self
                     .flow
                     .asked
@@ -232,7 +438,14 @@ impl Walk<'_> {
             block.end = end;
             block.line = line;
             block.loops = vec![k];
-            block.rank = Some((terms.get(1).copied().unwrap_or(max), p));
+            block.rank = Some((
+                terms
+                    .get(1)
+                    .copied()
+                    .filter(|_| scan.fold.is_none())
+                    .unwrap_or(max),
+                p,
+            ));
             block.stated = stated;
             self.flow.order.push(k);
             self.links.insert(k, state.clone());

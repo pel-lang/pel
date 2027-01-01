@@ -1,0 +1,8 @@
+spec fn matches(s: &[u8], x: u8, n: usize) -> usize {
+    if n == 0 { 0 } else { matches(s, x, n - 1) + if s[n - 1] == x { 1 } else { 0 } }
+}
+fn counted(s: &[u8], stop: usize) -> (usize, usize)
+    stack 0
+    requires stop > 0 ==> stop + 63 <= s.len()
+    ensures result.1 >= stop, result.1 <= stop + 63, result.1 % 64 == 0,
+            result.0 == 1 + matches(s, 10, result.1);

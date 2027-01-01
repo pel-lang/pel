@@ -81,6 +81,7 @@ pub enum Expr {
     Trailing(Arg),
     Leading(Arg),
     Copy(Arg),
+    Materialize(u64),
     Static(usize),
     Math(Alu, Arg, Arg),
     Flag(Test, u64),
@@ -147,7 +148,7 @@ impl Address {
 impl Expr {
     pub fn visit(&mut self, f: &mut impl FnMut(&mut Arg)) {
         match self {
-            Self::Static(_) => {}
+            Self::Static(_) | Self::Materialize(_) => {}
             Self::Probe(probe) => {
                 f(&mut probe.a);
                 f(&mut probe.b);

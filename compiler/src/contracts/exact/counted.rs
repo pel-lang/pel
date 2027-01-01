@@ -1,6 +1,7 @@
 use super::*;
 use crate::contracts::same;
-use crate::ir::{checked_success, Block, Iteration, Label};
+use crate::ir::{checked_success, Iteration, Label};
+use crate::range::scan::skips;
 
 fn bounds(extent: &Term, length: &Term, clause: &Term) -> bool {
     use Binary::*;
@@ -92,17 +93,12 @@ fn iteration(g: &Graph, it: Iteration) -> Result<Label> {
     Ok(exit)
 }
 
-fn advances(block: &Block, next: Label) -> bool {
-    block.steps.is_empty() && matches!(block.end, End::Jump(to) if to == next)
-}
-
-fn predicate(
+pub(super) fn predicate(
     g: &Graph,
     it: Iteration,
-    mut path: Path,
-    cursor: &Expr,
+    path: &mut Path,
     out: &mut Output,
-) -> Result<Expr> {
+) -> Result<(Expr, Label)> {
     let mut at = it.first;
     for _ in 0..=g.blocks.len() {
         let block = &g.blocks[at];
@@ -117,20 +113,18 @@ fn predicate(
             {
                 return Err(UNSUPPORTED);
             }
-            pure(&mut path, g, &block.steps[..block.steps.len() - 3], out)?;
+            pure(path, g, &block.steps[..block.steps.len() - 3], out)?;
             path.step(g, access, out)?;
             at = yes;
             continue;
         }
-        pure(&mut path, g, &block.steps, out)?;
+        pure(path, g, &block.steps, out)?;
         let hit = path.get(test)?;
-        if advances(&g.blocks[no], it.next) {
-            returned(&mut path, g, yes, cursor, out)?;
-            return Ok(hit);
+        if skips(g, no, it.next) {
+            return Ok((hit, yes));
         }
-        if advances(&g.blocks[yes], it.next) {
-            returned(&mut path, g, no, cursor, out)?;
-            return Ok(hit.opposite());
+        if skips(g, yes, it.next) {
+            return Ok((hit.opposite(), no));
         }
         return Err(UNSUPPORTED);
     }
@@ -143,7 +137,7 @@ pub(super) fn clauses(
     mut entry: Path,
     out: &mut Output,
     writer: Option<usize>,
-) -> Result<Vec<String>> {
+) -> Result<Derived> {
     if g.body.0 != it.enter || g.blocks.iter().any(|b| b.unwind.is_some()) {
         return Err(UNSUPPORTED);
     }
@@ -164,6 +158,18 @@ pub(super) fn clauses(
     }
     let cursor = Expr::new(WORD, Node::Bound(0));
     entry.slots[it.cursor] = Some(cursor.clone());
+    if writer.is_none()
+        && matches!(lo.term.node, Node::Literal(0))
+        && matches!(hi.term.node, Node::Length(_))
+    {
+        if let Some(total) = tally::Counter::returned(g, exit, &entry) {
+            entry.enter(cursor.binary(Binary::Lt, &hi, Type::Bool)?)?;
+            return total.claim(g, it, entry, &hi, out);
+        }
+    }
+    if !g.word_signature() {
+        return Err(UNSUPPORTED);
+    }
     returned(&mut entry.clone(), g, exit, &hi, out)?;
     entry.enter(cursor.binary(Binary::Lt, &hi, Type::Bool)?)?;
     let c = &g.contract;
@@ -179,7 +185,7 @@ pub(super) fn clauses(
         let value = updates::element(g, it, entry, &hi, out, dest)?;
         let rhs = value.term.at(c, &name);
         let target = &c.names[dest];
-        return bounded(vec![
+        return Derived::new(vec![
             format!("result == {end}"),
             format!("forall {name} in 0..{end}: {target}[{name}] == {rhs}"),
             format!(
@@ -188,7 +194,8 @@ pub(super) fn clauses(
         ]);
     }
     let first = lo.term.display(c);
-    let hit = predicate(g, it, entry, &cursor, out)?;
+    let (hit, action) = predicate(g, it, &mut entry, out)?;
+    returned(&mut entry, g, action, &cursor, out)?;
     let matched = hit.term.at(c, "result");
     let missed = hit.opposite().term.at(c, &name);
     let mut result = vec![
@@ -200,12 +207,5 @@ pub(super) fn clauses(
         result.push(format!("{end} <= {first} ==> result == {end}"));
     }
     result.push(format!("forall {name} in {first}..result: {missed}"));
-    bounded(result)
-}
-
-fn bounded(result: Vec<String>) -> Result<Vec<String>> {
-    if result.iter().any(|s| s.len() > 4096) {
-        return Err(LIMIT);
-    }
-    Ok(result)
+    Derived::new(result)
 }

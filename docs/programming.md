@@ -602,19 +602,47 @@ pel check "$work/expected.peli" --program "$work/report" --site "$work/sites/0.j
 pel verify "$work/calculations" "$work/expected.peli" --program "$work/report" --site "$work/sites/0.json" --site "$work/sites/1.json" --python
 ```
 
+For a longer list, put the site objects in a JSON array and use
+`--site-list FILE` on both commands. Keep the same order. Use one
+declaration and one executable per list. Limit the file to 32 ranges
+and 128 KiB. One entry gives you the same bundle as a single `--site`.
+
+A symbol may contain several copies of the same instructions. If their
+register mappings also agree, one entry can name them all. Replace
+`"offset": 0` with, for example, `"offsets": [0, 24, 768]`. Give two to
+32 aligned offsets in increasing order. The ranges must be disjoint
+and contain identical bytes. Each counts toward the list limit.
+One statement covers every listed copy under its own entry assumptions.
+
 Each reader can reuse the common part of the proofs within that command.
 It checks each final theorem against the selected range and executable.
-All sites must pass. Each numbered folder is also a complete proof that
-you can verify on its own with the corresponding single `--site`.
+All sites must pass. Each numbered folder is a complete proof that you
+can verify on its own with the corresponding single `--site`. Identical
+files in a bundle can share storage through hard links. Treat it as
+read-only. Copy a single folder elsewhere before editing its files.
 
-You can also provide your own site for a straight-line computation
-with no matching leaf. Use a read-only declaration with `stack 0`.
-A slice takes two input registers for its address and length.
-Specify the exact symbol name, including any dots. Use up to eight
-input words in x0 through x15 or x19 through x28. The latter are
-read-only. Results must be in x0 through x15. Choose an aligned offset
-and one to 128 instructions in a symbol of at most 16 KiB. Omit the final return.
-A straight-line calculation cannot include a branch.
+You can also provide a site for a straight-line computation with no
+matching leaf. Use a read-only declaration with `stack 0`. Specify the
+exact symbol name, including any dots. Choose an aligned offset and
+one to 128 instructions in a symbol of at most 16 KiB. Omit the final
+return. A straight-line calculation cannot include a branch.
+
+An instruction range takes up to twelve input words in x0 through
+x15 or x19 through x28. These registers describe the machine state at
+entry to the range. Ordinary function calls keep their calling convention.
+A slice takes two slots, its address and its length. If the computation
+doesn't read the length, you can write `null` in the length slot.
+The claim then holds for every length that satisfies the declaration.
+For two slices, the lengths can vary independently. A null slot doesn't
+establish a bound or remove the requirement for readable memory.
+
+Results normally use x0 through x15. An interior computation may also
+overwrite registers that the function will restore before it returns.
+List those registers from x19 through x28 once each in increasing order
+in `clobbers`. For instance, `"clobbers": [19, 27, 28]` permits a result
+in x19 and temporary values in x27 and x28. Other registers in that
+group must keep their entry values. Review this list even when the
+calculation returns the right answer.
 
 ### Finding code from a result
 
@@ -639,11 +667,159 @@ pel verify "$work/step" examples/records/pop.peli --program "$work/records" --si
 The proof assumes a nonzero mask and enough room to advance by 64
 without overflow. It leaves the construction of the mask open.
 
-`--expressions` looks for short chains of unsigned operations with up to
-three inputs and two results. Write a direct equality for each result.
-Use `u32` throughout or use 64-bit words. The search can miss a valid
-implementation or propose a range that fails to satisfy the declaration.
-Only the check uses the preconditions to prove the claim.
+For scalar calculations, `--expressions` searches up to twelve instructions
+with up to three inputs and two results. Write a direct equality for each
+result. Use `u32` throughout or use 64-bit words. For example,
+`result == n - (n % 16)` can match a shift, a move of the constant 16,
+a multiply-subtract and a final subtraction. Pel lists writes to x19
+through x28 in `clobbers`, including temporary values.
+
+An equation like `result == a - b` can describe several instructions in
+one program. Use `--within SYMBOL` to search one function and `--out DIR`
+to review the individual mappings. A proof assumes the declared inputs
+in the proposed registers. It leaves open what those registers hold when
+the program reaches that instruction.
+
+### Counting bytes in a vector loop
+
+The [line indexer](../examples/location/main.pel) counts one line plus
+one for each newline. The compiler can process 64 bytes per iteration.
+The [declaration](../examples/location/reference/count.peli) describes
+the same count one byte at a time.
+
+```sh
+work=$(mktemp -d)
+pel build examples/location -o "$work/locate"
+claim=examples/location/reference/count.peli
+pel sites "$claim" --expressions --program "$work/locate" --out "$work/ranges"
+cat "$work/ranges/0.json"
+pel check "$claim" --program "$work/locate" --site "$work/ranges/0.json" --out "$work/count"
+pel verify "$work/count" "$claim" --program "$work/locate" --site "$work/ranges/0.json" --python
+```
+
+The selected instructions initialize both results and repeat until the
+cursor reaches or passes `stop`. The cursor ends at the smallest multiple
+of 64 at least as large as `stop`. The first result counts the lines in
+that prefix. If `stop` is zero, the loop reads nothing and returns
+`(1, 0)`. Otherwise the declaration requires room for up to 63 extra
+bytes. The caller's choice of `stop`, the remaining bytes, allocation
+and writes to the index are outside the proof.
+
+A single group of vector operations can also have its own declaration.
+Use a recursive prefix count and a fixed length of 16 to 240 bytes in
+multiples of 16. At an interior site a `u8` input requires the entire
+input register to hold a value from 0 to 255.
+
+### Checking a step in a batch
+
+A lookup can compare several keys in parallel. The [two-index
+declaration](../examples/location/advance.peli) describes one such step.
+Each index advances by a stride when the selected value is at most the
+query. Otherwise it stays put. Both comparisons use the same slice and
+stride. The declaration bounds each read and addition.
+
+```sh
+work=$(mktemp -d)
+pel build examples/location -o "$work/locate"
+pel sites examples/location/advance.peli --expressions --program "$work/locate" --within pel_local_resolve --site-list "$work/pairs.json"
+cat "$work/pairs.json"
+```
+
+For this form, use one read-only slice and two complementary conditions
+for each result. The search can give two mappings for the same instructions
+when the two results play interchangeable roles. `--site-list` writes
+the first mapping for each distinct range to a new file. It groups
+identical copies with the same mapping under `offsets`. Review each
+range and its registers. You can edit the list or remove entries.
+Use `--out DIR` to see all alternatives in separate files. With
+`--site-list` and `--json`, the `selected` array gives the zero-based
+indices in `proposals` before grouping.
+
+```sh
+pel check examples/location/advance.peli --program "$work/locate" --site-list "$work/pairs.json" --out "$work/updates"
+pel verify "$work/updates" examples/location/advance.peli --program "$work/locate" --site-list "$work/pairs.json" --python
+```
+
+Each proof assumes the declared inputs at the start of its range. Whether
+one update leaves a suitable slice and stride for the next remains open.
+A search can miss valid code or suggest a range that fails the check.
+
+### Checking two dependent reads
+
+The second comparison in a lookup can use the index chosen by the first.
+The [two-step declaration](../examples/location/refine.peli) describes
+both decisions together. For each query, the first comparison chooses
+either the original index or that index plus `d`. The second reads the
+other slice at the chosen index and can add `e`. The four cases for
+each result cover all outcomes, including equality.
+
+```sh
+work=$(mktemp -d)
+pel build examples/location -o "$work/locate"
+pel sites examples/location/refine.peli --expressions --program "$work/locate" --within pel_local_resolve --site-list "$work/reads.json"
+cat "$work/reads.json"
+```
+
+Check the two bases, the two strides and the result registers in each
+mapping. The final result may use different registers from the inputs.
+
+```sh
+pel check examples/location/refine.peli --program "$work/locate" --site-list "$work/reads.json" --out "$work/pairs"
+pel verify "$work/pairs" examples/location/refine.peli --program "$work/locate" --site-list "$work/reads.json" --python
+```
+
+Each claim starts before the first read and ends after the second
+comparison for both queries. It includes the intermediate index and
+the safety of the second read. It assumes the declared bounds at entry.
+It leaves the surrounding loop, construction of the views and the store
+that follows open.
+
+For these searches write the tests in execution order, joined by `&&`.
+Give both outcomes of each test. Pel searches for up to two indexed
+comparisons per result and up to twelve instructions per round.
+
+### Starting from a reference function
+
+You can describe the computation in ordinary Pel. The
+[reference function](../examples/location/reference/steps.pel) updates two
+indices with four comparisons. It needs no annotations.
+
+```sh
+work=$(mktemp -d)
+pel define examples/location/reference/steps.pel --equations > "$work/expected.peli"
+cat "$work/expected.peli"
+```
+
+Review the input bounds and result equations. In this example the
+second read uses `a + d` only when `left[a] <= x`. On the other path it
+needs just `a` to be in bounds. The [handwritten declaration](../examples/location/refine.peli)
+asks for enough space on both paths. The two declarations describe
+different input domains.
+
+```sh
+pel build examples/location -o "$work/locate"
+pel sites "$work/expected.peli" --expressions --program "$work/locate" --within pel_local_resolve --site-list "$work/sites.json"
+cat "$work/sites.json"
+```
+
+Check the selected offsets and registers. Once you accept both the
+declaration and the list, use them together.
+
+```sh
+pel check "$work/expected.peli" --program "$work/locate" --site-list "$work/sites.json" --out "$work/proof"
+pel verify "$work/proof" "$work/expected.peli" --program "$work/locate" --site-list "$work/sites.json" --python
+```
+
+`--equations` works on a standalone, read-only calculation with one or
+two scalar results. It follows a bounded number of paths, keeps written
+preconditions and postconditions, and proposes bounds for operations
+such as indexing and checked arithmetic. The proposed `stack 0` is a
+requirement on the instructions you want to check. A declaration can
+be useful even when the search finds no match.
+
+The proof binds the selected machine instructions to the declaration.
+You still need to check that the declaration expresses the behavior
+you intended. A change to the declaration requires a new proof.
 
 ### Checking an inlined loop
 
@@ -691,8 +867,9 @@ first element. For these ranges the project command writes `tail.peli`
 and `tail.pel`. The extra precondition requires a nonempty slice and a
 first element the scan would skip. Review it before using these files
 in place of `guide.peli` and `guide.pel`. The JSON field
-`after_probe.indices` lists the affected proposals. A proof of the
-loop leaves the first comparison and the path into the loop open.
+`after_probe.indices` lists the affected proposals. If any are present,
+use `--out DIR` and review the two declarations separately. A proof of
+the loop leaves the first comparison and the path into the loop open.
 
 Branches may target an instruction inside the range or its end. Discovery and proof support a
 subset of loops. A missing match leaves the claim open.
@@ -828,6 +1005,21 @@ The [record reader](../examples/records/main.pel) begins each search at
 an offset. Its proof excludes a newline only from that offset up to the
 result. If the offset is already past the end, the result is the length
 of the block.
+
+For a count, the result depends on every matching byte. The
+[stream counter](../examples/count/README.md) uses a plain `for` loop to
+count a chosen byte in each block. It needs no handwritten contract.
+
+```sh
+pel define examples/count occurrences --exact-result
+pel check examples/count occurrences --exact-result
+```
+
+The proposal defines a recursive count on prefixes. The default build
+can process multiple vectors at once and finish with scalar reads.
+The proof accounts for the complete function, including empty input.
+Both builds use the same proposed rule. Check the rule before relying
+on it. The program's I/O and the sum across blocks remain open.
 
 A counted loop can also write one element on each iteration.
 

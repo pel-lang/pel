@@ -2,18 +2,19 @@ mod bounds;
 mod calls;
 mod counted;
 mod reads;
-use reads::Cell;
+mod tally;
 mod updates;
 
 use super::{Contract, Node, Term};
 use crate::ir::{End, Graph, Op, Step, Value, WORD};
-use crate::tree::{Binary, Type, WordOp};
+use crate::tree::{Binary, ResultType, Type, WordOp};
+use reads::Cell;
 use std::rc::Rc;
 
 const EXPRESSION_LIMIT: usize = 192;
 const LIMIT: &str = "the exact result exceeds the expression or path budget";
 const UNSUPPORTED: &str =
-    "exact result needs read-only, loop-free word computations, a first-match loop or a prefix update";
+    "exact result needs read-only, loop-free word computations, a first-match loop, a byte count or a prefix update";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone)]
@@ -369,16 +370,35 @@ pub(crate) fn covered(g: &Graph, functions: &[Graph]) -> Coverage {
     checks
 }
 
-pub(super) fn clauses(g: &Graph, functions: &[Graph]) -> Result<Vec<String>> {
+#[derive(Default)]
+pub(super) struct Derived {
+    pub definition: String,
+    pub clauses: Vec<String>,
+}
+
+impl Derived {
+    fn new(clauses: Vec<String>) -> Result<Self> {
+        if clauses.iter().any(|s| s.len() > 4096) {
+            return Err(LIMIT);
+        }
+        Ok(Self {
+            clauses,
+            ..Self::default()
+        })
+    }
+}
+
+pub(super) fn clauses(g: &Graph, functions: &[Graph]) -> Result<Derived> {
     evaluate(g, functions, None)
 }
 
-fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Result<Vec<String>> {
+fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Result<Derived> {
     let sig = &g.sig;
-    if !g.word_signature()
-        || (functions.is_empty() || !g.iterations.is_empty()) && g.calls().next().is_some()
-        || g.iterations.len() > 1
-        || sig.result.fails() && !g.iterations.is_empty()
+    let counted = !g.iterations.is_empty();
+    if g.iterations.len() > 1
+        || !g.exact_signature(counted)
+        || counted && sig.result != ResultType::Value(WORD)
+        || (functions.is_empty() || counted) && g.calls().next().is_some()
     {
         return Err(UNSUPPORTED);
     }
@@ -391,7 +411,7 @@ fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Re
         .enumerate()
         .filter_map(|(i, ty)| matches!(ty, Type::View(_, true)).then_some(i));
     let writer = writers.next();
-    if writer.is_some() && (g.iterations.is_empty() || writers.next().is_some()) {
+    if writer.is_some() && (!counted || writers.next().is_some()) {
         return Err(UNSUPPORTED);
     }
     let mut entry = Path::new(g);
@@ -401,12 +421,12 @@ fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Re
     let mut out = Output {
         contract: &g.contract,
         clauses: Vec::new(),
-        in_loop: !g.iterations.is_empty(),
+        in_loop: counted,
         checks,
     };
     if let [it] = g.iterations[..] {
         return counted::clauses(g, it, entry, &mut out, writer);
     }
     calls::run(g, functions, entry, &mut out)?;
-    Ok(out.clauses)
+    Derived::new(out.clauses)
 }

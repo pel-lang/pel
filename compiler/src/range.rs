@@ -6,6 +6,7 @@ mod division;
 pub(crate) use division::{Origin, Quotient, Residue};
 mod exits;
 mod flow;
+pub(crate) mod increment;
 pub(crate) mod inputs;
 mod order;
 mod overwrite;

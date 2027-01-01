@@ -1,4 +1,6 @@
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -6,13 +8,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from discover import FIRST, LEAF
 from linked_names import DOTTED, TEXT, elf
 import component
 from author.window import Site
-from pel import declaration_hint
+from pel import declaration_hint, linked_site, parser, site_mappings
 from verify import ROOT, Rejected
 
 
@@ -66,6 +69,8 @@ class InstructionRange(unittest.TestCase):
         run = subprocess.run([ROOT / "bin/pel", *args, "--program", self.program, "--json"],
                              cwd=self.work, capture_output=True, timeout=240)
         self.assertEqual(run.returncode, status, (run.stderr[-1000:], run.stdout[-1000:]))
+        if status == 2:
+            return run.stderr.decode()
         return json.loads(run.stdout)
 
     def test_untrusted_declaration_only_supplies_a_location(self):
@@ -111,6 +116,40 @@ class InstructionRange(unittest.TestCase):
         duplicate = json.dumps(self.entry).replace("{", '{"output": [0, 4],')
         with self.assertRaises(Rejected):
             Site.select(self.blob, claim, duplicate.encode())
+
+    def test_site_list_requires_one_unambiguous_selection(self):
+        file = self.work / "chosen sites.json"
+        flags = ("--site-list", file)
+        row = json.dumps(self.entry)
+        for text in ("", row, "[]", "[[]]", "[null]", "[" + row.replace("{", '{"offset": 4,') + "]",
+                     json.dumps([self.entry] * 33), "[" * 2000 + "]" * 2000):
+            with self.subTest(text=text[:60]), self.assertRaises(Rejected):
+                site_mappings(text.encode())
+        check = ("check", self.claim, *flags, "--out", self.package)
+        file.write_bytes(b" " * (128 * 1024 + 1))
+        self.assertIn("at most", self.pel(*check, status=1)["component"]["reason"])
+        self.assertIn("--site-list", self.pel(*check, "--site", self.site, status=2))
+        self.assertIn("single", self.pel(*check, *flags, status=2))
+        file.write_text(json.dumps([self.entry, self.entry]))
+        self.assertIn("distinct", self.pel(*check, status=1)["component"]["reason"])
+        file.write_text(json.dumps([self.entry | dict(program=pin(STEP))]))
+        self.assertIn("different executable", self.pel(*check, status=1)["component"]["reason"])
+        self.assertFalse(self.package.exists())
+
+    def test_changed_list_cancels_publication(self):
+        file = self.work / "sites.json"
+        file.write_text(json.dumps([self.entry]))
+        args = parser().parse_args(["check", str(self.claim), "--site-list", str(file), "--program",
+                                    str(self.program), "--out", str(self.package), "--json"])
+
+        def edit(*args):
+            file.write_text(file.read_text() + "\n")
+            return dict(accepted=True)
+
+        with patch("author.linked.check", side_effect=edit), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(linked_site(args), 1)
+        self.assertIn("inputs changed", json.loads(out.getvalue())["component"]["reason"])
+        self.assertFalse(self.package.exists())
 
     def test_bind_selected_instructions_to_the_local_contract(self):
         flags = ("--site", self.site)
@@ -174,6 +213,277 @@ class InstructionRange(unittest.TestCase):
             report = self.pel("check", self.claim, *flags, "--out", failed, status=1)
             self.assertFalse(report["component"]["accepted"])
             self.assertFalse(failed.exists())
+
+    def test_count_from_a_typed_register(self):
+        block = bytes.fromhex("6002c03d bc0c014e 9c8f206e 9cbb206e 9cbb314e 853f010e")
+        program = elf([(DOTTED, NOP + block + RET)])
+        self.program.write_bytes(program)
+        self.select(program=pin(program), offset=4, bytes=len(block), inputs=[5, 19, None], output=5)
+        text = """spec fn hits(s: &[u8], x: u8, n: usize) -> usize {
+    if n == 0 { 0 } else { hits(s, x, n - 1) + if s[n - 1] == x { 1 } else { 0 } }
+}
+fn count(key: u8, data: &[u8]) -> usize
+    stack 0
+    requires data.len() >= 16
+    ensures result == hits(data, key, 16);
+"""
+        self.claim.write_text(text)
+        chosen = self.pel("sites", self.claim, "--expressions")
+        self.assertEqual(chosen["proposals"], [json.loads(self.site.read_bytes())])
+        at = ("--site", self.site)
+        report = self.pel("check", self.claim, *at, "--out", self.package)
+        self.assertEqual(report["entry_status"], "assumed")
+        self.assertEqual(report["program_status"], "open")
+        receipt = report["component"]["receipt"]
+        self.assertEqual(receipt["Linked"], pin(program))
+        verify = ("verify", self.package, self.claim, *at)
+        self.assertEqual(self.pel(*verify, "--python")["receipt"], receipt)
+        for changed in (text.replace("== x", "> x"), text.replace(">= 16", ">= 15")):
+            self.claim.write_text(changed)
+            self.assertFalse(self.pel(*verify, status=1)["accepted"])
+            failed = self.work / "unexpected"
+            report = self.pel("check", self.claim, *at, "--out", failed, status=1)
+            self.assertFalse(report["component"]["accepted"])
+            self.assertFalse(failed.exists())
+
+    def test_check_a_complete_vector_loop(self):
+        source = ROOT / "examples/location"
+        self.program.unlink()
+        subprocess.run([ROOT / "bin/pel", "build", source, "-o", self.program],
+                       cwd=self.work, check=True, timeout=120)
+        sample = self.work / "text"
+        for size in (0, 1, 63, 64, 65, 127, 128, 1025):
+            data = (b"\n\r\x00ab\n" * 171)[:size]
+            sample.write_bytes(data)
+            actual = subprocess.check_output([self.program, "--index", sample], cwd=self.work, timeout=10)
+            starts = [0, *(i + 1 for i, b in enumerate(data) if b == 10)]
+            expected = b"LIX1\0\0\0\0" + b"".join(n.to_bytes(8, "little") for n in [size, *starts])
+            self.assertEqual(actual, expected)
+        text = (source / "reference/count.peli").read_text()
+        self.claim.write_text(text)
+        dest = self.work / "ranges"
+        chosen = self.pel("sites", self.claim, "--expressions", "--out", dest)
+        mapping, = chosen["proposals"]
+        self.assertEqual(mapping["symbol"], "pel_local_make_index")
+        site = dest / "0.json"
+        self.assertEqual(json.loads(site.read_bytes()), mapping)
+        at = ("--site", site)
+        report = self.pel("check", self.claim, *at, "--out", self.package)
+        self.assertEqual(report["entry_status"], "assumed")
+        self.assertEqual(report["program_status"], "open")
+        receipt = report["component"]["receipt"]
+        self.assertEqual(receipt["Linked"], pin(self.program.read_bytes()))
+        verify = ("verify", self.package, self.claim, *at)
+        self.assertEqual(self.pel(*verify, "--python")["receipt"], receipt)
+        outputs = mapping["output"]
+        site.write_text(json.dumps(mapping | dict(output=outputs[::-1])))
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+        site.write_text(json.dumps(mapping))
+        for changed in (text.replace("1 + matches", "2 + matches"), text.replace("63 <=", "62 <=")):
+            self.assertNotEqual(changed, text)
+            self.claim.write_text(changed)
+            self.assertFalse(self.pel(*verify, status=1)["accepted"])
+            failed = self.work / "unexpected"
+            report = self.pel("check", self.claim, *at, "--out", failed, status=1)
+            self.assertFalse(report["component"]["accepted"])
+            self.assertFalse(failed.exists())
+
+    def test_one_statement_covers_every_selected_copy(self):
+        self.claim.write_text(BITS)
+        image = elf([(DOTTED, POP + POP + NOP * 180 + POP + RET)])
+        self.program.write_bytes(image)
+        chosen = self.work / "copies.json"
+        flags = ("--site-list", chosen)
+        found = self.pel("sites", self.claim, "--expressions", *flags)
+        entry, = json.loads(chosen.read_bytes())
+        offsets = entry["offsets"]
+        self.assertEqual(offsets, [0, 24, 768])
+        self.assertNotIn("offset", entry)
+        self.assertEqual(found["selected"], [0, 1, 2])
+        checked = self.pel("check", self.claim, *flags, "--out", self.package)
+        policy = (self.package / "policy.thy").read_text()
+        self.assertEqual(policy.count("copy_at image "), len(offsets) + 1)
+        for offset in offsets:
+            self.assertIn(f"copy_at image {offset}", policy)
+        verify = ("verify", self.package, self.claim)
+        report = self.pel(*verify, *flags, "--python")
+        self.assertEqual(report["receipt"], checked["component"]["receipt"])
+        self.assertTrue(report["accepted"] and report["python"])
+        self.assertEqual(report["site"], entry)
+        self.assertEqual(report["entry_status"], "assumed")
+        self.assertEqual(report["program_status"], "open")
+        self.site.write_text(json.dumps(entry | dict(offsets=offsets[:2])))
+        self.assertFalse(self.pel(*verify, "--site", self.site, status=1)["accepted"])
+        chosen.write_text(json.dumps([entry, found["proposals"][-1]]))
+        self.assertIn("distinct", self.pel(*verify, *flags, status=1)["reason"])
+        altered = elf([(DOTTED, POP + POP + NOP * 180 + NOP + POP[4:] + RET)])
+        self.program.write_bytes(altered)
+        self.site.write_text(json.dumps(entry | dict(program=pin(altered))))
+        self.assertIn("identical", self.pel(*verify, "--site", self.site, status=1)["reason"])
+
+    def test_repeated_positions_are_explicit_and_bounded(self):
+        image = elf([(DOTTED, STEP * 33 + RET)])
+        claim = component.declared(self.claim.read_bytes())
+        step = len(STEP)
+        valid = list(range(0, 32 * step, step))
+        row = self.entry | dict(program=pin(image), offsets=valid)
+        del row["offset"]
+
+        def parse(**change):
+            return Site.select(image, claim, json.dumps(row | change).encode())
+
+        self.assertEqual(parse().offsets, tuple(valid))
+        with self.assertRaises(Rejected):
+            parse(offset=0)
+        for offsets in (None, {}, 0, [1], [0, False], [0, step + 1], [step, 0], [0, 4],
+                        [0, 0], [0, 33 * step], [*valid, 32 * step]):
+            with self.subTest(offsets=offsets), self.assertRaises(Rejected):
+                parse(offsets=offsets)
+        extra = row | dict(offset=32 * step)
+        del extra["offsets"]
+        self.site.write_text(json.dumps([row, extra]))
+        self.program.write_bytes(image)
+        report = self.pel("check", self.claim, "--site-list", self.site, status=1)
+        self.assertIn("at most 32", report["component"]["reason"])
+
+    def test_second_read_uses_the_first_result(self):
+        body = bytes.fromhex("bb7873f87c02028b7f031aeb9393939abb786bf87c01028b7f0319eb8b938b9a"
+                             "9b7873f87c02018b7f031aeb9393939a9a786bf87b01018b5f0319eb6b938b9a")
+        self.program.write_bytes(elf([(DOTTED, body + RET)]))
+        example = ROOT / "examples/location"
+        manual = self.pel("sites", example / "refine.peli", "--expressions")
+        run = subprocess.run([ROOT / "bin/pel", "define", example / "reference/steps.pel", "--equations"],
+                             cwd=self.work, capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        declaration = run.stdout.decode()
+        self.assertIn("left[a] > x ==> a < right.len()", declaration)
+        self.assertIn("left[a] <= x && right[a + d] <= x ==> result.0", declaration)
+        self.claim.write_text(declaration)
+        sites = self.pel("sites", self.claim, "--expressions", "--out", self.work / "sites")
+        self.assertEqual(sites["proposals"], manual["proposals"])
+        direct, swapped = sites["proposals"]
+        self.assertEqual(direct["inputs"], [5, None, 4, None, 19, 11, 26, 25, 2, 1])
+        self.assertEqual(direct["output"], [19, 11])
+        self.assertEqual(swapped["output"], [11, 19])
+        self.assertEqual(direct["bytes"], len(body))
+        flags = ("--site", self.work / "sites/0.json")
+        receipt = self.pel("check", self.claim, *flags, "--out", self.package)["component"]["receipt"]
+        verify = ("verify", self.package, self.claim, *flags)
+        report = self.pel(*verify, "--python")
+        self.assertTrue(report["python"])
+        self.assertEqual(report["receipt"], receipt)
+        self.assertEqual(report["entry_status"], "assumed")
+        self.assertEqual(report["program_status"], "open")
+        mapping = direct | dict(inputs=direct["inputs"][:-2] + [1, 2])
+        self.site.write_text(json.dumps(mapping))
+        self.assertFalse(self.pel("verify", self.package, self.claim, "--site", self.site, status=1)["accepted"])
+        self.claim.write_text(declaration.replace("right[a + d] <= x", "right[a] <= x"))
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+
+    def test_twelve_inputs_only_for_an_instruction_range(self):
+        arguments = ", ".join(f"a{i}: usize" for i in range(12))
+        rule = f"""fn add({arguments}) -> usize
+    stack 0
+    requires a10 <= 18446744073709551615 - a11
+    ensures result == a10 + a11;
+"""
+        self.claim.write_text(rule)
+        image = elf([(DOTTED, bytes.fromhex("93010f8b") + RET)])
+        self.program.write_bytes(image)
+        self.select(program=pin(image), offset=0, bytes=4, inputs=[*range(10), 12, 15], output=19, clobbers=[19])
+        flags = ("--site", self.site)
+        result = self.pel("check", self.claim, *flags, "--out", self.package)
+        report = self.pel("verify", self.package, self.claim, *flags, "--python")
+        self.assertTrue(report["python"])
+        self.assertEqual(report["receipt"], result["component"]["receipt"])
+        self.claim.write_text(rule.replace("a0: usize", "more: usize, a0: usize"))
+        self.assertIn("twelve", self.pel("verify", self.package, self.claim, *flags, status=1)["reason"])
+
+    def test_indexed_steps_prove_the_input_arithmetic(self):
+        code = bytes.fromhex("bb7873f87c02028b7f031aeb9393939abb786bf87c01028b7f0319eb8b938b9a")
+        self.program.write_bytes(elf([(DOTTED, code + RET)]))
+        rule = """fn advance(keys: &[u64], a: usize, b: usize, x: usize, y: usize, delta: usize) -> (usize, usize)
+    stack 0
+    requires a < keys.len(), b < keys.len(),
+             a <= 18446744073709551615 - delta,
+             b <= 18446744073709551615 - delta
+    ensures keys[a] <= x ==> result.0 == a + delta,
+            keys[a] > x ==> result.0 == a,
+            keys[b] <= y ==> result.1 == b + delta,
+            keys[b] > y ==> result.1 == b;
+"""
+        self.claim.write_text(rule)
+        out = self.work / "proposals"
+        found = self.pel("sites", self.claim, "--expressions", "--out", out)
+        direct, symmetric = found["proposals"]
+        self.assertEqual(direct["inputs"], [5, None, 19, 11, 26, 25, 2])
+        self.assertEqual(direct["output"], [19, 11])
+        self.assertEqual(direct["clobbers"], [19, 27, 28])
+        self.assertEqual(symmetric["output"], [11, 19])
+        selection = self.work / "one.json"
+        propose = ("sites", self.claim, "--expressions", "--site-list", selection)
+        listed = self.pel(*propose)
+        self.assertEqual(listed, found | dict(selected=[0]))
+        self.assertEqual(json.loads(selection.read_bytes()), [direct])
+        self.assertIn("one.json", self.pel(*propose, status=2))
+        self.assertEqual(json.loads(selection.read_bytes()), [direct])
+        flags = ("--site", out / "0.json")
+        built = self.pel("check", self.claim, "--site-list", selection, "--out", self.package)
+        self.assertEqual(built["site"], direct)
+        self.assertEqual(built["scope"], "linked-site")
+        text = (self.package / "policy.thy").read_text()
+        self.assertIn(r"define callable = available /\ obligation_input_0 /\ obligation_input_1;", text)
+        self.assertIn("define sliced image =\n  callable /\\ viable", text)
+        verify = ("verify", self.package, self.claim, *flags)
+        checked = self.pel(*verify, "--python")
+        self.assertTrue(checked["accepted"] and checked["python"])
+        self.assertEqual(built["component"]["receipt"], checked["receipt"])
+        changed = rule.replace(str(2**64 - 1), str(2**64 - 2), 1)
+        self.assertNotEqual(changed, rule)
+        self.claim.write_text(changed)
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+        rejected = self.work / "bad"
+        refused = self.pel("check", self.claim, *flags, "--out", rejected, status=1)
+        self.assertFalse(refused["component"]["accepted"])
+        self.assertFalse(rejected.exists())
+
+    def test_two_independent_lengths_and_register_effects(self):
+        loads = bytes.fromhex("747865f893786bf8")
+        code = elf([(DOTTED, loads + RET)])
+        self.program.write_bytes(code)
+        self.claim.write_text("""fn gather(a: &[u64], b: &[u64], i: usize, j: usize) -> (u64, u64)
+    stack 0
+    requires i < a.len(), j < b.len()
+    ensures result.0 == a[i], result.1 == b[j];
+""")
+        self.entry = dict(program=pin(code), symbol=DOTTED, offset=0, bytes=len(loads),
+                          inputs=[3, None, 4, None, 5, 11], output=[20, 19], clobbers=[19, 20])
+        self.select()
+        use = ("--site", self.site)
+        check = self.pel("check", self.claim, *use, "--out", self.package)
+        receipt = check["component"]["receipt"]
+        self.assertEqual(receipt["Linked"], pin(code))
+        self.assertEqual(check["entry_status"], "assumed")
+        self.assertEqual(check["program_status"], "open")
+        verify = ("verify", self.package, self.claim, *use)
+        for name in ("policy.thy", "contract.peli", "site.json", "program"):
+            (self.package / name).unlink()
+        replay = self.pel(*verify, "--python")
+        self.assertEqual(replay["receipt"], receipt)
+        self.assertTrue(replay["python"])
+        for changes in (dict(inputs=[3, 6, 4, None, 5, 11]), dict(inputs=[3, None, 4, 7, 5, 11]),
+                        dict(output=[19, 20]), dict(clobbers=[19, 20, 21])):
+            self.select(**changes)
+            result = self.pel(*verify, status=1)
+            self.assertFalse(result["accepted"])
+            self.assertNotIn("receipt", result)
+        page = component.declared(self.claim.read_bytes())
+        for changes in (dict(inputs=[3, None, None, 4, 5, 11]), dict(inputs=[3, None, 4, None, 5, None]),
+                        dict(inputs=[3, 7, 4, 7, 5, 11]), dict(clobbers=[19]), dict(clobbers=[20, 19]),
+                        dict(clobbers=[18, 19, 20]), dict(clobbers=[19, 20, 29]), dict(clobbers=[19, 19, 20]),
+                        dict(clobbers=[19, 20, True]), dict(clobbers=[]), dict(clobbers=None)):
+            with self.assertRaises(Rejected):
+                Site.select(code, page, json.dumps(self.entry | changes).encode())
 
     def test_full_search_against_the_original_scan_contract(self):
         project = ROOT / "examples/location"
@@ -246,6 +556,9 @@ fn main() -> error {
         self.assertEqual(match, dict(program=pin(self.program.read_bytes()), symbol=DOTTED, bytes=48,
                                      offset=4, inputs=[19, 20, 2], output=0))
         self.assertEqual(report["after_probe"]["indices"], [0])
+        file = self.work / "loops.json"
+        self.assertIn("separate entry condition", self.pel("sites", project, "cut", "--site-list", file, status=2))
+        self.assertFalse(file.exists())
         self.assertEqual(report["after_probe"]["guide"], (out / "tail.pel").read_text())
         self.claim.write_text("""fn cut(times: &[u32], key: usize) -> usize
     stack 0
@@ -290,6 +603,9 @@ fn main() -> error {
         for path, mapping in zip(files, mappings, strict=True):
             path.write_text(json.dumps(mapping))
         flags = ("--site", files[0], "--site", files[1])
+        file = self.work / "list.json"
+        file.write_text(json.dumps(mappings))
+        listed = ("--site-list", file)
         produce = ("check", self.claim, "--out", self.package)
         duplicate = self.pel(*produce, "--site", files[0], "--site", files[0], status=1)
         self.assertIn("distinct", duplicate["component"]["reason"])
@@ -297,7 +613,7 @@ fn main() -> error {
         made = self.pel(*produce, *flags)
         verify = ("verify", self.package, self.claim)
         self.claim.write_text(UPPER.replace("== hi,", "== lo,"))
-        refused = self.pel(*verify, *flags, status=1)
+        refused = self.pel(*verify, *listed, status=1)
         self.assertNotIn("ranges", refused)
         self.assertIn("site 0", refused["reason"])
         self.assertIn("untrusted contract.peli near line 4", refused["reason"])
@@ -307,7 +623,7 @@ fn main() -> error {
             self.assertEqual((part / "site.json").read_bytes(), path.read_bytes())
             for name in ("contract.peli", "policy.thy", "program", "site.json"):
                 (part / name).unlink()
-        verified = self.pel(*verify, *flags, "--python")
+        verified = self.pel(*verify, *listed, "--python")
         for report in (made, verified):
             self.assertEqual(report["scope"], "linked-sites")
             self.assertEqual(report["program_status"], "open")
@@ -323,6 +639,8 @@ fn main() -> error {
                 self.assertEqual(row["reused"][reader]["steps"] > 0, i > 0)
         one = self.pel("verify", self.package / "1", self.claim, "--site", files[1])
         self.assertEqual(one["receipt"], second["receipt"])
+        file.write_text(json.dumps(mappings[::-1]))
+        self.assertIn("site 0", self.pel(*verify, *listed, status=1)["reason"])
         extra = self.package / "2"
         extra.mkdir()
         self.assertIn("numbered", self.pel(*verify, *flags, status=1)["reason"])

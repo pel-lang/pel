@@ -1,15 +1,24 @@
 import ast
+from functools import lru_cache
 from itertools import chain, permutations, product
 import re
 
 import component
-from author import discover, window
+from author import discover, loop_sites, window
 from verify import Rejected
 
 
-BINARY = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.BitAnd: "&",
+BINARY = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.Mod: "%", ast.BitAnd: "&",
           ast.BitOr: "|", ast.BitXor: "^", ast.LShift: "<<", ast.RShift: ">>"}
 WRAPPING = {"wrapping_add": "+", "wrapping_sub": "-", "wrapping_mul": "*"}
+MAX_STEPS = 12
+WIDTHS = {"u8": 32, "u16": 32, "u32": 32, "u64": 64, "usize": 64}
+CONDITIONS = {ast.Eq: 0, ast.NotEq: 1, ast.GtE: 2, ast.Lt: 3, ast.Gt: 8, ast.LtE: 9}
+REVERSED = {0: 0, 1: 1, 2: 9, 3: 8, 8: 3, 9: 2}
+REGISTERS = {*range(16), *range(19, 29)}
+VECTORS = {*range(8), *range(16, 32)}
+BYTE_COMPARISONS = {"==": 0x6E208C00, ">": 0x6E203400, ">=": 0x6E203C00}
+FLAGS = -1
 
 
 def _expression(node, names, width, ops):
@@ -19,11 +28,18 @@ def _expression(node, names, width, ops):
     if isinstance(node, ast.Name) and node.id in names:
         return ("var", names.index(node.id))
     if isinstance(node, ast.Constant) and type(node.value) is int and 0 <= node.value < 1 << width:
+        ops.append("mov")
         return ("num", node.value)
     if isinstance(node, ast.BinOp) and type(node.op) in BINARY:
         op = BINARY[type(node.op)]
+        left, right = part(node.left), part(node.right)
+        if op in ("/", "%") and right == ("num", 0):
+            raise ValueError
+        if op == "%":
+            ops.extend(("-", "*", "/"))
+            return ("-", left, ("*", ("/", left, right), right))
         ops.append(op)
-        return (op, part(node.left), part(node.right))
+        return (op, left, right)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and not node.keywords:
         method = node.func.attr
         arg = part(node.func.value)
@@ -40,8 +56,7 @@ def _expression(node, names, width, ops):
     raise ValueError
 
 
-def _equations(page):
-    slots = window.parameters(page)
+def _equations(page, slots):
     names = [name for name, _ in page.parameters]
     results = page.row["results"]
     types = set(results) | {kind for _, kind in page.parameters}
@@ -53,18 +68,24 @@ def _equations(page):
     for clause in page.ensures:
         label, _, rhs = clause.partition("==")
         label = label.strip()
-        if label not in labels or label in equations or not re.fullmatch(r"[a-zA-Z_0-9.() +*/|&<>^-]{1,512}", rhs):
+        if label not in labels or label in equations or not re.fullmatch(r"[a-zA-Z_0-9.() +*/%|&<>^-]{1,512}", rhs):
             return None
         try:
             equations[label] = _expression(ast.parse(rhs.strip(), mode="eval").body, names, width, ops)
         except (SyntaxError, ValueError, RecursionError):
             return None
-    if len(equations) != len(labels) or not 1 <= len(ops) <= 12:
+    if len(equations) != len(labels) or not 1 <= len(ops) - ops.count("mov") <= MAX_STEPS:
         return None
     return slots, width, ops, [equations[label] for label in labels]
 
 
 def _form(op, parts):
+    if op == "mov":
+        return parts[0]
+    if op in ("madd", "msub"):
+        return _form("+" if op == "madd" else "-", [parts[2], _form("*", parts[:2])])
+    if op == "/" and parts[1][0] == "num" and parts[1][1].bit_count() == 1:
+        return (">>", parts[0], ("num", parts[1][1].bit_length() - 1))
     if op in ("+", "*", "&", "^", "|"):
         parts = sorted(item for x in parts for item in (x[1:] if x[0] == op else (x,)))
     return (op, *parts)
@@ -78,11 +99,18 @@ def _bind(term, inputs):
     return _form(term[0], [_bind(t, inputs) for t in term[1:]])
 
 
-def _operation(w, width):
-    if (32 << (w >> 31)) != width or (w & 31) >= 16:
+def _operation(w, width, *, allow_flags=False):
+    if (32 << (w >> 31)) != width or (w & 31) not in REGISTERS:
         return None
     d, n, m = w & 31, w >> 5 & 31, w >> 16 & 31
-    if n >= 16:
+    if w & 0x7F800000 == 0x52800000:
+        shift = (w >> 21 & 3) * 16
+        if shift < width:
+            return "mov", d, (("num", (w >> 5 & 65535) << shift),)
+        return None
+    if allow_flags and w & 0x1F000000 in (0x11000000, 0x0B000000):
+        w &= ~(1 << 29)
+    if n not in REGISTERS:
         return None
     if w & 0x3F800000 == 0x11000000:
         imm = (w >> 10 & 4095) << (12 * (w >> 22 & 1))
@@ -106,7 +134,7 @@ def _operation(w, width):
             return ">>", d, (n, ("num", r))
         if r < width and r == s + 1:
             return "<<", d, (n, ("num", width - r))
-    if m >= 16:
+    if m not in REGISTERS:
         return None
     if w & 0x3FE0FC00 == 0x0B000000:
         return ("-" if w >> 30 & 1 else "+"), d, (n, m)
@@ -114,13 +142,17 @@ def _operation(w, width):
         return ("&", "|", "^")[w >> 29 & 3], d, (n, m)
     if w & 0x7FE0FC00 == 0x1B007C00:
         return "*", d, (n, m)
+    a = w >> 10 & 31
+    if w & 0x7FE00000 == 0x1B000000 and a in REGISTERS:
+        return ("msub" if w & 0x8000 else "madd"), d, (n, m, a)
     if w & 0x7FE0FC00 == 0x1AC00800:
         return "/", d, (n, m)
     return None
 
 
 def _outputs(values, expressions, coverage):
-    matches = [[r for r in values if values[r][0] == term] for term in expressions]
+    matches = [[r for r, (value, used, _) in values.items() if (r < 16 or used) and value == term]
+               for term in expressions]
     for regs in product(*matches):
         used = 0
         for reg in regs:
@@ -130,18 +162,27 @@ def _outputs(values, expressions, coverage):
 
 
 def _ranges(words, slots, width, ops, equations):
-    roots = {term[0] for term in equations}
-    decoded = [_operation(w, width) for w in words]
+    @lru_cache(maxsize=32)
+    def bindings(registers):
+        return [(args, [_bind(e, args) for e in equations]) for args in permutations(registers)]
+
+    roots = {_bind(term, range(slots))[0] for term in equations}
+    allowed = set(ops)
+    if "/" in ops:
+        allowed.add(">>")
+    if "*" in ops:
+        allowed.update(("madd", "msub"))
+    decoded = [_operation(w, width, allow_flags=True) for w in words]
     for start, first in enumerate(decoded):
-        if first is None or first[0] not in ops:
+        if first is None or first[0] not in allowed:
             continue
         values, live = {}, set()
         targets = None
-        for i, step in enumerate(decoded[start:start + len(ops)]):
-            if step is None or step[0] not in ops:
+        for i, step in enumerate(decoded[start:start + min(MAX_STEPS, len(ops))]):
+            if step is None or step[0] not in allowed:
                 break
             op, dest, operands = step
-            parts, used, cost = [], 1 << i, 1
+            parts, used, cost = [], 1 << i, int(op != "mov")
             for reg in operands:
                 if isinstance(reg, tuple):
                     parts.append(reg)
@@ -157,19 +198,437 @@ def _ranges(words, slots, width, ops, equations):
                 break
             term = _form(op, parts)
             values[dest] = term, used, cost
-            if len(live) != slots or op not in roots:
+            if len(live) != slots or term[0] not in roots:
                 continue
             if targets is None:
-                targets = [(args, [_bind(e, args) for e in equations]) for args in permutations(sorted(live))]
+                targets = bindings(tuple(sorted(live)))
             for args, outputs in targets:
                 if term not in outputs:
                     continue
                 for output in _outputs(values, outputs, (1 << (i + 1)) - 1):
-                    yield dict(offset=4 * start, bytes=4 * (i + 1), inputs=list(args), output=output)
+                    match = dict(offset=4 * start, bytes=4 * (i + 1), inputs=list(args), output=output)
+                    if clobbers := sorted(r for r in values if r >= 19 and values[r][1]):
+                        match["clobbers"] = clobbers
+                    yield match
+
+
+def _guard(width, condition, left, right):
+    if right[0] == "load":
+        condition = REVERSED[condition]
+        left, right = right, left
+    if left[0] != "load" or right[0] == "load":
+        raise ValueError
+    return ("cmp", width, condition & ~1, left, right), condition & 1
+
+
+def _indexed_equations(page, slots):
+    results = page.row["results"]
+    if not 2 <= len(page.ensures) <= 8 or not set(results) <= WIDTHS.keys():
+        return None
+    names, views = {}, {}
+    slot = 0
+    for name, kind in page.parameters:
+        if kind.startswith("&[u"):
+            views[name] = slot, int(kind[3:-1])
+            slot += 2
+        elif kind in WIDTHS:
+            names[name] = WIDTHS[kind], ("var", slot)
+            slot += 1
+        else:
+            return None
+
+    def value(node):
+        if isinstance(node, ast.Name) and node.id in names:
+            return names[node.id]
+        if isinstance(node, ast.Constant) and type(node.value) is int and 0 <= node.value < 1 << 64:
+            return 0, ("num", node.value)
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id in views:
+            base, bits = views[node.value.id]
+            width, index = value(node.slice)
+            if width == 64:
+                return max(32, bits), ("load", bits, ("var", base), index)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "len":
+            name = node.func.value
+            if isinstance(name, ast.Name) and name.id in views and not node.args and not node.keywords:
+                return 64, ("var", views[name.id][0] + 1)
+        if isinstance(node, ast.BinOp):
+            op = BINARY.get(type(node.op))
+            a, left = value(node.left)
+            b, right = value(node.right)
+            if op == "/" and right[0] == "num" and right[1].bit_count() == 1:
+                op, right = ">>", ("num", right[1].bit_length() - 1)
+            if op in ("+", "-", ">>") and a == 64 and b in (0, 64):
+                return 64, (op, left, right)
+        raise ValueError
+
+    def comparison(test):
+        node = ast.parse(test.strip(), mode="eval").body
+        if not isinstance(node, ast.Compare) or len(node.ops) != 1 or type(node.ops[0]) not in CONDITIONS:
+            raise ValueError
+        a, left = value(node.left)
+        b, right = value(node.comparators[0])
+        return _guard(max(a, b), CONDITIONS[type(node.ops[0])], left, right)
+
+    labels = ["result"] if len(results) == 1 else ["result.0", "result.1"]
+    widths = {label: WIDTHS[kind] for label, kind in zip(labels, results)}
+    arms = {label: {} for label in labels}
+    try:
+        for clause in page.ensures:
+            if not re.fullmatch(r"[a-zA-Z_0-9.()\[\] +*/&<>=!-]{1,512}", clause):
+                return None
+            test, _, body = clause.partition("==>")
+            guards = test.split("&&")
+            if len(guards) > 2:
+                return None
+            tests, path = zip(*(comparison(g) for g in guards))
+            for equation in body.split("&&"):
+                label, _, rhs = equation.partition("==")
+                label = label.strip()
+                if label not in arms or path in arms[label]:
+                    return None
+                width, term = value(ast.parse(rhs.strip(), mode="eval").body)
+                if width != widths[label]:
+                    return None
+                arms[label][path] = tests, term
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    equations = []
+    for label, width in widths.items():
+        cases = arms[label]
+        if not cases:
+            return None
+        depth = len(next(iter(cases)))
+        if len(cases) != 1 << depth or any(len(path) != depth for path in cases):
+            return None
+        equations.append((width, depth, cases))
+    return slots, {base + 1 for base, _ in views.values()}, equations
+
+
+def _indexed_operation(w):
+    width = 32 << (w >> 31)
+    d, n, m = w & 31, w >> 5 & 31, w >> 16 & 31
+    if n not in REGISTERS:
+        return None
+    if w & 0x7FE0FC1F == 0x6B00001F and m in REGISTERS:
+        return ("cmp", width), FLAGS, (n, m)
+    if w & 0x7F80001F == 0x7100001F:
+        imm = (w >> 10 & 4095) << (12 * (w >> 22 & 1))
+        return ("cmp", width), FLAGS, (n, ("num", imm))
+    if d not in REGISTERS:
+        return None
+    if m in REGISTERS:
+        if w & 0x3FE0EC00 == 0x38606800 and (w >> 30 == 0 or w & 0x1000):
+            return ("load", 8 << (w >> 30)), d, (n, m)
+        condition = w >> 12 & 15
+        if w & 0x7FE00800 == 0x1A800000 and condition in REVERSED:
+            return ("select", width, condition, w >> 10 & 1), d, (FLAGS, n, m)
+    operation = _operation(w, 64)
+    if operation is not None and operation[0] in ("+", "-", ">>"):
+        op, dest, operands = operation
+        return (op,), dest, operands
+    return None
+
+
+def _unify(pattern, term, inputs, choices):
+    while isinstance(term, tuple) and term[0] == "choice":
+        term = term[2 + choices[term[1]]]
+    if not isinstance(pattern, tuple):
+        return pattern == term
+    if not isinstance(term, tuple) or pattern[0] != term[0] or len(pattern) != len(term):
+        return False
+    if pattern[0] == "var":
+        i = pattern[1]
+        if inputs[i] is None:
+            inputs[i] = term[1]
+        return inputs[i] == term[1]
+    return all(_unify(p, t, inputs, choices) for p, t in zip(pattern[1:], term[1:]))
+
+
+def _matches(equation, value, selections, inputs):
+    width, depth, cases = equation
+    term, used = value
+    tests = [(i, bits, guard) for i, (bits, guard) in selections.items() if used >> i & 1]
+    if len(tests) != depth or any(bits != width for _, bits, _ in tests):
+        return False
+    for path, (guards, result) in cases.items():
+        choices = {}
+        for (i, _, test), expected, side in zip(tests, guards, path, strict=True):
+            if not _unify(expected, test, inputs, choices):
+                return False
+            choices[i] = side
+        if not _unify(result, term, inputs, choices):
+            return False
+    return True
+
+
+def _indexed_ranges(words, slots, lengths, equations):
+    decoded = [_indexed_operation(word) for word in words]
+    limit = MAX_STEPS * max(depth for _, depth, _ in equations)
+    count = sum(depth for _, depth, _ in equations)
+    for start, first in enumerate(decoded):
+        if first is None or first[0][0] in ("cmp", "select"):
+            continue
+        values, selections = {}, {}
+        for i, step in enumerate(decoded[start:start + limit]):
+            if step is None:
+                break
+            op, dest, operands = step
+            if op[0] == "select" and FLAGS not in values:
+                break
+            parts, used = [], 1 << i
+            for reg in operands:
+                if isinstance(reg, tuple):
+                    parts.append(reg)
+                else:
+                    term, mask = values.get(reg, (("var", reg), 0))
+                    parts.append(term)
+                    used |= mask
+            if op[0] != "select":
+                values[dest] = (*op, *parts), used
+                continue
+            _, width, condition, increment = op
+            (_, compared, left, right), yes, no = parts
+            try:
+                guard, side = _guard(compared, condition, left, right)
+            except ValueError:
+                break
+            if increment:
+                no = ("+", no, ("num", 1))
+            if side:
+                yes, no = no, yes
+            values[dest] = ("choice", i, yes, no), used
+            selections[i] = width, guard
+            outputs = sorted((term[1], r) for r, (term, _) in values.items() if term[0] == "choice")
+            for regs in permutations([r for _, r in outputs], len(equations)):
+                coverage = 0
+                for r in regs:
+                    coverage |= values[r][1]
+                if coverage != (1 << (i + 1)) - 1:
+                    continue
+                inputs = [None] * slots
+                if not all(_matches(e, values[r], selections, inputs) for e, r in zip(equations, regs)):
+                    continue
+                assigned = [r for r in inputs if r is not None]
+                if len(set(assigned)) != len(assigned):
+                    continue
+                if any(r is None and j not in lengths for j, r in enumerate(inputs)):
+                    continue
+                match = dict(offset=4 * start, bytes=4 * (i + 1), inputs=inputs,
+                             output=regs[0] if len(regs) == 1 else list(regs))
+                if clobbers := sorted(r for r in values if r >= 19):
+                    match["clobbers"] = clobbers
+                yield match
+            if len(selections) == count:
+                break
+
+
+def _tokens(text):
+    return re.findall(r"\w+(?:\.\d+)?|==|>=|<=|->|\S", text) if len(text) <= 2048 else []
+
+
+def _count_predicate(definition):
+    tokens = _tokens(definition["text"])
+    if tokens[:1] == ["pub"]:
+        tokens = tokens[1:]
+    match tokens:
+        case ["spec", "fn", name, "(", data, ":", "&", "[", "u8", "]", ",", key, ":", "u8", ",",
+              size, ":", "usize", ")", "->", "usize", "{", *body, "}"]:
+            if name != definition["name"] or len({data, key, size}) != 3:
+                return None
+        case _:
+            return None
+    previous = f"{name}({data}, {key}, {size} - 1)"
+    item = f"{data}[{size} - 1]"
+    for op, reverse in (("==", "=="), (">", "<"), (">=", "<=")):
+        for test in (f"{item} {op} {key}", f"{key} {reverse} {item}"):
+            step = f"{previous} + if {test} {{ 1 }} else {{ 0 }}"
+            if body == _tokens(f"if {size} == 0 {{ 0 }} else {{ {step} }}"):
+                return BYTE_COMPARISONS[op]
+    return None
+
+
+def _byte_count(page, parameters, name, data, key, length):
+    view = (data, "&[u8]")
+    try:
+        size = int(length, 0)
+        if not 0 < size < 256 or size % 16:
+            return None
+        if parameters == [view]:
+            value = int(key, 0)
+            if not 0 <= value < 256:
+                return None
+        elif parameters in ([view, (key, "u8")], [(key, "u8"), view]):
+            value = None
+        else:
+            return None
+    except ValueError:
+        return None
+    for definition in page.row.get("definitions", ()):
+        if definition["kind"] == "spec" and definition["name"] == name:
+            if predicate := _count_predicate(definition):
+                return size // 16, value, parameters.index(view), predicate
+    return None
+
+
+def _count_equation(page):
+    if len(page.ensures) == 1 and tuple(page.row["results"]) == ("usize",):
+        match _tokens(page.ensures[0]):
+            case ["result", "==", name, "(", data, ",", key, ",", length, ")"]:
+                return _byte_count(page, page.parameters, name, data, key, length)
+    return None
+
+
+def _strided_equation(page):
+    if len(page.ensures) != 4 or tuple(page.row["results"]) != ("usize", "usize"):
+        return None
+    match sorted(map(_tokens, page.ensures)):
+        case [["result.0", "==", *rhs], ["result.1", "%", width, "==", "0"],
+              ["result.1", "<=", limit, "+", extra], ["result.1", ">=", stop]] if limit == stop:
+            parameters = list(page.parameters)
+        case _:
+            return None
+    seed = "0"
+    if rhs[1:2] == ["+"]:
+        seed, rhs = rhs[0], rhs[2:]
+    elif rhs[-2:-1] == ["+"]:
+        seed, rhs = rhs[-1], rhs[:-2]
+    try:
+        initial = int(seed, 0)
+        if int(extra, 0) != int(width, 0) - 1 or not 0 <= initial < 1 << 64:
+            return None
+        slot = parameters.index((stop, "usize"))
+        parameters.pop(slot)
+    except ValueError:
+        return None
+    match rhs:
+        case [name, "(", data, ",", key, ",", "result.1", ")"]:
+            rule = _byte_count(page, parameters, name, data, key, width)
+            if rule is not None:
+                return rule, initial, slot + int((data, "&[u8]") in parameters[:slot])
+    return None
+
+
+def _count_ranges(words, groups, value, view, predicate, *, whole=False):
+    literal = None if value is None else 0x4F00E400 | (value >> 5) << 16 | (value & 31) << 5
+    starts = (0,) if whole else range(len(words) - 5)
+    for start in starts:
+        live, loaded = {}, set()
+        base = key = None
+        remaining = groups
+        for i, w in enumerate(words[start:start + 3 * groups + 3]):
+            d, n, m = w & 31, w >> 5 & 31, w >> 16 & 31
+            if w & 0xFFFFFC00 == 0x0E013C00:
+                if d not in REGISTERS or remaining or live != {n: "sum"} or base == key:
+                    break
+                if whole and i + 1 != len(words):
+                    break
+                inputs = [] if key is None else [key]
+                inputs[view:view] = [base, None]
+                match = dict(offset=4 * start, bytes=4 * (i + 1), inputs=inputs, output=d)
+                if d >= 19:
+                    match["clobbers"] = [d]
+                yield match
+                break
+            if d not in VECTORS:
+                break
+            pair = w & 0xFFC00000 == 0xAD400000
+            if pair or w & 0xFFC00000 == 0x3DC00000:
+                if n not in REGISTERS or base not in (None, n):
+                    break
+                base = n
+                offset = w >> 15 & 127 if pair else w >> 10 & 4095
+                dest = (d, w >> 10 & 31) if pair else (d,)
+                blocks = range(offset, offset + len(dest))
+                if blocks.stop > groups or not loaded.isdisjoint(blocks):
+                    break
+                if len(set(dest)) != len(dest) or any(r not in VECTORS or r in live for r in dest):
+                    break
+                loaded.update(blocks)
+                live.update(dict.fromkeys(dest, "bytes"))
+                continue
+            if w & 0xFFFFFFE0 == literal:
+                kind = "key"
+            elif value is None and w & 0xFFFFFC00 == 0x4E010C00 and n in REGISTERS:
+                key, kind = n, "key"
+            elif w & 0xFFE0FC00 == predicate:
+                if predicate == BYTE_COMPARISONS["=="] and live.get(n) == "key":
+                    n, m = m, n
+                if live.get(m) != "key" or live.pop(n, None) != "bytes":
+                    break
+                remaining -= 1
+                if not remaining:
+                    del live[m]
+                kind = "mask"
+            elif w & 0xFFE0FC00 == 0x4E208400:
+                if live.pop(n, None) != "mask" or live.pop(m, None) != "mask":
+                    break
+                kind = "mask"
+            elif w & 0xFFFFFC00 == 0x6E20B800 and live == {n: "mask"} and not remaining:
+                del live[n]
+                kind = "count"
+            elif w & 0xFFFFFC00 == 0x4E31B800 and live.pop(n, None) == "count":
+                kind = "sum"
+            else:
+                break
+            if d in live:
+                break
+            live[d] = kind
+
+
+def _strided_ranges(words, rule, initial, slot):
+    groups, _, view, _ = rule
+    for head, _, first, back in loop_sites._loops(words):
+        if head < 2 or first != head + 2 or words[head + 1] & 15 not in (2, 9):
+            continue
+        cursor, limit = words[head] >> 5 & 31, words[head] >> 16 & 31
+        if words[head + 1] & 15 == 9:
+            cursor, limit = limit, cursor
+        body = words[first + 1:back - 2]
+        block = next(_count_ranges(body, *rule, whole=True), None)
+        if block is None:
+            continue
+        inputs, amount = block["inputs"], block["output"]
+        pointer = inputs[view]
+        address = _operation(words[first], 64)
+        if not address or address[:2] != ("+", pointer) or cursor not in address[2]:
+            continue
+        a, b = address[2]
+        inputs[view] = b if a == cursor else a
+        inputs.insert(slot, limit)
+        updates = [_operation(w, 64) for w in words[back - 2:back]]
+        advance = ("+", cursor, (cursor, ("num", groups * 16)))
+        if advance not in updates:
+            continue
+        updates.remove(advance)
+        add, = updates
+        if not add or add[0] != "+" or set(add[2]) != {add[1], amount}:
+            continue
+        total = add[1]
+        regs = [r for r in inputs if r is not None] + [total, cursor, pointer]
+        if pointer != amount:
+            regs.append(amount)
+        if len(set(regs)) != len(regs) or not set(regs) <= REGISTERS:
+            continue
+        start = head - 2
+        setup = {_operation(w, 64) for w in words[start:head]}
+        if setup != {("mov", total, (("num", initial),)), ("mov", cursor, (("num", 0),))}:
+            continue
+        match = dict(offset=4 * start, bytes=4 * (back + 1 - start), inputs=inputs, output=[total, cursor])
+        if clobbers := sorted(r for r in {total, cursor, pointer, amount} if r >= 19):
+            match["clobbers"] = clobbers
+        yield match
 
 
 def proposals(program: bytes, page, within: str | None = None) -> list[dict]:
-    rule = _equations(page)
+    slots = window.parameters(page)
+    if any(kind.startswith("&[") for _, kind in page.parameters):
+        rule, ranges = _indexed_equations(page, slots), _indexed_ranges
+        if rule is None:
+            rule, ranges = _count_equation(page), _count_ranges
+        if rule is None:
+            rule, ranges = _strided_equation(page), _strided_ranges
+    else:
+        rule, ranges = _equations(page, slots), _ranges
     if rule is None:
         return []
     names = [within] if within is not None else sorted(component.retained_names(program))
@@ -187,7 +646,7 @@ def proposals(program: bytes, page, within: str | None = None) -> list[dict]:
         budget -= len(body)
         if budget < 0:
             raise Rejected("limit the expression search to one symbol with --within")
-        matches = _ranges(discover._words(body), *rule)
+        matches = ranges(discover._words(body), *rule)
         first = next(matches, None)
         if first is None:
             continue

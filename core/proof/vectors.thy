@@ -1563,6 +1563,20 @@ proof
   rewrite [go, way]
 qed
 
+theorem join_first: !s k m a b. pow2 s = k ==> pow2 (8 * k) = m ==> k <= 8 ==> a < m ==>
+  lane_at s (lane_join 3 a b 0) 0 0 = a
+proof
+  intro
+  have pick "lane_at s (lane_join 3 a b 0) 0 0 = lane_at s a 0 0" { apply join_low "s" "3" "k" { assumption } { arith } }
+  have e "pow2 s = k" { assumption }
+  have limit "pow2 (8 * k) = m" { assumption }
+  have zero "k * 0 = 0" { arith }
+  have same "load k (vbyte a) 0 = load k (\j. MOD (DIV a (octet_limit (DIFF j 0))) 256) 0"
+  { apply load_same; intro; have eq "DIFF j 0 = j" { diffs; arith }; unfold [vbyte_def]; rewrite [eq] }
+  rewrite [pick]; unfold [lane_at_def, vlane_def]; rewrite [e, zero, same, digits_all]; rewrite [octet_pow, limit]
+  apply arith_mod "a" "m" "0" "a" >> arith
+qed
+
 theorem join_high: !s t k a b d e. pow2 s = k ==> d * k = e * k + 8 ==> e * k + k <= 8 ==> lane_at s (lane_join t a b 0) d 0 = lane_at s b e 0
 proof
   intro; have w "pow2 s = k" { assumption }
@@ -2495,6 +2509,22 @@ proof
   rewrite [go_def, wgo_def, wset_def, wbyte_def, e, same, total, vall_set, put, pc]; assumption
 qed
 
+theorem step_add_across: !s k m d n v q f R W r z c p h nf vf P.
+  f p = Wide (Wadds s d n) ==> WADD p 4 = q ==> pow2 s = k ==> pow2 (8 * k) = m ==> k = 1 \/ k = 2 \/ k = 4 ==> vget r n = vall v ==>
+  returns f R W (Mach (setv r d (vall (lane_join 3 (MOD (lane_sum s v 0 0) m) 0 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  have e "pow2 s = k" { assumption }
+  have limit "pow2 (8 * k) = m" { assumption }
+  have same "!o. wall k o (wlane k (lanes r n)) = wall k o (vlane k v)" { intro; apply wall_same { assumption } { intro; apply wlane_vget >> assumption } }
+  have total "wall k (+) (vlane k v) = lane_sum s v 0 0" { unfold [lane_sum_def]; rewrite [e] }
+  have put "!a. vnum (dput a) = lane_join 3 a 0 0" { intro; unfold [lane_join_def]; apply vnum_same; intro; rewrite [dput_byte, zero_byte] }
+  apply enter "Wide (Wadds s d n)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, wbyte_def, e, same, total, limit, vall_set, put, pc]; assumption
+qed
+
 theorem zero_state: !(r:num -> num) d (g:num -> num). setv r d (\i. vb4 (BXOR (g i) (g i)) i) = setv r d (vall 0)
 proof
   intro; apply setv_same; intro
@@ -3368,4 +3398,25 @@ proof
     cases "vbyte v i = 0" >> { simp [h3] } }
   have e "4 * 16 = 64" { arith }
   unfold_at pair [e, pow2_64]; unfold [lane_bits_def]; diffs; arith
+qed
+
+theorem step_neg: !e d n k count a q f R W r z c p h nf vf P.
+  f p = Wide (Wsign 1 e d n) ==> WADD p 4 = q ==> pow2 e = k ==> 0 < k ==> k * count = 16 ==>
+  vget r n = vall a ==>
+  returns f R W (Mach (setv r d (vall (lane_sub e (lane_spread e 0 0 0) a 0))) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  have size "pow2 e = k" { assumption }
+  have fold "!f. vnum (wput k f) = vput k f" { intro; unfold [vput_def]; rewrite [reflexive] }
+  have zero "!i. vlane k 0 i = 0" { intro; unfold [vlane_def]; apply load_none; intro; apply zero_byte }
+  have same "vput k (\i. if 1 = 1 \/ wtop (8 * k) (wlane k (lanes r n) i) then DIFF (pow2 (8 * k)) (wlane k (lanes r n) i) else wlane k (lanes r n) i) = lane_sub e (lane_spread e 0 0 0) a 0"
+  { unfold [lane_sub_def, lane_two_def]; rewrite [size, spread_none]
+    apply vput_same "k" "count" { assumption } { assumption } { intro
+      have x "wlane k (lanes r n) i = vlane k a i" { apply wlane_vget >> assumption }
+      have add "!y. 0 + y = y" { intro; arith }
+      simp [x, zero, add] } }
+  apply enter "Wide (Wsign 1 e d n)" { assumption }
+  rewrite [go_def, wgo_def, wset_def, wbyte_def, size, vall_set, fold, same, pc]; assumption
 qed

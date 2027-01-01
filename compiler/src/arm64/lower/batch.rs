@@ -177,11 +177,21 @@ impl Writer<'_, '_> {
         let index = self.v(q.ordinal);
         let b = &mut self.b;
         let buf = b.space(8 * LANES);
-        let end = b.reg();
-        b.blocks[0].ops.push(Inst::Set(end, Expr::Copy(Num(0))));
+        let first_slot = b.reg();
+        let filled = b.reg();
+        for reg in [first_slot, filled] {
+            b.blocks[0].ops.push(Inst::Set(reg, Expr::Copy(Num(0))));
+        }
         let tail = b.block();
         let miss = b.block();
         let hit = b.block();
+        let slot = b.math(Alu::Sub, index, Var(first_slot));
+        b.end(Exit::If(Test(Cc::Lo, slot, Var(filled)), hit, miss));
+        b.at = hit;
+        let addr = b.index(buf, slot, 8);
+        b.set(dest, Expr::Load(Offset(addr, 0), 8));
+        b.end(Exit::Jump(done));
+        b.at = miss;
         let test = b.block();
         let start = b.block();
         b.end(Exit::If(
@@ -198,13 +208,6 @@ impl Writer<'_, '_> {
             Alternative::Same,
         ));
         let next = b.math(Alu::Add, index, count);
-        let slot = b.math(Alu::Sub, next, Var(end));
-        b.end(Exit::If(Test(Cc::Lo, slot, count), hit, miss));
-        b.at = hit;
-        let addr = b.index(buf, slot, 8);
-        b.set(dest, Expr::Load(Offset(addr, 0), 8));
-        b.end(Exit::Jump(done));
-        b.at = miss;
         let capacity = b.math(Alu::Lsr, len, Num(u64::from(q.shift)));
         b.end(Exit::If(Test(Cc::Ls, next, capacity), start, tail));
         b.at = start;
@@ -278,7 +281,8 @@ impl Writer<'_, '_> {
         b.set(dest, Expr::Load(Offset(buf, 0), 8));
         b.end(Exit::Jump(record));
         b.at = record;
-        b.set(end, Expr::Copy(next));
+        b.set(first_slot, Expr::Copy(index));
+        b.set(filled, Expr::Copy(count));
         b.end(Exit::Jump(done));
         b.at = tail;
         true

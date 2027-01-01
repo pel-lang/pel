@@ -57,6 +57,7 @@ jobs:
             python3 -IB core/tests/linked_interval.py -v || return 1
             python3 -IB core/tests/linked_names.py -v || return 1
             python3 -IB core/tests/discover.py -v || return 1
+            python3 -IB core/tests/shared_model.py -v || return 1
             python3 -IB core/tests/expression_sites.py -v || return 1
             python3 -IB core/tests/loop_sites.py -v || return 1
             python3 -IB core/tests/sites.py -v || return 1

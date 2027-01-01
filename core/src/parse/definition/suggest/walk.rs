@@ -227,6 +227,26 @@ impl Rules {
     }
 }
 
+pub(super) trait Observer {
+    fn require(&mut self, when: &[Condition], need: Condition) -> Result<(), String>;
+    fn returns(&mut self, when: &[Condition], values: Vec<Expr>) -> Result<(), String>;
+    fn implies(&self, previous: &Condition, next: &Condition) -> bool;
+}
+
+impl Observer for Rules {
+    fn require(&mut self, when: &[Condition], need: Condition) -> Result<(), String> {
+        self.push(when, need)
+    }
+
+    fn returns(&mut self, _: &[Condition], _: Vec<Expr>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn implies(&self, previous: &Condition, next: &Condition) -> bool {
+        previous.implies(next)
+    }
+}
+
 fn blocked(path: &Path) -> bool {
     matches!(path, Path::Fail(_) | Path::Done(None))
 }
@@ -245,6 +265,16 @@ pub(super) fn infer(
             .collect(),
         added: vec![],
     };
+    visit(graph, params, path, &mut rules)?;
+    rules.clauses()
+}
+
+pub(super) fn visit(
+    graph: &Graph,
+    params: &[Input],
+    path: &Path,
+    observer: &mut impl Observer,
+) -> Result<(), String> {
     let mut work = vec![Cursor {
         scope: Scope::start(params),
         path,
@@ -257,8 +287,11 @@ pub(super) fn infer(
             budget = budget.checked_sub(1).ok_or(LARGE)?;
             match cursor.path {
                 Path::Done(Some(answer)) => {
-                    let Some(parent) = cursor.parent else { break };
                     let values = answer.values.iter().map(|w| cursor.scope.get(w));
+                    let Some(parent) = cursor.parent else {
+                        observer.returns(&cursor.when, values.collect())?;
+                        break;
+                    };
                     let mut scope = parent.scope.clone();
                     scope
                         .words
@@ -268,7 +301,7 @@ pub(super) fn infer(
                     cursor.parent = parent.parent.clone();
                 }
                 Path::Done(None) | Path::Fail(_) => {
-                    rules.push(
+                    observer.require(
                         &cursor.when,
                         Condition(Expr::number(0), Cmp::Eq, Expr::number(1)),
                     )?;
@@ -296,17 +329,21 @@ pub(super) fn infer(
                     if let Some(taken) = check.known() {
                         cursor.path = if taken { yes } else { no };
                     } else if blocked(no) {
-                        rules.push(&cursor.when, check)?;
+                        observer.require(&cursor.when, check)?;
                         cursor.path = yes;
                     } else if blocked(yes) {
-                        rules.push(&cursor.when, check.inverse())?;
+                        observer.require(&cursor.when, check.inverse())?;
                         cursor.path = no;
-                    } else if cursor.when.iter().any(|prev| prev.implies(&check)) {
+                    } else if cursor
+                        .when
+                        .iter()
+                        .any(|prev| observer.implies(prev, &check))
+                    {
                         cursor.path = yes;
                     } else if cursor
                         .when
                         .iter()
-                        .any(|prev| prev.implies(&check.inverse()))
+                        .any(|prev| observer.implies(prev, &check.inverse()))
                     {
                         cursor.path = no;
                     } else {
@@ -327,5 +364,5 @@ pub(super) fn infer(
             }
         }
     }
-    rules.clauses()
+    Ok(())
 }

@@ -511,6 +511,11 @@ impl Writer<'_> {
                     format!("apply step_low{} {close} {{ apply below_2 }} {{ intro; {step}; assumption }}", quoted(&forms))
                 }
             }
+            Single::Neg(size, d, n) => {
+                let (d, n, a) = (seat(d), seat(n), vector(n)?);
+                let (s, k) = (size as u8, size.bytes());
+                format!("apply step_neg \"{s}\" \"{d}\" \"{n}\" \"{k}\" \"{}\" \"{a}\" \"{next}\" {close} {{ simp [pow2_num] }} {{ arith }} {{ arith }} {read}", 16 / k)
+            }
             Single::Halves(d, n) => {
                 let (d, n, a) = (seat(d), seat(n), vector(n)?);
                 let node = |flow: &super::super::Flow, x: Term| match flow.node(x) {

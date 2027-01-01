@@ -114,6 +114,71 @@ fn checked_and_wrapping_counts_keep_first_error_and_every_lane() {
 }
 
 #[test]
+fn read_only_scans_use_the_slice_limit_and_keep_uncertain_guards() {
+    let images = both(
+        r#"
+        pub fn high(p:&[u8],key:u8)->usize {
+            let mut count=0x8000000000000000;
+            for i in 0..p.len() {if p[i]>key {count=count+1;}}
+            return count;
+        }
+        pub fn selected(p:&[u8],key:usize,lo:usize,end:usize,seed:usize)->(usize,error) {
+            let mut count=1;
+            if seed!=0 {count=seed;}
+            for i in lo..end {if p[i]!=key {count=count+1;}}
+            return (count,0);
+        }
+        "#,
+    );
+    let guards = |name: &str| {
+        let image = &images[0];
+        assert!(has(image, name, TALLY));
+        let f = image.functions.iter().find(|f| f.name == name).unwrap();
+        image.text[f.offset..f.offset + f.size]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w))
+            .take_while(|w| w & 0xffc00000 != 0xad400000)
+            .filter(|w| w & 0xff000010 == 0x54000000 || w & 0x7c000000 == 0x34000000)
+            .count()
+    };
+    assert_eq!(guards("high"), 1);
+    assert!(guards("selected") > 1);
+    let driver = r#"
+    typedef struct {W value,error;} Reply;
+    W high(const uint8_t *,W,W);
+    Reply selected(const uint8_t *,W,W,W,W,W);
+    int main(void) {
+        uint8_t data[272];
+        for(W i=0;i<272;i++) data[i]=(uint8_t)(i*37);
+        W keys[]={0,17,255,256,UINT64_MAX};
+        W starts[]={0,1,31,UINT64_MAX};
+        for(W size=0;size<=256;size++)for(W k=0;k<5;k++){
+            const uint8_t *p=data+size%16;
+            W key=keys[k], count=UINT64_C(1)<<63;
+            for(W i=0;i<size;i++)count+=p[i]>(uint8_t)key;
+            if(high(p,size,key|(UINT64_C(1)<<47))!=count)return 1;
+            for(W s=0;s<4;s++)for(W j=0;j<6;j++){
+                W lo=starts[s], end=size+j%2, seed=j<2?0:j<4?UINT64_MAX:UINT64_MAX-16;
+                W n=seed?seed:1, error=0;
+                for(W i=lo;i<end;i++){
+                    if(i>=size){error=34;break;}
+                    if(p[i]!=key && !++n){error=75;break;}
+                }
+                Reply r=selected(p,size,key,lo,end,seed);
+                if(r.error!=error || r.value!=(error?0:n))return 2;
+            }
+        }
+        return 0;
+    }
+    "#;
+    for image in images {
+        support::run(&image, driver);
+    }
+}
+
+#[test]
 fn ordered_stores_breaks_tail_and_partial_failures() {
     let images = both(
         r#"
@@ -226,6 +291,110 @@ fn first_only_changing_keys_and_calls_keep_original_scan() {
         for(W i=0;i<128;i++){data[i]=i&1;if(data[i])sum+=i^7;}
         if(first(data,128,1)!=1 || first(data,128,7)!=128)return 1;
         if(changing(data,128)!=128 || callbacks(data,128)!=sum)return 2;
+        return 0;
+    }
+    "#;
+    for image in images {
+        support::run(&image, driver);
+    }
+}
+
+#[test]
+fn local_names_do_not_change_what_a_count_observes() {
+    let images = both(
+        r#"
+        pub fn checked(p:&[u8],limit:usize,start:usize)->(usize,error) {
+            let mut n=start;
+            for i in 0..limit {
+                if p[i]!=9 {continue;}
+                let previous=n;
+                let unit=1;
+                let saved=previous;
+                n=unit+saved;
+            }
+            return (n,0);
+        }
+        pub fn wrapping(p:&[u8],start:usize)->usize {
+            let mut n=start;
+            for i in 0..p.len() {
+                if p[i]==9 {let old=n; let one=1; n=old.wrapping_add(one);}
+            }
+            return n;
+        }
+        pub fn observed(p:&[u8],initial:usize)->usize {
+            let mut previous=initial;
+            let mut n=0;
+            for i in 0..p.len() {
+                if p[i]==9 {previous=n; let one=1; n=previous+one;}
+            }
+            return previous;
+        }
+        pub fn stopped(p:&[u8],limit:usize)->usize {
+            let mut n=0;
+            for i in 0..p.len() {
+                if p[i]==9 {
+                    let previous=n;
+                    n=previous+1;
+                    if i>=limit {return previous;}
+                }
+            }
+            return n;
+        }
+        pub fn external(p:&[u8],amount:usize)->(usize,error) {
+            let mut n=0;
+            for i in 0..p.len() {
+                if p[i]==9 {let old=n; let unit=amount; n=old+unit;}
+            }
+            return (n,0);
+        }
+        pub fn guarded(p:&[u8],d:usize)->(usize,error) {
+            let mut n=0;
+            for i in 0..p.len() {
+                if p[i]==9 {let saved=n; let unit=1; let other=1/d; n=saved+unit;}
+            }
+            return (n,0);
+        }
+    "#,
+    );
+    for name in ["checked", "wrapping"] {
+        assert!(has(&images[0], name, TALLY), "{name}");
+        assert!(!has(&images[0], name, BITMAP), "{name}");
+    }
+    for name in ["observed", "stopped", "external", "guarded"] {
+        assert!(!has(&images[0], name, TALLY), "{name}");
+    }
+    let driver = r#"
+    typedef struct {W value,error;} Reply;
+    Reply checked(const uint8_t*,W,W,W), external(const uint8_t*,W,W), guarded(const uint8_t*,W,W);
+    W wrapping(const uint8_t*,W,W), observed(const uint8_t*,W,W), stopped(const uint8_t*,W,W);
+    int main(void) {
+        uint8_t data[272];
+        for(W i=0;i<272;i++)data[i]=i%5<3?9:0;
+        W seeds[]={0,1,UINT64_MAX-32,UINT64_MAX};
+        for(W size=0;size<=256;size++){
+            const uint8_t *p=data+size%16;
+            W count=0,through=0;
+            for(W i=0;i<size;i++){
+                count+=p[i]==9;
+                through+=p[i]==9 && i<size/2;
+            }
+            if(stopped(p,size,size/2)!=through)return 1;
+            if(observed(p,size,987)!=(count?count-1:987))return 2;
+            for(W j=0;j<4;j++){
+                W seed=seeds[j];
+                if(wrapping(p,size,seed)!=seed+count)return 3;
+                Reply r=external(p,size,j);
+                if(r.error || r.value!=count*j)return 4;
+                r=guarded(p,size,j);
+                W err=(!j && count)?33:0;
+                if(r.error!=err || r.value!=(err?0:count))return 5;
+                for(W limit=size;limit<=size+1;limit++){
+                    r=checked(p,size,limit,seed);
+                    err=seed+count<seed?75:limit>size?34:0;
+                    if(r.error!=err || r.value!=(err?0:seed+count))return 6;
+                }
+            }
+        }
         return 0;
     }
     "#;

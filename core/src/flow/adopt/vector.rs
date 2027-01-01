@@ -351,6 +351,11 @@ impl Walk<'_> {
                     false => self.below(made),
                 }
             }
+            Single::Neg(size, _, n) => {
+                let x = get(n)?;
+                let zero = self.lane_of(Act::Spread, size, &[zero]);
+                self.lane_of(Act::Sub, size, &[zero, x])
+            }
             Single::Halves(_, n) => {
                 let x = get(n)?;
                 let low = self.lower(x);
@@ -499,6 +504,15 @@ impl Walk<'_> {
                 };
                 self.lane_of(Act::Spread, size, &[x])
             }
+            Vector::AddAcross(size, _, n) => {
+                let x = get(n)?;
+                let sum = self.lane_of(Act::Sum, size, &[x]);
+                let limit = self
+                    .flow
+                    .constant(u64::try_from(size.limit()).map_err(|_| crate::VECTORS)?);
+                let low = self.flow.term(Node::Mod(sum, limit));
+                self.lane_of(Act::Join, Size::Double, &[low])
+            }
             Vector::Largest(size, _, n) => {
                 let x = get(n)?;
                 let low = self.lane_of(Act::Largest, size, &[x]);
@@ -506,6 +520,16 @@ impl Walk<'_> {
             }
             Vector::Take(size, _, n, i) => {
                 let x = get(n)?;
+                if let Node::Lane(Act::Join, Size::Double, [low, high, _]) = self.flow.node(x) {
+                    if let Node::Mod(_, cap) = self.flow.node(low) {
+                        if i == 0
+                            && self.flow.number(high) == Some(0)
+                            && self.flow.number(cap).map(u128::from) == Some(size.limit())
+                        {
+                            return Ok(low);
+                        }
+                    }
+                }
                 let i = self.flow.constant(i.into());
                 self.lane_of(Act::At, size, &[x, i])
             }

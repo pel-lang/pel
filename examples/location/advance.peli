@@ -1,0 +1,9 @@
+fn advance(keys: &[u64], a: usize, b: usize, x: usize, y: usize, delta: usize) -> (usize, usize)
+    stack 0
+    requires a < keys.len(), b < keys.len(),
+             a <= 18446744073709551615 - delta,
+             b <= 18446744073709551615 - delta
+    ensures keys[a] <= x ==> result.0 == a + delta,
+            keys[a] > x ==> result.0 == a,
+            keys[b] <= y ==> result.1 == b + delta,
+            keys[b] > y ==> result.1 == b;

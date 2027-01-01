@@ -1,7 +1,7 @@
 use super::emit::{Choice, Segment};
 use super::*;
 use crate::arm::scalar::{At, Scalar, Second};
-use crate::arm::{Insn, Reg, FRAME, HALVES, SLOT};
+use crate::arm::{Insn, Reg, FRAME, HALVES, HIGH, SLOT};
 use crate::model::Width;
 
 use crate::parse::{Condition, Expr, Function, Guard, Line, Pace, Stmt};
@@ -21,8 +21,9 @@ const HALF: u64 = 1 << 32;
 type State = BTreeMap<Reg, Term>;
 
 pub(super) struct Window {
-    inputs: Vec<Reg>,
+    inputs: Vec<Option<Reg>>,
     outputs: Vec<Reg>,
+    pub(super) clobbers: Vec<Reg>,
 }
 
 static WINDOW: OnceLock<Window> = OnceLock::new();
@@ -36,6 +37,7 @@ pub fn slice(
     bytes: Vec<u8>,
     args: &str,
     result: &str,
+    extra: &str,
     guided: bool,
 ) -> Result<Unit, String> {
     let reg = |s: &str| {
@@ -44,19 +46,35 @@ pub fn slice(
             .filter(|n| *n < 16 || (19..=28).contains(n))
             .ok_or_else(|| "expected a register number from 0 to 15 or 19 to 28".to_string())
     };
-    let inputs = args.split(',').map(reg).collect::<Result<Vec<_>, _>>()?;
-    if inputs.len() > 8 || inputs.iter().collect::<BTreeSet<_>>().len() != inputs.len() {
-        return Err("use one to eight different registers for the inputs".into());
+    let inputs = args
+        .split(',')
+        .map(|s| if s == "-" { Ok(None) } else { reg(s).map(Some) })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = BTreeSet::new();
+    if inputs.len() > crate::model::DIRECT || inputs.iter().flatten().any(|r| !seen.insert(r)) {
+        return Err("use one to twelve input slots and distinct registers".into());
     }
     let outputs = result.split(',').map(reg).collect::<Result<Vec<_>, _>>()?;
-    if outputs.iter().any(|n| *n >= 16) {
-        return Err("expected a result register from 0 to 15".into());
+    let clobbers = if extra.is_empty() {
+        Vec::new()
+    } else {
+        extra.split(',').map(reg).collect::<Result<Vec<_>, _>>()?
+    };
+    if clobbers.iter().any(|n| *n < 19) || clobbers.windows(2).any(|p| p[0] >= p[1]) {
+        return Err("expected distinct extra clobbers in increasing order from x19 to x28".into());
+    }
+    if outputs.iter().any(|n| *n >= 16 && !clobbers.contains(n)) {
+        return Err("a result outside x0 to x15 must be explicitly clobbered".into());
     }
     if outputs.len() > 2 || outputs.iter().collect::<BTreeSet<_>>().len() != outputs.len() {
         return Err("use one or two distinct registers for the results".into());
     }
     WINDOW
-        .set(Window { inputs, outputs })
+        .set(Window {
+            inputs,
+            outputs,
+            clobbers,
+        })
         .map_err(|_| "already checked a window".to_string())?;
     GIVEN
         .set(bytes)
@@ -69,8 +87,8 @@ pub fn slice(
     Ok(unit)
 }
 
-pub(super) fn declaration(src: &str) -> Result<Function, String> {
-    let mut f = crate::parse::declaration(src)?;
+pub(crate) fn window_declaration(src: &str) -> Result<Function, String> {
+    let f = crate::parse::declaration(src)?;
     if f.signature.stack.unwrap_or(0) != 0
         || f.effects
         || f.others.len() > 1
@@ -80,7 +98,15 @@ pub(super) fn declaration(src: &str) -> Result<Function, String> {
             "expected a stackless declaration with up to two results and no effects".into(),
         );
     }
-    f.signature.exported(false)?;
+    if f.signature.slots() > crate::model::DIRECT {
+        return Err("an instruction range takes at most twelve input words".into());
+    }
+    f.signature.validate()?;
+    Ok(f)
+}
+
+pub(super) fn declaration(src: &str) -> Result<Function, String> {
+    let mut f = window_declaration(src)?;
     f.signature.stack = None;
     Ok(f)
 }
@@ -498,17 +524,21 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
             if matches!(
                 step,
                 Scalar::Zero(..) | Scalar::Bit(..) | Scalar::Test(..) | Scalar::Jump(..)
-            ) && (bare || !step.lands(i).is_some_and(|(to, _)| to <= steps.len()))
+            ) && ((bare && window.outputs.len() != 2)
+                || !step.lands(i).is_some_and(|(to, _)| to <= steps.len()))
             {
                 return Err(
                     "a branch needs a loop proof and must stay in the selected range".into(),
                 );
             }
             if matches!(step, Scalar::Break | Scalar::Ret)
-                || step.written().into_iter().any(|r| r >= 16)
+                || step
+                    .written()
+                    .into_iter()
+                    .any(|r| r >= 16 && !(SLOT..HIGH).contains(&r) && !window.clobbers.contains(&r))
             {
                 return Err(
-                    "expected a range writing only x0 through x15 without a trap or return".into(),
+                    "expected a range writing only x0 through x15, scratch vector registers or declared clobbers without a trap or return".into(),
                 );
             }
         }
@@ -534,7 +564,7 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
             }
         }
     }
-    let kept = |r: &Reg| (18..31).contains(r);
+    let kept = |r: &Reg| (18..31).contains(r) && !window().is_some_and(|w| w.clobbers.contains(r));
     let writes = steps
         .iter()
         .map(|step| step.written().into_iter().find(kept));
@@ -580,7 +610,7 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
             .inputs
             .iter()
             .enumerate()
-            .map(|(i, &r)| (r, start[&(i as Reg)]))
+            .filter_map(|(i, &r)| r.map(|n| (n, start[&(i as Reg)])))
             .collect();
     }
     if steps.iter().any(|s| matches!(s, Scalar::Choice(..))) {
@@ -949,6 +979,17 @@ fn live(steps: &[Scalar], result_words: Reg) -> Vec<BTreeSet<Reg>> {
 impl Walk<'_> {
     fn whole(&mut self, start: State, guess: &[usize]) -> Result<(), Wrong> {
         self.scans = self.scans();
+        if window().is_some()
+            && self.flow.bare
+            && self
+                .steps
+                .iter()
+                .enumerate()
+                .any(|(i, s)| s.lands(i).is_some())
+            && (self.heads.is_empty() || self.scans.len() != self.heads.len())
+        {
+            return Err(Wrong::Not("a branch needs a loop proof".into()));
+        }
         let mut left = guess.iter().copied();
         self.open.push((self.flow.order[0], 0, start));
         while let Some((k, at, state)) = self.open.pop() {
@@ -1939,6 +1980,7 @@ impl Walk<'_> {
 
     fn settled(&mut self, x: Term) -> Term {
         match self.flow.node(x) {
+            Node::Mod(..) if self.holds_input(x) => x,
             Node::Wrap(y) if self.inside(y) => y,
             Node::Mod(y, m) => {
                 let Some(m) = self.flow.number(m).filter(|m| *m > 0) else {

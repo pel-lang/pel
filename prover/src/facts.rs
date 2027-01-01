@@ -76,6 +76,7 @@ fn record(names: &mut BTreeSet<String>, name: &str) -> Option<()> {
 pub struct Facts {
     known: BTreeMap<String, Thm>,
     hidden: Vec<Reserved>,
+    pub(crate) vocabulary: Option<Arc<pel_hol::trace::Vocabulary>>,
     reads: RefCell<Option<Reads>>,
     pub(super) missed: std::rc::Rc<Cell<bool>>,
 }
@@ -83,6 +84,14 @@ pub struct Facts {
 impl Facts {
     pub(crate) fn hide(&mut self, names: Reserved) {
         self.hidden.push(names);
+    }
+
+    pub(super) fn definition(&self, name: &str) -> Option<Thm> {
+        let constant = name.strip_suffix("_def")?;
+        if self.vocabulary.as_ref().is_some_and(|v| v.has_constant(constant)) {
+            self.complete();
+        }
+        crate::replay::definition(name)
     }
 
     pub(crate) fn check(&self) -> crate::Res<()> {

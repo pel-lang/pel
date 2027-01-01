@@ -1,8 +1,11 @@
 use super::{generate, head, scan, Arithmetic, Scalar, Size, Token};
 use crate::parse::place::Places;
 
+mod equations;
 mod expression;
 mod walk;
+
+pub use equations::equations;
 
 const LARGE: &str = "too many paths or expressions for a concise precondition suggestion";
 

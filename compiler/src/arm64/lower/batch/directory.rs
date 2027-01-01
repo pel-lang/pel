@@ -1,6 +1,8 @@
 use super::*;
 
 const BINS: usize = 1024;
+const SAMPLES: u64 = 4 * BINS as u64;
+const _: () = assert!(SAMPLES <= 1 << 16);
 
 #[derive(Clone, Copy)]
 struct Index {
@@ -21,33 +23,25 @@ impl Index {
         b.math(Alu::Sub, hi, lo)
     }
 
-    fn boundary(self, b: &mut Body, target: Arg) -> Arg {
-        let origin = b.math(Alu::Sub, self.table, Num(self.width as u64));
-        let lo = b.reg();
-        let span = b.reg();
-        b.set(lo, Expr::Copy(Num(0)));
-        b.set(span, Expr::Copy(self.len));
-        let head = b.block();
-        let done = b.block();
-        b.end(Exit::Jump(head));
-        b.at = head;
-        let step = b.math(Alu::Lsr, Var(span), Num(1));
-        let pivot = b.math(Alu::Add, Var(lo), step);
-        let addr = b.index(origin, pivot, self.width);
-        let v = b.load(addr, 0, self.width);
-        b.set(
-            lo,
-            Expr::Select(
-                Test(self.earlier, v, target),
-                pivot,
-                Var(lo),
-                Alternative::Same,
-            ),
-        );
-        b.set(span, Expr::Math(Alu::Sub, Var(span), step));
-        b.end(Exit::If(Test(Cc::Hi, Var(span), Num(1)), head, done));
-        b.at = done;
-        Var(lo)
+    fn advance(self, b: &mut Body, target: Arg, rank: Reg, limit: Reg, drop: Reg) {
+        let scan = b.block();
+        let probe = b.block();
+        let advance = b.block();
+        let emit = b.block();
+        b.end(Exit::Jump(scan));
+        b.at = scan;
+        b.end(Exit::If(Test(Cc::Lo, Var(rank), Var(limit)), probe, emit));
+        b.at = probe;
+        let next = b.math(Alu::Add, Var(rank), Num(1));
+        let end = b.math(Alu::Lsl, next, Var(drop));
+        let pos = b.math(Alu::Sub, end, Num(1));
+        let addr = b.index(self.table, pos, self.width);
+        let value = b.load(addr, 0, self.width);
+        b.end(Exit::If(Test(self.earlier, value, target), advance, emit));
+        b.at = advance;
+        b.set(rank, Expr::Copy(next));
+        b.end(Exit::Jump(scan));
+        b.at = emit;
     }
 }
 
@@ -86,7 +80,7 @@ fn build(b: &mut Body, idx: Index, cache: Arg) -> Arg {
     let final_value = b.load(addr, 0, idx.width);
     let range = idx.distance(b, first, final_value);
     let (top, shift) = fit(b, range, BINS as u64);
-    let (_, drop) = fit(b, last, 1 << 16);
+    let (limit, drop) = fit(b, last, SAMPLES);
     b.store(cache, 32, 8, Var(drop));
     b.store(cache, 8, 8, first);
     b.store(cache, 16, 8, Var(shift));
@@ -96,9 +90,11 @@ fn build(b: &mut Body, idx: Index, cache: Arg) -> Arg {
     let bucket = b.reg();
     let worst = b.reg();
     let prev = b.reg();
+    let rank = b.reg();
     b.set(bucket, Expr::Copy(Num(1)));
     b.set(worst, Expr::Copy(Num(0)));
     b.set(prev, Expr::Copy(Num(0)));
+    b.set(rank, Expr::Copy(Num(0)));
     let loop_test = b.block();
     let add = b.block();
     let done = b.block();
@@ -113,21 +109,22 @@ fn build(b: &mut Body, idx: Index, cache: Arg) -> Arg {
         Alu::Sub
     };
     let target = b.math(op, first, offset);
-    let rank = idx.boundary(b, target);
+    idx.advance(b, target, rank, limit, drop);
     let entry = b.index(buckets, Var(bucket), 2);
-    let packed = b.math(Alu::Lsr, rank, Var(drop));
-    b.store(entry, 0, 2, packed);
-    let width = b.math(Alu::Sub, rank, Var(prev));
+    b.store(entry, 0, 2, Var(rank));
+    let width = b.math(Alu::Sub, Var(rank), Var(prev));
     let next = choose(b, Cc::Hi, width, Var(worst));
-    b.set(prev, Expr::Math(Alu::Lsl, packed, Var(drop)));
+    b.set(prev, Expr::Copy(Var(rank)));
     b.set(worst, Expr::Copy(next));
     b.set(bucket, Expr::Math(Alu::Add, Var(bucket), Num(1)));
     b.end(Exit::Jump(loop_test));
     b.at = done;
-    let tail = b.math(Alu::Sub, idx.len, Var(prev));
-    let max = choose(b, Cc::Hi, tail, Var(worst));
-    let extent = b.math(Alu::Add, max, Num(1));
-    let value = choose(b, Cc::Lo, extent, idx.domain);
+    let start = b.math(Alu::Lsl, Var(rank), Var(drop));
+    let tail = b.math(Alu::Sub, idx.domain, start);
+    let groups = b.math(Alu::Add, Var(worst), Num(1));
+    let extent = b.math(Alu::Lsl, groups, Var(drop));
+    let max = choose(b, Cc::Hi, tail, extent);
+    let value = choose(b, Cc::Lo, max, idx.domain);
     b.store(cache, 0, 8, value);
     value
 }

@@ -88,7 +88,7 @@ impl Expr {
         }
     }
 
-    fn text(&self) -> &str {
+    pub(super) fn text(&self) -> &str {
         let s = &self.0.text;
         if matches!(self.0.shape, Shape::Math(..)) {
             &s[1..s.len() - 1]

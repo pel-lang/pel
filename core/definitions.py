@@ -38,12 +38,17 @@ def translate(compiler, source, name, declare):
     return source, defined, interface, model
 
 
-def derive(compiler, files, names, *, declare=component.declared):
+def selected_source(compiler, files, names):
     choices = names or public(files.source)
     if len(choices) > 1:
         raise Rejected("select one function for its definition")
     name = choices[0] if choices else None
     source = files.entry(compiler, name) if name else files.source
+    return source, name
+
+
+def derive(compiler, files, names, *, declare=component.declared):
+    source, name = selected_source(compiler, files, names)
     return translate(compiler, source, name, declare)
 
 
@@ -129,6 +134,14 @@ def inspect(binaries, args):
     files = sources(args.file)
     with tempfile.TemporaryDirectory() as folder:
         compiler = InstalledCompiler(binaries / "pel-core", Path(folder))
+        if args.equations:
+            source, name = selected_source(compiler, files, args.function)
+            text, = compiler.render(("equations.peli",), "definition-equations", source, OUTPUT)
+            page = component.declared(text)
+            if name and page.name != name:
+                raise Rejected("the equations name another function")
+            sys.stdout.buffer.write(text)
+            return
         source, _, interface, model = derive(compiler, files, args.function)
         if args.suggest_requires:
             return suggestions(compiler, args, files, source)

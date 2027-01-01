@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 
+from author import evidence
 from check.submission import request, sequence_id
 from composition import invoke
 from verify import Compiler, MODEL, Prover, ROOT, Rejected, Worker, basis, digest
@@ -33,14 +34,15 @@ def replay(binaries, profile, package, image, predicate, placement, python, opti
     return receipts[0]
 
 
-def prepare(compiler, prover, model, profile, package, text, selection, produce):
+def prepare(compiler, prover, model, profile, package, text, selection, produce, shared=None):
     source, submit = selection.statement(compiler, text)
     policy, _ = prover.build("policy", model[:3], [source])
     shutil.copyfile(policy.path, profile / "policy.holproof")
     (profile / "predicate").write_bytes(selection.predicate.encode("ascii") + b"\n")
     if produce:
         package.mkdir()
-        submit(prover, model, policy, package)
+        parts = submit(prover, model, policy, package)
+        evidence.write(package, [*model[3:], *parts], shared)
     return source, policy
 
 
@@ -122,6 +124,7 @@ def check_sites(binaries, bundle, text, sites, executable, python, produce):
         if python:
             second = Worker(sys.executable, "-IB", ROOT / "core/check/submission.py", "--batch")
             readers["python"] = stack.enter_context(contextlib.closing(second))
+        shared = {}
         for i, site in enumerate(sites):
             folder = bundle / str(i)
             package = folder / "submission"
@@ -130,7 +133,7 @@ def check_sites(binaries, bundle, text, sites, executable, python, produce):
             try:
                 with tempfile.TemporaryDirectory(dir=store) as scratch:
                     prover = Prover(worker, Path(scratch))
-                    source, policy = prepare(compiler, prover, model, profile, package, text, site, produce)
+                    source, policy = prepare(compiler, prover, model, profile, package, text, site, produce, shared)
                     if produce:
                         record(folder, text, executable, source)
                     pin = sequence_id("claim", [target, policy.sha, site.predicate])

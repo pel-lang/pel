@@ -529,7 +529,11 @@ fn allocate(
     if !function.effects && function.helpers.iter().any(|f| f.team.is_some()) {
         return Err("together needs a selected function 'with io'".into());
     }
-    let words = bare.stacked();
+    let words = if adopt::window().is_some() {
+        0
+    } else {
+        bare.stacked()
+    };
     let mut facts = inline::expand(&mut function, probe.separate)?;
     prefix::expand(&mut function);
     if kernel.is_none()

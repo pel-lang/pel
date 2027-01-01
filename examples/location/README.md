@@ -43,6 +43,15 @@ cat search/guide.peli search/0.json
 against the [rule for duplicate starts](after.peli). This assumes the input is ordered
 at the start of the loop.
 
+The [batch step](advance.peli) describes two index updates that share
+a stride. You can [find and check this calculation](../../docs/programming.md#checking-a-step-in-a-batch)
+without keeping a call or naming the registers in your source.
+To check the next read at the computed index as well, use the
+[two-step declaration](refine.peli) and the [instructions for dependent
+reads](../../docs/programming.md#checking-two-dependent-reads).
+You can also [start with a short Pel function](../../docs/programming.md#starting-from-a-reference-function)
+and review the proposed bounds and equations.
+
 To check a separate function instead, keep the call when building.
 
 ```sh

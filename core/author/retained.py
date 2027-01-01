@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 import re
-import shutil
 import struct
 
 import component
@@ -74,7 +73,7 @@ class Interval:
 
         def submit(prover, model, policy, package):
             proof = Proof(self.image, self.entry, room, effect, self.callee)
-            submission(prover, model, policy, proof, package)
+            return submission(prover, model, policy, proof, package)
 
         return source, submit
 
@@ -167,9 +166,8 @@ def submission(prover, model, policy, proof, out):
     result, _ = prover.build(
         "candidate", [*imports, decoding], [proof.script().encode()], "checked_retained"
     )
-    for i, part in enumerate([*model[3:], *pieces, decoding, result]):
-        shutil.copyfile(part.path, out / f"{i:03}.holproof")
     (out / "body.bin").write_bytes(proof.data)
+    return [*pieces, decoding, result]
 
 
 def check(binaries, bundle, text, interval, executable, python, *, produce=False):

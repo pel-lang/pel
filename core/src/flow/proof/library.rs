@@ -143,6 +143,8 @@ mod tests {
         );
         assert!(before.lines().all(|line| !unit.candidate.contains(line)));
         assert!(unit.candidate.contains("theorem vbyte_small:"));
+        assert!(unit.candidate.contains("theorem step_add4:"));
+        assert!(!unit.candidate.contains("theorem step_add_mul:"));
     }
 
     #[test]
@@ -182,6 +184,14 @@ mod tests {
             super::super::FOREIGN,
             super::super::BATCHES,
             super::super::DIGITS,
+            super::super::BITS,
+            super::super::WORDS,
+            super::super::PRODUCTS,
+            super::super::ADDRESSES,
+            super::super::vector::RULES,
+            super::super::reduction::RULES,
+            super::super::foreign::vector::RULES,
+            include_str!("../../../proof/ratios.thy"),
         ] {
             let decls = declarations(text).unwrap();
             let count = decls.iter().filter(|(name, _)| name.is_some()).count();

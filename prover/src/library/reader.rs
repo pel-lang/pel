@@ -69,7 +69,7 @@ impl Plan {
         self.reserved.is_some()
     }
 
-    pub(super) fn select(&self, reads: Option<&crate::tactic::Reads>) -> Option<Self> {
+    pub(super) fn select(&self, reads: Option<&crate::tactic::Reads>, declarations: bool) -> Option<Self> {
         if self.omits_facts() {
             return None;
         }
@@ -80,6 +80,7 @@ impl Plan {
             if let Line::Text(line) = row {
                 let (tag, text) = line.split_once(' ')?;
                 match tag {
+                    "define" | "deftype" if !declarations => continue,
                     "fact" | "define" | "deftype" => {
                         if tag == "fact" {
                             let (name, rest) = text.split_once(' ')?;
@@ -128,6 +129,7 @@ impl Plan {
                         }
                         continue;
                     }
+                    "define" | "deftype" if !declarations => continue,
                     "fact" | "define" | "deftype" => {
                         let (command, id) = line.rsplit_once(' ')?;
                         let root = ids.get(id.parse::<usize>().ok()?)?.as_ref()?;
@@ -135,7 +137,9 @@ impl Plan {
                         continue;
                     }
                     "tv" | "ta" => {
-                        rows.push(row.clone());
+                        if declarations || reads.is_some() {
+                            rows.push(row.clone());
+                        }
                         continue;
                     }
                     "v" | "c" => (),
@@ -371,7 +375,7 @@ mod tests {
     fn only_declaration_roots_and_their_shared_operands_survive() -> Res<()> {
         let text = "ta bool\nta fun 0 0\nc T 0\nfact private false 0\nb 0\nl x 1 1\nc T 0\na 2 3\ndefine yes 4\na 2 0\nfact law true 5\ndefine again 4\n";
         let full = Plan::parse(text)?;
-        let reduced = full.select(None).unwrap();
+        let reduced = full.select(None, true).unwrap();
         assert_eq!((full.terms, reduced.terms, reduced.binders), (6, 4, 1));
         let mut s = Script::new()?;
         pel_hol::trace::prepare_imports()?;

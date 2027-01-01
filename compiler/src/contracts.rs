@@ -672,7 +672,7 @@ fn render_page(
     let extra = if exact {
         exact::clauses(g, functions)?
     } else {
-        Vec::new()
+        exact::Derived::default()
     };
     g.require_plain_image()?;
     if let Some(claim) = &g.contract.selected {
@@ -683,7 +683,7 @@ fn render_page(
     }
     if g.sig.effects != Effects::Pure
         || !g.sig.public && g.local_entry().as_deref() != Some(symbol)
-        || (g.contract.post.is_empty() && extra.is_empty())
+        || (g.contract.post.is_empty() && extra.clauses.is_empty())
     {
         return Err("expected a pure operation with a postcondition".into());
     }
@@ -701,8 +701,8 @@ fn render_page(
         .map(|(i, &ty)| Ok(format!("{}: {}", g.places[i].name, page_type(ty)?)))
         .collect::<Result<Vec<_>>>()?;
     let mut decl = format!(
-        "fn {}({}) -> {result}\n    stack {stack}",
-        symbol,
+        "{}fn {symbol}({}) -> {result}\n    stack {stack}",
+        extra.definition,
         args.join(", ")
     );
     let pre: Vec<_> = g
@@ -717,7 +717,7 @@ fn render_page(
         .iter()
         .flat_map(|term| consequences(term, &g.contract))
         .collect();
-    for goal in extra {
+    for goal in extra.clauses {
         if !post.contains(&goal) {
             post.push(goal);
         }

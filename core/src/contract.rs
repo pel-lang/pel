@@ -804,14 +804,7 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
         let mut proof = String::new();
         let mut terms = vec!["available".to_string()];
         let mut verified = vec!["callable_def".to_string(), "witness_request".to_string()];
-        for (i, c) in self.checks.iter().enumerate() {
-            let (d, p) = self.obligation(
-                c,
-                &format!("input_{i}"),
-                None,
-                &Consequences::default(),
-                &search::LoopFacts::default(),
-            );
+        for (i, (d, p)) in self.input_obligations().enumerate() {
             policy.push_str(&d);
             proof.push_str(&p);
             terms.push(format!("obligation_input_{i}"));

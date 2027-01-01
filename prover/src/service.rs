@@ -545,7 +545,9 @@ impl Plans {
             self.stop();
         } else if paths.len() == count && self.ready.is_none() {
             self.stop();
+            let retain = result.0.shelf.is_none() && !pel_prover::heap::tight();
             self.ready = result.0.imports.prefix(paths.iter().map(String::as_str))
+                .map(|prefix| if retain { prefix.capture() } else { prefix })
                 .and_then(|prefix| Pending::start(prefix, stack));
         }
         Ok(result)

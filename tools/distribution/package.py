@@ -24,10 +24,11 @@ MANIFEST = "MANIFEST.json"
 LIMIT = 128 << 20
 EXAMPLES = {
     "cat": "main.pel",
+    "count": "main.pel README.md",
     "deframe": "main.pel README.md",
     "indexed_file": "main.pel archive.pel README.md",
     "kv": "main.pel resp.pel snapshot.pel entry_end.peli README.md",
-    "location": "main.pel after.peli README.md",
+    "location": "main.pel after.peli advance.peli refine.peli reference/steps.pel reference/count.peli README.md",
     "packet": "main.pel load16.peli load16.pel",
     "phnum": "main.pel phnum.peli README.md",
     "records": "main.pel pop.peli README.md",
@@ -48,7 +49,7 @@ GROUPS = {
     "core/*.py": """activity application call_plan component composition contract definitions
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
-    "core/author/*.py": """arithmetic bookends capacity compose compute counts discover dispatch events expression_sites
+    "core/author/*.py": """arithmetic bookends capacity compose compute counts discover dispatch events evidence expression_sites
         execution hol invoke joined linked loop_sites packed_read page_call page_memory pages process projection retained retained_code returning
         scopes stack_moves statement transfer unmap watch window""",
     "core/check/*.py": "linked native replay still submission",
