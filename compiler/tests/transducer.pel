@@ -1,0 +1,47 @@
+pub fn untag(data: &mut [u8]) -> usize {
+    let mut n = 0;
+    for i in 0..data.len() {
+        let b = data[i];
+        if b >= 160 {
+            data[n] = b - 160;
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+pub fn printable(data: &mut [u8]) -> usize {
+    let mut used = 0;
+    for k in 0..data.len() {
+        if 94 < data[k] { continue; }
+        let glyph = 32 + data[k];
+        data[used] = glyph;
+        used = 1 + used;
+    }
+    return used;
+}
+
+pub fn casefold(data: &mut [u8]) -> usize {
+    let mut n = 0;
+    for i in 0..data.len() {
+        let b = data[i];
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+            data[n] = b | 32;
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+pub fn unsafe_adjust(data: &mut [u8]) -> usize {
+    let mut n = 0;
+    for i in 0..data.len() {
+        let b = data[i];
+        if b <= 224 {
+            let glyph: u8 = 32 + b;
+            data[n] = glyph - 32;
+            n = n + 1;
+        }
+    }
+    return n;
+}

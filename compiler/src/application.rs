@@ -281,6 +281,14 @@ fn save_object(
             describe(graph.graphs[*id].symbol(), Some((source, label)));
         }
     }
+    for call in &output.compositions {
+        writeln!(
+            listing,
+            "compose\t{}\t{}\t{}\t{}",
+            call.caller, call.symbol, call.first, call.second
+        )
+        .unwrap();
+    }
     write(&folder.join("unit.o"), &output.object)
 }
 

@@ -44,9 +44,9 @@ proof
   use pack_delta "f" "keep" "n" "j" "c"; split >> arith
 qed
 
-theorem pack_suffix: !h p n keep f m e k.
-  pack_rank f keep n ==> pack_state h p n keep f m e k ==> e <= n ==> f e = f n ==>
-  pack_state h p n keep f m n k
+theorem pack_suffix: !edit h p n keep f m e k.
+  pack_rank f keep n ==> pack_state edit h p n keep f m e k ==> e <= n ==> f e = f n ==>
+  pack_state edit h p n keep f m n k
 proof
   intro; unfold_at h2 [pack_state_def]; unfold [pack_state_def]
   conjs { arith } { arith }

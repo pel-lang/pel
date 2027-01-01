@@ -77,7 +77,7 @@ proof
   apply step_look "3" "3" "17" "e" "unpack_indices y 2" "p + 56"
     { assumption } { apply wadd_small >> arith } { arith }
     { simp [vget_own, vget_other] } { simp [vget_own, vget_other] }
-  have write "!r n w. (n < 8 \/ 16 <= n) ==> n < 23 ==> pack_fixed v r ==> pack_fixed v (setv r n w)"
+  have write "!r n w. (n < 8 \/ 16 <= n) ==> n < 20 ==> pack_fixed v r ==> pack_fixed v (setv r n w)"
   { intro; apply pack_vec >> assumption }
   apply h11 >> { { repeat { apply write { arith } { arith } }; apply pack_same }
     | simp [vget_own, vget_other, unpack_words_def, unpack_data_def] }

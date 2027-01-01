@@ -240,6 +240,7 @@ const REST: &[(&str, &str)] = &[
     ("pack_mixed.thy", include_str!("../../proof/pack_mixed.thy")),
     ("pack_scan.thy", include_str!("../../proof/pack_scan.thy")),
     ("pack_route.thy", include_str!("../../proof/pack_route.thy")),
+    ("pack_edit.thy", include_str!("../../proof/pack_edit.thy")),
     (
         "pack_classify.thy",
         include_str!("../../proof/pack_classify.thy"),

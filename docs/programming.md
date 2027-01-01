@@ -933,34 +933,62 @@ assumptions and how to choose the statement without the author's files.
 
 ### Passing a shorter slice to a second function
 
-The [digits program](../examples/digits/README.md) filters a byte slice,
-then converts the retained values to ASCII. A proof for the conversion
-alone assumes a bound on each byte. The combined proof establishes that
-bound using the first function's contract, checks the slice length and
-follows both direct calls in the linked program.
+The [digits program](../examples/digits/README.md) selects bytes from
+a mutable slice, then converts the selected prefix to ASCII. The second
+function requires that every byte in its input be at most 9. The first
+function establishes this bound. Pel can combine the loops when every
+selected value admits the update and no observable operation needs the
+intermediate contents.
 
-Use `pel check RESULT.peli --program FILE --chain CALLER FIRST SECOND
---from-proofs FIRST_PROOF SECOND_PROOF --out DIR`. Supply the three
-linked symbol names in call order. Their positions in the executable
-can differ from that order, and unrelated functions may lie between
-them. Use `pel verify DIR RESULT.peli --program FILE --chain CALLER FIRST
-SECOND --python` to replay the result with both readers.
+Use `pel check SOURCE --program FILE --chain FIRST SECOND --from-entry
+--contract RESULT.peli --out DIR`. Give the directory containing
+`main.pel` or the entry file and use public names or `module.name`.
+Repeat the build's `--without-search`, `--keep-call`, `--host` and
+`--link` settings. If several callers match, choose a linked caller
+with `--chain CALLER FIRST SECOND`.
 
-`RESULT.peli` describes the entire buffer transformation from the first
-call instruction to the return from the second call. Its name describes
-the operation and need not appear in the executable. The current producer
-handles a stable byte filter with a recursive count followed by a
-length-preserving update of that prefix. Each component bundle must
-include its declaration and match the corresponding linked function.
+The contract describes the entire buffer transformation and the result
+length. Its name need not occur in the executable. Use `--exact-result`
+in place of `--contract RESULT.peli` to derive a proposal from the source.
+Check the selection, ordering, values, length and untouched suffix in
+`DIR/contract.peli`. A proposal needs your review even after a successful
+proof.
 
-The command shows which saved registers must hold the base and length
-at the first call. Entry with those values and the declared inputs is
-an assumption. The proof requires each call to enter the selected
-function and stay inside it until its first return. Between calls,
-control must stay in the intervening instructions until the second
-call. At that point the slice has its original base, its new length
-and only bytes accepted by the filter. The rest of the caller and
-the program's I/O remain open.
+- With one combined loop, Pel checks the generated function against
+  the combined contract. The build's obligations list the original
+  functions and generated symbol under the caller's `compositions`.
+  Each entry starts open.
+- With separate calls, Pel checks both functions, the length guard
+  and the transfer of the shorter slice. Use `--keep-call FIRST` in
+  both commands to keep this path.
+- To check an ordinary single call, use `--chain HELPER --from-entry`
+  with a helper taking one mutable byte slice and returning `usize`.
+  Use `--entry CALLER` to disambiguate the linked caller.
+
+A recipient chooses the declaration, executable and linked symbols.
+Run `pel verify DIR RESULT.peli --program FILE --from-entry --chain
+CALLER HELPER --python` for one call, or substitute
+`--chain CALLER FIRST SECOND` for two. Give callees in call order,
+regardless of their placement. To reuse existing proofs, run
+`pel check RESULT.peli --program FILE --from-entry --chain CALLER HELPER
+--from-proofs PROOF --out DIR`, supplying one directory per callee in
+the same order. Each must contain its declaration and match the linked
+function.
+
+With `--from-entry`, provide the slice in x0 and x1, protect the
+selected code regions from writes and provide the reported writable
+space below SP. The stack must be 16-byte aligned and the frame separate
+from the slice. Setup may save registers inside this frame. It preserves
+the slice and establishes the call arguments. The producer supports a
+single immediate stack allocation, paired register saves, moves and
+frame address calculations. The declaration's `stack 0` applies to
+the callees after setup.
+
+For two calls only, omit `--from-entry` on both commands to start at the
+first call. This assumes saved copies of the base and length in the
+reported registers. Both forms stop when the final selected call returns.
+Reaching the checked path, restoring the caller's stack and the
+program's I/O remain open.
 
 ### Checking a local function
 

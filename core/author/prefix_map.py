@@ -15,6 +15,18 @@ def declaration(text):
     return fn
 
 
+def requested(compiler, text):
+    declaration(text)
+    page, = compiler.render(("policy.thy",), "page", text, OUTPUT)
+    goal, marker, extra = page.decode("ascii").partition("define available")
+    expected = r"""define available = ?r h. asked (\i. T) (\i. T) r h;
+define callable = available;
+define policy image = callable /\ viable asked /\ covered 18 asked (\r h t. T) wanted 0 image;"""
+    if (marker + extra).strip() != expected:
+        raise Rejected("the declaration has unsupported callability or return requirements")
+    return goal
+
+
 @dataclass(frozen=True)
 class Input:
     folder: Path
@@ -121,6 +133,12 @@ def join(prover, model, policy, rules, image, inputs, imported, script, package)
     try:
         connector, _ = prover.build("connecting", [*use, support, terms], [script], "connect")
     except Unplaced as exc:
+        if "single_admits:" in str(exc):
+            raise Rejected("cannot establish the helper's input conditions from the declaration", exc.whole) from exc
+        if "single_result:" in str(exc):
+            raise Rejected("cannot derive the declared result from the helper's contract", exc.whole) from exc
+        if "single_sample:" in str(exc) or "single_possible:" in str(exc):
+            raise Rejected("cannot exhibit a nonempty input satisfying the caller's requirements", exc.whole) from exc
         if re.search(r"\bforwarding(?:_name|_count)?:", str(exc)):
             raise Rejected(
                 "cannot derive the requested result from these two contracts. "
@@ -129,6 +147,8 @@ def join(prover, model, policy, rules, image, inputs, imported, script, package)
             ) from exc
         if "calls_placed:" in str(exc):
             raise Rejected("cannot prove the length check and argument transfer between calls", exc.whole) from exc
+        if "setup_entry:" in str(exc) or "before_calls_decoded:" in str(exc):
+            raise Rejected("cannot prove the register saves and slice arguments from caller entry", exc.whole) from exc
         raise
     parts = connector.path.parent / "inputs"
     paths = [(prefix, unit.folder) for prefix, unit in inputs]

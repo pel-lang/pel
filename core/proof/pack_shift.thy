@@ -58,7 +58,7 @@ theorem pack_shift_rows: !m a b d e f R W v z c p h nf vf post.
 proof
   intro
   unfold_at h2 [pack_shift_code_def]
-  have frame "!r j x. (j < 8 \/ 16 <= j) ==> j < 23 ==> pack_fixed v r ==> pack_fixed v (setv r j x)"
+  have frame "!r j x. (j < 8 \/ 16 <= j) ==> j < 20 ==> pack_fixed v r ==> pack_fixed v (setv r j x)"
   { intro; apply pack_vec >> assumption }
   apply step_orr "11" "16" "4" "lane_spread 1 4096 0 0" "m" "p + 4"
     { assumption } { apply wadd_small >> arith } { intro; apply pack_shift_spread; assumption } { assumption }

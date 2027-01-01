@@ -18,7 +18,7 @@ proof
   { intro; simp [vget_upd]; apply h2; assumption }
 qed
 
-theorem mask_constant: !v u j a. mask_frame v u ==> 23 <= j ==> vget v j = vall a ==> vget u j = vall a
+theorem mask_constant: !v u j a. mask_frame v u ==> 20 <= j ==> vget v j = vall a ==> vget u j = vall a
 proof
   intro; unfold_at h1 [mask_frame_def, pack_fixed_def]
   have seen "vget u j = vget v j" { apply h5; assumption }

@@ -52,15 +52,15 @@ GROUPS = {
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
     "core/author/*.py": """arithmetic bookends capacity compose compute counts discover dispatch events evidence expression_sites
-        execution hol invoke joined linked loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection retained retained_code returning
-        scopes splice stack_moves statement transfer unmap watch window""",
+        execution hol invoke joined linked loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection prologue retained retained_code returning
+        scopes single source_chain splice stack_moves statement transfer unmap watch window""",
     "core/check/*.py": "linked native replay still submission",
     "prover/theories/*.thy": "bool num tree arith pel borrow arm machine decoding packed",
     "core/proof/*.thy": """adapter blocks bookends bridge bytes calls capacity compare counts
         deliver deliver_layout dispatch effects equal execution fold foreign frames invoke lanes ledger
         lifetimes locations mappings masks modules packing page_call page_memory page_size pages
-        partition pass_input pipeline prefix reads reduction regions release_status replies reserved retained retained_access retained_stack routing run_call run_pair run_pass scopes
-        search settle signals stack_moves stages stores tables target transfer unmap wrapper writes""",
+        partition pass_input pipeline prefix reads reduction regions release_status replies reserved retained retained_access retained_stack routing run_call run_pair run_pass run_setup scopes
+        search settle setup signals stack_moves stages stores tables target transfer unmap wrapper writes""",
     "core/proof/calm/*.thy": "front page runs start",
     "core/proof/threads/*.thy": """grants local late alone access over over2 still steps tied
         invariant apart joined words moving hold block dead word still2 roomy kid kid2 stops

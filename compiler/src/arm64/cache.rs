@@ -14,6 +14,7 @@ pub struct Emitted {
     pub inlined: std::collections::BTreeSet<String>,
     pub direct: BTreeMap<String, usize>,
     pub entries: BTreeMap<String, String>,
+    pub compositions: Vec<super::Composition>,
 }
 
 struct Fragment {

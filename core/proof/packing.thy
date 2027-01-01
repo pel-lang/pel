@@ -1,9 +1,11 @@
 define pack_rank (f:num -> num) (keep:num -> bool) n =
   f 0 = 0 /\ (!j. j < n ==> f (j + 1) = f j + (if keep j then 1 else 0));
 
-define pack_state (h:num -> num) p n (keep:num -> bool) (f:num -> num) (m:num -> num) i k =
+define pack_plain (x:num) = x;
+
+define pack_state (edit:num -> num) (h:num -> num) p n (keep:num -> bool) (f:num -> num) (m:num -> num) i k =
   i <= n /\ k = f i /\
-  (!j. j < i ==> keep j ==> m (p + f j) = h (p + j)) /\
+  (!j. j < i ==> keep j ==> m (p + f j) = edit (h (p + j))) /\
   (!j. j < n ==> i <= j \/ f n <= j ==> m (p + j) = h (p + j));
 
 theorem pack_next: !f keep n i. pack_rank f keep n ==> i < n ==>
@@ -60,18 +62,18 @@ proof
       { simp_at h4 [h6]; arith } } }
 qed
 
-theorem pack_init: !h p n keep f. pack_rank f keep n ==> pack_state h p n keep f h 0 0
+theorem pack_init: !edit h p n keep f. pack_rank f keep n ==> pack_state edit h p n keep f h 0 0
 proof
   intro; unfold_at h1 [pack_rank_def]; unfold [pack_state_def]
   conjs { arith } { arith } { intro; arith } { intro; arith }
 qed
 
-theorem pack_tile: !h p n keep f m i k t w u.
-  pack_rank f keep n ==> pack_state h p n keep f m i k ==>
+theorem pack_tile: !edit h p n keep f m i k t w u.
+  pack_rank f keep n ==> pack_state edit h p n keep f m i k ==>
   i + t <= n ==> f (i + t) <= k + w ==> k + w <= i + t ==> k + w <= f n ==>
-  (!j. i <= j ==> j < i + t ==> keep j ==> u (p + f j) = m (p + j)) ==>
+  (!j. i <= j ==> j < i + t ==> keep j ==> u (p + f j) = edit (m (p + j))) ==>
   (!q. q < p + k \/ p + k + w <= q ==> u q = m q) ==>
-  pack_state h p n keep f u (i + t) (f (i + t))
+  pack_state edit h p n keep f u (i + t) (f (i + t))
 proof
   intro; unfold_at h2 [pack_state_def]; unfold [pack_state_def]
   conjs { assumption } { arith }
@@ -79,8 +81,9 @@ proof
     { have past "f j < f i" { apply pack_strict "f" "keep" "n" >> assumption }
       have same "u (p + f j) = m (p + f j)" { apply h8; left; arith }
       rewrite [same]; apply h10 >> assumption }
-    { have copied "u (p + f j) = m (p + j)" { apply h7 >> { assumption | arith } }
-      rewrite [copied]; apply h11 { arith } { left; arith } } }
+    { have copied "u (p + f j) = edit (m (p + j))" { apply h7 >> { assumption | arith } }
+      have before "m (p + j) = h (p + j)" { apply h11 { arith } { left; arith } }
+      rewrite [copied, before] } }
   { intro
     have same "u (p + j) = m (p + j)" { apply h8; right; cases h13 >> arith }
     rewrite [same]; apply h11 { assumption } { cases h13 { left; arith } { right; assumption } } }
@@ -99,23 +102,23 @@ proof
   cases span; cases tail; conjs >> arith
 qed
 
-theorem pack_rounded: !h p n keep f m i k t b u.
-  pack_rank f keep n ==> pack_state h p n keep f m i k ==>
+theorem pack_rounded: !edit h p n keep f m i k t b u.
+  pack_rank f keep n ==> pack_state edit h p n keep f m i k ==>
   i + t <= b ==> b <= n ==> f b + t <= f n ==>
-  (!j. i <= j ==> j < i + t ==> keep j ==> u (p + f j) = m (p + j)) ==>
+  (!j. i <= j ==> j < i + t ==> keep j ==> u (p + f j) = edit (m (p + j))) ==>
   (!q. q < p + k \/ p + k + t <= q ==> u q = m q) ==>
-  pack_state h p n keep f u (i + t) (f (i + t))
+  pack_state edit h p n keep f u (i + t) (f (i + t))
 proof
   intro
   have room "f (i + t) <= k + t /\ k + t <= i + t /\ k + t <= f n"
   { apply pack_reserve "f" "keep" "n" "i" "k" "t" "b" { assumption }
     { unfold_at h2 [pack_state_def]; assumption } { assumption } { assumption } { assumption } }
-  cases room; apply pack_tile "h" "p" "n" "keep" "f" "m" "i" "k" "t" "t" >> { assumption | arith }
+  cases room; apply pack_tile "edit" "h" "p" "n" "keep" "f" "m" "i" "k" "t" "t" >> { assumption | arith }
 qed
 
-theorem pack_scalar: !h p n keep f m i k.
-  pack_rank f keep n ==> pack_state h p n keep f m i k ==> i < n ==>
-  pack_state h p n keep f (if keep i then UPDATE m (p + k) (m (p + i)) else m) (i + 1) (f (i + 1))
+theorem pack_scalar: !edit h p n keep f m i k.
+  pack_rank f keep n ==> pack_state edit h p n keep f m i k ==> i < n ==>
+  pack_state edit h p n keep f (if keep i then UPDATE m (p + k) (edit (m (p + i))) else m) (i + 1) (f (i + 1))
 proof
   intro
   have rank "k = f i" { unfold_at h2 [pack_state_def]; assumption }
@@ -124,7 +127,7 @@ proof
   { apply pack_bounds "n" "f" "keep" "n" { assumption } { arith } { arith } }
   have bound "f (i + 1) <= i + 1" { apply pack_limit "f" "keep" "n" { assumption } { arith } }
   cases past
-  apply pack_tile "h" "p" "n" "keep" "f" "m" "i" "k" "1" "if keep i then 1 else 0"
+  apply pack_tile "edit" "h" "p" "n" "keep" "f" "m" "i" "k" "1" "if keep i then 1 else 0"
   { assumption } { assumption } { arith } { arith } { arith } { arith }
   { intro; have at "j = i" { arith }; have yes "keep i" { unfold_at h8 [at]; assumption }
     have place "f i = k" { arith }; rewrite [at, place]; simp [yes, UPDATE_def] }
@@ -134,11 +137,11 @@ proof
     { simp [h7] } }
 qed
 
-theorem pack_finish: !h p n keep f m k.
-  pack_rank f keep n ==> pack_state h p n keep f m n k ==>
+theorem pack_finish: !edit h p n keep f m k.
+  pack_rank f keep n ==> pack_state edit h p n keep f m n k ==>
   k = f n /\ k <= n /\
-  (!j. j < n ==> keep j ==> f j < k /\ m (p + f j) = h (p + j)) /\
-  (!r. r < k ==> ?j. j < n /\ keep j /\ f j = r /\ m (p + r) = h (p + j)) /\
+  (!j. j < n ==> keep j ==> f j < k /\ m (p + f j) = edit (h (p + j))) /\
+  (!r. r < k ==> ?j. j < n /\ keep j /\ f j = r /\ m (p + r) = edit (h (p + j))) /\
   (!j. k <= j ==> j < n ==> m (p + j) = h (p + j))
 proof
   intro; unfold_at h2 [pack_state_def]
@@ -150,7 +153,7 @@ proof
     have source "?j. j < n /\ keep j /\ f j = r"
     { apply pack_cover "n" "f" "keep" "n" { assumption } { assumption } { arith } }
     cases source; exists "j"; conjs { assumption } { assumption } { assumption }
-    have kept "m (p + f j) = h (p + j)" { apply h4 >> assumption }
+    have kept "m (p + f j) = edit (h (p + j))" { apply h4 >> assumption }
     have at "f j = r" { assumption }; unfold_at kept [at]; assumption }
   { intro; apply h5 { assumption } { right; arith } }
 qed

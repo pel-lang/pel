@@ -1,3 +1,4 @@
+use super::super::byte_plan::{Edit, Plan};
 use super::vector::{compare, splat, Binary::*, Pair, Unary::*};
 use super::*;
 
@@ -10,6 +11,7 @@ const NEEDED: u32 = 7;
 const COUNTS: u32 = 8;
 const FULL: u32 = 9;
 
+const PARAMETER: u32 = 20;
 const TABLE: u32 = 23;
 const KEY: u32 = 27;
 const EIGHT: u32 = 28;
@@ -151,7 +153,44 @@ impl Emit<'_> {
         }
     }
 
-    fn retain(&mut self, cc: Cc, key: u8) -> Result<(), String> {
+    fn vector_edits(&mut self, edits: [Edit; 2]) {
+        for (idx, op) in edits.into_iter().enumerate() {
+            let k = PARAMETER + idx as u32;
+            for i in 0..4 {
+                match op {
+                    Edit::Keep => {}
+                    Edit::Set(_) => self.vector(Orr, i, k, k),
+                    Edit::Add(_) => self.vector(Add16b, i, i, k),
+                    Edit::SubFrom(_) => self.vector(Sub16b, i, k, i),
+                    Edit::Multiply(_) => self.vector(Mul16b, i, i, k),
+                    Edit::And(_) => self.vector(And, i, i, k),
+                    Edit::Or(_) => self.vector(Orr, i, i, k),
+                    Edit::Xor(_) => self.vector(Eor, i, i, k),
+                }
+            }
+        }
+    }
+
+    fn scalar_edit(&mut self, op: Edit) {
+        let r = COUNTS;
+        match op {
+            Edit::Keep => {}
+            Edit::Set(n) => self.number(r, n.into()),
+            Edit::Add(n) => self.adjust(r, r, n.into(), false),
+            Edit::SubFrom(n) => self.maths(r, Alu::Sub, Num(n.into()), x(r)),
+            Edit::Multiply(n) => self.maths(r, Alu::Mul, x(r), Num(n.into())),
+            Edit::And(n) => self.maths(r, Alu::And, x(r), Num(n.into())),
+            Edit::Or(n) => self.maths(r, Alu::Or, x(r), Num(n.into())),
+            Edit::Xor(n) => self.maths(r, Alu::Xor, x(r), Num(n.into())),
+        }
+    }
+
+    fn retain(&mut self, plan: Plan) -> Result<(), String> {
+        let Plan {
+            comparison: cc,
+            key,
+            edits,
+        } = plan;
         let [reserve, ready, block, next, tail, done, all] = std::array::from_fn(|i| i);
         let mut labels = [0; 7];
         self.mov(WRITE, BASE);
@@ -165,8 +204,14 @@ impl Emit<'_> {
         labels[ready] = self.image.text.len();
         self.adjust(REMAINING, REMAINING, 64, true);
         self.selector_tables();
+        for (idx, edit) in edits.into_iter().enumerate() {
+            if let Some(k) = edit.constant() {
+                self.put(splat(k, PARAMETER + idx as u32), Effect::Boundary);
+            }
+        }
         labels[block] = self.image.text.len();
         self.drop_masks(cc);
+        self.vector_edits(edits);
         self.conditional(Test(Cc::Eq, x(COUNTS), Num(0)), next);
         self.conditional(Test(Cc::Eq, x(COUNTS), x(FULL)), all);
         self.shuffle();
@@ -178,6 +223,9 @@ impl Emit<'_> {
         self.conditional(Test(Cc::Eq, x(READ), x(END)), done);
         self.post_byte(true, COUNTS, READ);
         self.conditional(Test(cc.invert(), x(COUNTS), Num(key.into())), tail);
+        for op in edits {
+            self.scalar_edit(op);
+        }
         self.post_byte(false, COUNTS, WRITE);
         self.jump(tail, 0x14000000, false);
         labels[done] = self.image.text.len();
@@ -185,7 +233,9 @@ impl Emit<'_> {
         self.put(0xd65f03c0, Effect::Boundary);
         labels[all] = self.image.text.len();
         self.adjust(WRITE, WRITE, 64, false);
-        self.conditional(Test(Cc::Eq, x(WRITE), x(READ)), next);
+        if edits == [Edit::Keep; 2] {
+            self.conditional(Test(Cc::Eq, x(WRITE), x(READ)), next);
+        }
         self.pair_q(Pair::Store, 0, WRITE, -64);
         self.pair_q(Pair::Store, 2, WRITE, -32);
         self.jump(next, 0x14000000, false);
@@ -193,12 +243,7 @@ impl Emit<'_> {
     }
 }
 
-pub(in crate::arm64) fn encode(
-    image: &mut Object,
-    body: Body,
-    cc: Cc,
-    key: u8,
-) -> Result<(), String> {
+pub(in crate::arm64) fn encode(image: &mut Object, body: Body, plan: Plan) -> Result<(), String> {
     let offset = image.text.len();
     let mut output = Emit {
         image,
@@ -212,7 +257,7 @@ pub(in crate::arm64) fn encode(
         state: State::default(),
         search: false,
     };
-    output.retain(cc, key)?;
+    output.retain(plan)?;
     image.functions.push(Symbol {
         name: body.name,
         public: body.public,

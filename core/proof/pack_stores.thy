@@ -1,5 +1,5 @@
-theorem pack_unread: !h p n keep f m i k j.
-  pack_state h p n keep f m i k ==> i <= j ==> j < n ==> m (p + j) = h (p + j)
+theorem pack_unread: !edit h p n keep f m i k j.
+  pack_state edit h p n keep f m i k ==> i <= j ==> j < n ==> m (p + j) = h (p + j)
 proof intro; unfold_at h1 [pack_state_def]; apply h6 { assumption } { left; assumption } qed
 
 theorem pack_lane_digit: !v c d.
@@ -21,19 +21,19 @@ proof
   cases span; split >> { diffs; arith }
 qed
 
-theorem pack_store8: !h p n keep f m i b w.
-  pack_rank f keep n ==> pack_state h p n keep f m i (f i) ==>
+theorem pack_store8: !edit h p n keep f m i b w.
+  pack_rank f keep n ==> pack_state edit h p n keep f m i (f i) ==>
   i + 8 <= b ==> b <= n ==> f b + 8 <= f n ==>
-  (!j. j < 8 ==> keep (i + j) ==> vbyte w (DIFF (f (i + j)) (f i)) = h (p + i + j)) ==>
-  pack_state h p n keep f (store 8 m (p + f i) w) (i + 8) (f (i + 8))
+  (!j. j < 8 ==> keep (i + j) ==> vbyte w (DIFF (f (i + j)) (f i)) = edit (h (p + i + j))) ==>
+  pack_state edit h p n keep f (store 8 m (p + f i) w) (i + 8) (f (i + 8))
 proof
   intro
-  apply pack_rounded "h" "p" "n" "keep" "f" "m" "i" "f i" "8" "b"
+  apply pack_rounded "edit" "h" "p" "n" "keep" "f" "m" "i" "f i" "8" "b"
   { assumption } { assumption } { assumption } { assumption } { assumption }
   { intro
     have pos "i + DIFF j i = j" { diffs; arith }
     have at "p + i + DIFF j i = p + j" { diffs; arith }
-    have sel "vbyte w (DIFF (f (i + DIFF j i)) (f i)) = h (p + i + DIFF j i)"
+    have sel "vbyte w (DIFF (f (i + DIFF j i)) (f i)) = edit (h (p + i + DIFF j i))"
     { apply h6 { diffs; arith } { rewrite [pos]; assumption } }
     have span "f i + DIFF (f (i + DIFF j i)) (f i) = f (i + DIFF j i) /\ DIFF (f (i + DIFF j i)) (f i) <= DIFF j i"
     { apply pack_advance8 "f" "keep" "n" "i" "DIFF j i" { assumption } { arith } { diffs; arith } }
@@ -41,7 +41,7 @@ proof
     have address "p + f j = p + f i + DIFF (f j) (f i)" { arith }
     have digit "store 8 m (p + f i) w (p + f i + DIFF (f j) (f i)) = MOD (DIV w (octet_limit (DIFF (f j) (f i)))) 256"
     { apply store_byte; diffs; arith }
-    have old "m (p + j) = h (p + j)" { apply pack_unread "h" "p" "n" "keep" "f" "m" "i" "f i" { assumption } { assumption } { arith } }
+    have old "m (p + j) = h (p + j)" { apply pack_unread "edit" "h" "p" "n" "keep" "f" "m" "i" "f i" { assumption } { assumption } { arith } }
     unfold_at sel [pos, at, vbyte_def]; rewrite [old, address, digit]; assumption }
   { intro; apply store_outside; assumption }
 qed
@@ -56,23 +56,23 @@ qed
 
 specify pack_stores_def pack_stores pack_stores_exists;
 
-theorem pack_stores_state: !count h p len keep f m i b w.
-  pack_rank f keep len ==> pack_state h p len keep f m i (f i) ==>
+theorem pack_stores_state: !edit count h p len keep f m i b w.
+  pack_rank f keep len ==> pack_state edit h p len keep f m i (f i) ==>
   i + 8 * count <= b ==> b <= len ==> f b + 8 <= f len ==>
   (!t j. t < count ==> j < 8 ==> keep (i + 8 * t + j) ==>
-    vbyte (w t) (DIFF (f (i + 8 * t + j)) (f (i + 8 * t))) = h (p + i + 8 * t + j)) ==>
-  pack_state h p len keep f (pack_stores count m p i f w) (i + 8 * count) (f (i + 8 * count))
+    vbyte (w t) (DIFF (f (i + 8 * t + j)) (f (i + 8 * t))) = edit (h (p + i + 8 * t + j))) ==>
+  pack_state edit h p len keep f (pack_stores count m p i f w) (i + 8 * count) (f (i + 8 * count))
 proof
-  apply num_induct
+  intro1; apply num_induct
   { intro; rewrite [pack_stores_def, add_zero]; assumption }
   { intro
-    have before "pack_state h p len keep f (pack_stores n m p i f w) (i + 8 * n) (f (i + 8 * n))"
+    have before "pack_state edit h p len keep f (pack_stores n m p i f w) (i + 8 * n) (f (i + 8 * n))"
     { apply h1 "h" "p" "len" "keep" "f" "m" "i" "b" "w"
       { assumption } { assumption } { arith } { assumption } { assumption }
       { intro; apply h7 >> { assumption | arith } } }
     have next "i + 8 * SUC n = i + 8 * n + 8" { arith }
     rewrite [pack_stores_def, next]
-    apply pack_store8 "h" "p" "len" "keep" "f" "pack_stores n m p i f w" "i + 8 * n" "b"
+    apply pack_store8 "edit" "h" "p" "len" "keep" "f" "pack_stores n m p i f w" "i + 8 * n" "b"
     { assumption } { assumption } { arith } { assumption } { assumption }
     { intro; have src "p + (i + 8 * n) + j = p + i + 8 * n + j" { arith }
       rewrite [src]; apply h7 >> { assumption | arith } } }
@@ -92,19 +92,19 @@ proof
     rewrite [pack_stores_def, last, prior] }
 qed
 
-theorem pack_store64: !h p n keep f m i k w.
-  pack_rank f keep n ==> pack_state h p n keep f m i k ==>
+theorem pack_store64: !edit h p n keep f m i k w.
+  pack_rank f keep n ==> pack_state edit h p n keep f m i k ==>
   i + 64 <= n ==> f (i + 64) + 8 <= f n ==>
   (!t j. t < 8 ==> j < 8 ==> keep (i + 8 * t + j) ==>
-    vbyte (w t) (DIFF (f (i + 8 * t + j)) (f (i + 8 * t))) = h (p + i + 8 * t + j)) ==>
-  pack_state h p n keep f (pack_stores 8 m p i f w) (i + 64) (f (i + 64)) /\
+    vbyte (w t) (DIFF (f (i + 8 * t + j)) (f (i + 8 * t))) = edit (h (p + i + 8 * t + j))) ==>
+  pack_state edit h p n keep f (pack_stores 8 m p i f w) (i + 64) (f (i + 64)) /\
   (!q. q < p + k \/ p + f (i + 56) + 8 <= q ==> pack_stores 8 m p i f w q = m q)
 proof
   intro; have start "k = f i" { unfold_at h2 [pack_state_def]; assumption }
   split
   { unfold_at h2 [start]
-    have done "pack_state h p n keep f (pack_stores 8 m p i f w) (i + 8 * 8) (f (i + 8 * 8))"
-    { apply pack_stores_state "8" "h" "p" "n" "keep" "f" "m" "i" "i + 64" "w"
+    have done "pack_state edit h p n keep f (pack_stores 8 m p i f w) (i + 8 * 8) (f (i + 8 * 8))"
+    { apply pack_stores_state "edit" "8" "h" "p" "n" "keep" "f" "m" "i" "i + 64" "w"
       { assumption } { assumption } { arith } { assumption } { assumption } { assumption } }
     simp_at done []; assumption }
   { intro; apply pack_stores_outside; intro
@@ -117,12 +117,12 @@ qed
 
 define pack_words (v:num -> num) t = vlane 8 (v (DIV t 2)) (MOD t 2);
 
-theorem pack_vectors64: !h p n keep f m i k v.
-  pack_rank f keep n ==> pack_state h p n keep f m i k ==>
+theorem pack_vectors64: !edit h p n keep f m i k v.
+  pack_rank f keep n ==> pack_state edit h p n keep f m i k ==>
   i + 64 <= n ==> f (i + 64) + 8 <= f n ==>
   (!t j. t < 8 ==> j < 8 ==> keep (i + 8 * t + j) ==>
-    vbyte (v (DIV t 2)) (8 * MOD t 2 + DIFF (f (i + 8 * t + j)) (f (i + 8 * t))) = h (p + i + 8 * t + j)) ==>
-  pack_state h p n keep f (pack_stores 8 m p i f (pack_words v)) (i + 64) (f (i + 64)) /\
+    vbyte (v (DIV t 2)) (8 * MOD t 2 + DIFF (f (i + 8 * t + j)) (f (i + 8 * t))) = edit (h (p + i + 8 * t + j))) ==>
+  pack_state edit h p n keep f (pack_stores 8 m p i f (pack_words v)) (i + 64) (f (i + 64)) /\
   (!q. q < p + k \/ p + f (i + 56) + 8 <= q ==> pack_stores 8 m p i f (pack_words v) q = m q)
 proof
   intro; apply pack_store64 { assumption } { assumption } { assumption } { assumption }
@@ -228,11 +228,11 @@ proof
   cases left; cases right; arith
 qed
 
-theorem pack_full64: !h p n keep f m i k v.
-  pack_rank f keep n ==> pack_state h p n keep f m i k ==>
+theorem pack_full64: !edit h p n keep f m i k v.
+  pack_rank f keep n ==> pack_state edit h p n keep f m i k ==>
   i + 64 <= n ==> f (i + 64) = k + 64 ==>
-  (!t j. t < 4 ==> j < 16 ==> vbyte (v t) j = h (p + i + 16 * t + j)) ==>
-  pack_state h p n keep f (pack_store_pairs m (p + k) v) (i + 64) (k + 64) /\
+  (!t j. t < 4 ==> j < 16 ==> vbyte (v t) j = edit (h (p + i + 16 * t + j))) ==>
+  pack_state edit h p n keep f (pack_store_pairs m (p + k) v) (i + 64) (k + 64) /\
   (!q. q < p + k \/ p + k + 64 <= q ==> pack_store_pairs m (p + k) v q = m q)
 proof
   intro
@@ -244,7 +244,7 @@ proof
   { intro; apply pack_pairs_outside; assumption }
   split
   { have next "k + 64 = f (i + 64)" { arith }; rewrite [next]; cases end
-    apply pack_tile "h" "p" "n" "keep" "f" "m" "i" "k" "64" "64"
+    apply pack_tile "edit" "h" "p" "n" "keep" "f" "m" "i" "k" "64" "64"
     { assumption } { assumption } { assumption } { arith } { arith } { arith }
     { intro
       have rank "f j + i = k + j" { apply pack_full_rank "f" "keep" "n" >> assumption }
@@ -252,41 +252,64 @@ proof
       have src "p + i + 16 * DIV (DIFF j i) 16 + MOD (DIFF j i) 16 = p + j" { diffs; arith }
       have byte "pack_store_pairs m (p + k) v (p + k + 16 * DIV (DIFF j i) 16 + MOD (DIFF j i) 16) = vbyte (v (DIV (DIFF j i) 16)) (MOD (DIFF j i) 16)"
       { apply pack_pairs_digit >> { diffs; arith } }
-      have value "vbyte (v (DIV (DIFF j i) 16)) (MOD (DIFF j i) 16) = h (p + i + 16 * DIV (DIFF j i) 16 + MOD (DIFF j i) 16)"
+      have value "vbyte (v (DIV (DIFF j i) 16)) (MOD (DIFF j i) 16) = edit (h (p + i + 16 * DIV (DIFF j i) 16 + MOD (DIFF j i) 16))"
       { apply h5 >> { diffs; arith } }
-      have old "m (p + j) = h (p + j)" { apply pack_unread "h" "p" "n" "keep" "f" "m" "i" "k" >> { assumption | arith } }
+      have old "m (p + j) = h (p + j)" { apply pack_unread "edit" "h" "p" "n" "keep" "f" "m" "i" "k" >> { assumption | arith } }
       rewrite [old, dst, byte, value, src] }
     { assumption } }
   { assumption }
 qed
 
-theorem pack_read16: !h p n keep f m i k t j.
-  pack_state h p n keep f m i k ==> i + 64 <= n ==>
+theorem pack_window16: !a h p i t j.
+  (!r. r < 64 ==> a (p + i + r) = h (p + i + r)) ==>
+  (!r. r < 64 ==> h (p + i + r) < 256) ==> t < 4 ==> j < 16 ==>
+  vbyte (load 16 a (p + i + 16 * t)) j = h (p + i + 16 * t + j)
+proof
+  intro
+  have digit "MOD (DIV (load 16 a (p + i + 16 * t)) (octet_limit j)) 256 = a (p + i + 16 * t + j)"
+  { apply load_digit { assumption }
+    { intro
+      have at "p + i + 16 * t + i' = p + i + (16 * t + i')" { arith }
+      have same "a (p + i + (16 * t + i')) = h (p + i + (16 * t + i'))" { apply h1; arith }
+      rewrite [at, same]; apply h2; arith } }
+  have at "p + i + 16 * t + j = p + i + (16 * t + j)" { arith }
+  rewrite [vbyte_def, digit, at]; apply h1; arith
+qed
+
+theorem pack_unread64: !edit h p n keep f m i k.
+  pack_state edit h p n keep f m i k ==> i + 64 <= n ==>
+  !r. r < 64 ==> m (p + i + r) = h (p + i + r)
+proof
+  intro; have at "p + i + r = p + (i + r)" { arith }; rewrite [at]
+  apply pack_unread "edit" "h" "p" "n" "keep" "f" "m" "i" "k" { assumption } { arith } { arith }
+qed
+
+theorem pack_read16: !edit h p n keep f m i k t j.
+  pack_state edit h p n keep f m i k ==> i + 64 <= n ==>
   (!r. r < 64 ==> h (p + i + r) < 256) ==> t < 4 ==> j < 16 ==>
   vbyte (load 16 m (p + i + 16 * t)) j = h (p + i + 16 * t + j)
 proof
-  intro
-  have same "!r. r < 16 ==> m (p + i + 16 * t + r) = h (p + i + 16 * t + r)"
-  { intro; have at "p + i + 16 * t + r = p + (i + 16 * t + r)" { arith }
-    rewrite [at]; apply pack_unread "h" "p" "n" "keep" "f" "m" "i" "k" >> { assumption | arith } }
-  have digit "MOD (DIV (load 16 m (p + i + 16 * t)) (octet_limit j)) 256 = m (p + i + 16 * t + j)"
-  { apply load_digit { assumption }
-    { intro
-      have prior "m (p + i + 16 * t + i') = h (p + i + 16 * t + i')" { apply same; assumption }
-      have at "p + i + 16 * t + i' = p + i + (16 * t + i')" { arith }
-      rewrite [prior]; rewrite [at]; apply h3; arith } }
-  rewrite [vbyte_def, digit]; apply same; assumption
+  intro; apply pack_window16
+  { apply pack_unread64 "edit" "h" "p" "n" "keep" "f" "m" "i" "k" >> assumption }
+  { assumption } { assumption } { assumption }
 qed
 
-theorem pack_full64_loads: !h p n keep f m i k v.
-  pack_rank f keep n ==> pack_state h p n keep f m i k ==>
+theorem pack_full64_loads: !edit h p n keep f m i k v.
+  pack_rank f keep n ==> pack_state edit h p n keep f m i k ==>
   i + 64 <= n ==> f (i + 64) = k + 64 ==>
   (!r. r < 64 ==> h (p + i + r) < 256) ==>
-  (!t. t < 4 ==> v t = load 16 m (p + i + 16 * t)) ==>
-  pack_state h p n keep f (pack_store_pairs m (p + k) v) (i + 64) (k + 64) /\
+  (!t. t < 4 ==> v t = load 16 (\j. edit (m j)) (p + i + 16 * t)) ==>
+  (!x. x < 256 ==> edit x < 256) ==>
+  pack_state edit h p n keep f (pack_store_pairs m (p + k) v) (i + 64) (k + 64) /\
   (!q. q < p + k \/ p + k + 64 <= q ==> pack_store_pairs m (p + k) v q = m q)
 proof
   intro; apply pack_full64 { assumption } { assumption } { assumption } { assumption }
-  intro; have word "v t = load 16 m (p + i + 16 * t)" { apply h6; assumption }
-  rewrite [word]; apply pack_read16 "h" "p" "n" "keep" "f" "m" "i" "k" >> assumption
+  intro; have word "v t = load 16 (\j. edit (m j)) (p + i + 16 * t)" { apply h6; assumption }
+  rewrite [word]; apply pack_window16 "\j. edit (m j)" "\j. edit (h j)"
+  { intro
+    have same "m (p + i + r) = h (p + i + r)"
+    { apply pack_unread64 "edit" "h" "p" "n" "keep" "f" "m" "i" "k" >> assumption }
+    rewrite [same] }
+  { intro; apply h7; apply h5; assumption }
+  { assumption } { assumption }
 qed

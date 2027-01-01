@@ -1,7 +1,7 @@
 define pack_fixed (v:num -> num) (u:num -> num) =
   (!j. j < 64 ==> u j = v j) /\
   (!j. 16 <= j ==> ~scratch j ==> u j = v j) /\
-  (!j. 23 <= j ==> vget u j = vget v j);
+  (!j. 20 <= j ==> vget u j = vget v j);
 
 theorem pack_same: !v. pack_fixed v v
 proof intro; unfold [pack_fixed_def]; simp qed
@@ -15,7 +15,7 @@ proof
   { intro; have eq "vget c j = vget b j" { apply h6; assumption }; rewrite [eq]; apply h4; assumption }
 qed
 
-theorem pack_vec: !v u d a. pack_fixed v u ==> (d < 8 \/ 16 <= d) ==> d < 23 ==>
+theorem pack_vec: !v u d a. pack_fixed v u ==> (d < 8 \/ 16 <= d) ==> d < 20 ==>
   pack_fixed v (setv u d a)
 proof
   intro; unfold_at h1 [pack_fixed_def]; unfold [pack_fixed_def]

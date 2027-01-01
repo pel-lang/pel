@@ -917,8 +917,66 @@ def opened(reasons):
 
 
 def broken(error, told):
-    inner = re.match(r"/\S+: line \d+: ", str(error))
+    inner = re.match(r"/[^\n]*\.holproof: line \d+: ", str(error))
     return Rejected(told, str(error)) if inner else error
+
+
+def filter_issue(error, page):
+    if str(error) != f"{INTERNAL}: the proof failed" or not isinstance(error.__cause__, Unplaced):
+        return None
+    head, _, context = error.inner.partition("\n")
+    step = re.fullmatch(
+        r".*/candidate\d+\.thy: line \d+: (stable_rank|stable_result|pack_bound): line \d+: "
+        r"(?:assumption: no assumption matches|ifs: ifs: no condition decided|"
+        r"unfold: nothing to simplify|arith: arith cannot prove this)",
+        head,
+    )
+    facts, _, needed = context.partition("|- ")
+    if not step or not needed:
+        return None
+    if step[1] == "pack_bound":
+        at = re.match(r"f (?:s|\(s \+ (\d+)\)) = ", needed)
+        if at:
+            return (
+                f"cannot match the instruction at byte offset {at[1] or 0} in this function to the expected byte filter"
+                "\n  Check that the selected object matches the declaration."
+            )
+        return None
+    if step[1] == "stable_rank":
+        specs = [d for d in page.row["definitions"] if d["kind"] == "spec"]
+        if len(specs) == 1:
+            spec, = specs
+            return (
+                f"line {spec['line']}: cannot prove that '{spec['name']}' matches the filter's prefix count"
+                "\n  Check that the count starts at zero and increases by one exactly when the filter keeps a byte."
+            )
+        return None
+    count = re.search(r"^ +\w+: (\w+) = spec_\w+ ", facts, re.M)
+    if not count:
+        return None
+    reason = "cannot prove a postcondition for the byte filter"
+    bounds = re.search(r"^ +\w+: (\w+) <= (\w+)\n +\w+: \2 < ", facts, re.M)
+    if bounds and bounds[1] == "0":
+        pattern = r"forall\s+\w+\s+in\s+0\s*\.\."
+        hint = "Check the output position and value of each retained byte."
+    elif bounds and bounds[1] == count[1]:
+        pattern = r"forall\s+\w+\s+in\s+result\s*\.\."
+        hint = "Check that the suffix starting at result keeps its original bytes."
+    elif not bounds:
+        pattern = r"(?!forall\b)"
+        hint = ""
+    else:
+        return reason
+    clauses = [clause for clause in page.ensures if re.match(pattern, clause)]
+    if len(clauses) == 1:
+        clause, = clauses
+        if re.match(r"result\s*==", clause):
+            hint = "Check that the return value is the number of bytes retained."
+        source = page.source[0]
+        if source.count(clause) == 1:
+            line = source.count("\n", 0, source.index(clause)) + 1
+            reason = f"line {line}: cannot prove postcondition ({clause})"
+    return f"{reason}\n  {hint}" if hint else reason
 
 
 def placed(message, reasons, given=False):
