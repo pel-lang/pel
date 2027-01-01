@@ -68,6 +68,7 @@ pub(super) struct Known {
     pub fixed: Vec<(Region, String)>,
 }
 
+mod byte_test;
 mod digits;
 mod joined;
 pub(super) mod lane;
@@ -1260,6 +1261,13 @@ impl<'a> Solver<'a> {
                 continue;
             }
             if splits > 0 {
+                let known = s.facts.len();
+                if let Some((name, paths)) = atoms.iter().find_map(|&x| self.byte_test(&mut s, x)) {
+                    return self.divide(&s, &name, &paths, goal, splits - 1);
+                }
+                if s.facts.len() > known {
+                    continue;
+                }
                 if let Some((name, paths)) = atoms.iter().find_map(|&x| self.clear_bit(&mut s, x)) {
                     return self.divide(&s, &name, &paths, goal, splits - 1);
                 }

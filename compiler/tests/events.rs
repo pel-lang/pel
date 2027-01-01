@@ -402,3 +402,149 @@ fn local_names_do_not_change_what_a_count_observes() {
         support::run(&image, driver);
     }
 }
+
+#[test]
+fn compound_counts_observe_the_original_range_and_error_order() {
+    let [fast, plain] = both(
+        r#"
+        pub fn hex(a:&[u8], low:usize, high:usize, start:usize)->(usize,error) {
+            let mut n=start;
+            for i in low..high {
+                let x=a[i];
+                let digit=48<=x && x<=57;
+                if digit || (70>=x && x>=65) || (97<=x && x<=102) { n=1+n; }
+            }
+            return (n,0);
+        }
+        pub fn keep(a:&[u8], low:usize, high:usize, start:usize)->(usize,error) {
+            let mut n=start;
+            for i in low..high {
+                if a[i]==34 || a[i]==92 {continue;}
+                n=n.wrapping_add(1);
+            }
+            return (n,0);
+        }
+        pub fn next(a:&[u8])->usize {
+            let mut n=0;
+            for i in 0..a.len() {
+                if a[i]==0 || (a[i]==10 && a[i+1]==13) {n=n+1;}
+            }
+            return n;
+        }
+        "#,
+    );
+    for name in ["hex", "keep"] {
+        assert!(has(&fast, name, TALLY), "{name}");
+    }
+    assert!(!has(&fast, "next", TALLY));
+    for image in [fast, plain] {
+        support::run(
+            &image,
+            r#"
+typedef struct {W value,error;} Reply;
+Reply hex(const uint8_t *,W,W,W,W);
+Reply keep(const uint8_t *,W,W,W,W);
+int main(void) {
+    uint8_t a[256];
+    for(W i=0;i<256;i++) a[i]=(uint8_t)(i*137);
+    for(W end=0;end<=257;end++) {
+        for(W lo=0;lo<4;lo++) {
+            for(W s=0;s<6;s++) {
+                W seed=s?UINT64_MAX-(s-1):0;
+                W n=seed,raw=seed,err=0,last=0;
+                for(W i=lo;i<end;i++) {
+                    if(i==256) {last=34;if(!err)err=34;break;}
+                    W x=a[i];
+                    if(x!=34 && x!=92)raw++;
+                    if(!err && ((48<=x && x<=57)||(65<=x && x<=70)||(97<=x && x<=102)) && !++n)err=75;
+                }
+                Reply r=hex(a,256,lo,end,seed);
+                if(r.error!=err || r.value!=(err?0:n))return 1;
+                r=keep(a,256,lo,end,seed);
+                if(r.error!=last || r.value!=(last?0:raw))return 2;
+            }
+        }
+    }
+    return 0;
+}
+"#,
+        );
+    }
+}
+
+#[test]
+fn weighted_byte_loops_keep_checked_addition_and_the_first_exit() {
+    const SUM: u32 = 0x6e303a94;
+    let [fast, plain] = both(
+        r#"
+        pub fn cost(p:&[u8],lo:usize,hi:usize,start:usize)->(usize,error) {
+            let mut n=start;
+            for i in lo..hi {
+                let x=p[i];
+                if x>199 || (x>=80 && x<=85) { n=n+1; }
+                else if x>200 || x==93 { n=n+172; }
+                else if x<12 { n=255+n; }
+            }
+            return (n,0);
+        }
+        pub fn rate(p:&[u8])->usize {
+            let mut n=p.len();
+            for i in 0..p.len() {
+                let x=p[i];
+                if x==158 || x==160 || x==172 || x==180 || x==183 { n=2+n; }
+                else if x>=151 && x<186 { n=n+63; }
+                else if x==20 { n=1+n; }
+            }
+            return n;
+        }
+        pub fn flat(p:&[u8])->usize {
+            let mut n=0;
+            for i in 0..p.len() { if p[i] == 71 { n=n+64; } }
+            return n;
+        }
+        "#,
+    );
+    for name in ["cost", "rate", "flat"] {
+        assert!(has(&fast, name, SUM), "{name}");
+        assert!(!has(&plain, name, SUM), "{name}");
+    }
+    let driver = r#"
+    typedef struct {W value,error;} Reply;
+    Reply cost(const uint8_t*,W,W,W,W);
+    W rate(const uint8_t*,W);
+    W flat(const uint8_t*,W);
+    int main(void) {
+        uint8_t a[324];
+        for (W j=0;j<257;j++) {
+            for (W i=0;i<324;i++) a[i]=j==256?(uint8_t)(73*i):(uint8_t)j;
+            const uint8_t *p=a+j%16;
+            for (W size=0;size<291;size+=size<81?1:13) {
+                W r=size, f=0;
+                for(W i=0;i<size;i++) {
+                    W x=p[i];
+                    r+=(x==158 || x==160 || x==172 || x==180 || x==183)?2:x>=151 && x<186?63:x==20;
+                    f+=64*(x==71);
+                }
+                if (rate(p,size)!=r || flat(p,size)!=f) return 1;
+                for(W t=0;t<12;t++) {
+                    W lo=t<6?0:15,hi=size+t%2,start=t%6<2?5:t%6<4?UINT64_MAX:UINT64_MAX-64*255;
+                    W n=start,error=0;
+                    for(W i=lo;i<hi;i++) {
+                        if(i>=size) { error=34;break; }
+                        W x=p[i];
+                        W d=x>199 || (x>=80 && x<=85)?1:x==93?172:x<12?255:0;
+                        if(n>UINT64_MAX-d) { error=75;break; }
+                        n+=d;
+                    }
+                    Reply got=cost(p,size,lo,hi,start);
+                    if (got.error!=error || got.value!=(error?0:n)) return 2;
+                }
+            }
+        }
+        return 0;
+    }
+    "#;
+    for image in [fast, plain] {
+        support::run(&image, driver);
+    }
+}

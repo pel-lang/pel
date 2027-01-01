@@ -494,6 +494,27 @@ impl Walk<'_> {
                 let (a, b) = if turned { (b, a) } else { (a, b) };
                 self.lane_of(act, size, &[a, b])
             }
+            Vector::Table(count @ 2..=4, _, n, m) => {
+                let end = n + Reg::from(count);
+                if end > crate::arm::HIGH {
+                    return Err(format!(
+                        "the table at byte {} wraps from v31 to v0, which is not supported",
+                        4 * at
+                    ));
+                }
+                let index = get(m)?;
+                let tables = (n..end).map(get).collect::<Result<Vec<_>, _>>()?;
+                let mut made = self.lane_of(Act::Look, Size::Byte, &[tables[0], index]);
+                for (j, &table) in tables.iter().enumerate().skip(1) {
+                    let offset = self.flow.constant(16 * j as u64);
+                    let shift = self.lane_of(Act::Spread, Size::Byte, &[offset]);
+                    let part = self.lane_of(Act::Sub, Size::Byte, &[index, shift]);
+                    let read = self.lane_of(Act::Look, Size::Byte, &[table, part]);
+                    made = self.lane_of(Act::Or, Size::Byte, &[made, read]);
+                }
+                self.flow.lookups.insert(made, (tables, index));
+                made
+            }
             Vector::Spread(size, _, n) => {
                 let x = get(n)?;
                 let bits = 8 * size.bytes() as u8;
@@ -504,13 +525,17 @@ impl Walk<'_> {
                 };
                 self.lane_of(Act::Spread, size, &[x])
             }
-            Vector::AddAcross(size, _, n) => {
+            Vector::Sum(size, _, n) | Vector::AddAcross(size, _, n) => {
                 let x = get(n)?;
                 let sum = self.lane_of(Act::Sum, size, &[x]);
-                let limit = self
-                    .flow
-                    .constant(u64::try_from(size.limit()).map_err(|_| crate::VECTORS)?);
-                let low = self.flow.term(Node::Mod(sum, limit));
+                let low = if matches!(op, Vector::Sum(..)) {
+                    sum
+                } else {
+                    let limit = self
+                        .flow
+                        .constant(u64::try_from(size.limit()).map_err(|_| crate::VECTORS)?);
+                    self.flow.term(Node::Mod(sum, limit))
+                };
                 self.lane_of(Act::Join, Size::Double, &[low])
             }
             Vector::Largest(size, _, n) => {
@@ -521,11 +546,15 @@ impl Walk<'_> {
             Vector::Take(size, _, n, i) => {
                 let x = get(n)?;
                 if let Node::Lane(Act::Join, Size::Double, [low, high, _]) = self.flow.node(x) {
-                    if let Node::Mod(_, cap) = self.flow.node(low) {
-                        if i == 0
-                            && self.flow.number(high) == Some(0)
-                            && self.flow.number(cap).map(u128::from) == Some(size.limit())
-                        {
+                    if i == 0 && self.flow.number(high) == Some(0) {
+                        let fits = match self.flow.node(low) {
+                            Node::Mod(_, cap) => {
+                                self.flow.number(cap).map(u128::from) == Some(size.limit())
+                            }
+                            Node::Lane(Act::Sum, from, _) => Act::Sum.most(from) < size.limit(),
+                            _ => false,
+                        };
+                        if fits {
                             return Ok(low);
                         }
                     }

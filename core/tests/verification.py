@@ -12802,6 +12802,34 @@ pub fn count_chars(s: &[u8]) -> usize
 """
             self.foreign(source.encode(), name, f"3dc00010 {words} d65f03c0", ((2, 0x0E053E00),), ())
 
+    def test_widening_vector_sums_keep_the_high_bits(self):
+        for bits, words in ((8, "6e303a10 0e023e00"), (16, "6e703a10 0e043e00"), (32, "6eb03a10 4e083e00")):
+            name = f"total{bits}"
+            n = 128 // bits
+            expr = " + ".join(f"data[{i}]" for i in range(n))
+            source = f"pub fn {name}(data: &[u{bits}; {n}]) -> usize ensures result == {expr} {{ return {expr}; }}"
+            wrong = ((1, 0x4E31BA10), (2, 0x0E013E00), (2, 0x0E063E00)) if bits == 8 else ()
+            self.foreign(source.encode(), name, f"3dc00010 {words} d65f03c0", wrong, ())
+
+    def test_consecutive_vector_tables_read_the_last_byte(self):
+        for end, words, shorter in (
+            (32, "3dc0001e 3dc0041f 4f00e7f8 4e1823de 0e013fc0", 0x4E1803DE),
+            (48, "3dc0001d 3dc0041e 3dc0081f 4f01e5f8 4e1843bd 0e013fa0", 0x4E1823BD),
+            (64, "3dc0001c 3dc0041d 3dc0081e 3dc00c1f 4f01e7f8 4e18639c 0e013f80", 0x4E18439C),
+        ):
+            name = f"last{end}"
+            expr = f"data[{end - 1}]"
+            source = f"pub fn {name}(data: &[u8; {end}]) -> usize ensures result == {expr} {{ return {expr}; }}"
+            self.foreign(source.encode(), name, f"{words} d65f03c0", ((end // 16 + 1, shorter),), ())
+
+    def test_consecutive_vector_tables_stop_at_48_bytes(self):
+        source = b"pub fn past(data: &[u8; 48]) -> usize ensures result == 0 { return 0; }"
+        words = "3dc0001d 3dc0041e 3dc0081f 4f01e618 4e1843bd 0e013fa0 d65f03c0"
+        self.foreign(source, "past", words, ((3, 0x4F01E5F8),), ())
+        wrapped = forms.image(forms.changed(words, 4, 0x4E1843DD))
+        with self.assertRaisesRegex(Rejected, "wraps from v31 to v0"):
+            self.session.check(self.session.choose(source, "past"), wrapped)
+
     def test_vector_negation_extracts_a_modular_lane(self):
         for bits, value, words in (
             (8, "(256 - data[11]) % 256", "6e20ba10 0e173e00"),

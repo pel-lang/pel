@@ -163,8 +163,12 @@ pub(super) fn clauses(
         && matches!(hi.term.node, Node::Length(_))
     {
         if let Some(total) = tally::Counter::returned(g, exit, &entry) {
-            entry.enter(cursor.binary(Binary::Lt, &hi, Type::Bool)?)?;
-            return total.claim(g, it, entry, &hi, out);
+            let mut path = entry.clone();
+            path.enter(cursor.binary(Binary::Lt, &hi, Type::Bool)?)?;
+            match total.claim(g, it, path, &hi, out) {
+                Err(UNSUPPORTED) => {}
+                result => return result,
+            }
         }
     }
     if !g.word_signature() {

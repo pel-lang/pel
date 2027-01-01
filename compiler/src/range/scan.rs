@@ -294,3 +294,69 @@ pub(crate) fn collect(g: &Graph) -> BTreeMap<Label, Scan> {
     }
     scans
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Mapping {
+    Pattern(super::pattern::Pattern),
+    Score(super::score::Score),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Class {
+    pub iteration: Iteration,
+    pub input: Read,
+    pub slot: Slot,
+    pub checked: bool,
+    pub map: Mapping,
+}
+
+fn classify(g: &Graph, it: Iteration, scan: Option<&Scan>) -> Option<(Slot, Slot, bool, Mapping)> {
+    use super::increment::counter;
+    if let Some(scan) = scan {
+        if !scan.masked()
+            || !matches!(scan.right, Other::Scalar(Scalar::Literal(_)))
+            || counter(g, scan.action?, it.next).is_some()
+        {
+            return None;
+        }
+    } else if let Some(selection) = super::classify::classify(g, it) {
+        if let Some(pattern) = super::pattern::Pattern::select(&selection.members) {
+            let (slot, checked) = counter(g, selection.action, it.next)?;
+            return Some((selection.storage, slot, checked, Mapping::Pattern(pattern)));
+        }
+    }
+    let updates = super::classify::weighted(g, it)?;
+    let score = super::score::Score::select(&updates.increments)?;
+    Some((updates.storage, updates.slot, true, Mapping::Score(score)))
+}
+
+pub(crate) fn classes(g: &Graph, scans: &BTreeMap<Label, Scan>) -> Vec<Class> {
+    let mut body = None;
+    g.iterations
+        .iter()
+        .copied()
+        .filter_map(|it| {
+            let (storage, slot, checked, map) = classify(g, it, scans.get(&it.enter))?;
+            let entry = body.get_or_insert_with(|| State::entry(g, Phase::Body));
+            if limit(entry, it) < 16 {
+                return None;
+            }
+            let at = Access {
+                storage,
+                unit: Unit::BYTE,
+                index: Index::Current,
+            };
+            let input = Read {
+                at,
+                in_bounds: bound(entry, it, at).is_some(),
+            };
+            Some(Class {
+                iteration: it,
+                input,
+                slot,
+                checked,
+                map,
+            })
+        })
+        .collect()
+}

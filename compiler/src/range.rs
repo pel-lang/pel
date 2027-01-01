@@ -1,5 +1,6 @@
 mod affine;
 pub(crate) mod batch;
+pub(crate) mod classify;
 mod context;
 mod counts;
 mod division;
@@ -10,9 +11,11 @@ pub(crate) mod increment;
 pub(crate) mod inputs;
 mod order;
 mod overwrite;
+pub(crate) mod pattern;
 mod relation;
 mod results;
 pub(crate) mod scan;
+pub(crate) mod score;
 pub(crate) mod sequence;
 pub(crate) mod synthesis;
 use results::{Obligations, Results};

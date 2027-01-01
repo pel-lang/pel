@@ -1021,6 +1021,93 @@ The proof accounts for the complete function, including empty input.
 Both builds use the same proposed rule. Check the rule before relying
 on it. The program's I/O and the sum across blocks remain open.
 
+To count several byte values, combine comparisons of the current byte
+with integer literals. This example counts ASCII whitespace. Save it
+as `main.pel` in a new directory.
+
+```pel
+pub fn whitespace(data: &[u8]) -> usize {
+    let mut n = 0;
+    for i in 0..data.len() {
+        let b = data[i];
+        if (9 <= b && b < 14) || b == 32 { n = n + 1; }
+    }
+    return n;
+}
+
+fn main() -> error {
+    if whitespace("a b\tc\n") != 3 { return 1; }
+    return 0;
+}
+```
+
+Use a read-only byte slice, visit every index from zero and add one
+with checked arithmetic. You can combine tests with `&&`, `||` and `!`.
+Each matching byte counts once, even when two tests overlap.
+
+```sh
+work=$(mktemp -d)
+pel define . whitespace --exact-result --keep-call whitespace > "$work/expected.peli"
+cat "$work/expected.peli"
+```
+
+Check that the prefix count starts at zero and adds one for bytes
+9 through 13 inclusive or 32. Pel can express a test as ranges of
+matching bytes or as a negated test for the excluded bytes.
+Use `--keep-call` so the program calls the function you check.
+
+```sh
+pel build . --keep-call whitespace --objects "$work/objects" -o "$work/app"
+"$work/app"
+pel check . whitespace --exact-result --keep-call whitespace --out "$work/proof"
+pel verify "$work/proof" "$work/expected.peli" \
+    --object "$work/objects/pel.program.o" --program "$work/app" --python
+```
+
+The same declaration covers the SIMD loop and its scalar tail. To
+check the ordinary loop, use fresh output paths and add
+`--without-search` to both `pel build` and `pel check`. Each proof
+covers the linked `whitespace` function. The caller remains open.
+
+A matching byte can contribute more than one. For example, the XML
+entity `&amp;` takes five bytes in place of one ampersand. The following
+function computes the length after escaping both kinds of quotes,
+ampersands and angle brackets. It treats every other byte literally.
+
+```pel
+pub fn escaped_len(data: &[u8]) -> usize
+    requires data.len() <= 65536
+{
+    let mut size = data.len();
+    for i in 0..data.len() {
+        let b = data[i];
+        if b == 34 || b == 39 { size = size + 5; }
+        else if b == 38 { size = size + 4; }
+        else if b == 60 || b == 62 { size = size + 3; }
+    }
+    return size;
+}
+
+fn main() -> error {
+    if escaped_len("x < y & z > w") != 23 { return 1; }
+    if escaped_len("'abc'") != 15 { return 2; }
+    return 0;
+}
+```
+
+Save this as `main.pel` in its own directory. Run the same commands
+with `escaped_len` in place of `whitespace` and a fresh work directory.
+The count starts at zero and adds five for either quote, four for an
+ampersand and three for each angle bracket. The final result adds that
+count to the original length. Pel can use vector comparisons or a lookup
+table to calculate several contributions at once.
+
+The length requirement is part of the function's interface. It gives
+the proof a bound on the sum even if every byte is a quote. Without
+enough room for the additions, the loop can still run on small inputs
+while the proof for the full domain stays open. `--exact-result`
+never adds a length restriction for you.
+
 A counted loop can also write one element on each iteration.
 
 ```pel

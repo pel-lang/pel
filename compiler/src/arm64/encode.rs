@@ -1,6 +1,7 @@
 mod checked;
 mod flags;
 mod probe;
+mod rows;
 mod stream;
 use super::allocate::{Frame, Home};
 use super::machine::*;
@@ -479,13 +480,8 @@ impl Emit<'_> {
                 weights,
                 cc,
                 wide,
-            } => self.events(d, base, key, Some(weights), cc, wide),
-            Expr::Tally {
-                base,
-                key,
-                cc,
-                wide,
-            } => self.events(d, base, key, None, cc, wide),
+            } => self.events(d, base, ByteTest::Compare(cc, key), Some(weights), wide),
+            Expr::Tally { base, test, wide } => self.events(d, base, test, None, wide),
             Expr::Trailing(a) | Expr::Leading(a) => {
                 let mut x = self.read(a, 12);
                 if matches!(op, Expr::Trailing(_)) {
@@ -850,6 +846,9 @@ fn encode(
             incoming[j] += 1;
         }
     }
+    let tables = search
+        .map(|_| rows::place(&mut body, &order, &incoming))
+        .unwrap_or_default();
     let mut fallthrough = false;
     let mut pending = None;
     for (i, &id) in order.iter().enumerate() {
@@ -870,6 +869,9 @@ fn encode(
         });
         fallthrough = fused.unwrap_or_else(|| {
             output.sequence(&b.ops);
+            if let Some(&table) = tables.get(&id) {
+                output.score_rows(table);
+            }
             output.exit(&b.end, next)
         });
         let start = if i == 0 { offset } else { labels[id] };

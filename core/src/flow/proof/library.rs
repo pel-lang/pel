@@ -190,6 +190,10 @@ mod tests {
             super::super::ADDRESSES,
             super::super::vector::RULES,
             super::super::reduction::RULES,
+            super::super::reduction::score::RULES[0],
+            super::super::reduction::score::RULES[1],
+            super::super::reduction::score::RULES[2],
+            super::super::reduction::score::RULES[3],
             super::super::foreign::vector::RULES,
             include_str!("../../../proof/ratios.thy"),
         ] {

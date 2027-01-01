@@ -31,6 +31,52 @@ impl Walk<'_> {
         Some((lo, hi))
     }
 
+    pub(super) fn stride(&self, head: usize, cycle: &BTreeSet<usize>, cursor: Reg) -> Option<u64> {
+        let mut states = BTreeMap::from([(head, BTreeMap::from([(cursor, 0i64)]))]);
+        let mut queue = BTreeSet::from([head]);
+        let mut stride = None;
+        while let Some(i) = queue.pop_first() {
+            let mut known = states[&i].clone();
+            let step = self.steps[i];
+            let change = match step {
+                Scalar::Logic(true, 1, false, d, 31, Second::Reg(n, 0, 0)) if d < 31 => {
+                    Some((d, n, 0))
+                }
+                Scalar::Sum(true, minus, _, d, n, Second::Const(k)) if d < 31 => {
+                    let nbytes = i64::try_from(k).ok()?;
+                    Some((d, n, if minus { -nbytes } else { nbytes }))
+                }
+                _ => step.pace().map(|(r, delta)| (r, r, delta)),
+            };
+            let update =
+                change.and_then(|(d, n, step)| Some((d, known.get(&n)?.checked_add(step)?)));
+            for r in step.written() {
+                known.remove(&r);
+            }
+            if let Some((d, k)) = update {
+                known.insert(d, k);
+            }
+            for to in super::nexts(self.steps, i).filter(|to| cycle.contains(to)) {
+                if to == head {
+                    let delta = u64::try_from(*known.get(&cursor)?).ok()?;
+                    if delta == 0 || stride.replace(delta).is_some_and(|old| old != delta) {
+                        return None;
+                    }
+                } else if let Some(seen) = states.get_mut(&to) {
+                    let size = seen.len();
+                    seen.retain(|r, delta| known.get(r) == Some(delta));
+                    if seen.len() != size {
+                        queue.insert(to);
+                    }
+                } else {
+                    states.insert(to, known.clone());
+                    queue.insert(to);
+                }
+            }
+        }
+        stride
+    }
+
     pub(super) fn interval(
         &self,
         head: usize,

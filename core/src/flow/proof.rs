@@ -1052,6 +1052,12 @@ pub(super) fn unit(
         operations.push(vector::RULES);
         if parts.iter().any(|p| reduction::needed(&p.flow, &p.code)) {
             operations.push(reduction::RULES);
+            if parts
+                .iter()
+                .any(|p| reduction::score::needed(&p.flow, &p.code))
+            {
+                operations.extend(reduction::score::RULES);
+            }
         }
         let ratios = parts.iter().any(|p| !p.flow.lane_steps.is_empty());
         if ratios || parts.iter().any(|p| !p.code.flat.is_empty()) {
@@ -3647,7 +3653,7 @@ qed"#,
                 }
                 Insn::Vector(
                     crate::arm::Vector::Sum(size, t, n) | crate::arm::Vector::SumSigned(size, t, n),
-                ) if m.made.contains_key(&i) => {
+                ) if m.made.get(&i).is_some_and(|x| !self.flow.wide.contains(x)) => {
                     let Some(d) = vector::drawn(code.get(i + 1)) else {
                         return Err("missing sum of a vector".into());
                     };
@@ -5376,7 +5382,14 @@ qed"#,
                     .and_then(|o| self.flow.adopt(self.law, o)),
             };
             let claim = claim.map(|c| self.flow.finished(&c, &all, left));
-            if let Some(proof) = claim.as_ref().and_then(|c| self.leftover(c)) {
+            let direct = match &claim {
+                Some(c) => self.leftover(c),
+                None if self.private.is_none() && i == self.law.laws.len() => {
+                    self.derived_lane(&all[..own])
+                }
+                None => None,
+            };
+            if let Some(proof) = direct {
                 write!(proofs, "{{ {proof} }} | ").unwrap();
                 continue;
             }

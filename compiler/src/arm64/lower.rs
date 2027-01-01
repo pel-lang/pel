@@ -803,6 +803,11 @@ impl Writer<'_, '_> {
                                 return;
                             }
                         }
+                        scan::Search::Count(class) => {
+                            if self.count_class(class, to) {
+                                return;
+                            }
+                        }
                         scan::Search::First(plan) => {
                             self.scan(plan, to);
                             return;

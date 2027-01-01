@@ -2,7 +2,7 @@ mod events;
 use super::super::machine::*;
 use super::{ordered, single, Writer};
 use crate::ir::{Graph, Iteration};
-use crate::range::scan::{Index as Position, Other, Read, Scan};
+use crate::range::scan::{Class, Index as Position, Other, Read, Scan};
 use crate::range::transfer::Span;
 use std::collections::BTreeMap;
 
@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 pub(super) enum Search {
     Ordered(Iteration, ordered::Lookup),
     First(Scan),
+    Count(Class),
 }
 
 fn bytes(scan: &Scan) -> usize {
@@ -23,6 +24,7 @@ fn bytes(scan: &Scan) -> usize {
 pub(super) fn collect(g: &Graph) -> BTreeMap<Label, Search> {
     let scans = crate::range::scan::collect(g);
     let lookups = crate::range::sequence::lookups(g, &scans);
+    let classes = crate::range::scan::classes(g, &scans);
     scans
         .into_iter()
         .filter_map(|(label, scan)| {
@@ -35,6 +37,11 @@ pub(super) fn collect(g: &Graph) -> BTreeMap<Label, Search> {
             };
             Some((label, plan))
         })
+        .chain(
+            classes
+                .into_iter()
+                .map(|c| (c.iteration.enter, Search::Count(c))),
+        )
         .collect()
 }
 

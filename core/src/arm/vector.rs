@@ -286,19 +286,23 @@ impl Vector {
             let made = move |size| Three(op, size, d, n, m);
             sizes.into_iter().map(made)
         });
+        let tables = (2..=4).map(|count| Table(count, d, n, m));
         let turns = sizes.into_iter().flat_map(|size| {
             let bits = 8 * size.bytes() as u8;
             let left = (0..bits).map(move |k| Left(size, d, n, k));
             let right = (1..=bits).map(move |k| Right(size, d, n, k));
             let takes = (0..16 / size.bytes() as u8).map(move |i| Take(size, reg(0), n, i));
             let spread = Spread(size, d, reg(5));
-            let reductions = [Largest(size, d, n), AddAcross(size, d, n)];
+            let reductions = [Largest(size, d, n), AddAcross(size, d, n), Sum(size, d, n)];
             left.chain(right)
                 .chain(takes)
                 .chain([spread])
                 .chain(reductions.into_iter().filter(move |_| size != Size::Double))
         });
-        let found = threes.chain(turns).find(|op| op.encode() == word)?;
+        let found = threes
+            .chain(tables)
+            .chain(turns)
+            .find(|op| op.encode() == word)?;
         let same = super::table::meaning(word).is_some_and(|x| x.text() == found.term());
         let plain = [found.written(), found.used().first().copied()];
         (same && !plain.contains(&Some(31))).then_some(found)
@@ -309,6 +313,11 @@ impl Vector {
         match self {
             Three(op, _, d, n, m) if op.tied() => vec![d, n, m],
             Three(_, _, _, n, m) | Product(_, _, _, n, m) => vec![n, m],
+            Table(count, _, n, m) => (0..Reg::from(count))
+                .map(|j| SLOT + (n - SLOT + j) % 32)
+                .chain([m])
+                .collect(),
+            Sum(_, _, n) => vec![n],
             Spread(_, _, n) | Take(_, _, n, _) => vec![n],
             Left(_, _, n, _) | Right(_, _, n, _) | Largest(_, _, n) | AddAcross(_, _, n) => vec![n],
             _ => Vec::new(),
@@ -616,6 +625,27 @@ mod tests {
         let made = Lanes::Quad(v(d), x, y);
         let text = format!("ldr q{d}, [x{x}, x{y}]");
         out.push((made.encode(), text));
+    }
+
+    #[test]
+    fn table_and_sum_inputs_include_every_register_read() {
+        let v = |n: Reg| n + SLOT;
+        for (word, count) in [(0x4e102394, 2), (0x4e104394, 3), (0x4e106394, 4)] {
+            let table = Vector::Table(count, v(20), v(28), v(16));
+            assert_eq!(Vector::read(word), Some(table));
+            assert_eq!(table.written(), Some(v(20)));
+            let inputs = (28..28 + Reg::from(count)).chain([16]).map(v);
+            assert_eq!(table.used(), inputs.collect::<Vec<_>>());
+        }
+        let sum = Vector::Sum(Size::Byte, v(20), v(20));
+        assert_eq!(Vector::read(0x6e303a94), Some(sum));
+        assert_eq!(sum.used(), vec![v(20)]);
+        let take = Vector::Take(Size::Half, 4, v(20), 0);
+        assert_eq!(Vector::read(0x0e023e84), Some(take));
+        assert_eq!(take.used(), vec![v(20)]);
+        for word in [0x4e105394, 0x0e104394, 0x6ef03a94, 0x4e303a94, 0x0e023e9f] {
+            assert_eq!(Vector::read(word), None);
+        }
     }
 
     #[test]
