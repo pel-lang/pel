@@ -17,6 +17,7 @@ pub(super) struct Render {
 struct Apply<'a> {
     steps: &'a [Binding],
     next: usize,
+    pairs: &'a mut parallel::Pairs,
 }
 
 impl Visit for Apply<'_> {
@@ -41,6 +42,7 @@ impl Visit for Apply<'_> {
                 *call.arguments = Arguments::default();
             }
             Some(Binding::Builtin(Some(ty))) => call.arguments.types = vec![*ty],
+            Some(Binding::Builtin(None)) if call.name == "parallel" => self.pairs.select(call)?,
             Some(Binding::Builtin(None)) => {}
             _ => return Err("expected a call substitution".into()),
         }
@@ -49,12 +51,13 @@ impl Visit for Apply<'_> {
 }
 
 impl Render {
-    pub fn apply(&self, f: &mut Function) -> Result<()> {
+    pub fn apply(&self, f: &mut Function, pairs: &mut parallel::Pairs) -> Result<()> {
         f.name.clone_from(&self.name);
         f.arity = 0;
         let mut pass = Apply {
             steps: &self.steps,
             next: 0,
+            pairs,
         };
         pass.function(f)?;
         if pass.next != self.steps.len() {
@@ -109,7 +112,9 @@ impl Book {
             .iter()
             .map(|render| {
                 let mut concrete = body.clone();
-                render.apply(&mut concrete).ok()?;
+                render
+                    .apply(&mut concrete, &mut parallel::Pairs::default())
+                    .ok()?;
                 Some((render.target, concrete))
             })
             .collect()

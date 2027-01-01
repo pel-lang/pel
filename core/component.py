@@ -242,7 +242,14 @@ class LinkedProof:
         self.last = None
 
     def check(self, session, text, data, linked, produce, *, symbol=None, path=None):
-        page = self.declaration(text)
+        finish = self.prepare(session, text, data, produce, symbol=symbol)
+        program = linked()
+        return finish(program, path), program
+
+    def prepare(self, session, text, data, produce, *, symbol=None):
+        self.pending = ticket = object()
+        reader = session.compiler.read_contract if self.watch else None
+        page = self.declaration(text, reader=reader)
         if symbol is not None and page.name != symbol:
             raise Rejected(f"expected a contract for '{symbol}', received '{page.name}'")
         _, image = selected(data, page)
@@ -258,15 +265,21 @@ class LinkedProof:
             produce(deepcopy(page), image, self.bundle)
             if self.watch:
                 self.place = session.linked_claim(self.bundle, text, image)
-        program = linked()
-        if self.checked and self.checked[:2] == (data, program):
+
+        def finish(program, path=None):
+            if self.pending is not ticket:
+                raise Rejected("this component check has already finished or been replaced")
+            self.pending = None
+            if self.checked and self.checked[:2] == (data, program):
+                self.last = key
+                return dict(deepcopy(self.checked[2]), proof_reused=True, receipt_reused=True)
+            answer = _receive(session, self.bundle, text, data, program, page, self.place, path)
             self.last = key
-            return dict(deepcopy(self.checked[2]), proof_reused=True, receipt_reused=True), program
-        answer = _receive(session, self.bundle, text, data, program, page, self.place, path)
-        self.last = key
-        if self.watch:
-            self.checked = data, program, deepcopy(answer)
-        return dict(answer, proof_reused=reused), program
+            if self.watch:
+                self.checked = data, program, deepcopy(answer)
+            return dict(answer, proof_reused=reused)
+
+        return finish
 
 
 def export(output, exports, data, program):

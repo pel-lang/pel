@@ -1,0 +1,71 @@
+use vector: Vector, items, items_mut, append;
+
+const CELL_BITS: usize = 25;
+const CELL_RANGE: usize = 1 << CELL_BITS;
+const CELL_MASK: usize = CELL_RANGE - 1;
+
+struct Pick {
+    key: usize,
+    height: i16,
+    saddle: i16,
+    root: bool,
+}
+
+pub fn candidate_key(relief: usize, cell: usize) -> usize
+    requires relief <= 65534, cell < CELL_RANGE
+    ensures result == relief * CELL_RANGE + (CELL_MASK - cell)
+{
+    return relief * CELL_RANGE + (CELL_MASK - cell);
+}
+
+fn pick_cell(pick: Pick) -> usize {
+    return CELL_MASK - (pick.key & CELL_MASK);
+}
+
+fn pick_relief(pick: Pick) -> usize {
+    return pick.key >> CELL_BITS;
+}
+
+fn sink(heap: &mut [Pick], x: Pick) -> error {
+    let mut i = 0;
+    while i < heap.len() / 2 {
+        let mut child = i * 2 + 1;
+        if child + 1 < heap.len() && heap[child + 1].key < heap[child].key {
+            child = child + 1;
+        }
+        if heap[child].key >= x.key { break; }
+        heap[i] = heap[child];
+        i = child;
+    }
+    heap[i] = x;
+    return 0;
+}
+
+fn keep(best: &mut Vector[Pick], limit: usize, x: Pick) -> error with alloc {
+    if items(best).len() == limit {
+        if x.key > items(best)[0].key { sink(items_mut(best), x)?; }
+        return 0;
+    }
+    append(best, x)?;
+    let mut heap = items_mut(best);
+    let mut i = heap.len() - 1;
+    while i > 0 {
+        let parent = (i - 1) / 2;
+        if heap[parent].key <= x.key { break; }
+        heap[i] = heap[parent];
+        i = parent;
+    }
+    heap[i] = x;
+    return 0;
+}
+
+fn finish(heap: &mut [Pick]) -> error {
+    let mut n = heap.len();
+    while n > 1 {
+        n = n - 1;
+        let x = heap[n];
+        heap[n] = heap[0];
+        sink(heap[..n], x)?;
+    }
+    return 0;
+}

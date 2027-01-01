@@ -91,6 +91,24 @@ fn a_named_value_comes_from_a_bound_call() {
 }
 
 #[test]
+fn a_parenthesized_operand_does_not_start_a_fold() {
+    let text = "fn opposite(x: i64) -> i64
+        ensures -(x) <= 9223372036854775807 ==> result == -(x),
+                -(x) > 9223372036854775807 ==> result == 0;";
+    let policy = |text: &str| pel_core::page(text, None).unwrap().0;
+    assert_eq!(policy(text), policy(&text.replace("-(x)", "-x")));
+    assert_ne!(policy(text), policy(&text.replace("result == -(x)", "result == x")));
+    for (from, to, reason) in [
+        ("x: i64", "x: u64", "needs a signed number"),
+        ("-(x)", "unknown(x)", "unknown fold 'unknown'"),
+        ("ensures", "ensures let n =", "expected a fold"),
+    ] {
+        let error = pel_core::page(&text.replace(from, to), None).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn evaluates_a_window() {
     let (leaf, outer) = (with(WORD, NUMBER), with(WORD, SIZE));
     let program = Program::parse(&leaf, &[&outer]).unwrap();

@@ -4,7 +4,7 @@ import struct
 
 import component
 from author import linked, packed_read
-from author.retained_code import Proof, decode, pc
+from author.retained_code import Proof, decode, instructions, pc
 from verify import OUTPUT, ROOT, Rejected
 
 RULES = ROOT / "core/proof"
@@ -62,6 +62,10 @@ class Interval:
 
     predicate = "retained"
 
+    @property
+    def endpoints(self):
+        return self.caller, self.helper, self.entry, self.callee
+
     def link(self, program):
         first, second = (self.caller, self.helper) if self.entry == 0 else (self.helper, self.caller)
         split = max(self.entry, self.callee)
@@ -76,6 +80,39 @@ class Interval:
             return submission(prover, model, policy, proof, package)
 
         return source, submit
+
+
+def select(program, caller, helper, bundle=None):
+    from author.call_window import Route
+
+    a, body = component.extract(program, caller, True)
+    b, leaf = component.extract(program, helper, True)
+    if a + len(body) == b or b + len(leaf) == a:
+        interval = Interval.select(program, caller, helper)
+        if bundle is not None:
+            size = (bundle / "submission/body.bin").stat().st_size
+            if size == len(interval.image):
+                return interval
+        else:
+            try:
+                instructions(interval.image, interval.entry, interval.callee)
+            except ValueError:
+                pass
+            else:
+                return interval
+    return Route.select(program, caller, helper)
+
+
+def source_call(state, caller, helper):
+    def symbol(name):
+        if "." not in name:
+            return name
+        unit = state.selected(name)
+        if not unit.get("symbol") or unit.get("inlined"):
+            raise Rejected(f"no separate body for '{name}'. Try --keep-call {name} on both build and check")
+        return unit["symbol"]
+
+    return select(state.executable, symbol(caller), symbol(helper))
 
 
 def declaration(compiler, source, entry):
@@ -171,11 +208,12 @@ def submission(prover, model, policy, proof, out):
 
 
 def check(binaries, bundle, text, interval, executable, python, *, produce=False):
+    caller, helper, entry, callee = interval.endpoints
     chosen = component.declared(text)
-    if chosen.name != interval.caller:
-        raise Rejected(f"the declaration must name '{interval.caller}'")
+    if chosen.name != caller:
+        raise Rejected(f"the declaration must name '{caller}'")
     if chosen.macos and interval.placement["platform"] != "macos-arm64":
         raise Rejected("this declaration requires macOS")
     result = linked.check(binaries, bundle, text, interval, executable, python, produce)
-    result.update(caller=interval.caller, entry=interval.entry, helper=interval.helper, callee=interval.callee)
+    result.update(caller=caller, entry=entry, helper=helper, callee=callee)
     return result

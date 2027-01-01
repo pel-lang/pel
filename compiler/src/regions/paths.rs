@@ -10,6 +10,19 @@ enum Point {
 }
 
 impl Point {
+    fn project(self, by: Self, stride: usize) -> Option<Self> {
+        let point = if stride == 1 {
+            self
+        } else {
+            let Self::Constant(n) = self else { return None };
+            Self::Constant(n.checked_mul(stride as u64)?)
+        };
+        match (point, by) {
+            (Self::Constant(0), x) | (x, Self::Constant(0)) => Some(x),
+            (Self::Constant(a), Self::Constant(b)) => a.checked_add(b).map(Self::Constant),
+            _ => None,
+        }
+    }
     fn before(self, extent: usize, end: Self) -> bool {
         match (self, end) {
             (Self::Constant(a), Self::Constant(b)) => {
@@ -34,6 +47,12 @@ enum Span {
 }
 
 impl Span {
+    fn project(self, by: Point, stride: usize) -> Option<Self> {
+        Some(match self {
+            Self::Range(a, b) => Self::Range(a.project(by, stride)?, b.project(by, stride)?),
+            Self::Cell(i, n) => Self::Cell(i.project(by, stride)?, n.checked_mul(stride)?),
+        })
+    }
     fn apart(self, other: Self) -> bool {
         use Span::*;
         match (self, other) {
@@ -49,7 +68,7 @@ impl Span {
 #[derive(Clone, Copy)]
 enum Projection {
     Index(Live, Span),
-    Field(Value, usize),
+    Field(Live, usize),
     Result(usize, Slot, bool),
 }
 
@@ -109,7 +128,12 @@ impl<'g> Paths<'g> {
                 _ => {}
             }
         }
-        let stable = g
+        for (p, source) in slots.iter_mut().enumerate() {
+            if written[p] != 1 {
+                *source = None;
+            }
+        }
+        let mut stable: Vec<_> = g
             .places
             .iter()
             .enumerate()
@@ -121,6 +145,10 @@ impl<'g> Paths<'g> {
                     && written[p] == u8::from(p >= g.sig.inputs.len())
             })
             .collect();
+        for iteration in &g.iterations {
+            let p = iteration.cursor;
+            stable[p] = !g.places[p].mutable && written[p] == 2;
+        }
         Self {
             graph: g,
             places: slots,
@@ -144,6 +172,60 @@ impl<'g> Paths<'g> {
             Live::Temp(v)
         }
     }
+    fn enclosing(&self, base: Live) -> Option<(Live, Point, usize)> {
+        match base {
+            Live::Temp(v) => match self.definitions[v]? {
+                Op::Part(source, lo, _) => Some((self.base(*source), self.point(*lo), 1)),
+                Op::LeView(source) => {
+                    let Type::View(unit, _) = self.graph.regs[v].ty else {
+                        return None;
+                    };
+                    Some((self.base(*source), Point::Constant(0), unit.width()))
+                }
+                _ => None,
+            },
+            Live::Name(p) if self.graph.places[p].address.is_none() => match self.places[p]? {
+                Source::Assign(v) => Some((self.base(v), Point::Constant(0), 1)),
+                Source::Returned(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn field(&self, cell: Value, offset: usize) -> Projection {
+        if let (Type::Cell(unit, _), Some(Op::Locate(view, _, _))) =
+            (self.graph.regs[cell].ty, self.definitions[cell])
+        {
+            if unit.layers == 0 && unit.base_record().is_some() {
+                let mut base = self.base(*view);
+                while let Some((parent, _, 1)) = self.enclosing(base) {
+                    base = parent;
+                }
+                return Projection::Field(base, offset);
+            }
+        }
+        Projection::Field(Live::Temp(cell), offset)
+    }
+
+    fn projections(&self, from: Live) -> impl Iterator<Item = Projection> + '_ {
+        self.path(from).flat_map(|item| {
+            let extra = if let Projection::Index(mut base, mut span) = item {
+                let start = base;
+                while let Some((parent, by, stride)) = self.enclosing(base) {
+                    let Some(shifted) = span.project(by, stride) else {
+                        break;
+                    };
+                    base = parent;
+                    span = shifted;
+                }
+                (base != start).then_some(Projection::Index(base, span))
+            } else {
+                None
+            };
+            std::iter::once(item).chain(extra)
+        })
+    }
+
     fn path(&self, from: Live) -> impl Iterator<Item = Projection> + '_ {
         let mut next = Some(from);
         std::iter::from_fn(move || loop {
@@ -153,7 +235,7 @@ impl<'g> Paths<'g> {
                     let place = &self.graph.places[p];
                     if let Some((cell, offset)) = place.address {
                         next = Some(Live::Temp(cell));
-                        return Some(Projection::Field(cell, offset));
+                        return Some(self.field(cell, offset));
                     }
                     next = place.parent.map(Live::Name);
                     match self.places[p] {
@@ -208,6 +290,8 @@ impl<'g> Paths<'g> {
         if self.graph.root(a.slot(self.graph)) != self.graph.root(b.slot(self.graph)) {
             return false;
         }
-        !self.path(a).any(|x| self.path(b).any(|y| x.separates(&y)))
+        !self
+            .projections(a)
+            .any(|x| self.projections(b).any(|y| x.separates(&y)))
     }
 }

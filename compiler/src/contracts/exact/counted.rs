@@ -3,20 +3,12 @@ use crate::contracts::same;
 use crate::ir::{checked_success, Iteration, Label};
 use crate::range::{classify::unit_stride, scan::skips};
 
-fn bounds(extent: &Term, length: &Term, clause: &Term) -> bool {
-    use Binary::*;
-    match &clause.node {
-        Node::Binary(And, a, b) => bounds(extent, length, a) || bounds(extent, length, b),
-        Node::Binary(op, a, b) => {
-            matches!(op, Le | Lt | Eq) && same(a, extent) && same(b, length)
-                || matches!(op, Ge | Gt | Eq) && same(a, length) && same(b, extent)
-        }
-        _ => false,
-    }
-}
-
 pub(super) fn covers(c: &Contract, extent: &Term, length: &Term) -> bool {
-    same(extent, length) || c.pre.iter().any(|t| bounds(extent, length, t))
+    same(extent, length)
+        || matches!((&extent.node, &length.node), (Node::Literal(a), Node::Literal(b)) if a <= b)
+        || c.pre
+            .iter()
+            .any(|t| updates::ordered(t, &|a, b| same(a, extent) && same(b, length)))
 }
 
 pub(super) fn in_bounds(c: &Contract, guard: &Term, check: &Term) -> bool {
@@ -41,22 +33,34 @@ pub(super) fn pure(path: &mut Path, g: &Graph, steps: &[Step], out: &mut Output)
     Ok(())
 }
 
+fn direct(x: &Expr) -> bool {
+    matches!(
+        x.term.node,
+        Node::Literal(_) | Node::Input(_) | Node::Length(_)
+    )
+}
+
 fn returned(
     path: &mut Path,
     g: &Graph,
     at: Label,
     expected: &Expr,
     out: &mut Output,
-) -> Result<()> {
+) -> Result<Expr> {
     let block = &g.blocks[at];
-    let End::Return(Some(v), None) = block.end else {
-        return Err(UNSUPPORTED);
+    let v = match (g.sig.result, block.end) {
+        (ResultType::Value(WORD), End::Return(Some(v), None))
+        | (ResultType::Status, End::Return(None, Some(v)) | End::Fail(v)) => v,
+        _ => return Err(UNSUPPORTED),
     };
     pure(path, g, &block.steps, out)?;
-    if path.get(v)?.term != expected.term {
-        return Err(UNSUPPORTED);
-    }
-    Ok(())
+    let answer = path.get(v)?;
+    let valid = if g.sig.result == ResultType::Status {
+        direct(&answer)
+    } else {
+        answer.term == expected.term
+    };
+    valid.then_some(answer).ok_or(UNSUPPORTED)
 }
 
 pub(super) fn predicate(
@@ -112,13 +116,9 @@ pub(super) fn clauses(
     pure(&mut entry, g, init, out)?;
     let lo = entry.get(it.low)?;
     let hi = entry.get(it.high)?;
-    if !matches!(
-        lo.term.node,
-        Node::Input(_) | Node::Literal(_) | Node::Length(_)
-    ) || !matches!(
-        hi.term.node,
-        Node::Input(_) | Node::Literal(_) | Node::Length(_)
-    ) || !matches!(init.last().map(|s| &s.op), Some(Op::Bind(p, v)) if *p == it.cursor && *v == it.low)
+    if !direct(&lo)
+        || !direct(&hi)
+        || !matches!(init.last().map(|s| &s.op), Some(Op::Bind(p, v)) if *p == it.cursor && *v == it.low)
     {
         return Err(UNSUPPORTED);
     }
@@ -139,36 +139,45 @@ pub(super) fn clauses(
             }
         }
     }
-    if !g.word_signature() {
+    let words = g.word_signature();
+    if writer.is_none() && !words {
         return Err(UNSUPPORTED);
     }
-    returned(&mut entry.clone(), g, exit, &hi, out)?;
+    let answer = returned(&mut entry.clone(), g, exit, &hi, out)?;
     entry.enter(cursor.binary(Binary::Lt, &hi, Type::Bool)?)?;
     let c = &g.contract;
     let mut name = "j".to_string();
     while c.names.contains(&name) || g.symbol() == name {
         name.push('j');
     }
+    let first = lo.term.display(c);
     let end = hi.term.display(c);
     if let Some(dest) = writer {
-        if !matches!(lo.term.node, Node::Literal(0)) {
+        let prefix = matches!(lo.term.node, Node::Literal(0));
+        if !prefix && !covers(c, &lo.term, &hi.term) {
             return Err(UNSUPPORTED);
         }
         let value = updates::element(g, it, entry, &hi, out, dest)?;
+        if !words && !updates::fill_input(g, dest, &value.term) {
+            return Err(UNSUPPORTED);
+        }
         let rhs = value.term.at(c, &name);
         let target = &c.names[dest];
-        let mut clauses = vec![
-            format!("result == {end}"),
-            format!("forall {name} in 0..{end}: {target}[{name}] == {rhs}"),
-        ];
-        if !updates::byte_adjustment(g, &hi.term, &value.term) {
-            clauses.push(format!(
-                "forall {name} in {end}..{target}.len(): {target}[{name}] == old({target}[{name}])"
-            ));
+        let unchanged = |start: &str, stop: &str| {
+            format!("forall {name} in {start}..{stop}: {target}[{name}] == old({target}[{name}])")
+        };
+        let mut clauses = vec![format!("result == {}", answer.term.display(c))];
+        if !prefix {
+            clauses.push(unchanged("0", &first));
+        }
+        clauses.push(format!(
+            "forall {name} in {first}..{end}: {target}[{name}] == {rhs}"
+        ));
+        if !prefix || !updates::byte_adjustment(g, &hi.term, &value.term) {
+            clauses.push(unchanged(&end, &format!("{target}.len()")));
         }
         return Derived::new(clauses);
     }
-    let first = lo.term.display(c);
     let (hit, action) = predicate(g, it, &mut entry, out)?;
     returned(&mut entry, g, action, &cursor, out)?;
     let matched = hit.term.at(c, "result");

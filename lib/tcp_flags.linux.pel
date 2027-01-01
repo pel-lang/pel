@@ -1,2 +1,14 @@
 const IPV4_HEADER: u16 = 2;
 const MSG_NOSIGNAL: u32 = 0x4000;
+const O_NONBLOCK: u32 = 2048;
+const EAGAIN: usize = 11;
+const ECONNABORTED: usize = 103;
+
+seal {
+    private unsafe extern "posix" fn poll(rows: ptr &mut [u8], count: usize, timeout: u32) -> (u32, error) with io;
+
+    fn poll_rows(rows: &mut Buffer[u8], count: usize) -> (usize, error) with io {
+        if count == 0 || count > rows.len() / 8 { fail 22; }
+        return (poll(rows, count, 0xffffffff)?, 0);
+    }
+}

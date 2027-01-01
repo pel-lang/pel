@@ -266,7 +266,9 @@ impl Emit<'_> {
 
     fn compare_if(&mut self, cond: Cc, Test(cc, a, b): Test) -> Cc {
         let when_false = match cc {
-            Cc::Eq | Cc::Hs | Cc::Hi => 0,
+            Cc::Eq | Cc::Hs | Cc::Hi | Cc::Lt | Cc::Le => 0,
+            Cc::Ge => 8,
+            Cc::Gt => 4,
             Cc::Lo | Cc::Ls => 2,
             Cc::Ne => 6,
         };

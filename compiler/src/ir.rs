@@ -14,6 +14,10 @@ pub(crate) enum Comparison {
     Hs,
     Hi,
     Ls,
+    Lt,
+    Ge,
+    Gt,
+    Le,
 }
 
 impl Comparison {
@@ -37,6 +41,10 @@ impl Comparison {
             Self::Hs => Self::Lo,
             Self::Hi => Self::Ls,
             Self::Ls => Self::Hi,
+            Self::Lt => Self::Ge,
+            Self::Ge => Self::Lt,
+            Self::Gt => Self::Le,
+            Self::Le => Self::Gt,
         }
     }
 
@@ -47,6 +55,10 @@ impl Comparison {
             Self::Hs => Self::Ls,
             Self::Hi => Self::Lo,
             Self::Ls => Self::Hs,
+            Self::Lt => Self::Gt,
+            Self::Ge => Self::Le,
+            Self::Gt => Self::Lt,
+            Self::Le => Self::Ge,
         }
     }
 
@@ -58,6 +70,10 @@ impl Comparison {
             Self::Hs => a >= b,
             Self::Hi => a > b,
             Self::Ls => a <= b,
+            Self::Lt => (a as i64) < b as i64,
+            Self::Ge => (a as i64) >= b as i64,
+            Self::Gt => (a as i64) > b as i64,
+            Self::Le => (a as i64) <= b as i64,
         }
     }
 }
@@ -65,11 +81,20 @@ impl Comparison {
 impl Unit {
     pub fn width(self) -> usize {
         match self {
-            Self::WORD => 8,
-            Self::INT => 4,
-            Self::HALF => 2,
-            Self::BOOL | Self::BYTE => 1,
+            Self::WORD | Self::I64 => 8,
+            Self::INT | Self::I32 => 4,
+            Self::HALF | Self::I16 => 2,
+            Self::BOOL | Self::BYTE | Self::I8 => 1,
             _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn truncate(self, n: u64) -> u64 {
+        let shift = 64 - self.width() * 8;
+        if self.signed() {
+            (((n << shift) as i64) >> shift) as u64
+        } else {
+            (n << shift) >> shift
         }
     }
 
@@ -89,7 +114,7 @@ impl Unit {
 impl Type {
     pub fn maximum(self) -> u64 {
         match self {
-            Self::Number(u) => u64::MAX >> (64 - u.width() * 8),
+            Self::Number(u) if u.unsigned() => u64::MAX >> (64 - u.width() * 8),
             _ => u64::MAX,
         }
     }
@@ -205,6 +230,8 @@ pub enum Op {
     Read(Value, Lane),
     Write(Value, Lane, Value),
     Fits(Value),
+    Convert(Value),
+    Signed(Binary, Value, Value),
     Binary(Binary, Value, Value),
     Not(Value),
     Zeros(ZeroCount, Value),
@@ -297,6 +324,9 @@ pub(crate) struct InputCheck {
 
 #[derive(Debug)]
 pub struct Graph {
+    pub(crate) workers: Option<[usize; 2]>,
+    pub(crate) uses_parallel: bool,
+    pub(crate) short_circuits: std::collections::BTreeMap<Label, (Binary, Slot)>,
     pub(crate) input_checks: std::collections::BTreeMap<Label, InputCheck>,
     pub(crate) iterations: Vec<Iteration>,
     pub(crate) data: StaticData,
@@ -328,7 +358,14 @@ impl Graph {
         (i.policy.is_none() && i.abi.native().is_none()).then_some(i.name.as_str())
     }
 
+    pub fn parallel_workers(&self) -> Option<[usize; 2]> {
+        self.workers
+    }
+
     pub fn require_plain_image(&self) -> Result<(), String> {
+        if self.uses_parallel {
+            return Err("parallel execution is outside the sequential machine model".into());
+        }
         if self.uses_le_view {
             return Err("le_view is outside the machine page model".into());
         }
@@ -370,13 +407,25 @@ impl Graph {
         &self.sig.symbol
     }
 
+    pub fn has_counted_loop(&self) -> bool {
+        !self.iterations.is_empty()
+    }
+
     pub(crate) fn word_signature(&self) -> bool {
         self.exact_signature(false)
     }
 
     pub(crate) fn exact_signature(&self, narrow: bool) -> bool {
+        self.primitive_signature(narrow, false)
+    }
+
+    pub(crate) fn signed_signature(&self) -> bool {
+        self.regs.iter().any(|v| v.ty.signed()) && self.primitive_signature(true, true)
+    }
+
+    fn primitive_signature(&self, narrow: bool, signed: bool) -> bool {
         let sig = &self.sig;
-        let numeric = |ty: Type| ty == WORD || narrow && ty.number();
+        let numeric = |ty: Type| ty == WORD || narrow && ty.number() && (signed || !ty.signed());
         self.interface.is_none()
             && sig.effects == Effects::Pure
             && sig.result.value().is_none_or(numeric)
@@ -389,21 +438,54 @@ impl Graph {
                 ty == p.ty
                     && (numeric(ty)
                         || narrow && ty == Type::Bool
-                        || matches!(ty, Type::View(u, _) if u.integer()))
+                        || matches!(ty, Type::View(u, _) if u.unsigned() || signed && u.signed()))
             })
     }
 
     pub fn local_entry(&self) -> Option<String> {
-        if !self.word_signature() {
+        if !self.word_signature() && !self.signed_signature() {
             return None;
         }
         self.local_label()
     }
 
+    pub(crate) fn record_signature(&self) -> bool {
+        let sig = &self.sig;
+        let numeric = |ty| matches!(ty,Type::Number(unit) if unit.unsigned());
+        let record_argument = sig
+            .parameters
+            .iter()
+            .any(|p| matches!(p.ty, Type::Record(..)));
+        self.interface.is_none()
+            && self.contract.selected.is_none()
+            && !sig.public
+            && sig.effects == Effects::Pure
+            && sig.cleanup.is_none()
+            && self.cleanup.is_empty()
+            && !sig.by_address.contains(&true)
+            && sig
+                .inputs
+                .iter()
+                .all(|&t| numeric(t) || matches!(t, Type::View(u, false) if u.unsigned()))
+            && sig
+                .parameters
+                .iter()
+                .all(|p| !matches!(p.ty, Type::Record(_, crate::tree::Mode::Unique)))
+            && match &sig.output {
+                Some(layout) => {
+                    sig.result == ResultType::Value(layout.ty)
+                        && matches!(layout.ty, Type::Record(..))
+                        && !layout.leaves.is_empty()
+                        && layout.leaves.iter().all(|p| numeric(p.ty))
+                }
+                None => record_argument && sig.result == ResultType::Value(WORD),
+            }
+    }
+
     pub fn retained_entry(&self) -> Option<String> {
         if self.interface.is_none()
             && self.sig.effects == Effects::Pure
-            && self.sig.result == ResultType::Value(Type::Bool)
+            && (self.sig.result == ResultType::Value(Type::Bool) || self.record_signature())
         {
             return self.local_label();
         }

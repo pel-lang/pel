@@ -70,7 +70,7 @@ impl Program {
             let host = unit.inspect(graph, listing)?;
             if let Some(build) = &self.build {
                 let part = unit.folder(&build.folder, request)?;
-                let locals = Locals::select(unit, request, graph, &build.keep_calls);
+                let locals = Locals::select(unit, request, graph);
                 if let Some(host) = host {
                     host.save(&project, graph, &part, build.linux)?;
                     for (i, path) in build.hosts.iter().enumerate() {
@@ -101,11 +101,11 @@ impl Program {
                     }
                 };
                 if matches!(unit, Unit::Program) {
-                    let select = |name: &str| {
+                    let select = |name: &str, exact: bool| {
                         if let Some((id, label)) = locals.0.get(name) {
-                            if graph.graphs[*id].local_entry().is_none() {
+                            if !exact && graph.graphs[*id].local_entry().is_none() {
                                 return Err(format!(
-                                    "no independent declaration for local predicate '{name}'"
+                                    "no independent declaration for local function '{name}'. Try --exact-result"
                                 ));
                             }
                             return Ok((*id, label.as_str()));
@@ -131,13 +131,26 @@ impl Program {
                         write(&part.join(format!("claim-{key}.{suffix}")), text)
                     };
                     for (index, (name, exact)) in build.claims.iter().enumerate() {
-                        let page = select(name)
-                            .and_then(|(id, label)| contracts::entry(graph, id, label, *exact));
+                        let page = select(name, *exact).and_then(|(id, label)| {
+                            let g = &graph.graphs[id];
+                            if !g.sig.public && g.has_counted_loop() {
+                                let ordered = contracts::ordered_entry(graph, id, label, 0).is_ok();
+                                let kind = if ordered { "ordered" } else { "counted" };
+                                listing.push_str(&format!("loop\t{}\t{kind}\n", g.symbol()));
+                            }
+                            contracts::entry_with_abi(
+                                graph,
+                                id,
+                                label,
+                                *exact,
+                                unit.options(build.linux, &[]).abi,
+                            )
+                        });
                         save(&index.to_string(), page)?;
                     }
                     if let Some((first, second)) = &build.chain {
-                        let page = select(first).and_then(|(a, _)| {
-                            let (b, _) = select(second)?;
+                        let page = select(first, false).and_then(|(a, _)| {
+                            let (b, _) = select(second, false)?;
                             contracts::chain(graph, a, b)
                         });
                         save("chain", page)?;

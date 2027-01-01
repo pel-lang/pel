@@ -2,6 +2,7 @@ use super::*;
 
 fn emit(image: &mut Object) -> Emit<'_> {
     Emit {
+        name: "test",
         image,
         state: State::default(),
         search: true,
@@ -330,4 +331,48 @@ fn local_frame_limit_includes_outgoing_arguments_and_retries_without_search() {
     .unwrap();
     assert_eq!(modes, [true, false]);
     assert_eq!(code, plain);
+}
+
+#[test]
+fn signed_register_operations_and_masked_shift_immediates() {
+    for search in [false, true] {
+        let mut image = Object::default();
+        let mut out = emit(&mut image);
+        out.search = search;
+        let mut expected = Vec::new();
+        for (op, word) in [
+            (Alu::Asr, 0x9ac72844u32),
+            (Alu::SDiv, 0x9ac70c44),
+            (Alu::SHigh, 0x9b477c44),
+            (Alu::Lsr, 0x9ac72444),
+            (Alu::Div, 0x9ac70844),
+            (Alu::High, 0x9bc77c44),
+        ] {
+            out.maths(4, op, Var(2), Var(7));
+            expected.extend(word.to_le_bytes());
+        }
+        for n in (0..128).chain([1 << 63, u64::MAX]) {
+            out.maths(4, Alu::Asr, Var(2), Num(n));
+            expected.extend((0x9340fc44u32 + (((n % 64) as u32) << 16)).to_le_bytes());
+        }
+        assert_eq!(image.text, expected);
+    }
+}
+
+#[test]
+fn memory_cost_counts_actual_pairs_indexed_accesses_and_spills() {
+    let mut image = Object::default();
+    let mut output = emit(&mut image);
+    output.memory(true, 1, 0, 3, 0);
+    output.memory(false, 8, 2, 4, 3);
+    output.access(Index(Var(2), Var(3), 2), 4, 1, true);
+    output.spill(0, 16);
+    output.sequence(&[
+        Inst::Store(Offset(Var(0), 0), 8, Var(1)),
+        Inst::Store(Offset(Var(0), 8), 8, Var(2)),
+    ]);
+    output.mov(0, 2);
+    output.number(0, 42);
+    output.maths(1, Alu::Add, Var(2), Var(3));
+    assert_eq!(memory_instructions(&image.text), 5);
 }

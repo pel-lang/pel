@@ -1,5 +1,5 @@
 use super::facts::Licence;
-use super::{emit, Cmp, Fact, Flow, Item, Node, Term};
+use super::{emit, Cmp, Fact, Flow, Item, Node, Term, CLOSE};
 use crate::arm::{Insn, Reg};
 use std::collections::BTreeMap;
 
@@ -125,7 +125,7 @@ impl Scale {
         } = self.exact;
         let quotient = format!("(DIV {v} {d})");
         let proof = format!(
-            r#"have range{i} "{v} <= {bound}" {{ arith }}
+            r#"have range{i} "{v} <= {bound}" {{ {CLOSE} }}
   have scaled{i} "{high} = {quotient}"
   {{ have exact "DIV ({v} * {m}) {WORD} = {quotient}" {{ apply quotient_scale "{v}" "{d}" "{m}" "{WORD}" "{excess}" "{blocks}" {{ simp }} {{ simp }} {{ simp }} {{ simp }} {{ arith }} }}
     simp [table_divide, exact] }}"#

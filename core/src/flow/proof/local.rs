@@ -304,7 +304,26 @@ pub(super) fn code(
         .chain(positions.unfold())
         .collect::<Vec<_>>()
         .join(", ");
-    writeln!(
+    if let Some(route) = super::super::adopt::through() {
+        let split = route.split / 4;
+        let (caller, leaf) = part.code.flat.split_at(split);
+        let list = |ops: &[Insn]| {
+            ops.iter().rev().fold("Nil".to_string(), |tail, op| {
+                format!("Cons ({}) ({tail})", op.term())
+            })
+        };
+        let start = place(0);
+        let other = place(route.split);
+        writeln!(out, r#"define caller_steps = {};
+define leaf_steps = {};
+theorem placed_steps: !f p. installed caller_steps f {start} ==> installed leaf_steps f {other} ==> code0 f p
+proof
+  intro; unfold_at h1 [caller_steps_def, installed_def, add_assoc]
+  unfold_at h2 [leaf_steps_def, installed_def, add_assoc]
+  unfold [code0_def, {defs}]; conjs >> {{ assumption | simp }}
+qed"#, list(caller), list(leaf)).unwrap();
+    } else {
+        writeln!(
         out,
         r#"define list{tag}{binder}{} rest = {term};
 theorem cut{tag}: !f p{param}{own} rest. installed (list{tag}{param}{own} rest) f p ==> code{tag} f p{param}{own} /\ installed rest f {}
@@ -316,6 +335,7 @@ qed"#,
         place(part.code.own),
     )
     .unwrap();
+    }
     let mut held = vec![format!("code{tag} f p{param}{own}")];
     for site in &sites {
         let to = site.target(0, &site.name());

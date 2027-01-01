@@ -1,8 +1,12 @@
+pub(super) mod boundary;
 mod bounds;
 mod calls;
 pub(super) mod classifier;
 mod counted;
+mod facts;
+pub(super) mod predicate;
 mod reads;
+mod signed;
 mod tally;
 mod updates;
 
@@ -16,7 +20,7 @@ pub(super) use tally::chain;
 const EXPRESSION_LIMIT: usize = 192;
 const LIMIT: &str = "the exact result exceeds the expression or path budget";
 const UNSUPPORTED: &str =
-    "exact result needs read-only, loop-free word computations, a first-match loop, a byte count, an in-place byte filter or a prefix update";
+    "exact result needs read-only, loop-free word computations, a first-match loop, a byte count, an in-place byte filter or a slice range update";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone)]
@@ -119,6 +123,7 @@ impl Expr {
 
 struct Output<'a> {
     contract: &'a Contract,
+    premises: Option<&'a Path>,
     clauses: Vec<String>,
     in_loop: bool,
     checks: Option<&'a mut bounds::Coverage>,
@@ -144,6 +149,13 @@ enum Checks<'a, 'b> {
 impl Checks<'_, '_> {
     fn check(&mut self, path: &mut Path, condition: Expr, code: u64) -> Result<()> {
         match self {
+            Self::Prove(out)
+                if out
+                    .premises
+                    .is_some_and(|p| facts::established(p, &condition.term)) =>
+            {
+                Ok(())
+            }
             Self::Prove(out) => path.require(out, condition),
             Self::Recover { status, failed } => {
                 let mut other = path.clone();
@@ -287,6 +299,17 @@ impl Path {
                     .ok_or(UNSUPPORTED)?
                     .read(g.regs[cell].ty, lane, ty)?
             }
+            Op::Convert(v) => {
+                self.convert(self.get(v)?, g.regs[v].ty, ty, s.error.is_some(), checks)?
+            }
+            Op::Signed(op, a, b) => self.signed(
+                op,
+                self.get(a)?,
+                self.get(b)?,
+                ty,
+                s.error.is_some(),
+                checks,
+            )?,
             Op::Fits(v) if s.error.is_some() && ty.number() && g.regs[v].ty.number() => {
                 let value = self.get(v)?;
                 checks.check(
@@ -390,7 +413,63 @@ impl Derived {
     }
 }
 
+fn fresh(g: &Graph, stem: &str) -> String {
+    let mut name = stem.to_owned();
+    while g.contract.names.contains(&name) || g.symbol() == name {
+        name.push('_');
+    }
+    name
+}
+
+fn comparison(g: &Graph) -> Result<Derived> {
+    let pair = crate::range::predicate::comparison(g)
+        .ok_or("exact Boolean result needs two immutable byte slices with an equal-length check and one comparison per byte pair")?;
+    let [left, right] = g.contract.names.as_slice() else {
+        return Err(UNSUPPORTED);
+    };
+    if g.places[0].name != *left || g.places[1].name != *right || left == right {
+        return Err(UNSUPPORTED);
+    }
+    let name = fresh(g, "agrees");
+    let n = fresh(g, "n");
+    let byte = |input: &str, masks: &[(Binary, u8)]| {
+        let mut text = format!("{input}[{n} - 1]");
+        for (op, mask) in masks {
+            let op = match op {
+                Binary::Band => "&",
+                Binary::Bor => "|",
+                Binary::Xor => "^",
+                _ => return Err(UNSUPPORTED),
+            };
+            text = format!("({text} {op} {mask})");
+        }
+        Ok(text)
+    };
+    let lhs = byte(left, &pair.masks[0])?;
+    let rhs = byte(right, &pair.masks[1])?;
+    let op = tally::operator(pair.cmp);
+    let mut result = Derived::new(vec![
+        format!("{left}.len() != {right}.len() ==> result == false"),
+        format!(
+            "{left}.len() == {right}.len() ==> result == {name}({left}, {right}, {right}.len())"
+        ),
+    ])?;
+    result.definition = format!(
+        "spec fn {name}({left}: &[u8], {right}: &[u8], {n}: usize) -> bool {{
+    if {n} == 0 {{ true }} else {{
+        {name}({left}, {right}, {n} - 1) && {lhs} {op} {rhs}
+    }}
+}}
+
+"
+    );
+    Ok(result)
+}
+
 pub(super) fn clauses(g: &Graph, functions: &[Graph]) -> Result<Derived> {
+    if g.sig.result == ResultType::Value(Type::Bool) {
+        return comparison(g);
+    }
     evaluate(g, functions, None)
 }
 
@@ -398,8 +477,7 @@ fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Re
     let sig = &g.sig;
     let counted = !g.iterations.is_empty();
     if g.iterations.len() > 1
-        || !g.exact_signature(counted)
-        || counted && sig.result != ResultType::Value(WORD)
+        || !(g.exact_signature(counted) || !counted && checks.is_none() && g.signed_signature())
         || (functions.is_empty() || counted) && g.calls().next().is_some()
     {
         return Err(UNSUPPORTED);
@@ -416,12 +494,21 @@ fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Re
     if writer.is_some() && (!counted || writers.next().is_some()) {
         return Err(UNSUPPORTED);
     }
+    if counted
+        && !matches!(
+            (sig.result, writer),
+            (ResultType::Value(WORD), _) | (ResultType::Status, Some(_))
+        )
+    {
+        return Err(UNSUPPORTED);
+    }
     let mut entry = Path::new(g);
     for (i, &ty) in sig.inputs.iter().enumerate() {
         entry.slots[i] = Some(Expr::new(ty, Node::Input(i)));
     }
     let mut out = Output {
         contract: &g.contract,
+        premises: None,
         clauses: Vec::new(),
         in_loop: counted,
         checks,

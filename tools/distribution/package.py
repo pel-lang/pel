@@ -35,6 +35,7 @@ EXAMPLES = {
     "packet": "main.pel load16.peli load16.pel",
     "phnum": "main.pel phnum.peli README.md",
     "records": "main.pel marks.peli pop.peli README.md",
+    "relief": "main.pel grid.pel sweep.pel best.pel report.pel candidate_key.peli hills.hgt README.md",
     "reverse_lines": "main.pel lines.pel",
     "size_diff": "main.pel difference.peli elf.pel macho.pel table.pel README.md",
     "store": "main.pel record_size.peli first_difference.peli README.md",
@@ -43,7 +44,7 @@ EXAMPLES = {
     "zipstat": "main.pel directory.pel entry_end.peli README.md",
 }
 GROUPS = {
-    "lib/*.pel": """bufio byte_map digits file file_flags.linux file_flags.macos io ordering process
+    "lib/*.pel": """bufio byte_map digits file file_flags.linux file_flags.macos hash_map io ordering process
         ring slice tcp tcp_flags.linux tcp_flags.macos vector""",
     "core/lib/*.pel": """arena args byte_map byte_pool byte_set bytes delimited files named
         numbers ordered packed packed_batch sequence slab streams tcp_service""",
@@ -53,7 +54,7 @@ GROUPS = {
     "core/*.py": """activity application call_plan cli component composition contract definitions
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
-    "core/author/*.py": """arithmetic bookends capacity classifier classifier_run compose compute counts discover dispatch events evidence expression_sites
+    "core/author/*.py": """arithmetic bookends call_window capacity classifier classifier_run compose compute counts discover dispatch events evidence expression_sites
         execution hol invoke joined linked lookup lookup_run lookup_sites loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection prologue retained retained_code returning
         scopes single source_chain span splice stack_moves statement table_cells table_law transfer unmap watch window window_piece""",
     "core/check/*.py": "linked native replay still submission",
@@ -96,7 +97,7 @@ def inventory(target, version, identity):
     for name in ("SHA256SUMS", native):
         paths.add(f"core/examples/checker/proved/{system}/{name}")
     if tuple(map(int, match.groups())) >= (0, 2, 0):
-        paths.update((IDENTITY, "README.md", "docs/programming.md", "docs/replay.md", "core/proof/model.json"))
+        paths.update((IDENTITY, "README.md", "docs/collections.md", "docs/programming.md", "docs/replay.md", "core/proof/model.json"))
         paths.update({
             "core/examples/advance.pel", "core/examples/find_from.pel",
             "core/examples/copy_bytes.pel", "core/examples/copy_bytes/interface.peli",

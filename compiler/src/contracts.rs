@@ -1,7 +1,7 @@
 mod exact;
 mod ordered;
 pub(crate) use exact::{covered, Coverage};
-pub use ordered::{ordered_guide, OrderedGuide};
+pub use ordered::{ordered_entry, ordered_guide, OrderedGuide};
 
 use crate::ir::{Graph, Module, Signature, StaticData, WORD};
 use crate::tree::*;
@@ -47,6 +47,9 @@ pub enum Node {
     Not(Box<Term>),
     Zeros(ZeroCount, Box<Term>),
     Binary(Binary, Box<Term>, Box<Term>),
+    Signed(Binary, Box<Term>, Box<Term>),
+    Cast(Box<Term>),
+    Complement(Box<Term>),
     Forall(String, Box<Term>, Box<Term>, Box<Term>),
 }
 
@@ -151,7 +154,7 @@ fn boundary(f: &Function) -> Result<()> {
         || !f
             .inputs
             .iter()
-            .all(|(_, ty)| matches!(ty, Type::View(unit, _) if unit.integer()) || *ty == WORD)
+            .all(|(_, ty)| matches!(ty, Type::View(unit, _) if unit.unsigned()) || *ty == WORD)
     {
         return Err(
             "external operations require slices, word arguments and one word result".into(),
@@ -191,14 +194,14 @@ pub(crate) struct Frame {
     pub hi: Term,
 }
 
-pub(crate) fn policy(f: &Function, inputs: &[Type]) -> Result<Contract> {
+pub(crate) fn policy(f: &Function, inputs: &[Type], result: ResultType) -> Result<Contract> {
     let names = f.inputs.iter().map(|(n, _)| n.clone()).collect();
-    validate_terms(f, names, inputs, f.result, BTreeSet::new())
+    validate_terms(f, names, inputs, result, BTreeSet::new())
 }
 
 pub(crate) fn declaration(f: &Function, frame: &Expr) -> Result<(Contract, Frame)> {
     let inputs: Vec<_> = f.inputs.iter().map(|(_, ty)| *ty).collect();
-    let contract = policy(f, &inputs)?;
+    let contract = policy(f, &inputs, f.result)?;
     let effect = checked_frame(&contract, &inputs, f.result, frame)?;
     Ok((contract, effect))
 }
@@ -234,6 +237,7 @@ fn checked_frame(
     let hi = scope.term(hi, false)?;
     if !matches!(target.ty, Type::View(_, true))
         || !hi.ty.number()
+        || hi.ty.signed()
         || !matches!(lo.kind, Kind::Number(0, Unit::WORD, _))
     {
         return Err("expected a prefix of a writable slice".into());
@@ -300,8 +304,8 @@ impl<'a> Scope<'a> {
                 let Type::View(u, _) = v.ty else {
                     return Err(error("index needs a slice"));
                 };
-                if !i.ty.number() {
-                    return Err(error("index must be a number"));
+                if !i.ty.number() || i.ty.signed() {
+                    return Err(error("contract index needs an unsigned integer"));
                 }
                 if !u.value_type().scalar() {
                     return Err(error(
@@ -310,9 +314,7 @@ impl<'a> Scope<'a> {
                 }
                 if let Some(field) = field {
                     if u != Unit::BYTE || !field.unit.integer() {
-                        return Err(error(
-                            "byte access needs a byte slice and an unsigned integer",
-                        ));
+                        return Err(error("byte access needs a byte slice and an integer"));
                     }
                     let words = field.unit.width();
                     self.expanded = start + (self.expanded - start + 8) * words;
@@ -332,16 +334,50 @@ impl<'a> Scope<'a> {
             }
             Kind::Not(child) => {
                 let a = self.term(child, entry)?;
-                if a.ty != Type::Bool {
-                    return Err(error("negation needs a proposition"));
+                if a.ty == Type::Bool {
+                    (Type::Bool, Node::Not(Box::new(a)))
+                } else if a.ty.number() {
+                    let ty = if a.ty.signed() {
+                        Type::Number(Unit::I64)
+                    } else {
+                        WORD
+                    };
+                    (ty, Node::Complement(Box::new(a)))
+                } else {
+                    return Err(error("negation needs a proposition or an integer"));
                 }
-                (Type::Bool, Node::Not(Box::new(a)))
+            }
+            Kind::Neg(child) => {
+                let a = self.term(child, entry)?;
+                if !a.ty.signed() {
+                    return Err(error("unary minus needs a signed integer"));
+                }
+                let ty = Type::Number(Unit::I64);
+                let zero = Term {
+                    ty,
+                    node: Node::Literal(0),
+                    line: x.line,
+                };
+                (ty, Node::Signed(Binary::Sub, Box::new(zero), Box::new(a)))
+            }
+            Kind::Cast(unit, child) => {
+                let a = self.term(child, entry)?;
+                if !a.ty.number() {
+                    return Err(error("integer cast needs an integer operand"));
+                }
+                (Type::Number(*unit), Node::Cast(Box::new(a)))
             }
             Kind::Binary(op, l, r) => {
                 use Binary::*;
                 let a = self.term(l, entry)?;
                 let b = self.term(r, entry)?;
-                let nums = a.ty.number() && b.ty.number();
+                let unit = match (a.ty, b.ty) {
+                    (Type::Number(left), Type::Number(right)) => {
+                        crate::values::operand_unit(*op, (l, left), (r, right))
+                    }
+                    _ => None,
+                };
+                let nums = unit.is_some();
                 let bools = a.ty == Type::Bool && b.ty == Type::Bool;
                 let ty = match op {
                     Eq | Ne if nums || bools => Type::Bool,
@@ -350,11 +386,16 @@ impl<'a> Scope<'a> {
                     Word(_) | Add | Sub | Mul | Div | Mod | Shl | Shr | Band | Bor | Xor
                         if nums =>
                     {
-                        WORD
+                        Type::Number(unit.unwrap())
                     }
                     _ => return Err(error("ill-typed contract operands")),
                 };
-                (ty, Node::Binary(*op, Box::new(a), Box::new(b)))
+                let node = if unit == Some(Unit::I64) {
+                    Node::Signed
+                } else {
+                    Node::Binary
+                };
+                (ty, node(*op, Box::new(a), Box::new(b)))
             }
             Kind::Call(name, types, args, false)
                 if types.is_empty() && name == "old" && args.len() == 1 && self.post && !entry =>
@@ -377,8 +418,13 @@ impl<'a> Scope<'a> {
                 self.names.push(var);
                 let body = self.term(body, entry)?;
                 self.names.pop();
-                if !(a.ty.number() && b.ty.number() && body.ty == Type::Bool) {
-                    return Err(error("expected numeric bounds and a proposition"));
+                if !a.ty.number()
+                    || !b.ty.number()
+                    || a.ty.signed()
+                    || b.ty.signed()
+                    || body.ty != Type::Bool
+                {
+                    return Err(error("expected unsigned bounds and a proposition"));
                 }
                 (
                     Type::Bool,
@@ -408,7 +454,9 @@ pub(crate) fn same(a: &Term, b: &Term) -> bool {
         (Node::Packed(a, i, order, width), Node::Packed(b, j, other, size)) => {
             order == other && width == size && same(a, b) && same(i, j)
         }
-        (Node::Binary(op, x, y), Node::Binary(other, u, v)) => {
+        (Node::Cast(x), Node::Cast(y)) | (Node::Complement(x), Node::Complement(y)) => same(x, y),
+        (Node::Signed(op, x, y), Node::Signed(other, u, v))
+        | (Node::Binary(op, x, y), Node::Binary(other, u, v)) => {
             op == other && same(x, u) && same(y, v)
         }
         _ => false,
@@ -536,14 +584,33 @@ impl Term {
             })
             .reduce(|a, b| pair(Binary::Bor, a, b))
             .unwrap();
-        result.ty = Type::Number(field.unit);
-        result
+        if field.unit.signed() {
+            Term {
+                ty: Type::Number(field.unit),
+                node: Node::Cast(Box::new(result)),
+                line,
+            }
+        } else {
+            result.ty = Type::Number(field.unit);
+            result
+        }
     }
 
     fn render<'a>(&'a self, g: &Contract, bindings: &mut Vec<&'a str>, floor: u8) -> String {
         match &self.node {
             Node::Literal(n) if self.ty == Type::Bool => (*n != 0).to_string(),
+            Node::Literal(n) if self.ty.signed() => {
+                let value = *n as i64;
+                if value < 0 && floor > 10 {
+                    format!("({value})")
+                } else {
+                    value.to_string()
+                }
+            }
             Node::Literal(n) => n.to_string(),
+            Node::Input(i) if self.ty.signed() && self.ty != Type::Number(Unit::I64) => {
+                format!("({} as {})", g.names[*i], integer_name(self.ty))
+            }
             Node::Input(i) => g.names[*i].clone(),
             Node::Bound(i) => bindings[*i].into(),
             Node::Error if matches!(g.result, ResultType::Fallible(_)) => "result.1".into(),
@@ -567,7 +634,21 @@ impl Term {
             Node::Zeros(op, v) => format!("{}.{}()", v.render(g, bindings, 11), op.name()),
             Node::Not(v) => format!("!{}", v.render(g, bindings, 10)),
             Node::Old(v) => format!("old({})", v.render(g, bindings, 0)),
-            Node::Binary(op, l, r) => {
+            Node::Cast(value) => format!(
+                "({} as {})",
+                value.render(g, bindings, 11),
+                integer_name(self.ty)
+            ),
+            Node::Complement(value) => format!("(!({}))", value.render(g, bindings, 0)),
+            Node::Signed(Binary::Sub, l, r) if matches!(l.node, Node::Literal(0)) => {
+                let text = format!("-({})", r.render(g, bindings, 0));
+                if floor > 10 {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            }
+            Node::Signed(op, l, r) | Node::Binary(op, l, r) => {
                 let (name, prec) = operation(*op);
                 let receiver = l.render(g, bindings, prec);
                 let text = match op {
@@ -603,17 +684,33 @@ impl Term {
     }
 }
 
+fn integer_name(ty: Type) -> String {
+    let Type::Number(u) = ty else { unreachable!() };
+    format!("{}{}", if u.signed() { "i" } else { "u" }, u.width() * 8)
+}
+
 pub(crate) fn page_type(t: Type) -> Result<String> {
     match t {
         Type::Number(Unit::WORD) => Ok("usize".into()),
-        Type::Number(u) => Ok(format!("u{}", u.width() * 8)),
+        Type::Number(_) => Ok(integer_name(t)),
         Type::View(u, _) if !u.integer() => Err("element needs a layout-aware receiver".into()),
         Type::View(u, w) => Ok(format!(
-            "&{}[u{}]",
+            "&{}[{}]",
             if w { "mut " } else { "" },
-            u.width() * 8
+            integer_name(Type::Number(u))
         )),
         _ => Err("type outside the independent page subset".into()),
+    }
+}
+
+fn input_type(public: bool, name: &str, ty: Type, pre: &mut Vec<String>) -> Result<String> {
+    match ty {
+        Type::Number(u) if !public && u.unsigned() && u != Unit::WORD => {
+            pre.push(format!("{name} <= {}", ty.maximum()));
+            page_type(WORD)
+        }
+        Type::Number(u) if u.signed() && u != Unit::I64 => page_type(Type::Number(Unit::INT)),
+        _ => page_type(ty),
     }
 }
 
@@ -647,14 +744,43 @@ pub fn exact_result(g: &Graph, stack: u64) -> Result<String> {
 
 pub fn program_page(m: &Module, id: usize, stack: u64) -> Result<String> {
     let g = m.graphs.get(id).ok_or("unknown function")?;
+    if g.sig.public && exact::predicate::eligible(g) {
+        return exact::predicate::derive(m, g, g.symbol(), crate::calling::Abi::Fields, stack)
+            .map_err(str::to_owned);
+    }
     render_page(g, g.symbol(), stack, true, &m.graphs)
 }
 
+fn local_symbol(g: &Graph, symbol: &str, exact: bool) -> bool {
+    let label = if exact {
+        g.retained_entry()
+    } else {
+        g.local_entry()
+    };
+    label.as_deref() == Some(symbol)
+}
+
 pub fn entry(m: &Module, id: usize, symbol: &str, exact: bool) -> Result<String> {
+    entry_with_abi(m, id, symbol, exact, crate::calling::Abi::Fields)
+}
+
+pub fn entry_with_abi(
+    m: &Module,
+    id: usize,
+    symbol: &str,
+    exact: bool,
+    abi: crate::calling::Abi,
+) -> Result<String> {
     let g = m.graphs.get(id).ok_or("unknown function")?;
     let worker = g.sig.public && g.contract.selected.is_none() && symbol == g.body_symbol();
-    if symbol != g.symbol() && !worker && g.local_entry().as_deref() != Some(symbol) {
+    if symbol != g.symbol() && !worker && !local_symbol(g, symbol, exact) {
         return Err("unexpected contract symbol".into());
+    }
+    if exact && g.record_signature() {
+        return exact::boundary::derive(m, g, symbol, abi).map_err(str::to_owned);
+    }
+    if exact && exact::predicate::eligible(g) {
+        return exact::predicate::derive(m, g, symbol, abi, 0).map_err(str::to_owned);
     }
     render_page(g, symbol, 0, exact, &m.graphs)
 }
@@ -709,35 +835,39 @@ fn render_page(
         return Ok(claim.text.clone());
     }
     if g.sig.effects != Effects::Pure
-        || !g.sig.public && g.local_entry().as_deref() != Some(symbol)
+        || !g.sig.public && !local_symbol(g, symbol, exact)
         || (g.contract.post.is_empty() && extra.clauses.is_empty())
     {
         return Err("expected a pure operation with a postcondition".into());
     }
     let result = match g.sig.result {
+        ResultType::Value(Type::Bool) if exact => "bool".into(),
         ResultType::Value(ty) => page_type(ty)?,
+        ResultType::Fallible(Type::Number(u)) if g.signed_signature() => {
+            format!("({}, error)", page_type(Type::Number(u))?)
+        }
         ResultType::Fallible(WORD) if g.word_signature() => "(usize, error)".into(),
-        ResultType::Status if g.word_signature() => "error".into(),
+        ResultType::Status if g.exact_signature(exact) => "error".into(),
         _ => return Err("unsupported public result".into()),
     };
+    let mut pre = Vec::new();
     let args = g
         .sig
         .inputs
         .iter()
         .enumerate()
-        .map(|(i, &ty)| Ok(format!("{}: {}", g.places[i].name, page_type(ty)?)))
+        .map(|(i, &ty)| {
+            let name = &g.places[i].name;
+            let ty = input_type(g.sig.public, name, ty, &mut pre)?;
+            Ok(format!("{name}: {ty}"))
+        })
         .collect::<Result<Vec<_>>>()?;
     let mut decl = format!(
         "{}fn {symbol}({}) -> {result}\n    stack {stack}",
         extra.definition,
         args.join(", ")
     );
-    let pre: Vec<_> = g
-        .contract
-        .pre
-        .iter()
-        .map(|term| term.display(&g.contract))
-        .collect();
+    pre.extend(g.contract.pre.iter().map(|term| term.display(&g.contract)));
     let mut post: Vec<_> = g
         .contract
         .post

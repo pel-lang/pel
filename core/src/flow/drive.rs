@@ -943,7 +943,7 @@ fn allocate(
         let said = |e: &Expr| matches!(e, Expr::Name(own) if own.starts_with("result"));
         let free = !function.ensures.iter().any(|(_, c)| c.any(said));
         let free = free && function.results() == [Width::Word] || adopt::alone();
-        adopt::adopt(part, bytes, free)?;
+        adopt::adopt(part, bytes, free, &function)?;
         super::order::intervals(&mut part.flow, &function)?;
     }
     let last = parts.len() - 1;

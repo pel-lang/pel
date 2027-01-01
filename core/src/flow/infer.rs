@@ -59,7 +59,7 @@ impl Flow {
                 (a.0.saturating_mul(b.0), a.1.saturating_mul(b.1).min(MAX))
             }
         };
-        for &Fact(a, op, b) in facts {
+        for &Fact(a, op, b) in self.globals.iter().chain(facts) {
             let (other, op) = if a == x {
                 (b, op)
             } else if b == x {

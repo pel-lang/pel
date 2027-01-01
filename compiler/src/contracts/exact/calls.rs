@@ -37,7 +37,8 @@ impl Walk<'_> {
         };
         let target = self.functions.get(*id).ok_or(UNSUPPORTED)?;
         let sig = &target.sig;
-        if !target.exact_signature(out.checks.is_none())
+        if !(target.exact_signature(out.checks.is_none())
+            || out.checks.is_none() && target.signed_signature())
             || target.require_plain_image().is_err()
             || target.contract.selected.is_some()
             || !target.iterations.is_empty()
@@ -131,6 +132,17 @@ impl Walk<'_> {
             };
             let n = block.steps.len() - if checked.is_some() { 3 } else { 0 };
             for (i, step) in block.steps[..n].iter().enumerate().skip(at) {
+                if let Op::Publish(values) = &step.op {
+                    if !self.stack.is_empty()
+                        || i + 1 != n
+                        || !matches!(block.end, End::Return(None, None))
+                    {
+                        return Err(UNSUPPORTED);
+                    }
+                    super::boundary::publish(g, &path, out, values)?;
+                    returns += 1;
+                    continue 'next;
+                }
                 if matches!(step.op, Op::Call(..)) {
                     let next = self.invoke(&path, step, (index, i), out)?;
                     work.extend(next.into_iter().rev().map(|p| (index, i + 1, p)));
@@ -163,6 +175,7 @@ impl Walk<'_> {
                         _,
                     ) => ty == WORD,
                     Op::Locate(..) | Op::Fits(_) => true,
+                    Op::Convert(_) | Op::Signed(..) => out.checks.is_none(),
                     _ => false,
                 };
                 let status = step.error.ok_or(UNSUPPORTED)?;

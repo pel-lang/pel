@@ -36,7 +36,7 @@ fn linker() -> Result<Linker, String> {
             .into_iter()
             .map(String::from)
             .collect(),
-            after: &["-lc", "-l:crtn.o"],
+            after: &["-lpthread", "-lc", "-l:crtn.o"],
         });
     }
     if !cfg!(target_os = "macos") {

@@ -63,7 +63,7 @@ impl Term {
         if region.extent == 1 {
             return (lane.order.is_none() && lane.unit == span.unit).then_some(span);
         }
-        if span.unit != Unit::BYTE || !lane.unit.integer() || lane.unit.width() != region.extent {
+        if span.unit != Unit::BYTE || !lane.unit.unsigned() || lane.unit.width() != region.extent {
             return None;
         }
         Some(Span {

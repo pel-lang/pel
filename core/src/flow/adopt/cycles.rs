@@ -533,6 +533,9 @@ impl Walk<'_> {
             } else {
                 Vec::new()
             };
+            if let Some(law) = self.agreement {
+                required.push(law.prefix(self.flow, p));
+            }
             stated.extend(required.into_iter().map(|c| (line, c)));
             stated.extend(facts.into_iter().map(|f| (line, Claim::from(f))));
             let memory = self.flow.term(Node::Memory);

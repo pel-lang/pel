@@ -1,0 +1,121 @@
+use io: write_all;
+use process: argument, argument_count;
+use vector: items;
+use digits: parse_uint;
+use sweep: Survey, survey, four_neighbors, eight_neighbors;
+use grid: load, MAX_COLUMNS, BAD_SHAPE, TOO_LARGE;
+use report: emit;
+
+const USAGE: &[u8] = "usage: relief [--serial] [--four] COLUMNS MIN_RELIEF LIMIT GRID\n";
+const MAX_RESULTS: usize = 1048576;
+
+struct Settings {
+    serial: bool,
+    columns: usize,
+    minimum: usize,
+    limit: usize,
+    scan: fn(&mut Survey) -> error with alloc,
+}
+
+struct Worker {
+    tile: Survey,
+    scan: fn(&mut Survey) -> error with alloc,
+}
+
+fn worker(settings: &Settings) -> (Worker, error) with alloc {
+    return (Worker {
+        tile: survey(settings.columns, settings.minimum, settings.limit)?,
+        scan: settings.scan,
+    }, 0);
+}
+
+fn work(task: &mut Worker) -> error with alloc {
+    let scan = task.scan;
+    return scan(task.tile);
+}
+
+fn execute(settings: &Settings, path: &[u8]) -> error with io {
+    let mut peaks = worker(settings)?;
+    let mut pits = worker(settings)?;
+    match try load(path, peaks.tile, pits.tile) {
+        ok {}
+        error(code) {
+            if code == BAD_SHAPE {
+                write_all(2, "relief: expected complete rows of signed 16-bit samples\n")?;
+            } else if code == TOO_LARGE {
+                write_all(2, "relief: grid exceeds 8192 rows or 16777216 samples\n")?;
+            } else {
+                write_all(2, "relief: cannot read input file\n")?;
+            }
+            return code;
+        }
+    }
+    if settings.serial {
+        work(peaks)?;
+        work(pits)?;
+    } else {
+        parallel(work(peaks), work(pits))?;
+    }
+    return emit(items(peaks.tile.best), items(pits.tile.best), peaks.tile.stride, settings.limit);
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn number(index: usize) -> (usize, error) with io {
+    let text = argument(index)?;
+    return (parse_uint(text, 10)?, 0);
+}
+
+fn settings(count: usize) -> (Settings, error) with io {
+    if count < 4 || count > 6 { fail 22; }
+    let mut serial = false;
+    let mut four = false;
+    let mut scan = fn eight_neighbors;
+    for i in 0..count - 4 {
+        let flag = argument(i)?;
+        if same(flag, "--serial") && !serial {
+            serial = true;
+        } else if same(flag, "--four") && !four {
+            scan = fn four_neighbors;
+            four = true;
+        } else {
+            fail 22;
+        }
+    }
+    let columns = number(count - 4)?;
+    let minimum = number(count - 3)?;
+    let limit = number(count - 2)?;
+    if columns == 0 || columns > MAX_COLUMNS || minimum > 65534 { fail 22; }
+    if limit == 0 || limit > MAX_RESULTS { fail 22; }
+    return (Settings {
+        serial: serial, columns: columns, minimum: minimum, limit: limit, scan: scan,
+    }, 0);
+}
+
+fn main() -> error with io {
+    let count = argument_count();
+    if count == 1 {
+        let arg = argument(0)?;
+        if same(arg, "--help") {
+            write_all(1, USAGE)?;
+            write_all(1, "Rank peaks and pits in a signed big-endian 16-bit grid. -32768 means missing.\n")?;
+            return write_all(1, "Use --four to exclude diagonals or --serial to run one sweep at a time.\n");
+        }
+    }
+    match try settings(count) {
+        ok(options) {
+            let path = argument(count - 1)?;
+            return execute(options, path);
+        }
+        error(code) {
+            write_all(2, USAGE)?;
+            return code;
+        }
+    }
+}

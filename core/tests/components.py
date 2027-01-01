@@ -191,6 +191,21 @@ int main(void) {
             with self.assertRaises(Rejected):
                 watch.check(session, declared.replace(b"le u16", b"be u16"), data, lambda: executable, copy)
             self.assertFalse(select()["proof_reused"])
+            stale = watch.prepare(session, declared, data, copy)
+            latest = watch.prepare(session, declared, data, copy)
+            with self.assertRaisesRegex(Rejected, "replaced"):
+                stale(executable)
+            with self.assertRaisesRegex(Rejected, "linked bytes differ"):
+                latest(linked.read_bytes())
+            with self.assertRaisesRegex(Rejected, "finished"):
+                latest(executable)
+            current = watch.prepare(session, declared, data, copy)
+            final = current(executable)
+            self.assertFalse(final["proof_reused"])
+            self.assertEqual(final["receipt"]["Linked"], digest(executable))
+            with self.assertRaisesRegex(Rejected, "finished"):
+                current(executable)
+            self.assertTrue(select()["receipt_reused"])
 
     def test_component_export(self):
         self.build("--assume-inputs")

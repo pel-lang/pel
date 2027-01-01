@@ -452,7 +452,22 @@ impl Declaration {
     }
 }
 
+enum Entry {
+    Registers,
+    Separate,
+    Framed,
+}
+
 impl<E> Graph<E> {
+    pub(crate) fn frame_witness(&self) -> Result<String, String> {
+        self.prove_witness(
+            None,
+            ["frame_entry", "frame_possible", "asked"],
+            0,
+            Entry::Framed,
+        )
+    }
+
     pub(crate) fn witness(
         &self,
         label: &str,
@@ -469,12 +484,21 @@ impl<E> Graph<E> {
         names: [&str; 3],
         words: usize,
     ) -> Result<String, String> {
-        self.prove_witness(pair, names, words, false)
+        self.prove_witness(pair, names, words, Entry::Registers)
     }
 
     pub(crate) fn incoming(&self, words: usize, separate: bool) -> Result<String, String> {
         let names = ["seated", crate::stacked::POSSIBLE, crate::stacked::ADMITTED];
-        self.prove_witness(None, names, words, separate)
+        self.prove_witness(
+            None,
+            names,
+            words,
+            if separate {
+                Entry::Separate
+            } else {
+                Entry::Registers
+            },
+        )
     }
 
     fn prove_witness(
@@ -482,7 +506,7 @@ impl<E> Graph<E> {
         pair: Option<(usize, usize)>,
         [label, premise, inputs]: [&str; 3],
         words: usize,
-        separate: bool,
+        entry: Entry,
     ) -> Result<String, String> {
         let pair = pair.map(|(h, g)| (Region(h), Region(g)));
         let mut choices = BTreeSet::from([0, 1, 255, u64::MAX]);
@@ -720,7 +744,10 @@ qed
             }
         };
         if words > 0 {
-            if separate && self.signature.stack.is_none() && !point.arrange(self, Some(0)) {
+            if matches!(entry, Entry::Separate)
+                && self.signature.stack.is_none()
+                && !point.arrange(self, Some(0))
+            {
                 return Err("no space above the buffers for incoming arguments".into());
             }
             point.seat(words)?;
@@ -745,6 +772,10 @@ qed
                 bytes.push_str(", ghosts_chosen_def");
             }
         }
+        let (begin, end) = match entry {
+            Entry::Framed => ("split\n  { ", " }\n  { intro; repeat { apply register_choice { simp [WORD_def] } }; simp [WORD_def] }"),
+            _ => ("", ""),
+        };
         Ok(format!(
             r#"{empty}{theorems}theorem {label}: {premise}
 proof
@@ -752,7 +783,7 @@ proof
 {ghosts}  exists "\j. {regs}"
   exists "\j. {memory}"
   have bytes_ok "!j. {memory} < 256" {{ intro; repeat {{ apply conditional_byte {{ simp }} }}; simp }}
-{octets}  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{bytes}{seated}{blank}{reads}{rules}]{close}
+{octets}  {begin}simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{bytes}{seated}{blank}{reads}{rules}]{close}{end}
 qed
 
 "#

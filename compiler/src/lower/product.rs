@@ -9,6 +9,18 @@ impl Build<'_, '_> {
         Ok(())
     }
 
+    fn by_value_type(&self, ty: Type) -> Type {
+        match ty {
+            Type::Record(id, Mode::Shared | Mode::Unique)
+                if self.memory.plain_record(id)
+                    || crate::parse::callable::is_function(&self.records[id]) =>
+            {
+                Type::Record(id, Mode::Owned)
+            }
+            _ => ty,
+        }
+    }
+
     pub(super) fn actuals(
         &mut self,
         id: usize,
@@ -65,7 +77,12 @@ impl Build<'_, '_> {
                         }
                     }
                     let record = &self.graph.places[root];
-                    if !accepts(layout.ty, record.ty) {
+                    let actual = if access == Mode::Owned {
+                        self.by_value_type(record.ty)
+                    } else {
+                        record.ty
+                    };
+                    if !accepts(layout.ty, actual) {
                         return Err(self.error(format!(
                             "record type or access mode mismatch: expected {}, found {}",
                             self.describe(layout.ty),
@@ -214,7 +231,7 @@ impl Build<'_, '_> {
         match &x.kind {
             Kind::Name(_) | Kind::Field(..) if x.path().is_some() => {
                 let src = self.resolve_place(x)?;
-                let ty = self.graph.places[src].ty;
+                let ty = self.by_value_type(self.graph.places[src].ty);
                 let Type::Record(id, access) = ty else {
                     return Ok(false);
                 };

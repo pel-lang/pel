@@ -165,3 +165,63 @@ fn every_admitted_pair_is_disjoint_on_the_finite_model() {
     }
     assert!(saw > 100 && blocked > 100);
 }
+
+#[test]
+fn projected_fields_and_ranges_keep_their_coordinates() {
+    let access = |a: &str, b: &str| {
+        format!(
+            "
+        struct Leaf {{ count: usize, value: usize }}
+        struct Row {{ left: Leaf, right: Leaf }}
+        fn pair(x: &mut Leaf, y: &mut Leaf) -> error {{
+            x.value = 1;
+            y.value = 2;
+            return 0;
+        }}
+        fn visit(data: &mut [Row], i: usize, j: usize) -> error {{
+            return pair({a},{b});
+        }}"
+        )
+    };
+    for (x, y) in [
+        ("data[i].left", "data[j].right"),
+        ("data[2..][1].left", "data[..4][3].right"),
+        ("data[1..][0].left", "data[..4][3].left"),
+        ("data[i..][j].right", "data[j..][i].left"),
+    ] {
+        build(&access(x, y)).unwrap();
+    }
+    for (x, y) in [
+        ("data[i].left", "data[j].left"),
+        ("data[2..][1].left", "data[..4][3].left"),
+        ("data[1..][0].right", "data[1].right"),
+        ("data[i..][j].right", "data[j..][i].right"),
+    ] {
+        reject(&access(x, y), "conflict");
+    }
+
+    for stmt in [
+        "apply(values[1..][0..3], values[2..][2..4])?;",
+        "apply(values[2..][1..2], values[1..][0..2])?;",
+        "let mut a=values[2..];apply(a[1..3], values[1..3])?;",
+        "let words=le_view[u32](values[..12])?;let a=words[1..2];values[8]=2;let x=a[0];",
+        "let words=le_view[u16](values[2..10])?;let a=words[2..3];values[5]=2;let x=a[0];",
+        "let a=values[2..][4..5];values[1..][1: le u32]=1;let x=a[0];",
+    ] {
+        build(&body(stmt)).unwrap_or_else(|e| panic!("{e} for {stmt}"));
+    }
+    for stmt in [
+        "apply(values[1..][0..3], values[2..][1..4])?;",
+        "apply(values[2..][1..2], values[1..][0..3])?;",
+        "let mut a=values[2..];apply(a[1..3],values[2..4])?;",
+        "let a=values[2..][3..4];values[1..][1: le u32]=1;let x=a[0];",
+        "let words=le_view[u32](values[..12])?;let a=words[1..2];values[7]=2;let x=a[0];",
+        "let words=le_view[u16](values[2..10])?;let a=words[2..3];values[6]=2;let x=a[0];",
+        "let words=le_view[u32](values)?;values[5]=2;let x=words[1];",
+        "let mut at=2;let mut a=values[0..][..at];at=1;apply(a,values[at..])?;",
+        "let mut a=lend(values[2..]);apply(a[..1],values[2..3])?;",
+        "apply(values[18446744073709551615..][2..4],values[i..])?;",
+    ] {
+        reject(&body(stmt), "conflict");
+    }
+}

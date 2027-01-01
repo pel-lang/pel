@@ -57,55 +57,68 @@ fn read_before_write(t: &mut Term, dest: usize) -> bool {
 enum Relation<'a> {
     Changes(&'a Frame),
     Inferred,
-    Stated,
+    Stated(ResultType),
 }
 
-fn map<'a>(
-    g: &'a Contract,
-    dest: usize,
-    relation: Relation<'_>,
-) -> Result<(&'a Term, &'a Term, Term)> {
+struct Mapping<'a> {
+    result: &'a Term,
+    low: &'a Term,
+    high: &'a Term,
+    value: &'a Term,
+    step: Term,
+}
+
+fn map<'a>(g: &'a Contract, dest: usize, relation: Relation<'_>) -> Result<Mapping<'a>> {
     let post = &g.post;
     if matches!(relation, Relation::Changes(_)) && post.len() != 2
         || matches!(relation, Relation::Inferred) && post.len() != 3
     {
         return Err("expected the result, every output element and the untouched suffix".into());
     }
-    let result = |t: &Term| matches!(t.node, Node::Result);
-    for limit in post
-        .iter()
-        .filter_map(|t| equation(t, result))
-        .filter(|t| stable(t, false))
-    {
-        let mut body = None;
-        let mut suffix =
-            matches!(relation, Relation::Changes(x) if x.place == dest && same(&x.hi, limit));
-        for clause in post {
-            let Node::Forall(_, lo, hi, test) = &clause.node else {
-                continue;
-            };
-            let Some(rhs) = equation(test, |v| cell(v, dest)) else {
-                continue;
-            };
-            if matches!(lo.node, Node::Literal(0)) && same(hi, limit) {
-                let mut step = rhs.clone();
-                if stable(rhs, true)
-                    || matches!(relation, Relation::Stated) && read_before_write(&mut step, dest)
-                {
-                    body = Some((rhs, step));
-                }
-            } else if same(lo, limit)
-                && matches!(&hi.node, Node::Length(a) if input(a, dest))
-                && matches!(&rhs.node, Node::Old(a) if cell(a, dest))
-            {
-                suffix = true;
+    let stated = matches!(relation, Relation::Stated(_));
+    let cells = post.iter().filter_map(|clause| {
+        let Node::Forall(_, lo, hi, test) = &clause.node else {
+            return None;
+        };
+        let rhs = equation(test, |v| cell(v, dest))?;
+        Some((lo.as_ref(), hi.as_ref(), rhs))
+    });
+    let preserved = |rhs: &Term| matches!(&rhs.node, Node::Old(a) if cell(a, dest));
+    let frames = cells.clone().filter(|(_, _, rhs)| preserved(rhs));
+    let identity = cells.clone().all(|(_, _, rhs)| preserved(rhs));
+    let zero = |t: &Term| matches!(t.node, Node::Literal(0));
+    for (low, high, value) in cells {
+        if !identity && preserved(value) || !stable(low, false) || !stable(high, false) {
+            continue;
+        }
+        let prefix = zero(low) || stated && frames.clone().any(|(a, b, _)| zero(a) && same(b, low));
+        let suffix = matches!(relation, Relation::Changes(x) if x.place == dest && same(&x.hi, high))
+            || frames.clone().any(|(a, b, _)| {
+                same(a, high) && matches!(&b.node, Node::Length(x) if input(x,dest))
+            });
+        let mut step = value.clone();
+        if !prefix
+            || !suffix
+            || !(stable(value, true) || stated && read_before_write(&mut step, dest))
+        {
+            continue;
+        }
+        let results = post
+            .iter()
+            .filter_map(|t| equation(t, |v| matches!(v.node, Node::Result)));
+        for result in results {
+            if stable(result, false) && (stated || same(result, high)) {
+                return Ok(Mapping {
+                    result,
+                    low,
+                    high,
+                    value,
+                    step,
+                });
             }
         }
-        if let (true, Some((value, step))) = (suffix, body) {
-            return Ok((limit, value, step));
-        }
     }
-    Err("missing result extent, element relation or suffix preservation".into())
+    Err("missing result, element relation or preservation outside the update".into())
 }
 
 pub fn synthesize(g: &Graph) -> Result<String> {
@@ -127,8 +140,16 @@ pub fn synthesize(g: &Graph) -> Result<String> {
 
 pub fn from_policy(text: &str) -> Result<String> {
     let (f, change) = crate::parse::interface(text)?;
-    if f.effects != Effects::Pure || f.result != ResultType::Value(WORD) {
-        return Err("expected a pure declaration returning usize".into());
+    if f.effects != Effects::Pure
+        || !matches!(
+            (f.result, &change),
+            (ResultType::Value(WORD), _) | (ResultType::Status, None)
+        )
+    {
+        return Err(
+            "expected a pure declaration returning usize or a status with explicit postconditions"
+                .into(),
+        );
     }
     let inputs = f.inputs.iter().map(|(_, ty)| *ty).collect::<Vec<_>>();
     for ty in &inputs {
@@ -144,8 +165,14 @@ pub fn from_policy(text: &str) -> Result<String> {
             f.stack,
         )
     } else {
-        let contract = crate::contracts::policy(&f, &inputs)?;
-        emit(&f.name, &inputs, &contract, Relation::Stated, f.stack)
+        let contract = crate::contracts::policy(&f, &inputs, ResultType::Value(WORD))?;
+        emit(
+            &f.name,
+            &inputs,
+            &contract,
+            Relation::Stated(f.result),
+            f.stack,
+        )
     }
 }
 
@@ -169,7 +196,13 @@ fn emit(
     let [dest] = writers[..] else {
         return Err("expected exactly one writable slice".into());
     };
-    let (extent, value, step) = map(g, dest, relation)?;
+    let Mapping {
+        result,
+        low,
+        high,
+        value,
+        step,
+    } = map(g, dest, relation)?;
     let fresh = |prefix: &str| {
         let mut name = prefix.to_owned();
         while g.names.contains(&name) || symbol == name {
@@ -180,10 +213,25 @@ fn emit(
     let i = fresh("i");
     let j = fresh("j");
     let out = &g.names[dest];
-    let n = extent.display(g);
+    let start = low.display(g);
+    let n = high.display(g);
+    let answer = result.display(g);
+    let prefix = if matches!(low.node, Node::Literal(0)) {
+        String::new()
+    } else {
+        format!(
+            "{start} <= {i},
+            forall {j} in 0..{start}: {out}[{j}] == old({out}[{j}]),
+            "
+        )
+    };
     let at_i = step.at(g, &i);
     let at_j = value.at(g, &j);
-    let mut header = format!("pub fn {symbol}({}) -> usize", args.join(", "));
+    let kind = match relation {
+        Relation::Stated(ResultType::Status) => "error",
+        _ => "usize",
+    };
+    let mut header = format!("pub fn {symbol}({}) -> {kind}", args.join(", "));
     if let Some(n) = stack {
         header.push_str(&format!(" stack {n}"));
     }
@@ -197,7 +245,7 @@ fn emit(
                 .join(", "),
         );
     }
-    if matches!(relation, Relation::Stated) {
+    if matches!(relation, Relation::Stated(_)) {
         header.push_str("\n    ensures ");
         header.push_str(
             &g.post
@@ -217,13 +265,13 @@ fn emit(
     Ok(format!(
         "{header}
 {{
-    for {i} in 0..{n}
-        invariant forall {j} in 0..{i}: {out}[{j}] == {at_j},
+    for {i} in {start}..{n}
+        invariant {prefix}forall {j} in {start}..{i}: {out}[{j}] == {at_j},
             forall {j} in {i}..{out}.len(): {out}[{j}] == old({out}[{j}])
     {{
         {out}[{i}] = {at_i};
     }}
-    return {n};
+    return {answer};
 }}
 "
     ))

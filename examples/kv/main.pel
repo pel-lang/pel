@@ -1,98 +1,154 @@
-use bufio: input, available, consume, fill;
 use byte_map: get;
 use digits: format_uint;
 use io: write_all;
 use process: argument, argument_count;
-use resp: MAX_FRAME, MAX_KEY, OVERSIZE, Request, request, verb, bulk;
+use resp: MAX_FRAME, MAX_KEY, OVERSIZE, Request, request, verb, text, bulk;
 use snapshot: Store, DATABASE_FULL, INVALID_SNAPSHOT, open_store, update;
-use tcp: Stream, listen_ipv4, local_port, accept_stream, read_stream, write_stream;
+use tcp: Server, Ready, serve_ipv4, server_port, peer_slot, accept_ready,
+    set_interest, wait_ready, receive_ready, send_ready, retire, WOULD_BLOCK;
 
-fn execute(peer: &mut Stream, store: &mut Store, path: &[u8], data: &[u8], frame: Request) -> error with io {
+const CLIENTS: usize = 16;
+
+struct Session {
+    input: Buffer[u8],
+    first: usize,
+    end: usize,
+    output: Buffer[u8],
+    sent: usize,
+    reply_end: usize,
+    closing: bool,
+}
+
+fn execute(
+    out: &mut [u8], store: &mut Store, path: &[u8], data: &[u8], frame: Request
+) -> (usize, error) with io {
     let command = data[frame.command.start..frame.command.end];
     let key = data[frame.key.start..frame.key.end];
     if verb(command, "ping") && frame.count <= 2 {
-        if frame.count == 1 { write_stream(peer, "+PONG\r\n")?; }
-        else { bulk(peer, key)?; }
-        return 0;
+        if frame.count == 1 { return text(out, "+PONG\r\n"); }
+        return bulk(out, key);
     }
     let lookup = verb(command, "get") && frame.count == 2;
     let erase = verb(command, "del") && frame.count == 2;
     let set = verb(command, "set") && frame.count == 3;
     if !(lookup || erase || set) {
-        write_stream(peer, "-ERR unsupported command or arity\r\n")?;
-        return 0;
+        return text(out, "-ERR unsupported command or arity\r\n");
     }
-    if key.len() > MAX_KEY {
-        write_stream(peer, "-ERR key too large\r\n")?;
-        return 0;
-    }
+    if key.len() > MAX_KEY { return text(out, "-ERR key too large\r\n"); }
     if lookup {
         let hit = get(store.entries, key);
-        if hit.len() == 0 { write_stream(peer, "$-1\r\n")?; }
-        else { bulk(peer, hit[0])?; }
-        return 0;
+        if hit.len() == 0 { return text(out, "$-1\r\n"); }
+        return bulk(out, hit[0]);
     }
     let value = data[frame.value.start..frame.value.end];
     match try update(store, path, key, value, erase) {
         ok(changed) {
-            if set { write_stream(peer, "+OK\r\n")?; }
-            else if changed { write_stream(peer, ":1\r\n")?; }
-            else { write_stream(peer, ":0\r\n")?; }
+            if set { return text(out, "+OK\r\n"); }
+            if changed { return text(out, ":1\r\n"); }
+            return text(out, ":0\r\n");
         }
         error(code) {
-            if code == DATABASE_FULL {
-                write_stream(peer, "-ERR database full\r\n")?;
-            } else {
-                write_stream(peer, "-ERR snapshot failed\r\n")?;
+            if code == DATABASE_FULL { return text(out, "-ERR database full\r\n"); }
+            return text(out, "-ERR snapshot failed\r\n");
+        }
+    }
+}
+
+fn reject(client: &mut Session, message: &[u8]) -> error {
+    client.reply_end = text(client.output, message)?;
+    client.closing = true;
+    return 0;
+}
+
+fn prepare(client: &mut Session, store: &mut Store, path: &[u8]) -> error with io {
+    let data = client.input[client.first..client.end];
+    match try request(data) {
+        ok(frame) {
+            if frame.end != 0 {
+                client.reply_end = execute(client.output, store, path, data, frame)?;
+                client.first = client.first + frame.end;
+            } else if data.len() == MAX_FRAME {
+                reject(client, "-ERR request too large\r\n")?;
+            } else if client.first != 0 {
+                let remaining = data.len();
+                for i in 0..remaining { client.input[i] = client.input[client.first + i]; }
+                client.first = 0;
+                client.end = remaining;
             }
+        }
+        error(code) {
+            if code == OVERSIZE { reject(client, "-ERR request too large\r\n")?; }
+            else { reject(client, "-ERR protocol error\r\n")?; }
         }
     }
     return 0;
 }
 
-fn session(peer: &mut Stream, store: &mut Store, path: &[u8]) -> error with io {
-    let mut buffer = input(MAX_FRAME)?;
-    while true {
-        let data = available(buffer);
-        match try request(data) {
-            ok(frame) {
-                if frame.end != 0 {
-                    execute(peer, store, path, data, frame)?;
-                    consume(buffer, frame.end)?;
-                } else {
-                    let unread = data.len();
-                    if unread == MAX_FRAME {
-                        write_stream(peer, "-ERR request too large\r\n")?;
-                        return 0;
-                    }
-                    if fill[Stream, fn read_stream](buffer, peer)? == 0 {
-                        if unread != 0 { write_stream(peer, "-ERR incomplete request\r\n")?; }
-                        return 0;
-                    }
-                }
-            }
-            error(code) {
-                if code == OVERSIZE { write_stream(peer, "-ERR request too large\r\n")?; }
-                else { write_stream(peer, "-ERR protocol error\r\n")?; }
-                return 0;
-            }
+fn serve[S](
+    server: &mut Server[S], event: &Ready[S], client: &mut Session,
+    store: &mut Store, path: &[u8]
+) -> (bool, error) with io {
+    if event.writable {
+        let n = send_ready(server, event.peer, client.output[client.sent..client.reply_end])?;
+        client.sent = client.sent + n;
+        if client.sent < client.reply_end { return (true, 0); }
+        if client.closing { return (false, 0); }
+        client.sent = 0;
+        client.reply_end = 0;
+    } else {
+        let n = receive_ready(server, event.peer, client.input[client.end..])?;
+        if n == 0 {
+            if client.end == 0 { return (false, 0); }
+            reject(client, "-ERR incomplete request\r\n")?;
         }
+        client.end = client.end + n;
     }
+    if !client.closing { prepare(client, store, path)?; }
+    let writing = client.reply_end != 0;
+    set_interest(server, event.peer, !writing, writing)?;
+    return (true, 0);
+}
+
+fn session() -> (Session, error) with alloc {
+    return (Session {
+        input: allocate[u8](MAX_FRAME)?, first: 0, end: 0,
+        output: allocate[u8](MAX_FRAME)?, sent: 0, reply_end: 0, closing: false,
+    }, 0);
+}
+
+fn admit[S](server: &mut Server[S], sessions: &mut [Session]) -> error with io {
+    let peer = accept_ready(server)?;
+    match try session() {
+        ok(client) { sessions[peer_slot(peer)] = move(client); }
+        error(unavailable) { retire(server, peer)?; }
+    }
+    return 0;
 }
 
 fn run(path: &[u8]) -> error with io {
     let mut store = open_store(path)?;
-    using listener = listen_ipv4(0x7f000001, 0, 8)?;
+    let mut sessions = allocate[Session](CLIENTS)?;
+    using server = brand App in serve_ipv4(0x7f000001, 0, CLIENTS, CLIENTS)?;
     let mut port = local_array[u8](6);
-    let n = format_uint(port, local_port(listener)?, 10)?;
+    let n = format_uint(port, server_port(server)?, 10)?;
     port[n] = 10;
     write_all(1, port[..n + 1])?;
     while true {
-        using peer = accept_stream(listener)?;
-        match try session(peer, store, path) {
-            ok {}
-            error(disconnected) {}
+        let event = wait_ready(server)?;
+        if event.listener {
+            match try admit(server, sessions) {
+                ok {}
+                error(code) { if code != WOULD_BLOCK { return code; } }
+            }
+            continue;
         }
+        let slot = peer_slot(event.peer);
+        match try serve(server, event, sessions[slot], store, path) {
+            ok(active) { if active { continue; } }
+            error(code) { if code == WOULD_BLOCK { continue; } }
+        }
+        retire(server, event.peer)?;
+        let released = take(sessions[slot]);
     }
 }
 

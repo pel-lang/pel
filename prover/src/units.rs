@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
-const VERSION: &[u8] = b"pel-unit-5";
+const VERSION: &[u8] = b"pel-unit-6";
 
 type Facts = BTreeMap<String, Thm>;
 
@@ -119,6 +119,10 @@ fn meaning(kind: &str, terms: &[&Term]) -> Key {
     ids.into_iter().for_each(|id| number(&mut shape.out, id as usize));
     shape.out.extend(kind.as_bytes());
     short(&shape.out)
+}
+
+pub(crate) fn imported(name: &str, thm: &Thm) -> bool {
+    matches!(thm.step(), Step::Named(provider) if provider.as_ref() == name)
 }
 
 fn statement(t: &Thm) -> Key {
@@ -431,10 +435,7 @@ impl Units {
         short(&out)
     }
 
-    fn read(&mut self, kind: char, name: &Name, facts: &Facts) -> Key {
-        if kind == 'c' {
-            return Key::default();
-        }
+    fn read(&mut self, kind: char, name: &Name, facts: &Facts) -> Option<Key> {
         let kind = if kind == 't' { 'd' } else { kind };
         if kind == 'd' {
             for event in events_from(self.events) {
@@ -450,18 +451,23 @@ impl Units {
                     Event::TypeDef { abs, rep, witness, .. } => meaning(&format!("type {abs} {rep}"), &[witness.concl()]),
                 };
                 self.known.insert((kind, name.clone()), key);
-                return key;
+                return Some(key);
             }
         }
         if let Some(key) = self.known.get(&(kind, name.clone())) {
-            return *key;
+            return Some(*key);
         }
-        let key = match facts.get(&**name).filter(|_| kind == 'f') {
-            Some(th) => statement(th),
-            None => Key::default(),
+        let key = match kind {
+            'f' => statement(facts.get(&**name).filter(|th| imported(name, th))?),
+            'c' => {
+                let mut shape = Statement::default();
+                shape.ty(&const_type(name)?);
+                short(&shape.out)
+            }
+            _ => return None,
         };
         self.known.insert((kind, name.clone()), key);
-        key
+        Some(key)
     }
 
     pub fn find(&mut self, key: &Key, name: &str, facts: &Facts) -> Res<Option<Thm>> {
@@ -484,7 +490,7 @@ impl Units {
             return found.clone();
         }
         let found = self.store.get(&key).and_then(|data| decode(&data, &key));
-        let found = found.filter(|(_, reads, _)| reads.iter().all(|(kind, name, key)| self.read(*kind, name, facts) == *key));
+        let found = found.filter(|(_, reads, _)| reads.iter().all(|(kind, name, key)| self.read(*kind, name, facts) == Some(*key)));
         let found = found.map(|(names, reads, blocks)| {
             let short = trace::shortened(&names);
             Rc::new(Bundle { names: names.into_iter().zip(short).collect(), reads, blocks })
@@ -549,10 +555,11 @@ impl Units {
             places.insert(part.id, Place::Part(Key::default(), n));
         }
         let reads = reads.into_iter().map(|(kind, name)| {
-            let key = self.read(kind, &name, facts);
-            (kind, name, key)
+            let key = self.read(kind, &name, facts)?;
+            Some((kind, name, key))
         });
-        let data = encode(&packed.names, &reads.collect::<Vec<_>>(), &blocks, &Key::default());
+        let Some(reads) = reads.collect::<Option<Vec<_>>>() else { return Ok(()) };
+        let data = encode(&packed.names, &reads, &blocks, &Key::default());
         let bundle = short(&data);
         if self.store.get(&bundle).is_none() {
             self.store.put(bundle, data);
@@ -580,11 +587,11 @@ mod tests {
         let mut units = Units::open(&folder, false);
         let mut script = crate::script::Script::new()?;
         let successor: Name = "SUC".into();
-        assert_eq!(units.read('d', &successor, &script.ctx.thms), Key::default());
+        assert_eq!(units.read('d', &successor, &script.ctx.thms), None);
         script.load(include_str!("../theories/bool.thy"))?;
         script.load(include_str!("../theories/num.thy"))?;
         let facts = &script.ctx.thms;
-        assert_eq!(units.read('f', &"add_comm".into(), facts), statement(&facts["add_comm"]));
+        assert_eq!(units.read('f', &"add_comm".into(), facts), None);
         let mut expected = BTreeMap::new();
         for event in events_from(0) {
             let (name, key) = match event {
@@ -593,12 +600,12 @@ mod tests {
             };
             expected.insert(name, key);
         }
-        assert_eq!(units.read('t', &"num".into(), facts), expected["num"]);
+        assert_eq!(units.read('t', &"num".into(), facts), Some(expected["num"]));
         assert!(units.pending.contains_key(&successor));
-        assert_eq!(units.read('d', &successor, facts), expected["SUC"]);
+        assert_eq!(units.read('d', &successor, facts), Some(expected["SUC"]));
         assert!(!units.pending.contains_key(&successor));
         for (name, key) in expected {
-            assert_eq!(units.read('d', &name, facts), key, "{name}");
+            assert_eq!(units.read('d', &name, facts), Some(key), "{name}");
         }
         assert!(units.pending.is_empty());
         Ok(())
@@ -722,6 +729,22 @@ theorem witness: flag proof simp qed";
         assert_eq!(attempt(&dir, text, true), Ok(2));
         assert_eq!(attempt(&dir, &without, true), Err(fresh));
         assert_eq!(attempt(&dir, text, true), Ok(2));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_constant_only_used_inside_the_proof_keeps_its_declared_type() {
+        let dir = std::env::temp_dir().join(format!("pel-unit-constant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = r#"define probe = T;
+theorem any: !p:bool. T proof intro; taut qed
+theorem answer: T proof apply any "probe" qed"#;
+        let same = text.replace("probe = T", "probe = F");
+        let changed = text.replace("probe = T", r"probe = (\p:bool. p)");
+        let fresh = attempt(&dir, &changed, false).unwrap_err();
+        assert_eq!(attempt(&dir, text, true), Ok(0));
+        assert_eq!(attempt(&dir, &same, true), Ok(2));
+        assert_eq!(attempt(&dir, &changed, true), Err(fresh));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

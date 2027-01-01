@@ -140,13 +140,14 @@ fn command_reads_the_selected_module_and_refuses_stale_output() {
     .unwrap();
     let module = dir.join("index.pel");
     fs::write(&module, SCAN).unwrap();
-    let run = |output| {
+    let invoke = |name, output| {
         process::Command::new(env!("CARGO_BIN_EXE_pel-compiler"))
             .current_dir(&dir)
-            .args(["ordered-guide", "linux", "main.pel", "lib", "cut", output])
+            .args(["ordered-guide", "linux", "main.pel", "lib", name, output])
             .output()
             .unwrap()
     };
+    let run = |output| invoke("cut", output);
     let reply = run("first");
     assert!(
         reply.status.success(),
@@ -171,5 +172,20 @@ fn command_reads_the_selected_module_and_refuses_stale_output() {
     fs::write(&module, SCAN.replace("a[i] > key", "a[i] == key")).unwrap();
     assert!(!run("unsupported").status.success());
     assert!(!dir.join("unsupported").exists());
+    fs::write(&module, SCAN.replace("pub fn", "fn")).unwrap();
+    let wrong = invoke("main.cut", "wrong");
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("index.cut"));
+    assert!(!dir.join("wrong").exists());
+    assert!(invoke("index.cut", "local").status.success());
+    for (file, text) in [
+        ("guide.peli", expected.declaration),
+        ("guide.pel", expected.source),
+    ] {
+        assert_eq!(
+            fs::read_to_string(dir.join("local").join(file)).unwrap(),
+            text.replace("fn cut(", "fn pel_local_cut(")
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }

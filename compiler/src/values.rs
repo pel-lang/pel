@@ -5,19 +5,20 @@ type Result<T> = std::result::Result<T, String>;
 
 pub(crate) type Scope = BTreeMap<String, Constant>;
 
-#[derive(Debug)]
-pub(crate) struct Constant {
-    ty: Type,
-    value: Value,
+#[derive(Clone, Debug)]
+pub(crate) enum Constant {
+    Number(u64, Unit),
+    Truth(bool),
+    Bytes(crate::tree::Bytes),
 }
+use Constant::*;
 
 impl Constant {
     pub(crate) fn kind(&self) -> Kind {
-        match (self.ty, &self.value) {
-            (Type::Bool, Truth(v)) => Kind::Truth(*v),
-            (Type::Number(unit), Number(n)) => Kind::Number(*n, unit, NumberSource::Constant),
-            (Type::View(Unit::BYTE, false), Bytes(bytes)) => Kind::Bytes(bytes.clone()),
-            _ => unreachable!(),
+        match self {
+            Truth(v) => Kind::Truth(*v),
+            Number(n, unit) => Kind::Number(*n, *unit, NumberSource::Constant),
+            Bytes(bytes) => Kind::Bytes(bytes.clone()),
         }
     }
 }
@@ -60,7 +61,11 @@ pub(crate) fn resolve(defs: &[Definition]) -> Result<Scope> {
                     users[*dep].push(id);
                     waiting[id] += 1;
                 }
-                Kind::Not(a) | Kind::Length(a) | Kind::Zeros(_, a) => terms.push(a),
+                Kind::Not(a)
+                | Kind::Neg(a)
+                | Kind::Cast(_, a)
+                | Kind::Length(a)
+                | Kind::Zeros(_, a) => terms.push(a),
                 Kind::Binary(_, a, b) | Kind::Index(a, b, _) => {
                     terms.extend([b.as_ref(), a.as_ref()])
                 }
@@ -84,15 +89,16 @@ pub(crate) fn resolve(defs: &[Definition]) -> Result<Scope> {
     let mut scope = Scope::new();
     while let Some(id) = ready.pop_front() {
         let def = &defs[id];
-        let value = evaluate(&def.rhs, &scope)?;
-        match (def.ty, &value) {
-            (Type::Bool, Truth(_)) | (Type::View(Unit::BYTE, false), Bytes(_)) => {}
-            (Type::Number(_), Number(n)) if *n <= def.ty.maximum() => {}
-            (Type::Number(_), Number(_)) => {
-                return Err(format!(
-                    "line {}: constant '{}' exceeds its declared width",
-                    def.line, def.name
-                ))
+        let value = match (def.ty, evaluate(&def.rhs, &scope)?) {
+            (Type::Bool, v @ Truth(_)) | (Type::View(Unit::BYTE, false), v @ Bytes(_)) => v,
+            (Type::Number(to), Number(n, from)) => {
+                if integer(n, from) != integer(to.truncate(n), to) {
+                    return Err(format!(
+                        "line {}: constant '{}' exceeds its declared width",
+                        def.line, def.name
+                    ));
+                }
+                Number(n, to)
             }
             _ => {
                 return Err(format!(
@@ -101,7 +107,7 @@ pub(crate) fn resolve(defs: &[Definition]) -> Result<Scope> {
                 ))
             }
         };
-        scope.insert(def.name.clone(), Constant { ty: def.ty, value });
+        scope.insert(def.name.clone(), value);
         for &user in &users[id] {
             waiting[user] -= 1;
             if waiting[user] == 0 {
@@ -119,19 +125,82 @@ pub(crate) fn resolve(defs: &[Definition]) -> Result<Scope> {
     Ok(scope)
 }
 
-#[derive(Debug, Clone)]
-enum Value {
-    Number(u64),
-    Truth(bool),
-    Bytes(crate::tree::Bytes),
+fn integer(n: u64, unit: Unit) -> i128 {
+    if unit.signed() {
+        i128::from(n as i64)
+    } else {
+        i128::from(n)
+    }
 }
-use Value::*;
 
-fn evaluate(x: &Expr, scope: &Scope) -> Result<Value> {
+pub(crate) fn operand_unit(op: Binary, left: (&Expr, Unit), right: (&Expr, Unit)) -> Option<Unit> {
+    use crate::tree::WordOp;
+    use Binary::*;
+    let (a, l) = left;
+    let (b, r) = right;
+    if !l.integer() || !r.integer() || matches!(op, And | Or) {
+        return None;
+    }
+    if l.unsigned() && r.unsigned() {
+        return Some(Unit::WORD);
+    }
+    match op {
+        Shl | Shr => r.unsigned().then_some(Unit::I64),
+        Word(WordOp::Carry | WordOp::High) => None,
+        _ => {
+            let signed = |e: &Expr, u: Unit| {
+                u.signed()
+                    || matches!(e.kind, Kind::Number(n, Unit::WORD, NumberSource::Literal) if n <= i64::MAX as u64)
+            };
+            (signed(a, l) && signed(b, r)).then_some(Unit::I64)
+        }
+    }
+}
+
+fn numeric(line: usize, op: Binary, unit: Unit, a: u64, b: u64) -> Result<Constant> {
+    use Binary::*;
+    let signed = unit.signed();
+    let (x, y) = (a as i64, b as i64);
+    let order = || integer(a, unit).cmp(&integer(b, unit));
+    let result = match op {
+        Word(op) => Some(op.evaluate(a, b)),
+        Div | Mod if b == 0 => return Err(format!("line {line}: zero divisor in constant")),
+        Add if signed => x.checked_add(y).map(|v| v as u64),
+        Sub if signed => x.checked_sub(y).map(|v| v as u64),
+        Mul if signed => x.checked_mul(y).map(|v| v as u64),
+        Div if signed => x.checked_div(y).map(|v| v as u64),
+        Mod if signed => x.checked_rem(y).map(|v| v as u64),
+        Add => a.checked_add(b),
+        Sub => a.checked_sub(b),
+        Mul => a.checked_mul(b),
+        Div => Some(a / b),
+        Mod => Some(a % b),
+        Shl | Shr if b >= 64 => return Err(format!("line {line}: invalid shift in constant")),
+        Shl => (signed || a <= u64::MAX >> b).then(|| a << b),
+        Shr if signed => Some((x >> b) as u64),
+        Shr => Some(a >> b),
+        Band => Some(a & b),
+        Bor => Some(a | b),
+        Xor => Some(a ^ b),
+        Eq => return Ok(Truth(a == b)),
+        Ne => return Ok(Truth(a != b)),
+        Lt => return Ok(Truth(order().is_lt())),
+        Le => return Ok(Truth(order().is_le())),
+        Gt => return Ok(Truth(order().is_gt())),
+        Ge => return Ok(Truth(order().is_ge())),
+        And | Or => unreachable!(),
+    };
+    result.map(|n| Number(n, unit)).ok_or_else(|| {
+        let kind = if signed { "signed" } else { "unsigned" };
+        format!("line {line}: {kind} overflow in constant")
+    })
+}
+
+fn evaluate(x: &Expr, scope: &Scope) -> Result<Constant> {
     let bad = || format!("line {}: incompatible constant operands", x.line);
     let bounds = || format!("line {}: byte constant access out of bounds", x.line);
     let index = |e: &Expr| match evaluate(e, scope)? {
-        Number(n) => usize::try_from(n).map_err(|_| bounds()),
+        Number(n, u) => usize::try_from(integer(n, u)).map_err(|_| bounds()),
         _ => Err(bad()),
     };
     let view = |e: &Expr| match evaluate(e, scope)? {
@@ -139,11 +208,11 @@ fn evaluate(x: &Expr, scope: &Scope) -> Result<Value> {
         _ => Err(bad()),
     };
     match &x.kind {
-        Kind::Number(n, ..) => Ok(Number(*n)),
+        Kind::Number(n, u, _) => Ok(Number(*n, *u)),
         Kind::Truth(v) => Ok(Truth(*v)),
         Kind::Bytes(bytes) => Ok(Bytes(bytes.clone())),
-        Kind::Name(name) => Ok(scope[name].value.clone()),
-        Kind::Length(a) => Ok(Number(view(a)?.as_slice().len() as u64)),
+        Kind::Name(name) => Ok(scope[name].clone()),
+        Kind::Length(a) => Ok(Number(view(a)?.as_slice().len() as u64, Unit::WORD)),
         Kind::Range(a, lo, hi) => {
             let data = view(a)?;
             let first = lo.as_deref().map(index).transpose()?.unwrap_or(0);
@@ -157,11 +226,12 @@ fn evaluate(x: &Expr, scope: &Scope) -> Result<Value> {
         Kind::Index(a, i, field) => {
             let data = view(a)?;
             let at = index(i)?;
-            let (width, order) = match field {
+            let (unit, order) = match field {
                 Some(field) if !field.unit.integer() => return Err(bad()),
-                Some(field) => (field.unit.width(), field.order),
-                None => (1, Endian::Little),
+                Some(field) => (field.unit, field.order),
+                None => (Unit::BYTE, Endian::Little),
             };
+            let width = unit.width();
             let part = data
                 .as_slice()
                 .get(at..)
@@ -176,49 +246,34 @@ fn evaluate(x: &Expr, scope: &Scope) -> Result<Value> {
                 };
                 n |= u64::from(*byte) << (shift * 8);
             }
-            Ok(Number(n))
+            Ok(Number(unit.truncate(n), unit))
         }
         Kind::Zeros(op, a) => match evaluate(a, scope)? {
-            Number(n) => Ok(Number(op.evaluate(n))),
+            Number(n, _) => Ok(Number(op.evaluate(n), Unit::WORD)),
             _ => Err(bad()),
         },
         Kind::Not(a) => match evaluate(a, scope)? {
             Truth(v) => Ok(Truth(!v)),
+            Number(n, u) => Ok(Number(!n, if u.signed() { Unit::I64 } else { Unit::WORD })),
+            _ => Err(bad()),
+        },
+        Kind::Neg(a) => match evaluate(a, scope)? {
+            Number(n, u) if u.signed() => (n as i64)
+                .checked_neg()
+                .map(|v| Number(v as u64, Unit::I64))
+                .ok_or_else(|| format!("line {}: signed overflow in constant", x.line)),
+            _ => Err(bad()),
+        },
+        Kind::Cast(to, a) => match evaluate(a, scope)? {
+            Number(n, _) => Ok(Number(to.truncate(n), *to)),
             _ => Err(bad()),
         },
         Kind::Binary(op, a, b) => {
             use Binary::*;
             match (evaluate(a, scope)?, evaluate(b, scope)?) {
-                (Number(a), Number(b)) => {
-                    let result = match op {
-                        Word(op) => Some(op.evaluate(a, b)),
-                        Add => a.checked_add(b),
-                        Sub => a.checked_sub(b),
-                        Mul => a.checked_mul(b),
-                        Div | Mod if b == 0 => {
-                            return Err(format!("line {}: zero divisor in constant", x.line))
-                        }
-                        Div => Some(a / b),
-                        Mod => Some(a % b),
-                        Shl | Shr if b >= 64 => {
-                            return Err(format!("line {}: invalid shift in constant", x.line))
-                        }
-                        Shl => (a <= u64::MAX >> b).then(|| a << b),
-                        Shr => Some(a >> b),
-                        Band => Some(a & b),
-                        Bor => Some(a | b),
-                        Xor => Some(a ^ b),
-                        Eq => return Ok(Truth(a == b)),
-                        Ne => return Ok(Truth(a != b)),
-                        Lt => return Ok(Truth(a < b)),
-                        Le => return Ok(Truth(a <= b)),
-                        Gt => return Ok(Truth(a > b)),
-                        Ge => return Ok(Truth(a >= b)),
-                        _ => return Err(bad()),
-                    };
-                    result
-                        .map(Number)
-                        .ok_or_else(|| format!("line {}: unsigned overflow in constant", x.line))
+                (Number(l, lu), Number(r, ru)) => {
+                    let unit = operand_unit(*op, (a, lu), (b, ru)).ok_or_else(bad)?;
+                    numeric(x.line, *op, unit, l, r)
                 }
                 (Truth(a), Truth(b)) => match op {
                     Eq => Ok(Truth(a == b)),

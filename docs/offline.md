@@ -105,6 +105,15 @@ Whole-program proofs use a different entry convention.
 
 ## Language notes
 
+### Integers
+
+The signed and unsigned integer types have widths of 8, 16, 32 and 64 bits.
+`usize` is a 64-bit unsigned integer. Arithmetic widens operands to 64 bits.
+An implicit conversion must preserve the value. An explicit cast such as
+`255 as i8` keeps the low bits, giving `-1`. See
+[integer operations](../docs/programming.md#signed-and-unsigned-integers)
+for overflow, shifts and error codes.
+
 ### Local identities and sealed records
 
 A `seal` block limits access to record fields and construction. A
@@ -122,6 +131,15 @@ Keep declarations outside loops and recursive functions. A view cannot escape.
 `le_view[T](data)?` supports `u8`, `u16`, `u32`, `u64` and `usize`. A
 nonempty view requires both address and length aligned to the element
 width. Status 22 signals a mismatch. Use packed reads for unaligned data.
+
+### Function values
+
+Write `let mut op = fn increase;` to store a concrete Pel function. Its type
+might be `fn(usize) -> usize`. Assign `op = fn decrease;` to change the
+selection and call `op(n)` to use it. The argument types, access, return
+type, errors and effects must match. Pass state explicitly. A function value
+can live in a record or in the occupied case of an enum. It has no zero
+initializer or C representation. See [choosing a function](../docs/programming.md#choosing-a-function-at-run-time).
 
 ### Function parameters at compile time
 

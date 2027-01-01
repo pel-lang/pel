@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,27 @@ def main_source(text):
     return re.search(rb"\bfn\s+main\s*\(\s*\)", cleaned) is not None
 
 
-def symbol_issue(error, name, unit=None):
+def loop_guidance(name, args, kind):
+    project = args.file.parent if args.file.name == "main.pel" else args.file
+    options = ["--exact-result"] if args.exact_result or getattr(args, "expressions", False) else []
+    options.extend(build_options(args))
+    if name not in args.keep_call:
+        options.extend(["--keep-call", name])
+    for path in args.host:
+        options.extend(["--host", str(path)])
+    for policy, obj in args.link:
+        options.extend(["--link", str(policy), str(obj)])
+    check = shlex.join(["pel", "check", str(project), name, *options])
+    if kind == "ordered":
+        sites = shlex.join(["pel", "sites", str(project), name, "--program", "PATH", "--out", "DIR"])
+        search = f"For a proposed guide to the ordered scan in an existing executable, try {sites}"
+    else:
+        search = "To search the existing executable with a reviewed declaration, use pel sites FILE.peli --loops --program PATH"
+    return (f"To check a separate entry in a new build, try {check}. "
+            f"Use --keep-call {name} with pel build as well. {search}")
+
+
+def symbol_issue(error, name, unit=None, args=None):
     import component
 
     if isinstance(error, component.Relocation) and unit and "." not in name:
@@ -34,9 +55,12 @@ def symbol_issue(error, name, unit=None):
         if len(calls) == 1:
             helper, = calls
             if helper.isascii() and helper.isidentifier() and helper != name:
-                return f"{error}. For a direct call to an adjacent public helper, try --through {helper}"
+                return f"{error}. For one direct call, try --through {helper}"
     if isinstance(error, component.MissingSymbol) and "." in name:
-        return f"{error}. To keep an out-of-line call, pass --keep-call {name} to both build and check"
+        if unit and "loop" in unit and args is not None:
+            return f"{error}. {loop_guidance(name, args, unit['loop'])}"
+        return (f"{error}. Try pel check with --expressions to check matching instruction ranges. "
+                f"To keep an out-of-line call, pass --keep-call {name} to both build and check")
     return str(error)
 
 
@@ -107,6 +131,9 @@ def inventory(listing):
         kind, name, *extra = row.split("\t")
         if kind == "call":
             calls.append((name, extra[0]))
+        elif (kind == "parallel" and len(extra) == 2 and name in units
+              and units[name]["kind"] == "body" and "parallel" not in units[name]):
+            units[name]["parallel"] = extra
         elif kind == "compose" and len(extra) == 3:
             compositions.append((name, *extra))
         elif (kind == "local" and name in units and units[name]["kind"] == "body"
@@ -120,6 +147,9 @@ def inventory(listing):
             units[name]["symbol"] = extra[0]
         elif kind == "branches" and name in units and len(extra) == 1 and extra[0].isdecimal():
             units[name]["direct_branches"] = int(extra[0])
+        elif (kind == "loop" and extra in (["counted"], ["ordered"]) and name.startswith("pel_local.")
+              and name in units and units[name]["kind"] == "body" and "loop" not in units[name]):
+            units[name]["loop"] = extra[0]
         elif kind == "inline" and not extra and name in units and units[name]["kind"] == "body":
             units[name]["inlined"] = True
         elif kind in ("body", "import", "host", "component") and name not in units:
@@ -147,6 +177,10 @@ def inventory(listing):
         if name not in units or to not in units:
             raise Usage("unresolved call in compiler inventory")
         units[name]["calls"].append(to)
+    for unit in units.values():
+        if "parallel" in unit and (unit["calls"] != unit["parallel"]
+                                   or any(units[key]["kind"] != "body" for key in unit["parallel"])):
+            raise Usage("inconsistent parallel workers in compiler inventory")
     for name, symbol, first, second in compositions:
         if (name not in units or units[name]["kind"] != "body"
                 or not re.fullmatch(r"pel_compose_[A-Za-z0-9_.]+", symbol)
@@ -674,6 +708,8 @@ def application(args, source):
                     "executable": identity(binary.read_bytes()),
                     "open": ["function_behavior", "memory_and_effects", "calls", "runtime", "linkage", "program_behavior"],
                 }
+                if any("parallel" in unit for unit in units.values()):
+                    report["open"].extend(["thread_lifetimes", "memory_visibility", "thread_runtime"])
                 with keep_objects(args.objects, objects):
                     publish(output, target_path, binary, report)
             print(f"wrote open machine obligations to {target_path}")

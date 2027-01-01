@@ -68,7 +68,9 @@ def _equations(page, slots):
     for clause in page.ensures:
         label, _, rhs = clause.partition("==")
         label = label.strip()
-        if label not in labels or label in equations or not re.fullmatch(r"[a-zA-Z_0-9.() +*/%|&<>^-]{1,512}", rhs):
+        if label not in labels:
+            continue
+        if label in equations or not re.fullmatch(r"[a-zA-Z_0-9.() +*/%|&<>^-]{1,512}", rhs):
             return None
         try:
             equations[label] = _expression(ast.parse(rhs.strip(), mode="eval").body, names, width, ops)

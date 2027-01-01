@@ -159,9 +159,12 @@ def validate(tree, rows, quick, requests):
             require(text.split() == edit.contracts()[name].split(), f"{title}, unexpected declaration: {text}")
             answer = reply["component"]
             if kind == "invalid" and name == subject:
-                refusal = f"cannot prove postcondition (n == {edit.extra[-1]})"
+                value = edit.extra.removeprefix("result == ")
+                refusals = {f"cannot prove postcondition (n == {value})",
+                            f"cannot prove postcondition ({value} == n)"}
                 require(answer["accepted"] is False and set(answer) == {"accepted", "reason"}
-                        and refusal in answer["reason"], f"{title}, wrong refusal: {answer}")
+                        and answer["reason"].partition("\n")[0].split(": ", 1)[-1] in refusals,
+                        f"{title}, wrong refusal: {answer}")
                 work["refusals"] += 1
                 continue
             require(answer["accepted"] is True, f"{title}, refused: {answer.get('reason')}")

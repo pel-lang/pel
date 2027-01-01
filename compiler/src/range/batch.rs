@@ -78,7 +78,7 @@ impl<'a> Values<'a> {
         };
         let width = lane.unit.width();
         if f.write
-            || !lane.unit.integer()
+            || !lane.unit.unsigned()
             || lane.offset != 0
             || lane.order == Some(Endian::Big)
             || f.extent * unit.width() != width

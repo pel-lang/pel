@@ -136,6 +136,80 @@ class InstructionRange(unittest.TestCase):
         self.assertIn("different executable", self.pel(*check, status=1)["component"]["reason"])
         self.assertFalse(self.package.exists())
 
+    def test_check_source_equations_at_their_linked_ranges(self):
+        (self.work / "main.pel").write_text("""use io: read_all, write_all;
+use frames: batches;
+
+fn main() -> error with io {
+    let data = read_all(0)?;
+    if data.len() > 500000 { return 22; }
+    let mut n = local_array[u8](8);
+    n[0: le u64] = batches(data.len());
+    write_all(1, n)?;
+    return 0;
+}
+""")
+        source = self.work / "frames.pel"
+        source.write_text("""fn batches(size: usize) -> usize
+    requires size <= 500000
+{
+    return (size + 127) / 128;
+}
+""")
+        subprocess.run([ROOT / "bin/pel", "build", self.work, "-o", self.program], check=True, timeout=30)
+        for n in (0, 1, 128, 129, 500000):
+            run = subprocess.run([self.program], input=b"a" * n, capture_output=True, check=True, timeout=5)
+            self.assertEqual(int.from_bytes(run.stdout, "little"), (n + 127) // 128)
+        command = ("check", self.work, "frames.batches", "--expressions")
+        report = self.pel(*command, "--out", self.package)
+        self.assertTrue(report["component"]["accepted"])
+        self.assertEqual(report["scope"], "linked-site")
+        self.assertEqual(report["function_status"], "open")
+        self.assertEqual(report["program_status"], "open")
+        self.assertEqual(report["entry_status"], "assumed")
+        self.assertEqual(report["site"]["program"], pin(self.program.read_bytes()))
+        self.assertLess(report["site"]["bytes"], report["component"]["receipt"]["Bytes"])
+        self.claim.write_text("""fn pel_local_batches(size: usize) -> usize
+    stack 0
+    requires size <= 500000
+    ensures size + 127 <= 18446744073709551615,
+        result == (size + 127) / 128;
+""")
+        self.site.write_text(json.dumps(report["site"]))
+        replay = ("verify", self.package, self.claim, "--site", self.site)
+        self.assertTrue(self.pel(*replay, "--python")["accepted"])
+        self.claim.write_text(self.claim.read_text().replace("18446744073709551615", "500000"))
+        self.assertFalse(self.pel(*replay, status=1)["accepted"])
+        wrong = self.work / "other"
+        source.write_text(source.read_text().replace(" + 127", " + 64"))
+        denied = self.pel(*command, "--out", wrong, status=1)
+        self.assertIn("different executable", denied["component"]["reason"])
+        self.assertFalse(wrong.exists())
+        source.write_text(source.read_text().replace(" + 64", " + 127"))
+        args = parser().parse_args([*map(str, command), "--out", str(wrong), "--json"])
+
+        def edit(*args):
+            source.write_text(source.read_text().replace(" + 127", " + 31"))
+            return dict(accepted=True)
+
+        with patch("author.linked.check", side_effect=edit), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(linked_site(args), 1)
+        refused = json.loads(out.getvalue())["component"]
+        self.assertIn("inputs changed", refused["reason"])
+        self.assertFalse(refused["accepted"])
+        self.assertFalse(wrong.exists())
+
+    def test_matching_an_equation_keeps_every_other_obligation(self):
+        self.program.write_bytes(elf([(DOTTED, POP + RET)]))
+        self.claim.write_text(BITS.replace("ensures", "ensures start == 0,"))
+        out = self.work / "proposed"
+        result = self.pel("sites", self.claim, "--expressions", "--out", out)
+        self.assertTrue(result["proposals"])
+        denied = self.pel("check", self.claim, "--site", out / "0.json", "--out", self.package, status=1)
+        self.assertFalse(denied["component"]["accepted"])
+        self.assertNotIn("receipt", denied["component"])
+        self.assertFalse(self.package.exists())
+
     def test_changed_list_cancels_publication(self):
         file = self.work / "sites.json"
         file.write_text(json.dumps([self.entry]))
@@ -561,6 +635,30 @@ fn count(key: u8, data: &[u8]) -> usize
         self.assertIn("untrusted contract.peli near line 6", refused["reason"])
         self.claim.write_text(saved)
         self.assertEqual(self.pel(*verify, "--python")["receipt"], receipt)
+
+    def test_local_ordered_scan_uses_the_same_entry_as_define(self):
+        project = self.work / "line starts"
+        project.mkdir()
+        source = (ROOT / "examples/location/main.pel").read_text()
+        (project / "main.pel").write_text(source.replace("pub fn after(", "fn after("))
+        self.program.unlink()
+        subprocess.run([ROOT / "bin/pel", "build", project, "-o", self.program], check=True, timeout=90)
+        name = "main.after"
+        missing = self.pel("check", project, name, "--expressions", status=1)
+        self.assertIn("main.after --program PATH --out DIR", missing["component"]["reason"])
+        definition = subprocess.run([ROOT / "bin/pel", "define", project, name, "--exact-result"],
+                                    capture_output=True, check=True, timeout=30)
+        self.claim.write_bytes(definition.stdout)
+        out = self.work / "ordered"
+        report = self.pel("sites", project, name, "--out", out)
+        self.assertEqual(report["reference"], "pel_local_after")
+        self.assertEqual(report["declaration"], self.claim.read_text())
+        self.assertEqual((out / "guide.peli").read_bytes(), definition.stdout)
+        self.assertIn("fn pel_local_after(", report["guide"])
+        self.assertTrue(report["proposals"])
+        self.assertEqual(report["proposals"], self.pel("sites", self.claim, "--loops")["proposals"])
+        self.assertNotIn("receipt", report)
+        self.assertIn("module.name", self.pel("sites", project, "main..after", status=2))
 
     def test_ordered_tail_needs_a_skipped_element(self):
         project = self.work / "times"

@@ -17,6 +17,7 @@ fn guards(g: &Graph) -> Option<()> {
     path.slots[0] = Some(Expr::new(VIEW, Node::Input(0)));
     let mut out = Output {
         contract: &g.contract,
+        premises: None,
         clauses: Vec::new(),
         in_loop: false,
         checks: None,
@@ -112,7 +113,7 @@ fn caller(g: &Graph) -> Option<&str> {
                 Op::Call(..) | Op::Binary(..) if reg.ty == Type::Bool => None,
                 Op::Len(_) if reg.ty == WORD => None,
                 Op::Constant(n) => {
-                    if !matches!(reg.ty, Type::Number(u) if u.integer()) || n > reg.ty.maximum() {
+                    if !matches!(reg.ty, Type::Number(u) if u.unsigned()) || n > reg.ty.maximum() {
                         return None;
                     }
                     None

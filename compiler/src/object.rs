@@ -43,6 +43,8 @@ pub enum Kind {
     Branch26,
     Page21,
     PageOff12,
+    CodePage21,
+    CodePageOff12,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -146,8 +148,8 @@ impl Object {
             let word = u32::from_le_bytes(self.text[at..at + 4].try_into().unwrap());
             let valid = match r.kind {
                 Kind::Branch26 => matches!(word, 0x94000000 | 0x14000000),
-                Kind::Page21 => word & !31 == 0x90000000,
-                Kind::PageOff12 => word & !1023 == 0x91000000,
+                Kind::Page21 | Kind::CodePage21 => word & !31 == 0x90000000,
+                Kind::PageOff12 | Kind::CodePageOff12 => word & !1023 == 0x91000000,
             };
             if !valid {
                 return Err(format!("expected a zero-addend {:?} at byte {at}", r.kind));
@@ -163,9 +165,9 @@ impl Object {
                 symbols.len() - 1
             });
             match (r.kind, symbols[target].section) {
-                (Kind::Branch26, TEXT | UNDEFINED) | (Kind::Page21 | Kind::PageOff12, DATA) => {
-                    relocations.push((r, target))
-                }
+                (Kind::Branch26, TEXT | UNDEFINED)
+                | (Kind::Page21 | Kind::PageOff12, DATA)
+                | (Kind::CodePage21 | Kind::CodePageOff12, TEXT) => relocations.push((r, target)),
                 _ => return Err(format!("invalid {:?} target '{}'", r.kind, r.name)),
             }
         }

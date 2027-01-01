@@ -9,11 +9,15 @@ use crate::parse::{Condition, Expr, Function, Guard, Line, Pace, Stmt};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
+mod agreement;
 mod batches;
 mod cycles;
 mod guards;
 mod interval;
 mod sure;
+mod through;
+pub use through::call_window;
+pub(super) use through::through;
 mod vector;
 mod versions;
 
@@ -25,6 +29,7 @@ pub(super) struct Window {
     inputs: Vec<Option<Reg>>,
     outputs: Vec<Reg>,
     pub(super) clobbers: Vec<Reg>,
+    through: Option<through::Through>,
 }
 
 static WINDOW: OnceLock<Window> = OnceLock::new();
@@ -70,12 +75,22 @@ pub fn slice(
     if outputs.len() > 2 || outputs.iter().collect::<BTreeSet<_>>().len() != outputs.len() {
         return Err("use one or two distinct registers for the results".into());
     }
-    WINDOW
-        .set(Window {
+    check_window(
+        src,
+        bytes,
+        Window {
             inputs,
             outputs,
             clobbers,
-        })
+            through: None,
+        },
+        guided,
+    )
+}
+
+fn check_window(src: &str, bytes: Vec<u8>, plan: Window, guided: bool) -> Result<Unit, String> {
+    WINDOW
+        .set(plan)
         .map_err(|_| "already checked a window".to_string())?;
     GIVEN
         .set(bytes)
@@ -389,6 +404,7 @@ pub fn given() -> Option<&'static [u8]> {
 }
 
 struct Walk<'a> {
+    agreement: Option<agreement::Agreement>,
     flow: &'a mut Flow,
     law: &'a Declaration,
     code: &'a [Insn],
@@ -479,12 +495,22 @@ fn carries(code: &mut [Insn], steps: &mut [Scalar]) {
     }
 }
 
-pub(super) fn adopt(part: &mut Part, bytes: &[u8], free: bool) -> Result<(), String> {
-    read(part, bytes, free, alone())
+pub(super) fn adopt(
+    part: &mut Part,
+    bytes: &[u8],
+    free: bool,
+    function: &Function,
+) -> Result<(), String> {
+    let agreement = if alone() {
+        agreement::Agreement::plan(&mut part.flow, function)?
+    } else {
+        None
+    };
+    read(part, bytes, free, alone(), agreement)
 }
 
 pub(super) fn leaf(part: &mut Part, bytes: &[u8]) -> Result<(), String> {
-    read(part, bytes, true, true)
+    read(part, bytes, true, true, None)
 }
 
 fn decoded(word: u32) -> Option<(Insn, Scalar)> {
@@ -495,7 +521,13 @@ fn decoded(word: u32) -> Option<(Insn, Scalar)> {
     Some((op, op.scalar()?))
 }
 
-fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), String> {
+fn read(
+    part: &mut Part,
+    bytes: &[u8],
+    free: bool,
+    bare: bool,
+    agreement: Option<agreement::Agreement>,
+) -> Result<(), String> {
     let words = bytes
         .chunks(4)
         .map(|w| w.try_into().map(u32::from_le_bytes));
@@ -503,7 +535,9 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
     let mut steps = Vec::with_capacity(words.len());
     for (i, word) in words.enumerate() {
         let word = word.map_err(|_| "the code does not end with a whole word".to_string())?;
-        let (op, step) = decoded(word)
+        let (op, step) = through()
+            .and_then(|t| t.step(4 * i))
+            .or_else(|| decoded(word))
             .ok_or_else(|| format!("the word {word:08x} at byte {} {}", 4 * i, kind(word)))?;
         code.push(op);
         steps.push(step);
@@ -522,6 +556,30 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
             );
         }
         for (i, &step) in steps.iter().enumerate() {
+            if let Some(route) = through() {
+                if matches!(
+                    step,
+                    Scalar::Zero(..) | Scalar::Bit(..) | Scalar::Test(..) | Scalar::Jump(..)
+                ) && !step
+                    .lands(i)
+                    .is_some_and(|(to, _)| to < steps.len() && route.branch(i * 4, to * 4))
+                {
+                    return Err(
+                        "a jump leaves the selected call or lands inside the epilogue".into(),
+                    );
+                }
+                if step.written().into_iter().any(|r| {
+                    r >= 16
+                        && !(SLOT..HIGH).contains(&r)
+                        && !(r < 29 && window.clobbers.contains(&r))
+                }) {
+                    return Err(format!(
+                        "a call writes an unsaved register at byte {}",
+                        i * 4
+                    ));
+                }
+                continue;
+            }
             if matches!(
                 step,
                 Scalar::Zero(..) | Scalar::Bit(..) | Scalar::Test(..) | Scalar::Jump(..)
@@ -667,6 +725,7 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
             break;
         }
         let mut walk = Walk {
+            agreement,
             flow: &mut part.flow,
             law: &part.law,
             code: &code,
@@ -721,6 +780,14 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
                         }
                     }
                 }
+                if let Some(route) = through() {
+                    for (i, (op, bytes)) in code.iter_mut().zip(bytes.chunks_exact(4)).enumerate() {
+                        let word = u32::from_le_bytes(bytes.try_into().unwrap());
+                        if let Some(real) = route.physical(4 * i, word) {
+                            *op = real;
+                        }
+                    }
+                }
                 part.code.size = 4 * code.len();
                 part.code.flat = code;
                 return Ok(());
@@ -745,7 +812,7 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
             Err(Wrong::Not(text)) => {
                 let all = walk.segments.values();
                 let far = all.map(|s| s.code.len()).sum::<usize>() + walk.at.len();
-                if far > last.0 {
+                if far > last.0 || (through().is_some() && last.0 == 0) {
                     last = (far, text);
                 }
             }
@@ -986,6 +1053,7 @@ impl Walk<'_> {
     fn whole(&mut self, start: State, guess: &[usize]) -> Result<(), Wrong> {
         self.scans = self.scans();
         if window().is_some()
+            && through().is_none()
             && self.flow.bare
             && self
                 .steps
@@ -1374,6 +1442,9 @@ impl Walk<'_> {
         tested.sort_unstable();
         tested.dedup();
         tested.reverse();
+        if let (Some(law), [result]) = (self.agreement, answer.as_slice()) {
+            law.finish(self.flow, k, *result, &tested);
+        }
         let zero = self.flow.constant(0);
         let mixes = |x: &Term| {
             matches!(
@@ -2856,26 +2927,20 @@ impl Walk<'_> {
                         (self.flow.term(Node::Add(from, all[0])), None)
                     }
                 };
-                if size == Size::Double
-                    && (self.halved(spot)
-                        || kind == 0 && batched() && self.copies_bytes(spot, &[get(self, t)?]))
-                {
+                let store = (kind == 0).then(|| get(self, t)).transpose()?;
+                if size == Size::Double && self.word_part(spot, store.as_slice()).is_some() {
                     let access = Access {
                         spot,
                         size,
                         signed: kind == 2,
                         next: next.map(|x| (n, x)),
-                        given: match kind {
-                            0 => Some(vec![get(self, t)?]),
-                            _ => None,
-                        },
+                        given: store.map(|x| vec![x]),
                     };
                     return self.several(at, &[t], access, plan, (state, memory));
                 }
                 let (region, index) = self.spot(spot)?;
-                if kind == 0 {
+                if let Some(value) = store {
                     let old = memory.ok_or("a store without a memory".to_string())?;
-                    let value = get(self, t)?;
                     let value = match size {
                         Size::Double => value,
                         _ => self.part(value, 0, 8 * size.bytes() as u8),
@@ -3007,24 +3072,25 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn copies_bytes(&mut self, spot: Term, values: &[Term]) -> bool {
-        let Ok((region, _)) = self.spot(spot) else {
-            return false;
+    fn word_part(&mut self, spot: Term, stores: &[Term]) -> Option<Size> {
+        let (region, _) = self.spot(spot).ok()?;
+        let output = self
+            .law
+            .signature
+            .placed()
+            .find(|b| b.region == region && b.unit.record.is_none())?;
+        let part = match output.unit.stride {
+            4 => return Some(Size::Word),
+            2 => Size::Half,
+            1 => Size::Byte,
+            _ => return None,
         };
-        values.iter().all(|v| self.flow.word_bytes(*v).is_some())
-            && self
-                .law
-                .signature
-                .placed()
-                .any(|b| b.region == region && b.unit.record.is_none() && b.unit.stride == 1)
-    }
-
-    fn halved(&mut self, spot: Term) -> bool {
-        let Ok((region, _)) = self.spot(spot) else {
-            return false;
+        let split = |&v| {
+            self.flow.number(v).is_some()
+                || self.flow.repeated_lane(v, part).is_some()
+                || part == Size::Byte && self.flow.word_bytes(v).is_some()
         };
-        let mut placed = self.law.signature.placed();
-        placed.any(|b| b.region == region && b.unit.record.is_none() && b.unit.stride == 4)
+        (batched() && !stores.is_empty() && stores.iter().all(split)).then_some(part)
     }
 
     fn several(
@@ -3042,19 +3108,13 @@ impl Walk<'_> {
             next,
             given,
         } = access;
-        let halved = size == Size::Double && self.halved(spot);
-        let bytes = size == Size::Double
-            && batched()
-            && given
-                .as_ref()
-                .is_some_and(|items| self.copies_bytes(spot, items));
-        let (part, count) = if halved {
-            (Size::Word, 2)
-        } else if bytes {
-            (Size::Byte, 8)
-        } else {
-            (size, 1)
+        let part = match size {
+            Size::Double => self
+                .word_part(spot, given.as_deref().unwrap_or_default())
+                .unwrap_or(size),
+            _ => size,
         };
+        let count = size.bytes() / part.bytes();
         let (width, bits) = (part.bytes(), 8 * part.bytes() as u8);
         if given.is_none() && regs.contains(&31) {
             return Err("a load into no register has no reading here".into());
@@ -3062,6 +3122,10 @@ impl Walk<'_> {
         let (mut nodes, mut values) = (Vec::new(), Vec::new());
         for j in 0..regs.len() {
             let mut whole = Vec::new();
+            let repeated = given
+                .as_ref()
+                .filter(|_| count > 1 && batched())
+                .and_then(|values| self.flow.repeated_lane(values[j], part));
             for k in 0..count {
                 let far = (j as u64 * count + k) * width;
                 let place = self.shifted(spot, far.cast_signed());
@@ -3069,9 +3133,14 @@ impl Walk<'_> {
                 if let Some(given) = &given {
                     let own = given[j];
                     let old = memory.ok_or("a store without a memory")?;
-                    let value = match size {
-                        Size::Double if count == 1 => own,
-                        Size::Double if bytes => self.mapped_byte(own, k)?,
+                    let value = match (size, repeated) {
+                        (_, Some(lane)) => lane,
+                        (Size::Double, _) if count == 1 => own,
+                        (Size::Double, _)
+                            if part == Size::Byte && self.flow.number(own).is_none() =>
+                        {
+                            self.mapped_byte(own, k)?
+                        }
                         _ => self.part(own, bits * k as u8, bits),
                     };
                     let node = self.known_store(Node::Store(old, region, index, value, part));

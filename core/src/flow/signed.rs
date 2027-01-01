@@ -455,6 +455,13 @@ impl Flow {
             );
             add(vec![guard], fact, proof);
         }
+        for (rank, value) in [(self.constant(0), top), (max, half)] {
+            add(
+                vec![Fact(x, Cmp::Eq, rank), Fact(a, Cmp::Le, max)],
+                Fact(a, Cmp::Eq, value),
+                close(),
+            );
+        }
         if let Some((guards, fact, rule)) = self.limits(a) {
             let words = self.wordy(a);
             add(guards, fact, format!("{words}{rule}; arith"));

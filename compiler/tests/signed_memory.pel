@@ -1,0 +1,57 @@
+fn access[T](data: &mut [u8], at: usize, op: usize, value: i64) -> (i64, error) {
+    if op == 4 { return (le_view[T](data)?[at], 0); }
+    if op == 2 { data[at: le T] = value; }
+    if op == 3 { data[at: be T] = value; }
+    if op == 0 || op == 2 { return (data[at: le T], 0); }
+    return (data[at: be T], 0);
+}
+
+pub fn packed(data: &mut [u8], width: usize, at: usize, op: usize, value: i64) -> (i64, error) {
+    if width == 1 { return (access[i8](data, at, op, value)?, 0); }
+    if width == 2 { return (access[i16](data, at, op, value)?, 0); }
+    if width == 4 { return (access[i32](data, at, op, value)?, 0); }
+    return (access[i64](data, at, op, value)?, 0);
+}
+
+fn replace[T](data: &mut [T], i: usize, value: i64) -> (i64, error) {
+    let mut saved = local_array[T](4);
+    saved[i] = data[i];
+    data[i] = value;
+    return (saved[i], 0);
+}
+
+pub fn replace8(data: &mut [i8], i: usize, value: i64) -> (i64, error) {
+    return (replace[i8](data, i, value)?, 0);
+}
+
+pub fn replace16(data: &mut [i16], i: usize, value: i64) -> (i64, error) {
+    return (replace[i16](data, i, value)?, 0);
+}
+
+pub fn replace32(data: &mut [i32], i: usize, value: i64) -> (i64, error) {
+    return (replace[i32](data, i, value)?, 0);
+}
+
+pub fn replace64(data: &mut [i64], i: usize, value: i64) -> (i64, error) {
+    return (replace[i64](data, i, value)?, 0);
+}
+
+struct Reading { scale: i8, tag: u8, offset: i16, sample: i32, total: i64 }
+
+fn grow[T](item: T) -> (Buffer[T], error) with alloc {
+    let mut cells = allocate[T](1)?;
+    cells[0] = item;
+    resize(cells, 3)?;
+    cells[2] = cells[0];
+    return (move(cells), 0);
+}
+
+pub fn retain_reading(rows: &mut [Reading], field: usize) -> (i64, error) with alloc {
+    let cells = grow[Reading](rows[0])?;
+    rows[1] = cells[2];
+    rows[2] = cells[1];
+    if field == 0 { return (cells[2].scale, 0); }
+    if field == 1 { return (cells[2].offset, 0); }
+    if field == 2 { return (cells[2].sample, 0); }
+    return (cells[2].total, 0);
+}

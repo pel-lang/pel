@@ -30,21 +30,47 @@ seal {
         return run_end(width, width, n);
     }
 
+    private fn sort_runs[T, C, before: fn(&[C], T, T) -> bool](
+        context: &[C], rows: &mut [T], scratch: &mut [T], into_scratch: bool
+    ) -> error {
+        let n = rows.len();
+        let mut width = 1;
+        while width < n {
+            width = merge_pass[T, C, fn before](context, rows, scratch, width);
+            if width == n {
+                if !into_scratch {
+                    for i in 0..n { rows[i] = scratch[i]; }
+                }
+                return 0;
+            }
+            width = merge_pass[T, C, fn before](context, scratch, rows, width);
+        }
+        if into_scratch {
+            for i in 0..n { scratch[i] = rows[i]; }
+        }
+        return 0;
+    }
+
     fn stable_sort[T, C, before: fn(&[C], T, T) -> bool](
+        context: &[C], rows: &mut [T]
+    ) -> error with alloc {
+        if rows.len() < 2 { return 0; }
+        let mut scratch = allocate[T](rows.len())?;
+        return sort_runs[T, C, fn before](context, rows, scratch, false);
+    }
+
+    fn parallel_stable_sort[T, C, before: fn(&[C], T, T) -> bool](
         context: &[C], rows: &mut [T]
     ) -> error with alloc {
         let n = rows.len();
         if n < 2 { return 0; }
         let mut scratch = allocate[T](n)?;
-        let mut width = 1;
-        while width < n {
-            width = merge_pass[T, C, fn before](context, rows, scratch, width);
-            if width == n {
-                for i in 0..n { rows[i] = scratch[i]; }
-                return 0;
-            }
-            width = merge_pass[T, C, fn before](context, scratch, rows, width);
-        }
+        let mid = n - n / 2;
+        parallel(
+            sort_runs[T, C, fn before](context, rows[..mid], scratch[..mid], true),
+            sort_runs[T, C, fn before](context, rows[mid..], scratch[mid..], true)
+        )?;
+        let width = merge_pass[T, C, fn before](context, scratch, rows, mid);
         return 0;
     }
 

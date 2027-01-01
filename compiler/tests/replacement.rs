@@ -74,8 +74,15 @@ fn moving_owning_fields_and_copying_values_are_distinct() {
     ";
     for (source, reason) in [
         ("fn f(v:Owned)->Owned with alloc {return v;}", "use move"),
-        ("fn f(v:&Span)->Span {return v;}", "borrowed record"),
-        ("fn f(v:&mut Span)->Span {let a = v; return a;}", "borrowed record"),
+        ("fn f(v:&Span)->Span {return move(v);}", "borrowed record"),
+        ("fn f(v:&mut Span)->Span {let a = move(v); return a;}", "borrowed record"),
+        ("fn f(v:&Owned)->Owned with alloc {return v;}", "borrowed record"),
+        ("fn f(v:&mut View)->View {return v;}", "borrowed record"),
+        ("fn f(v:&Wrapper)->Wrapper {return v;}", "borrowed record"),
+        ("fn f(v:&mut Wrapper)->Token {return v.item;}", "borrowed record"),
+        ("struct Bag {v:Owned} fn f(v:&mut Bag)->Owned with alloc {return v.v;}", "borrowed record"),
+        ("fn start_of(x:Span)->usize{return x.a;} fn f(v:&Span)->usize{return start_of(move(v));}", "borrowed record"),
+        ("seal {struct Hidden {x:usize}} struct Boxed {h:Hidden} fn f(v:&Boxed)->Boxed {return v;}", "borrowed record"),
         ("fn f(v:View)->View {return v;}", "use move"),
         ("fn f(v:Wrapper)->Wrapper {return v;}", "use move"),
         ("fn f(v:&mut Wrapper,w:Wrapper)->error {v=move(w);return 0;}", "affine"),

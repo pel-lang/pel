@@ -20,6 +20,9 @@ impl Interval {
             (Input, Input) => op.test(0, 0),
             (Literal(_), Input) => self.compare(op.swap(), b, a),
             (Input, Literal(k)) => {
+                if matches!(op, Cc::Lt | Cc::Le | Cc::Gt | Cc::Ge) && self.low < 1 << 63 {
+                    self.high = self.high.min(i64::MAX as u64);
+                }
                 if self.low < k {
                     self.high = self.high.min(k - 1);
                 } else if self.low == k {

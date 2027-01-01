@@ -1,5 +1,4 @@
 use digits: format_uint;
-use tcp: Stream, write_stream;
 
 const MAX_BULK: usize = 131072;
 const MAX_KEY: usize = 1024;
@@ -98,14 +97,18 @@ fn verb(data: &[u8], name: &[u8]) -> bool {
     return true;
 }
 
-fn bulk(stream: &mut Stream, value: &[u8]) -> error with io {
-    let mut header = local_array[u8](23);
-    header[0] = BULK;
-    let n = format_uint(header[1..], value.len(), 10)?;
-    header[n + 1] = CR;
-    header[n + 2] = LF;
-    write_stream(stream, header[..n + 3])?;
-    write_stream(stream, value)?;
-    write_stream(stream, "\r\n")?;
-    return 0;
+fn text(out: &mut [u8], data: &[u8]) -> (usize, error) {
+    for i in 0..data.len() { out[i] = data[i]; }
+    return (data.len(), 0);
+}
+
+fn bulk(out: &mut [u8], value: &[u8]) -> (usize, error) {
+    out[0] = BULK;
+    let n = format_uint(out[1..], value.len(), 10)?;
+    out[n + 1] = CR;
+    out[n + 2] = LF;
+    let end = n + 3 + text(out[n + 3..], value)?;
+    out[end] = CR;
+    out[end + 1] = LF;
+    return (end + 2, 0);
 }

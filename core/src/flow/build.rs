@@ -867,7 +867,16 @@ impl<'a> Builder<'a> {
             self.flow.subterms(right, &mut terms);
         }
         terms.into_iter().any(|x| match self.flow.node(x) {
-            Node::Spec(k, _) => self.flow.specs[k].reach.is_none(),
+            Node::Spec(k, list) if self.flow.specs[k].reach.is_none() => {
+                let def = &self.flow.specs[k];
+                let regions = self.flow.lists[list].iter().filter_map(|arg| match *arg {
+                    Actual::Slice(_, region, ..) => Some(region),
+                    Actual::Scalar(_) => None,
+                });
+                regions.zip(def.bases()).any(|(region, word)| {
+                    !self.signature.writes(region) && !def.carry.moves.iter().any(|m| m.0 == word)
+                })
+            }
             _ => false,
         })
     }

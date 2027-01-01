@@ -1,0 +1,118 @@
+use vector: Vector, vector, items_mut;
+use best: Pick, candidate_key, keep, finish;
+
+const MISSING: i16 = -32768;
+const LEVELS: usize = 65535;
+
+struct Survey {
+    height: Buffer[i16],
+    stride: usize,
+    minimum: usize,
+    limit: usize,
+    best: Vector[Pick],
+}
+
+fn survey(columns: usize, minimum: usize, limit: usize) -> (Survey, error) with alloc {
+    return (Survey {
+        height: allocate[i16](0)?,
+        stride: columns + 2,
+        minimum: minimum,
+        limit: limit,
+        best: vector[Pick]()?,
+    }, 0);
+}
+
+fn descending_cells(height: &[i16]) -> (Buffer[u32], error) with alloc {
+    let mut offsets = allocate[u32](LEVELS)?;
+    for i in 0..height.len() {
+        if height[i] == MISSING { continue; }
+        let bucket = (32767 - height[i]) as usize;
+        offsets[bucket] = offsets[bucket] + 1;
+    }
+    let mut total = 0;
+    for bucket in 0..offsets.len() {
+        let count = offsets[bucket];
+        offsets[bucket] = total;
+        total = total + count;
+    }
+    let mut order = allocate[u32](total)?;
+    for i in 0..height.len() {
+        if height[i] == MISSING { continue; }
+        let bucket = (32767 - height[i]) as usize;
+        let position = offsets[bucket];
+        order[position] = i;
+        offsets[bucket] = position + 1;
+    }
+    return (move(order), 0);
+}
+
+fn join(winner: usize, neighbor: usize, level: i16,
+        height: &[i16], parent: &mut [u32], spill: &mut [i16]) -> usize {
+    let mut root: usize = parent[neighbor];
+    if root == 0 { return winner; }
+    while parent[root] != root {
+        parent[root] = parent[parent[root]];
+        root = parent[root];
+    }
+    if root == winner { return winner; }
+    if height[root] > height[winner] || height[root] == height[winner] && root < winner {
+        parent[winner] = root;
+        spill[winner] = level;
+        return root;
+    }
+    parent[root] = winner;
+    spill[root] = level;
+    return winner;
+}
+
+fn connect(height: &[i16], order: &[u32], parent: &mut [u32], spill: &mut [i16],
+           stride: usize, diagonals: bool) -> error {
+    for k in 0..order.len() {
+        let cell: usize = order[k];
+        let level = height[cell];
+        parent[cell] = cell;
+        let above = cell - stride;
+        let below = cell + stride;
+        let mut root = cell;
+        root = join(root, cell - 1, level, height, parent, spill);
+        root = join(root, cell + 1, level, height, parent, spill);
+        root = join(root, above, level, height, parent, spill);
+        root = join(root, below, level, height, parent, spill);
+        if diagonals {
+            root = join(root, above - 1, level, height, parent, spill);
+            root = join(root, above + 1, level, height, parent, spill);
+            root = join(root, below - 1, level, height, parent, spill);
+            root = join(root, below + 1, level, height, parent, spill);
+        }
+        spill[root] = level;
+    }
+    return 0;
+}
+
+fn analyze(tile: &mut Survey, diagonals: bool) -> error with alloc {
+    let mut order = descending_cells(tile.height)?;
+    if order.len() == 0 { return 0; }
+    let mut parent = allocate[u32](tile.height.len())?;
+    let mut spill = allocate[i16](tile.height.len())?;
+    connect(tile.height, order, parent, spill, tile.stride, diagonals)?;
+    resize(order, 0)?;
+
+    for cell in 0..parent.len() {
+        if parent[cell] == 0 { continue; }
+        let root = parent[cell] == cell;
+        let relief = (tile.height[cell] - spill[cell]) as usize;
+        if relief < tile.minimum || relief == 0 && !root { continue; }
+        let pick = Pick {
+            key: candidate_key(relief, cell),
+            height: tile.height[cell],
+            saddle: spill[cell],
+            root: root,
+        };
+        keep(tile.best, tile.limit, pick)?;
+    }
+    return finish(items_mut(tile.best));
+}
+
+fn four_neighbors(tile: &mut Survey) -> error with alloc { return analyze(tile, false); }
+
+fn eight_neighbors(tile: &mut Survey) -> error with alloc { return analyze(tile, true); }

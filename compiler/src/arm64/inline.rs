@@ -2,6 +2,8 @@ mod constants;
 use super::machine::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+const BUDGET: usize = 448;
+
 fn cost(b: &Body) -> Option<usize> {
     if b.public || b.frame != 0 {
         return None;
@@ -166,6 +168,7 @@ fn arithmetic(body: &Body) -> Option<Body> {
                         | Expr::Flag(..)
                         | Expr::SubProduct(..)
                         | Expr::Reverse(..)
+                        | Expr::Extend(..)
                         | Expr::Leading(_)
                         | Expr::Trailing(_)
                 )
@@ -233,6 +236,64 @@ fn project_fields(
     Some((super::promote::fields(candidate)?, helpers))
 }
 
+fn repeated(body: &Body, at: Label) -> bool {
+    let mut seen = vec![false; body.blocks.len()];
+    let mut next = body.blocks[at].end.targets().collect::<Vec<_>>();
+    while let Some(i) = next.pop() {
+        if i == at {
+            return true;
+        }
+        if !seen[i] {
+            seen[i] = true;
+            next.extend(body.blocks[i].end.targets());
+        }
+    }
+    false
+}
+
+fn inline_loop_calls(
+    caller: &Body,
+    bodies: &[Body],
+    ids: &BTreeMap<String, usize>,
+    remaining: usize,
+) -> Option<(Body, Vec<usize>)> {
+    if remaining == BUDGET
+        || caller.public
+        || caller.frame != 0
+        || caller.blocks.len() > 384
+        || caller.registers > 2048
+    {
+        return None;
+    }
+    let mut calls = Vec::new();
+    let mut budget = remaining + BUDGET;
+    for (i, block) in caller.blocks.iter().enumerate() {
+        let start = calls.len();
+        for (at, op) in block.ops.iter().enumerate().rev() {
+            if let Inst::Call(name, ..) = op {
+                let id = *ids.get(name)?;
+                budget = budget.checked_sub(cost(&bodies[id])?)?;
+                calls.push((i, at, id));
+            }
+        }
+        if start != calls.len() && !repeated(caller, i) {
+            return None;
+        }
+    }
+    if calls.is_empty() {
+        return None;
+    }
+    let mut candidate = caller.clone();
+    let mut helpers = Vec::new();
+    for (block, at, id) in calls {
+        expand(&mut candidate, block, at, &bodies[id], true);
+        helpers.push(id);
+    }
+    super::promote::after_expansion(&mut candidate);
+    compact(&mut candidate);
+    Some((candidate, helpers))
+}
+
 pub fn run(
     mut bodies: Vec<Body>,
     shared: bool,
@@ -245,7 +306,7 @@ pub fn run(
     for body in &mut bodies {
         prepare(body);
     }
-    let mut budget = vec![448usize; bodies.len()];
+    let mut budget = vec![BUDGET; bodies.len()];
     let mut inlined = bodies
         .iter()
         .map(|b| !b.public && expanded.contains(&b.name))
@@ -328,6 +389,20 @@ pub fn run(
             .filter(|(_, b)| !keep(&b.name))
             .map(|(i, b)| (b.name.clone(), i))
             .collect();
+        for i in 0..bodies.len() {
+            if let Some((candidate, helpers)) =
+                inline_loop_calls(&bodies[i], &bodies, &ids, budget[i])
+            {
+                if super::encode::reduces_frame(image, &bodies[i], &candidate) {
+                    for id in helpers {
+                        expanded.insert(bodies[id].name.clone());
+                        inlined[id] = true;
+                    }
+                    bodies[i] = candidate;
+                    budget[i] = 0;
+                }
+            }
+        }
         constants::run(&mut bodies, &ids, &mut budget, expanded);
         for i in 0..bodies.len() {
             let mut used = BTreeSet::new();

@@ -1,3 +1,5 @@
+pub(crate) mod callable;
+
 use crate::lex::{tokens, Token};
 use crate::tree::*;
 use crate::values::{self, Definition};
@@ -17,6 +19,7 @@ struct Parser<'a> {
     seal: Option<usize>,
     function_id: usize,
     identities: Vec<Record>,
+    values: callable::Values,
     brands: Vec<(String, usize)>,
     references: Option<Vec<(Token<'a>, Role, bool)>>,
     bindings: BTreeSet<String>,
@@ -248,6 +251,7 @@ fn declarations(
     if parser.seal.is_some() {
         return Err(parser.error("unterminated seal"));
     }
+    parser.complete_values(&mut program)?;
     program.records.append(&mut parser.identities);
     program.uses = std::mem::take(&mut parser.uses);
     Ok(program)
@@ -272,7 +276,7 @@ pub(crate) fn single(
     } else {
         parser.function()?
     };
-    if !parser.identities.is_empty() {
+    if !parser.identities.is_empty() || parser.values.needs_selection() {
         return Err(parser.error("fresh identities require complete selection"));
     }
     if !parser.at("") {
@@ -327,6 +331,7 @@ impl<'a> Parser<'a> {
             seal: None,
             function_id: 0,
             identities: Vec::new(),
+            values: callable::Values::default(),
             brands: Vec::new(),
             references: None,
             bindings: BTreeSet::new(),
@@ -386,11 +391,16 @@ impl<'a> Parser<'a> {
     fn result(&mut self) -> Checked<(ResultType, Effects)> {
         self.expect("->")?;
         let result = if self.eat("(") {
+            let callable = self.at("fn");
             let ty = self.ty()?;
-            self.expect(",")?;
-            self.expect("error")?;
-            self.expect(")")?;
-            ResultType::Fallible(ty)
+            if callable && self.eat(")") {
+                ResultType::Value(ty)
+            } else {
+                self.expect(",")?;
+                self.expect("error")?;
+                self.expect(")")?;
+                ResultType::Fallible(ty)
+            }
         } else if self.eat("error") {
             ResultType::Status
         } else {
@@ -451,12 +461,15 @@ impl<'a> Parser<'a> {
         self.expect(":")?;
         let ty = if self.eat("bool") {
             Type::Bool
-        } else if matches!(self.here().text, "usize" | "u64" | "u32" | "u16" | "u8") {
+        } else if matches!(
+            self.here().text,
+            "usize" | "u64" | "u32" | "u16" | "u8" | "i8" | "i16" | "i32" | "i64"
+        ) {
             Type::Number(self.unit()?)
         } else if self.eat("&") && self.eat("[") && self.eat("u8") && self.eat("]") {
             Type::View(Unit::BYTE, false)
         } else {
-            return Err(self.error("expected an unsigned, boolean or &[u8] constant type"));
+            return Err(self.error("expected an integer, boolean or &[u8] constant type"));
         };
         self.expect("=")?;
         let rhs = self.expr(0)?;
@@ -473,9 +486,7 @@ impl<'a> Parser<'a> {
         if self.references.is_some() {
             self.bindings.insert(name.into());
         }
-        if self.references.is_some() || !self.constants.is_empty() {
-            self.locals.push(name.into());
-        }
+        self.locals.push(name.into());
     }
 
     fn value(&mut self, token: Token<'a>, name: String) -> Kind {
@@ -511,16 +522,7 @@ impl<'a> Parser<'a> {
                 self.reference(token);
                 let scoped = self.eat("scoped");
                 self.expect("fn")?;
-                self.expect("(")?;
-                let mut inputs = vec![];
-                while !self.at(")") {
-                    inputs.push(self.ty()?);
-                    if !self.eat(",") {
-                        break;
-                    }
-                }
-                self.expect(")")?;
-                let (result, effects) = self.result()?;
+                let (inputs, result, effects) = self.operation_type()?;
                 ops.push(Operation {
                     scoped,
                     name,
@@ -608,7 +610,8 @@ impl<'a> Parser<'a> {
         self.expect("[")?;
         let mut args = Arguments::default();
         loop {
-            if self.eat("fn") {
+            if self.at("fn") && self.ts[self.i + 1].text != "(" {
+                self.i += 1;
                 args.operations.push(self.selection()?);
             } else {
                 if !args.operations.is_empty() {
@@ -701,7 +704,9 @@ impl<'a> Parser<'a> {
     }
 
     fn unit(&mut self) -> Checked<Unit> {
-        if self.eat("bool") {
+        if self.eat("fn") {
+            self.function_type()?.element()
+        } else if self.eat("bool") {
             Ok(Unit::BOOL)
         } else if self.eat("usize") || self.eat("u64") {
             Ok(Unit::WORD)
@@ -711,6 +716,14 @@ impl<'a> Parser<'a> {
             Ok(Unit::INT)
         } else if self.eat("u8") {
             Ok(Unit::BYTE)
+        } else if self.eat("i8") {
+            Ok(Unit::I8)
+        } else if self.eat("i16") {
+            Ok(Unit::I16)
+        } else if self.eat("i32") {
+            Ok(Unit::I32)
+        } else if self.eat("i64") {
+            Ok(Unit::I64)
         } else if let Some(i) = self.parameters.iter().position(|name| self.at(name)) {
             self.i += 1;
             Ok(Unit::param(i))
@@ -852,7 +865,9 @@ impl<'a> Parser<'a> {
     }
 
     fn ty(&mut self) -> Checked<Type> {
-        if self.eat("&") {
+        if self.eat("fn") {
+            self.function_type()
+        } else if self.eat("&") {
             let edit = self.eat("mut");
             if edit && self.eat("Buffer") {
                 return Ok(Type::Edit(self.bracket()?));
@@ -1114,6 +1129,18 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
+    fn initializer(&mut self, name: &str) -> Checked<(Expr, bool)> {
+        self.expect("=")?;
+        let introduces = self.eat("brand");
+        let init = if introduces {
+            self.branded()?
+        } else {
+            self.expr(0)?
+        };
+        self.local(name);
+        Ok((init, introduces))
+    }
+
     fn branded(&mut self) -> Checked<Expr> {
         let name = self.name()?;
         if !self.distinct_type(&name) {
@@ -1250,10 +1277,8 @@ impl<'a> Parser<'a> {
                 Action::Fail(self.expr(0)?)
             } else if self.eat("using") {
                 let name = self.name()?;
-                self.expect("=")?;
-                let acquired = self.expr(0)?;
-                self.local(&name);
-                Action::Using(name, acquired)
+                let (init, introduces) = self.initializer(&name)?;
+                Action::Using(name, init, introduces)
             } else if self.eat("let") {
                 let writable = self.eat("mut");
                 let name = self.name()?;
@@ -1262,14 +1287,7 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                self.expect("=")?;
-                let introduces = self.eat("brand");
-                let init = if introduces {
-                    self.branded()?
-                } else {
-                    self.expr(0)?
-                };
-                self.local(&name);
+                let (init, introduces) = self.initializer(&name)?;
                 Action::Let {
                     name,
                     mutable: writable,
@@ -1374,8 +1392,21 @@ impl<'a> Parser<'a> {
             let body = self.expr(0)?;
             self.locals.truncate(mark);
             Kind::Forall(var, lo, hi, Box::new(body))
+        } else if self.eat("fn") {
+            self.function_value()?
         } else if self.eat("!") {
-            Kind::Not(Box::new(self.expr(10)?))
+            Kind::Not(Box::new(self.expr(11)?))
+        } else if self.eat("-") {
+            let arg = self.expr(11)?;
+            match arg.kind {
+                Kind::Number(n, Unit::WORD, NumberSource::Literal) if n <= 1 << 63 => {
+                    Kind::Number(n.wrapping_neg(), Unit::I64, NumberSource::Literal)
+                }
+                Kind::Number(_, Unit::WORD, NumberSource::Literal) => {
+                    return Err(self.error("negative literal is outside i64"))
+                }
+                _ => Kind::Neg(Box::new(arg)),
+            }
         } else if self.eat("true") || self.eat("false") {
             Kind::Truth(text == "true")
         } else if text.as_bytes().first().is_some_and(u8::is_ascii_digit) {
@@ -1389,8 +1420,13 @@ impl<'a> Parser<'a> {
             Kind::Number(n, Unit::WORD, NumberSource::Literal)
         } else {
             let id = self.name()?;
-            let arg = self.call_arguments()?;
-            if self.eat("(") {
+            let local = self.locals.contains(&id);
+            let arg = if local {
+                Arguments::default()
+            } else {
+                self.call_arguments()?
+            };
+            if !local && self.eat("(") {
                 if !matches!(
                     text,
                     "old"
@@ -1400,21 +1436,14 @@ impl<'a> Parser<'a> {
                         | "local_array"
                         | "le_view"
                         | "resize"
+                        | "parallel"
                         | "drop"
                         | "read"
                         | "write"
                 ) {
                     self.reference(Token { line, text });
                 }
-                let mut args = Vec::new();
-                while !self.at(")") {
-                    args.push(self.expr(0)?);
-                    if !self.eat(",") {
-                        break;
-                    }
-                }
-                self.expect(")")?;
-                Kind::Call(id, arg, args, self.eat("?"))
+                self.apply(id, arg, Vec::new())?
             } else {
                 self.value(Token { line, text }, id)
             }
@@ -1422,6 +1451,17 @@ impl<'a> Parser<'a> {
         let left = self.continuation(Expr { line, kind }, floor)?;
         self.depth -= 1;
         Ok(left)
+    }
+
+    fn apply(&mut self, name: String, types: Arguments, mut args: Vec<Expr>) -> Checked<Kind> {
+        while !self.at(")") {
+            args.push(self.expr(0)?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect(")")?;
+        Ok(Kind::Call(name, types, args, self.eat("?")))
     }
 
     fn continuation(&mut self, mut left: Expr, floor: u8) -> Checked<Expr> {
@@ -1432,7 +1472,12 @@ impl<'a> Parser<'a> {
             if terms > 128 {
                 return Err(self.error("expression too long"));
             }
-            let kind = if self.eat(".") {
+            let kind = if self.eat("(") {
+                if self.receiver {
+                    return Err(self.error("function values are internal to Pel applications"));
+                }
+                self.apply(callable::INVOKE.into(), Arguments::default(), vec![left])?
+            } else if self.eat(".") {
                 let field = self.name()?;
                 if field == "len" && self.eat("(") {
                     self.expect(")")?;
@@ -1479,6 +1524,12 @@ impl<'a> Parser<'a> {
                 };
                 self.expect("]")?;
                 kind
+            } else if floor <= 10 && self.eat("as") {
+                let to = self.unit()?;
+                if !to.integer() {
+                    return Err(self.error("expected an integer type after 'as'"));
+                }
+                Kind::Cast(to, Box::new(left))
             } else if floor == 0 && self.eat("==>") {
                 let negated = Expr {
                     line,

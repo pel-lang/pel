@@ -33,7 +33,7 @@ pub(super) fn immutable(g: &Graph, i: Slot) -> bool {
         && !p.mutable
         && p.address.is_none()
         && p.home.is_none()
-        && (ty.scalar() || matches!(ty,Type::View(u,false) if u.integer()))
+        && (ty.scalar() || matches!(ty,Type::View(u,false) if u.unsigned()))
 }
 
 fn local_view(g: &Graph, i: Slot) -> bool {
@@ -43,14 +43,14 @@ fn local_view(g: &Graph, i: Slot) -> bool {
         && !p.mutable
         && p.address.is_none()
         && p.home.is_none()
-        && matches!(p.ty, Type::View(u, false) if u.integer())
+        && matches!(p.ty, Type::View(u, false) if u.unsigned())
 }
 
 fn output(g: &Graph, value: Value) -> bool {
     let Some(slot) = g.regs[value].from else {
         return false;
     };
-    matches!(g.sig.inputs.get(slot), Some(Type::View(u, true)) if u.integer())
+    matches!(g.sig.inputs.get(slot), Some(Type::View(u, true)) if u.unsigned())
         && !g.sig.by_address[slot]
         && g.places[slot].address.is_none()
         && g.places[slot].home.is_none()

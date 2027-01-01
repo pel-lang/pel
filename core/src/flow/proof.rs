@@ -661,6 +661,7 @@ pub(super) fn outcome(before: &mut String, count: usize, promise: &str) -> Outco
 }
 
 fn place(offset: usize) -> String {
+    let offset = super::adopt::through().map_or(offset, |t| t.address(offset));
     if offset == 0 {
         "p".into()
     } else {
@@ -1024,7 +1025,9 @@ pub(super) fn unit(
     let public = bare.as_ref().unwrap_or(&parts[last].law);
     let mut entry = String::new();
     if !feedback {
-        if super::adopt::window().is_some() {
+        if let Some(t) = super::adopt::through() {
+            out.push_str(&public.frame_entry(t.room)?);
+        } else if super::adopt::window().is_some() {
             out.push_str(&public.witness("inhabited", "available", "admitted", 0)?);
             for (_, steps) in public.input_obligations() {
                 out.push_str(&steps);
@@ -2160,11 +2163,46 @@ impl Writer<'_> {
         &self.behavior.entry
     }
 
+    fn link_address(&self, k: usize) -> Option<String> {
+        let t = super::adopt::through()?;
+        let start = self.code.segments[&k].offset;
+        (start >= t.split).then(|| place(t.call + 4))
+    }
+
+    fn transfer_link(&mut self, at: usize) -> bool {
+        let Some(t) = super::adopt::through() else {
+            return false;
+        };
+        let next = place(t.call + 4);
+        if at == t.call {
+            let pc = t.address(at);
+            let distance = (t.other as u64).wrapping_sub(pc as u64);
+            let target = place(t.split);
+            self.line(format!("apply transfer_call \"{distance}\" \"{next}\" \"{target}\" {{ assumption }} {{ apply wadd_small >> arith }}"));
+            if pc < t.other {
+                self.line("{ apply wadd_small >> arith }");
+            } else {
+                self.line(format!("{{ unfold [WADD_def, WORD_def]; apply arith_mod \"p + {pc} + {distance}\" \"18446744073709551616\" \"1\" \"{target}\" >> arith }}"));
+            }
+            return true;
+        }
+        if t.resumes.contains(&at) {
+            self.line(format!(
+                "apply return_home \"{next}\" {{ assumption }} {{ simp [UPDATE_def] }}"
+            ));
+            return true;
+        }
+        false
+    }
+
     fn states(&mut self) {
         for k in self.flow.order.clone() {
             let segment = &self.code.segments[&k];
             let (vars, typed) = (self.vars(k, &plain), self.typed(k));
             let mut facts = Vec::new();
+            if let Some(link) = self.link_address(k) {
+                facts.push(format!("u 30 = {link}"));
+            }
             if let Some(anchor) = self.behavior.anchors.get(&k) {
                 facts.push(anchor.clone());
             }
@@ -3601,6 +3639,7 @@ qed"#,
         let rules = m.rules();
         let k = self.positions.immediate(at, k);
         m.flags = Some((x.clone(), k.clone()));
+        m.low = false;
         let bound = Self::word_bound(&x).unwrap_or(TRY);
         self.line(format!("apply compare_small \"{k}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {bound} {{ arith }} {{ {} }}\n  intro", self.positions.address(at + 4), self.positions.travel(at, at + 4)));
     }
@@ -3737,6 +3776,9 @@ qed"#,
                 Insn::RepeatNe(_) | Insn::RepeatHs(_) | Insn::Repeat(_) => {
                     return self.fork(k, m, i, op, facts);
                 }
+                Insn::Jump(_) | Insn::Back(_) if self.transfer_link(at) => {
+                    return self.arrive(k, m, to);
+                }
                 Insn::Jump(d) => {
                     self.line(format!(
                         "apply enter \"{}\" {{ assumption }}",
@@ -3786,6 +3828,12 @@ qed"#,
                         _ => unreachable!(),
                     });
                 }
+                Insn::Cmpi(..)
+                    if !self.code.flat.is_empty()
+                        && foreign::reads_signed_flags(&code[i + 1..]) =>
+                {
+                    self.general(k, m, i, at)?;
+                }
                 Insn::Cmpi(n, k) => self.compare_small(m, at, n, k),
                 Insn::Orelse(n, _) | Insn::OrelseSame(n, _) => {
                     let x = m.read(n);
@@ -3808,6 +3856,7 @@ qed"#,
                 }
                 Insn::Cmp(n, r) => {
                     m.flags = Some((m.read(n), m.read(r)));
+                    m.low = false;
                     self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
                     self.advance(at, at + 4, "", m);
                 }
@@ -3816,7 +3865,7 @@ qed"#,
             i += 1;
         }
         if super::adopt::window().is_some() && matches!(self.flow.blocks[k].end, End::Return(..)) {
-            if offset + 4 * i != self.code.own {
+            if offset + 4 * i != super::adopt::through().map_or(self.code.own, |t| t.leave) {
                 return Err("a return path ends outside the window".into());
             }
             self.line("apply leave");
@@ -3855,7 +3904,7 @@ qed"#,
         ));
         self.line(format!(
             "have raw \"WADD {here} {back} = p + {}\" {{ apply pc_back >> arith }}\n  have back \"WADD {here} {back} = {start}\" {{ arith }}\n  rewrite [go_def, back]",
-            at - d as usize
+            super::adopt::through().map_or(at - d as usize, |t| t.address(at - d as usize))
         ));
     }
 
@@ -4042,6 +4091,7 @@ qed"#,
         let at = segment.offset + 4 * i;
         match segment.code.get(i).copied() {
             None => {}
+            Some(Insn::Jump(_) | Insn::Back(_)) if self.transfer_link(at) => {}
             Some(op @ Insn::Jump(d)) => {
                 self.line(format!(
                     "apply enter \"{}\" {{ assumption }}",
@@ -4257,7 +4307,7 @@ qed"#,
             Insn::High(d, n, r) => {
                 let (a, b) = (m.read(n), m.read(r));
                 let value = format!("(DIV (DIV ({a} * {b}) 4294967296) 4294967296)");
-                self.line(format!("have high{i} \"MOD (adp3 1 6 0 (MOD 0 WORD) (MOD {a} WORD) (MOD {b} WORD)) WORD = {value}\" {{ apply high_word >> {{ assumption | arith | {{ unfold [WORD_def]; arith }} }} }}"));
+                self.line(format!("have high{i} \"MOD (adp3 1 6 0 (MOD 0 WORD) (MOD {a} WORD) (MOD {b} WORD)) WORD = {value}\" {{ apply high_word >> {{ assumption | {CLOSE} | {{ unfold [WORD_def]; arith }} }} }}"));
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, high{i}");
                 if let Some(scale) = m
                     .made
@@ -5245,7 +5295,7 @@ qed"#,
         let rules = m.rules();
         let g = m.names();
         let count = self.entries(to).len();
-        let count = count + self.kept().len();
+        let count = count + self.kept().len() + usize::from(self.link_address(to).is_some());
         let fuel = if self.manner.fueled() {
             m.fueled(&[])
         } else {
@@ -5648,7 +5698,8 @@ define done{tag} (r:num -> num) (h:num -> num) s = ?{names} m. settles s (\u. {}
 
     fn close_window(&mut self) {
         let first = self.flow.order[0];
-        let n = self.code.own;
+        let n = super::adopt::through().map_or(self.code.own, |t| t.span);
+        let at = place(0);
         let known = self.known(first).texts(self.flow, &plain).len();
         let whole = self.whole();
         let open = match self.flow.blocks[first].stated.is_empty() {
@@ -5659,8 +5710,8 @@ define done{tag} (r:num -> num) (h:num -> num) s = ?{names} m. settles s (\u. {}
             self.out,
             r#"
 theorem run_window: !f R W (r:num -> num) (u:num -> num) z c p (h:num -> num) nf vf.
-  {whole} ==> p + {n} < WORD ==> admitted R W r h ==> at{first} p r h (Mach u z c p h nf vf) ==>
-  returns f R W (Mach u z c p h nf vf) (window_end p r h)
+  {whole} ==> p + {n} < WORD ==> admitted R W r h ==> at{first} p r h (Mach u z c {at} h nf vf) ==>
+  returns f R W (Mach u z c {at} h nf vf) (window_end p r h)
 proof
   intro{open}
   apply go{first} "f" "R" "W" "r" "h" "p"{}{} {{ assumption }}

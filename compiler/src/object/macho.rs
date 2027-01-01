@@ -89,8 +89,8 @@ pub(super) fn encode(object: &Object, table: &Table<'_>, writable: bool) -> Resu
         }
         let (kind, relative) = match r.kind {
             Kind::Branch26 => (2, 1),
-            Kind::Page21 => (3, 1),
-            Kind::PageOff12 => (4, 0),
+            Kind::Page21 | Kind::CodePage21 => (3, 1),
+            Kind::PageOff12 | Kind::CodePageOff12 => (4, 0),
         };
         let flags = (kind << 28) | (1 << 27) | (2 << 25) | (relative << 24);
         out.words(&[r.offset as u32, flags | target as u32]);
