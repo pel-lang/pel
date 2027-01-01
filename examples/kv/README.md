@@ -160,3 +160,41 @@ This checks one entry's length fields and end offset. The caller still
 splits the key from the value and checks the file signature, entry count,
 duplicate keys and trailing bytes. Those checks, map updates and file
 operations remain outside the proof.
+
+## Check the PING comparison
+
+In [`execute`](main.pel), the call `verb(command, "ping")` compares four
+letters without regard to ASCII case. The [source loop](resp.pel) sets
+bit 5 before comparing each byte to a lowercase letter. The
+[recipient declaration](ping.peli) clears the same bit with `0xdf`
+and compares each byte to its uppercase letter.
+
+Build with the default search settings and ask Pel to find the
+comparison in the linked executable.
+
+```sh
+ping_work=$(mktemp -d)
+pel build examples/kv -o "$ping_work/kv"
+pel sites examples/kv/ping.peli --program "$ping_work/kv" --expressions --out "$ping_work/sites"
+```
+
+Review the mapping before using it. In the AArch64 build with one
+match in `pel_local_execute`, the six instructions start at byte 92
+and end just before byte 116. The inputs `[4, null, 0]` place the
+slice address in `x4` and the byte position in `x0`. The length is
+quantified because the comparison reads no length register.
+The result goes in `x10`. If the layout changes, use the site
+selected for your executable.
+
+```sh
+site="$ping_work/sites/0.json"
+pel check examples/kv/ping.peli --program "$ping_work/kv" --site "$site" --out "$ping_work/proof"
+pel verify "$ping_work/proof" examples/kv/ping.peli --program "$ping_work/kv" --site "$site" --python
+```
+
+Both readers check that the result is true exactly when the next four
+bytes spell PING in any ASCII case, with memory unchanged. The proof
+assumes execution starts at the selected instructions with a readable
+slice and at least four bytes left at the given position. How the
+caller reaches this point, checks the command length and arity, and
+sends the reply remains open.

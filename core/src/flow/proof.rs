@@ -5418,9 +5418,11 @@ qed"#,
                 write!(proofs, "{{ {proof} }} | ").unwrap();
                 continue;
             }
-            if let Some(c) = claim.as_ref().filter(|c| c.is_plain()) {
-                observed.observe(self, c.goal.0);
-                observed.observe(self, c.goal.2);
+            if let Some(c) = claim.as_ref().filter(|c| c.bound.is_none()) {
+                for Fact(left, _, right) in c.parts() {
+                    observed.observe(self, left);
+                    observed.observe(self, right);
+                }
             }
             let (_, proof) = self.check(
                 line,

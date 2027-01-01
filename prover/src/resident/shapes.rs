@@ -1,6 +1,6 @@
+use crate::tactic::Facts;
 use pel_hol::term::{const_type, type_arity, FxMap, Kind, Name, Term, Type};
 use pel_hol::thm::{events_from, Event, Thm};
-use std::collections::BTreeMap;
 
 pub(super) type Id = u32;
 
@@ -120,7 +120,7 @@ impl Shapes {
         id
     }
 
-    pub fn binding(&mut self, name: &str, facts: &BTreeMap<String, Thm>) -> [Id; 3] {
+    pub fn binding(&mut self, name: &str, facts: &Facts) -> [Id; 3] {
         [
             facts.get(name).map(|th| self.fact(th)).unwrap_or(Id::MAX),
             const_type(name).map(|ty| self.ty(&ty)).unwrap_or(Id::MAX),
@@ -146,7 +146,7 @@ impl Shapes {
     pub fn read(
         &mut self,
         (kind, name): &(char, String),
-        facts: &BTreeMap<String, Thm>,
+        facts: &Facts,
     ) -> Option<Id> {
         let key = (*kind, self.arena.name(name));
         if let Some(&id) = self.reads.get(&key) {

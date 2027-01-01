@@ -41,6 +41,7 @@ jobs:
           core/tests/update_result.py -v
           core/tests/retained_calls.py -v
           core/tests/pipeline.py -v
+          core/tests/classify.py -v
           core/tests/single.py -v
           core/tests/components.py -v Components.test_filter_object_diagnostics
           core/tests/compositions.py -v
@@ -68,6 +69,8 @@ jobs:
           core/tests/tail_bytes.py
           core/tests/component_guards.py
           core/tests/expression_sites.py -v
+          core/tests/lookup_sites.py -v
+          core/tests/window_piece.py -v
           core/tests/loop_sites.py -v
           core/tests/shared_model.py -v
           core/tests/discover.py -v

@@ -9,14 +9,19 @@ pub struct Reads {
     pub names: BTreeSet<String>,
     pub(crate) delayed: BTreeMap<String, Arc<Deferred>>,
     pub(crate) counter: usize,
+    ordinary: bool,
 }
 
 impl Reads {
+    pub fn retain_ordinary(&mut self) {
+        self.ordinary = true;
+    }
+
     pub(crate) fn needs(&self, name: &str, simp: bool) -> bool {
         self.names.contains(name)
             || crate::arith::registered(name)
             || crate::compute::registered(name)
-            || simp && !self.delayed.contains_key(name)
+            || (simp || self.ordinary) && !self.delayed.contains_key(name)
     }
 }
 
@@ -33,6 +38,7 @@ impl super::Context {
             names: BTreeSet::new(),
             delayed: BTreeMap::new(),
             counter: crate::derive::counter(),
+            ordinary: false,
         };
         let mut remaining = 1usize << 20;
         for th in &self.simpset {
@@ -92,6 +98,10 @@ impl Facts {
             self.complete();
         }
         crate::replay::definition(name)
+    }
+
+    pub(crate) fn prepared(&self) -> bool {
+        !self.hidden.is_empty() || self.reads.borrow().is_some()
     }
 
     pub(crate) fn check(&self) -> crate::Res<()> {

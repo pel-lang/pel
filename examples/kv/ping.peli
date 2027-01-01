@@ -1,0 +1,11 @@
+spec fn spells_ping(data: &[u8], pos: usize) -> bool {
+    (data[pos] & 0xdf) == b'P' &&
+    (data[pos + 1] & 0xdf) == b'I' &&
+    (data[pos + 2] & 0xdf) == b'N' &&
+    (data[pos + 3] & 0xdf) == b'G'
+}
+
+fn ping(data: &[u8], pos: usize) -> bool
+    stack 0
+    requires pos <= data.len(), data.len() - pos >= 4
+    ensures result == spells_ping(data, pos);

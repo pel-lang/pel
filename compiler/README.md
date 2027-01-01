@@ -83,6 +83,30 @@ Static initializers may use other byte constants, ranges, lengths, indexing and 
 
 A generated unit keeps its own read-only data. Literal roots start at eight-byte boundaries. A constant subrange keeps the same alignment as a runtime slice of the same bytes, including through nested ranges. Equal byte sequences may share storage when their start offsets agree modulo eight. A body edit replaces the data with its unit. Changing a selected constant rebuilds the selection. Contracts and receiver declarations cannot refer to static byte views. A scalar computed in a constant initializer still projects as its value. The machine page and proposal commands refuse functions that use static byte storage directly or through another call. See `tests/literals.pel` for a hexadecimal formatter and binary field checks.
 
+### Comparing short byte strings
+
+A private, pure comparison can specialize at a call with a constant
+byte string of length one through eight. The compiler checks the
+length test, the iteration and every exit. For each fixed byte it
+computes which of the 256 possible input bytes the loop accepts. A
+masked comparison is available only if it represents that set exactly.
+The length check guards all loads, including overlapping loads for
+widths such as three or seven.
+
+A sequence of these tests on the same input can return a constant
+per match and a final default. Within each length the tests must agree
+on a mask. The first answer for a repeated key wins. For groups of six
+through 64 distinct keys the compiler searches for a collision-free
+index, first by extracting bits and then by trying a bounded set of
+multipliers. It compares the full key at the chosen slot so unknown
+inputs still get the default. Groups without a suitable table use a
+comparison tree. Keeping a call with `--keep-call` prevents the caller
+from replacing that call.
+
+The [mail indexer](../examples/mailidx) exercises the table path.
+Its proof depends on the linked instructions and data. It does not
+take the compiler's choice of mask, slot or multiplier on trust.
+
 ## Machine boundary
 
 Views enter as a pointer and a count of naturally aligned elements in valid storage with fewer than 2^63 bytes. A mutable view grants exclusive access. Inputs to public functions must satisfy their type and separation rules. A public entry takes `u8`, `u16` and `u32` from the low 8, 16 and 32 bits of each argument word. A `bool` uses the low byte, which must be 0 or 1. The entry discards the upper bits before checking any precondition. Private calls pass values already in their declared domains. A pair of words carries a fallible result. The program adapter maps nonzero status to process exit 1. I/O retries an interrupted transfer. The target is little-endian AArch64 with a 64-bit libc ABI. Use the host target or `--target aarch64-linux-gnu` and link an object on that system.

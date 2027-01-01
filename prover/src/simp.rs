@@ -154,19 +154,23 @@ pub fn fuel(n: u32) -> u32 {
 
 pub enum Rule {
     Ready(Compiled),
-    Apart(Apart),
+    Delayed(Delayed),
 }
 
-pub struct Apart {
-    left: Head,
-    right: Head,
+enum Guard {
+    Apart(Head, Head),
+    Apply(Head, Option<(usize, Head)>),
+}
+
+pub struct Delayed {
+    guard: Guard,
     source: Law,
     start: usize,
     compiled: OnceCell<Res<Vec<Compiled>>>,
 }
 
 enum Law {
-    Ready(Thm),
+    Ready(Equation),
     Missing(Rc<Cell<bool>>),
 }
 
@@ -246,7 +250,7 @@ impl Deferred {
         if source.concl().has_redex() {
             return None;
         }
-        let ((a, n), (b, m), variables) = Apart::heads(source)?;
+        let ((a, n), (b, m), variables) = Delayed::apart_heads(source)?;
         Some(Self {
             left: (a.to_string(), n),
             right: (b.to_string(), m),
@@ -260,9 +264,11 @@ impl Deferred {
     }
 
     fn rule(&self, missed: &Rc<Cell<bool>>) -> Rc<Rule> {
-        Rc::new(Rule::Apart(Apart {
-            left: (self.left.0.as_str().into(), self.left.1),
-            right: (self.right.0.as_str().into(), self.right.1),
+        Rc::new(Rule::Delayed(Delayed {
+            guard: Guard::Apart(
+                (self.left.0.as_str().into(), self.left.1),
+                (self.right.0.as_str().into(), self.right.1),
+            ),
             source: Law::Missing(missed.clone()),
             start: reserve_names(self.variables),
             compiled: OnceCell::new(),
@@ -270,18 +276,22 @@ impl Deferred {
     }
 }
 
-impl Apart {
-    fn heads(source: &Thm) -> Option<(Head, Head, usize)> {
-        let mut t = source.concl();
-        let mut count = 0;
-        while let Kind::App(q, f) = t.kind() {
-            if !is_const(q, "!") {
-                break;
-            }
-            let Kind::Abs(_, b) = f.kind() else { return None };
-            t = b;
-            count += 1;
+fn quantified(mut t: &Term) -> (&Term, usize) {
+    let mut count = 0;
+    while let Kind::App(q, f) = t.kind() {
+        if !is_const(q, "!") {
+            break;
         }
+        let Kind::Abs(_, b) = f.kind() else { break };
+        t = b;
+        count += 1;
+    }
+    (t, count)
+}
+
+impl Delayed {
+    fn apart_heads(source: &Thm) -> Option<(Head, Head, usize)> {
+        let (t, count) = quantified(source.concl());
         if count == 0 {
             return None;
         }
@@ -290,22 +300,62 @@ impl Apart {
         Some((head(x)?, head(y)?, count))
     }
 
-    fn of(source: &Thm) -> Option<Self> {
-        let (left, right, count) = Self::heads(source)?;
+    fn apart(source: &Thm) -> Option<Self> {
+        let (left, right, count) = Self::apart_heads(source)?;
         Some(Self {
-            left,
-            right,
-            source: Law::Ready(source.clone()),
+            guard: Guard::Apart(left, right),
+            source: Law::Ready(Equation::new(source.clone())),
             start: reserve_names(count),
             compiled: OnceCell::new(),
         })
     }
 
+    fn application(term: &Term) -> Option<(Guard, usize)> {
+        fn mark(t: &Term, variables: &mut [bool]) {
+            match t.kind() {
+                Kind::Bound(i) if (*i as usize) < variables.len() => variables[*i as usize] = true,
+                Kind::App(f, x) => {
+                    mark(f, variables);
+                    mark(x, variables);
+                }
+                _ => (),
+            }
+        }
+        let (body, count) = quantified(term);
+        if count == 0 {
+            return None;
+        }
+        let (left, right) = body.dest_eq()?;
+        let (op, arity) = shape(left);
+        let Kind::Const(name) = op.kind() else { return None };
+        let mut variables = vec![false; count];
+        mark(left, &mut variables);
+        if variables.contains(&false) || occurs(op, right) {
+            return None;
+        }
+        let mut at = left;
+        let arg = (0..arity).find_map(|n| {
+            let Kind::App(f, x) = at.kind() else { return None };
+            at = f;
+            Some((n, head(x)?))
+        });
+        Some((Guard::Apply((name.clone(), arity), arg), count))
+    }
+
+    fn fits(&self, mut t: &Term) -> bool {
+        let Guard::Apply(_, Some((n, expected))) = &self.guard else { return true };
+        for _ in 0..*n {
+            let Kind::App(f, _) = t.kind() else { return false };
+            t = f;
+        }
+        matches!(t.kind(), Kind::App(_, x) if head(x).as_ref() == Some(expected))
+    }
+
     fn compile(&self) -> Res<Vec<Compiled>> {
         let mut equation = match &self.source {
-            Law::Ready(source) => {
-                Interests::access(source, true);
-                Equation::new(source.clone())
+            Law::Ready(eq) => {
+                Interests::access(&eq.source, true);
+                eq.clone()
             }
             Law::Missing(missed) => {
                 missed.set(true);
@@ -488,6 +538,24 @@ fn abs_tyvars(t: &Term) -> bool {
     }
 }
 
+fn schedule(th: Equation, out: &mut Vec<Rc<Rule>>) -> Res<()> {
+    if let Some((l, r)) = dest_binary("/\\", &th.conclusion) {
+        schedule(th.clone().step(Step::Left, l), out)?;
+        return schedule(th.step(Step::Right, r), out);
+    }
+    if let Some((guard, count)) = Delayed::application(&th.conclusion) {
+        out.push(Rc::new(Rule::Delayed(Delayed {
+            guard,
+            source: Law::Ready(th),
+            start: reserve_names(count),
+            compiled: OnceCell::new(),
+        })));
+        Ok(())
+    } else {
+        rules_into(th, vec![], vec![], &mut |r| out.push(Rc::new(Rule::Ready(r))))
+    }
+}
+
 fn rules_into(th: Equation, vars: Vec<Term>, conds: Vec<Term>, out: &mut dyn FnMut(Compiled)) -> Res<()> {
     let c = th.conclusion.clone();
     if let Some((x, body)) = open_quant("!", &c) {
@@ -644,7 +712,7 @@ impl Bucket {
             for &i in &self.indices {
                 let key = match all[i].as_ref() {
                     Rule::Ready(rule) => rule.args.first().and_then(Arg::head),
-                    Rule::Apart(_) => None,
+                    Rule::Delayed(_) => None,
                 };
                 match key {
                     Some(key) => b.by.entry(key).or_default().push(i),
@@ -681,10 +749,15 @@ impl RuleSet {
         for (i, rule) in all.iter().enumerate() {
             let rule = match rule.as_ref() {
                 Rule::Ready(rule) => rule,
-                Rule::Apart(pair) => {
-                    pairs.entry((pair.left.clone(), pair.right.clone())).or_default().push(i);
-                    if pair.left != pair.right {
-                        pairs.entry((pair.right.clone(), pair.left.clone())).or_default().push(i);
+                Rule::Delayed(law) => {
+                    match &law.guard {
+                        Guard::Apart(left, right) => {
+                            pairs.entry((left.clone(), right.clone())).or_default().push(i);
+                            if left != right {
+                                pairs.entry((right.clone(), left.clone())).or_default().push(i);
+                            }
+                        }
+                        Guard::Apply(key, _) => by.entry(key.clone()).or_default().indices.push(i),
                     }
                     continue;
                 }
@@ -835,6 +908,10 @@ impl Simp {
     }
 
     pub fn rules(thms: &[Thm]) -> Res<Vec<Rc<Rule>>> {
+        Self::compile(thms, false)
+    }
+
+    fn compile(thms: &[Thm], prepared: bool) -> Res<Vec<Rc<Rule>>> {
         let mut all = vec![];
         for t in thms {
             if !t.hyps().is_empty() {
@@ -859,8 +936,9 @@ impl Simp {
             }
             let mut own = vec![];
             let normal = beta_rule(t)?;
-            match Apart::of(&normal) {
-                Some(pair) => own.push(Rc::new(Rule::Apart(pair))),
+            match Delayed::apart(&normal) {
+                Some(pair) => own.push(Rc::new(Rule::Delayed(pair))),
+                None if prepared => schedule(Equation::new(normal), &mut own)?,
                 None => rules_into(Equation::new(normal), vec![], vec![], &mut |r| own.push(Rc::new(Rule::Ready(r))))?,
             }
             all.extend_from_slice(&own);
@@ -873,20 +951,21 @@ impl Simp {
         mut thms: &[Thm],
         deferred: &[(usize, std::sync::Arc<Deferred>)],
         missed: &Rc<Cell<bool>>,
+        prepared: bool,
     ) -> Res<Rc<RuleSet>> {
         if deferred.is_empty() {
-            return Ok(Rc::new(RuleSet::new(Self::rules(thms)?, None)));
+            return Ok(Rc::new(RuleSet::new(Self::compile(thms, prepared)?, None)));
         }
         let mut all = Vec::with_capacity(thms.len() + deferred.len());
         for (older, law) in deferred.iter().rev() {
             let (next, tail) = thms.split_at(thms.len() - older);
             if !next.is_empty() {
-                all.extend(Self::rules(next)?);
+                all.extend(Self::compile(next, prepared)?);
             }
             all.push(law.rule(missed));
             thms = tail;
         }
-        all.extend(Self::rules(thms)?);
+        all.extend(Self::compile(thms, prepared)?);
         Ok(Rc::new(RuleSet::new(all, None)))
     }
 
@@ -1163,8 +1242,11 @@ impl Simp {
                             return Ok(Some(th));
                         }
                     }
-                    Rule::Apart(pair) => {
-                        let rules = pair.compiled.get_or_init(|| pair.compile()).as_ref().map_err(Clone::clone)?;
+                    Rule::Delayed(law) => {
+                        if !law.fits(t) {
+                            continue;
+                        }
+                        let rules = law.compiled.get_or_init(|| law.compile()).as_ref().map_err(Clone::clone)?;
                         for rule in rules {
                             if let Some(th) = self.rewrite(rule, t)? {
                                 return Ok(Some(th));
@@ -1314,7 +1396,7 @@ mod tests {
         let rules = Simp::rules(std::slice::from_ref(&source))?;
         assert_eq!(counter(), before + 2);
         let [rule] = rules.as_slice() else { panic!() };
-        let Rule::Apart(pair) = rule.as_ref() else { panic!() };
+        let Rule::Delayed(pair) = rule.as_ref() else { panic!() };
         let s = Simp::over(&[], &rules)?;
         let other = term("(T /\\ ~T) = (T /\\ ~F)")?;
         assert_eq!(rhs(&s.conv(&other)?)?, other);
@@ -1335,8 +1417,55 @@ mod tests {
         let prior = Simp::over(&[local.clone()], &rules)?.conv(&term("(T /\\ ~T) = (F \\/ ~F)")?)?;
         assert_eq!(prior.hyps(), &[local.concl().clone()]);
         assert_eq!(rhs(&prior)?, term("T")?);
-        assert!(Apart::of(&assumed("!p. ~(p = F)")).is_none());
-        assert!(Apart::of(&assumed("!p. p = T")).is_none());
+        assert!(Delayed::apart(&assumed("!p. ~(p = F)")).is_none());
+        assert!(Delayed::apart(&assumed("!p. p = T")).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn quantified_equations_open_only_at_their_heads_and_keep_rule_order() -> Res<()> {
+        let left = gen_free(&taut(&term("(p /\\ T) = p")?)?)?;
+        let right = gen_free(&taut(&term("(q \\/ F) = q")?)?)?;
+        let both = conj(&left, &right)?;
+        let before = counter();
+        let rules = Simp::compile(std::slice::from_ref(&both), true)?;
+        assert_eq!(counter(), before + 2);
+        let opened = || rules.iter().map(|r| match r.as_ref() {
+            Rule::Delayed(law) => law.compiled.get().is_some(),
+            Rule::Ready(_) => panic!(),
+        }).collect::<Vec<_>>();
+        let s = Simp::over(&[], &rules)?;
+        assert_eq!(opened(), [false, false]);
+        let a = term("F /\\ T")?;
+        let b = term("T \\/ F")?;
+        let unmatched = term("F /\\ F")?;
+        assert_eq!(rhs(&s.conv(&unmatched)?)?, unmatched);
+        assert_eq!(opened(), [false, false]);
+        let prior = assumed("(F /\\ T) = T");
+        let first = Simp::over(std::slice::from_ref(&prior), &rules)?.conv(&a)?;
+        assert_eq!(first.hyps(), &[prior.concl().clone()]);
+        assert_eq!(opened(), [false, false]);
+        let second = s.conv(&b)?;
+        assert_eq!(opened(), [false, true]);
+        let first = s.conv(&a)?;
+        assert_eq!(opened(), [true, true]);
+        let mut eager = Simp::new(&[])?;
+        eager.add(&both)?;
+        assert_eq!(eager.conv(&a)?.statement(), first.statement());
+        assert_eq!(eager.conv(&b)?.statement(), second.statement());
+        Ok(())
+    }
+
+    #[test]
+    fn equations_that_might_reverse_or_repeat_their_head_stay_eager() -> Res<()> {
+        for text in [
+            "!p q. (p /\\ T) = q",
+            "!p q. (p /\\ q) = (q /\\ p)",
+            "!p. p = (p \\/ F)",
+            "!q. (!p. p ==> q) = q",
+        ] {
+            assert!(Delayed::application(&term(text)?).is_none(), "{text}");
+        }
         Ok(())
     }
 
@@ -1348,7 +1477,7 @@ mod tests {
         let input = term("(T /\\ ~T) = (F \\/ ~F)")?;
         let other = term("(T /\\ ~T) = (T /\\ ~F)")?;
         let missed = Rc::new(Cell::new(false));
-        let first = Simp::defaults(std::slice::from_ref(&prior), &[(0, law.clone())], &missed)?;
+        let first = Simp::defaults(std::slice::from_ref(&prior), &[(0, law.clone())], &missed, true)?;
         let fast = Simp::based(&[], &first)?;
         assert_eq!(rhs(&fast.conv(&other)?)?, other);
         assert_eq!(rhs(&fast.conv(&input)?)?, term("T")?);
@@ -1356,7 +1485,7 @@ mod tests {
         for input in [input, term("(F \\/ ~F) = (T /\\ ~T)")?] {
             let missed = Rc::new(Cell::new(false));
             let guarded =
-                Simp::defaults(std::slice::from_ref(&prior), &[(1, law.clone())], &missed)?;
+                Simp::defaults(std::slice::from_ref(&prior), &[(1, law.clone())], &missed, true)?;
             let fast = Simp::based(&[], &guarded)?;
             assert!(fast.conv(&input).is_err());
             assert!(missed.get());
@@ -1389,7 +1518,7 @@ mod tests {
         let simp = Simp::over(&[], &rules).unwrap();
         let rules = rules.iter().map(|r| match r.as_ref() {
             Rule::Ready(rule) => rule,
-            Rule::Apart(_) => panic!(),
+            Rule::Delayed(_) => panic!(),
         }).collect::<Vec<_>>();
         assert!(rules.iter().all(|r| r.proof.get().is_none()));
         let eq = simp.conv(&term("F /\\ T").unwrap()).unwrap();

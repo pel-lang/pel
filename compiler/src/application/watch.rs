@@ -70,7 +70,7 @@ impl Program {
             let host = unit.inspect(graph, listing)?;
             if let Some(build) = &self.build {
                 let part = unit.folder(&build.folder, request)?;
-                let locals = Locals::select(unit, request, graph);
+                let locals = Locals::select(unit, request, graph, &build.keep_calls);
                 if let Some(host) = host {
                     host.save(&project, graph, &part, build.linux)?;
                     for (i, path) in build.hosts.iter().enumerate() {
@@ -103,6 +103,11 @@ impl Program {
                 if matches!(unit, Unit::Program) {
                     let select = |name: &str| {
                         if let Some((id, label)) = locals.0.get(name) {
+                            if graph.graphs[*id].local_entry().is_none() {
+                                return Err(format!(
+                                    "no independent declaration for local predicate '{name}'"
+                                ));
+                            }
                             return Ok((*id, label.as_str()));
                         }
                         if name.contains('.') {

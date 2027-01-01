@@ -104,7 +104,144 @@ def mask(size=64, spec=MARKS):
     return page
 
 
+PACKED_READ = [0xB86B68D8, 0x9200DB16, 0xD282C839, 0xF2A64E39, 0xEB16033F, 0x1A9F07FB]
+
+
+def packed(index="at", bits=32, mask="0x7f7f7f7f7f7f7f7f", literal="0x32711641", *, equal=False):
+    parameters = [("chunk", "&[u8]")]
+    if index == "at":
+        parameters.append((index, "usize"))
+        bounds = ["chunk.len() - at >= 4", "at <= chunk.len()"]
+    else:
+        bounds = [f"chunk.len() >= {index + bits // 8}"]
+    expr = f"(chunk[{index}: le u{bits}] & {mask})"
+    page = indexed(parameters, f"{expr} != {literal} ==> result == {str(not equal).lower()}",
+                   f"{expr} == {literal} ==> result == {str(equal).lower()}", results=("bool",))
+    page.requires = bounds
+    return page
+
+
+BYTE_TESTS = r"""spec fn selected(buf: &[u8], p: usize) -> bool {
+    (buf[p] & 0x7f) == b'A' &&
+    (buf[p + 1] & 127) == b'\x16' &&
+    (buf[p+2] & 0x7f) == 113 &&
+    (buf[p+3] & 0x7f) == b'2'
+}"""
+
+
+def bytewise(text=BYTE_TESTS):
+    page = packed()
+    page.ensures = ["result == selected(chunk, at)"]
+    page.row["definitions"] = [dict(name="selected", kind="spec", text=text)]
+    return page
+
+
 class ExpressionSites(unittest.TestCase):
+    def test_bytewise_conjunction_matches_the_loaded_little_endian_bytes(self):
+        words = [*PACKED_READ[:-1], 0x1A9F17FB]
+        for platform, file, prefix in FORMATS:
+            with self.subTest(platform=platform):
+                program = file([(prefix + "read", code([0, *words, 0]))])
+                page = bytewise()
+                self.assertEqual(proposals(program, page), proposals(program, packed(equal=True)))
+                site, = proposals(program, page)
+                self.assertEqual(site["inputs"], [6, None, 11])
+                Site.select(program, page, json.dumps(site).encode())
+                page.parameters.reverse()
+                self.assertEqual(proposals(program, page), [dict(site, inputs=[11, 6, None])])
+        self.assertEqual(matches(bytewise(), PACKED_READ), [])
+        self.assertEqual(matches(packed(mask="0x7f7f7f7f", equal=True), words), [])
+
+    def test_bytewise_fixed_offset_and_distinct_masks(self):
+        words = [0x78407263, 0x92402C63, 0xF102B07F, 0x9A9F17E0]
+        text = """spec fn selected(buf: &[u8]) -> bool {
+            (buf[7] & 255) == 172 && (buf[8] & 0x0f) == 0
+        }"""
+        page = packed(7, 16)
+        page.ensures = ["result == selected(chunk)"]
+        page.row["definitions"] = [dict(name="selected", kind="spec", text=text)]
+        self.assertEqual(matches(page, words), [(0, 16, [19, None], 0)])
+        for old, new in (("[8]", "[7]"), ("0x0f", "0xf0"), ("172", "173"), ("255", "511")):
+            page.row["definitions"][0]["text"] = text.replace(old, new)
+            self.assertEqual(matches(page, words), [], old)
+
+    def test_bytewise_comparison_requires_exact_arguments_bounds_and_fields(self):
+        words = [*PACKED_READ[:-1], 0x1A9F17FB]
+        for old, new in (("b'A'", "b'B'"), ("127", "126"), ("113", "256"), ("0x7f", "0xff"),
+                         ("p+2", "p+1"), ("p+3", "p+4"), ("buf[p]", "other[p]"), ("&&", "||"),
+                         ("& 127", "| 127"), ("== 113", "!= 113"), ("selected", "other")):
+            self.assertEqual(matches(bytewise(BYTE_TESTS.replace(old, new)), words), [], old)
+        for clause in ("result == selected(chunk, 0)", "result == other(chunk, at)",
+                       "result == selected(chunk, at + 1)", "result == selected(chunk)"):
+            page = bytewise()
+            page.ensures = [clause]
+            self.assertEqual(matches(page, words), [], clause)
+        page = bytewise()
+        page.requires[0] = "chunk.len() - at >= 3"
+        self.assertEqual(matches(page, words), [])
+        page = bytewise()
+        page.row["definitions"] *= 2
+        self.assertEqual(matches(page, words), [])
+
+    def test_masked_packed_comparison_binds_each_live_input_and_written_register(self):
+        for platform, file, prefix in FORMATS:
+            with self.subTest(platform=platform):
+                program = file([(prefix + "read", code([0, *PACKED_READ, 0]))])
+                page = packed()
+                site, = proposals(program, page)
+                self.assertEqual(site, dict(symbol="read", offset=4, bytes=24, inputs=[6, None, 11], output=27,
+                                            program=hashlib.sha256(program).hexdigest(), clobbers=[22, 24, 25, 27]))
+                Site.select(program, page, json.dumps(site).encode())
+                page.parameters.reverse()
+                self.assertEqual(proposals(program, page), [dict(site, inputs=[11, 6, None])])
+
+    def test_masked_packed_comparison_fixed_byte_offsets_and_literals(self):
+        wide = [0xF9400821, 0x92009C21, 0xD28000A3, 0xF2A00023, 0xF2C00063, 0xF2E00083, 0xEB03003F, 0x9A9F17E1]
+        tail = [0x78407263, 0x92402C63, 0xF102B07F, 0x9A9F17E0]
+        half = [0x79400800, 0x12001C00, 0x71000C1F, 0x1A9F17E2]
+        body = wide + tail + half
+        negative = [0xF9400000, 0x927CEC00, 0x928003E2, 0xEB02001F, 0x9A9F17E0]
+        page = packed(16, 64, "0x00ff00ff00ff00ff", "0x0004000300010005", equal=True)
+        self.assertEqual(matches(page, body), [(0, 32, [1, None], 1)])
+        self.assertEqual(matches(packed(7, 16, 4095, 172, equal=True), body), [(32, 16, [19, None], 0)])
+        self.assertEqual(matches(packed(4, 16, 255, 3, equal=True), body), [(48, 16, [0, None], 2)])
+        self.assertEqual(matches(packed(7, 16, 4095, 171, equal=True), body), [])
+        self.assertEqual(matches(packed(2, 16, 255, 3, equal=True), body), [])
+        inverted = packed(0, 64, "0xfffffffffffffff0", "0xffffffffffffffe0", equal=True)
+        self.assertEqual(matches(inverted, negative), [(0, 20, [0, None], 0)])
+        page.requires = ["chunk.len() >= 23"]
+        self.assertEqual(matches(page, body), [])
+
+    def test_masked_packed_comparison_needs_both_arms_and_the_full_mask(self):
+        for page in (packed(mask="0x7f7f7f7f"), packed(equal=True), packed(bits=16), packed(index=0)):
+            self.assertEqual(matches(page, PACKED_READ), [])
+        for old, new in (("at:", "j:"), ("le", "be"), ("u32", "u16"), ("&", "|"), ("== 0x", "!= 0x"),
+                         ("false", "true"), ("1641", "1642"), ("chunk", "other")):
+            page = packed()
+            page.ensures = [page.ensures[0], page.ensures[1].replace(old, new)]
+            self.assertEqual(matches(page, PACKED_READ), [], old)
+        for bounds in ([], ["at <= chunk.len()"], ["chunk.len() - at >= 4"],
+                       ["at <= chunk.len()", "chunk.len() - at >= 3"]):
+            page = packed()
+            page.requires = bounds
+            self.assertEqual(matches(page, PACKED_READ), [])
+
+    def test_masked_packed_comparison_rejects_partial_ranges_and_stale_operands(self):
+        page = packed()
+        for i in range(len(PACKED_READ)):
+            self.assertEqual(matches(page, PACKED_READ[:i] + PACKED_READ[i + 1:]), [])
+        for i, bit in ((0, 12), (0, 22), (0, 30), (1, 5), (1, 16), (1, 31), (2, 0), (2, 5),
+                       (3, 5), (3, 21), (3, 31), (4, 16), (4, 31), (5, 5), (5, 12)):
+            changed = PACKED_READ.copy()
+            changed[i] ^= 1 << bit
+            self.assertEqual(matches(page, changed), [], (i, bit))
+        for i, offset, reg in ((0, 16, 6), (0, 5, 31), (1, 0, 17), (2, 0, 22), (3, 0, 22), (5, 0, 29)):
+            changed = PACKED_READ.copy()
+            changed[i] = changed[i] & ~(31 << offset) | reg << offset
+            self.assertEqual(matches(page, changed), [])
+        for extra in (0xD503201F, 0xD2800019, 0xF2A64E39, 0xF2C00019, compare(2, 3)):
+            self.assertEqual(matches(page, PACKED_READ[:4] + [extra] + PACKED_READ[4:]), [])
+
     def test_packed_byte_predicate_finds_both_widths_and_binds_the_registers(self):
         short = mask(16, MARKS.replace("165", "255"))
         short.parameters.reverse()

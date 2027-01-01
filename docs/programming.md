@@ -697,6 +697,33 @@ to review the individual mappings. A proof assumes the declared inputs
 in the proposed registers. It leaves open what those registers hold when
 the program reaches that instruction.
 
+### Recognizing a command
+
+The [mail indexer](../examples/mailidx/main.pel) compares a byte slice
+with a list of names and returns the number of the first match. The
+function treats `mail`, `MAIL` and `MaIL` alike. It returns zero for an
+unknown name. Pel can turn the comparisons into a single read of the
+command and a lookup in a read-only table.
+
+[The declaration](../examples/mailidx/classify.peli) gives the answers
+in source order. It uses `data[pos: le u32] & 0xdfdfdfdf` to describe
+the four bytes being classified. It says nothing about the slot count,
+the index calculation or the location of the table. You can keep the
+same declaration when the compiler changes any of them.
+
+Follow the [example](../examples/mailidx/README.md) to find the range
+with `pel sites --expressions`. Review the input registers, the output
+and any extra clobbers. A `lookup` entry names the table and gives its
+size in bytes. Check one such range at a time. The current producer
+handles a 32-bit key, or a one-, two- or four-byte read with an optional
+mask, and eight-byte entries containing a key and a result.
+
+The proof starts at the selected instructions. For the four-byte case
+you must have four readable bytes at the given position. The proof
+checks the address calculation and the answer for every possible key,
+including a miss that maps to an occupied slot. It leaves the caller's
+choice of command length open.
+
 ### Counting bytes in a vector loop
 
 The [line indexer](../examples/location/main.pel) counts one line plus

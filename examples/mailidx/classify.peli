@@ -1,0 +1,24 @@
+spec fn command(word: usize) -> usize {
+    if word == b"MAIL" { 1 }
+    else if word == b"RCPT" { 2 }
+    else if word == b"DATA" { 3 }
+    else if word == b"EHLO" { 4 }
+    else if word == b"HELO" { 5 }
+    else if word == b"QUIT" { 6 }
+    else if word == b"RSET" { 7 }
+    else if word == b"NOOP" { 8 }
+    else if word == b"AUTH" { 9 }
+    else if word == b"BDAT" { 11 }
+    else if word == b"VRFY" { 12 }
+    else if word == b"EXPN" { 13 }
+    else if word == b"HELP" { 14 }
+    else if word == b"ETRN" { 15 }
+    else if word == b"ATRN" { 16 }
+    else if word == b"BURL" { 17 }
+    else { 0 }
+}
+
+fn classify(data: &[u8], pos: usize) -> usize
+    stack 0
+    requires pos <= data.len(), data.len() - pos >= 4
+    ensures result == command(data[pos: le u32] & 0xdfdfdfdf);

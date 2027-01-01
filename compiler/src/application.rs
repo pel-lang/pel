@@ -180,7 +180,7 @@ fn target(name: &str) -> Result<bool, String> {
 struct Locals(BTreeMap<String, (usize, String)>);
 
 impl Locals {
-    fn select(unit: Unit, request: &Snapshot, graph: &Module) -> Self {
+    fn select(unit: Unit, request: &Snapshot, graph: &Module, keep: &[String]) -> Self {
         if !matches!(unit, Unit::Program) {
             return Self::default();
         }
@@ -190,12 +190,7 @@ impl Locals {
             .iter()
             .enumerate()
             .filter(|(i, _)| live[*i])
-            .filter_map(|(i, g)| {
-                Some((
-                    g.symbol().strip_prefix("pel_local.")?,
-                    (i, g.local_entry()?),
-                ))
-            })
+            .filter_map(|(i, g)| Some((g.symbol().strip_prefix("pel_local.")?, i)))
             .collect::<BTreeMap<_, _>>();
         Self(
             request
@@ -203,8 +198,15 @@ impl Locals {
                 .iter()
                 .filter(|b| !b.record && !b.constant)
                 .filter_map(|b| {
-                    let entry = entries.remove(b.resolved.as_str())?;
-                    Some((format!("{}.{}", b.module, b.name), entry))
+                    let id = entries.remove(b.resolved.as_str())?;
+                    let source = format!("{}.{}", b.module, b.name);
+                    let function = &graph.graphs[id];
+                    let label = if keep.contains(&source) {
+                        function.retained_entry()?
+                    } else {
+                        function.local_entry()?
+                    };
+                    Some((source, (id, label)))
                 })
                 .collect(),
         )
@@ -482,7 +484,7 @@ impl Settings {
             if let Some(host) = host {
                 host.save(project, &graph, folder, self.linux)?;
             }
-            let locals = Locals::select(unit, request, &graph);
+            let locals = Locals::select(unit, request, &graph, &self.keep_calls);
             let keep = if matches!(unit, Unit::Program) {
                 locals.calls(&graph, &self.keep_calls)?
             } else {

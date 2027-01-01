@@ -13,6 +13,10 @@ from verify import ROOT, Rejected
 RULES = ROOT / "core/proof"
 
 
+def prelude():
+    return (RULES / "pipeline.thy").read_bytes() + b"\n" + (RULES / "layout.thy").read_bytes()
+
+
 @dataclass(frozen=True)
 class Region:
     name: str
@@ -304,7 +308,7 @@ qed
     def statement(self, compiler, text):
         goal = prefix_map.requested(compiler, text)
         count, _ = prefix_map.rank(goal, "policy_")
-        definitions = (RULES / "pipeline.thy").read_bytes()
+        definitions = prelude()
         if self.frame_bytes:
             definitions += b"\n" + (RULES / "setup.thy").read_bytes()
         statement = goal.encode() + definitions + self.law(count).encode()
@@ -314,7 +318,7 @@ qed
             flow = prefix_map.forwarding(left, right, goal)
             imports = left + right + self.images()
             script = flow + self.code()
-            parts = ("packing", "pass_input", "run_call", "run_pass", "run_pair")
+            parts = ("packing", "pass_input", "run_call", "run_pass", "join_layout", "run_pair")
             if self.setup:
                 script += self.setup.theorem(self)
                 parts += ("run_setup",)

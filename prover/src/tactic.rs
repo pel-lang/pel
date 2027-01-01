@@ -1819,6 +1819,10 @@ impl Context {
         Ok(th)
     }
 
+    pub(crate) fn resident_rules(&self) -> (&[Thm], usize) {
+        (&self.simpset, self.deferred.len())
+    }
+
     pub(crate) fn simp_rules(&self) -> &[Thm] {
         if !self.deferred.is_empty() {
             self.thms.complete();
@@ -1840,7 +1844,7 @@ impl Context {
         if let Some(base) = self.base.get() {
             return Ok(base.clone());
         }
-        let base = Simp::defaults(&self.simpset, &self.deferred, &self.thms.missed)?;
+        let base = Simp::defaults(&self.simpset, &self.deferred, &self.thms.missed, self.thms.prepared())?;
         Ok(self.base.get_or_init(|| base).clone())
     }
 

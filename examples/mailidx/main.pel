@@ -1,0 +1,104 @@
+use file: open_file, read_file;
+use io: IO_BLOCK, write_all;
+use process: argument, argument_count;
+
+const INCOMPLETE: usize = 1001;
+
+fn matches(word: &[u8], name: &[u8]) -> bool {
+    if word.len() != name.len() { return false; }
+    for i in 0..name.len() {
+        if (word[i] | 32) != name[i] { return false; }
+    }
+    return true;
+}
+
+fn command(word: &[u8]) -> usize {
+    if matches(word, "mail") { return 1; }
+    if matches(word, "rcpt") { return 2; }
+    if matches(word, "data") { return 3; }
+    if matches(word, "ehlo") { return 4; }
+    if matches(word, "helo") { return 5; }
+    if matches(word, "quit") { return 6; }
+    if matches(word, "rset") { return 7; }
+    if matches(word, "noop") { return 8; }
+    if matches(word, "auth") { return 9; }
+    if matches(word, "starttls") { return 10; }
+    if matches(word, "bdat") { return 11; }
+    if matches(word, "vrfy") { return 12; }
+    if matches(word, "expn") { return 13; }
+    if matches(word, "help") { return 14; }
+    if matches(word, "etrn") { return 15; }
+    if matches(word, "atrn") { return 16; }
+    if matches(word, "burl") { return 17; }
+    if matches(word, "xclient") { return 18; }
+    if matches(word, "xforward") { return 19; }
+    return 0;
+}
+
+fn label(word: &[u8], reply: usize) -> usize {
+    let id = command(word);
+    if reply < 200 || reply > 599 { return id; }
+    return (reply / 100) * 32 + id;
+}
+
+fn consume(block: &mut [u8]) -> (usize, error) with io {
+    let mut pos = 0;
+    let mut count = 0;
+    while block.len() - pos >= 3 {
+        let start = pos + 3;
+        let end = start + block[pos];
+        if end > block.len() { break; }
+        let code = block[pos + 1: be u16];
+        let event = label(block[start..end], code);
+        block[count] = event;
+        count = count + 1;
+        pos = end;
+    }
+    write_all(1, block[..count])?;
+    let left = block.len() - pos;
+    for i in 0..left {
+        block[i] = block[pos + i];
+    }
+    return (left, 0);
+}
+
+fn finish(left: usize) -> error {
+    if left != 0 { return INCOMPLETE; }
+    return 0;
+}
+
+fn index_log() -> error with io {
+    let mut block = allocate[u8](IO_BLOCK)?;
+    let mut left = 0;
+    if argument_count() == 1 {
+        let path = argument(0)?;
+        if path.len() != 1 || path[0] != 45 {
+            using input = open_file(path)?;
+            while true {
+                let n = read_file(input, block[left..])?;
+                if n == 0 { return finish(left); }
+                left = consume(block[..left + n])?;
+            }
+        }
+    }
+    while true {
+        let n = read(0, block[left..])?;
+        if n == 0 { return finish(left); }
+        left = consume(block[..left + n])?;
+    }
+}
+
+fn main() -> error with io {
+    if argument_count() > 1 {
+        write_all(2, "usage: mailidx [FILE|-]\n")?;
+        return 22;
+    }
+    match try index_log() {
+        ok { return 0; }
+        error(code) {
+            if code == INCOMPLETE { write_all(2, "mailidx: incomplete record\n")?; }
+            else { write_all(2, "mailidx: I/O error\n")?; }
+            return code;
+        }
+    }
+}

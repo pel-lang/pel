@@ -34,6 +34,23 @@ def group(program, sites):
     return [dict(entry, offset=at[0]) if len(at) == 1 else dict(entry, offsets=at) for entry, at in entries]
 
 
+def typed(compiler, text, count):
+    page, = compiler.render(("policy.thy",), "window-page", text, OUTPUT)
+    rules = page.decode("ascii")
+    effect = r"(\r h t. T) wanted" if count == 1 else r"shown (\r h answer after. T)"
+    checks = re.findall(r"^define (obligation_input_\d+) = ", rules, re.MULTILINE)
+    if checks != [f"obligation_input_{i}" for i in range(len(checks))]:
+        raise Rejected("expected consecutively numbered input obligations")
+    requirements = " /\\ ".join(["available", *checks])
+    if not {
+        r"define available = ?r h. asked (\i. T) (\i. T) r h;",
+        f"define callable = {requirements};",
+        rf"define policy image = callable /\ viable asked /\ covered 18 asked {effect} 0 image;",
+    }.issubset(rules.splitlines()):
+        raise Rejected("expected an ordinary stackless declaration with one or two word results")
+    return rules, len(checks)
+
+
 def parameters(page):
     if page.stack != "0" or page.releases or page.acts or page.tables or page.ghosts or page.cleared:
         raise Rejected("use a read-only declaration with stack 0 and no effects")
@@ -80,6 +97,9 @@ class Site:
             info = json.loads(data.decode("ascii"), object_pairs_hook=unique)
         except (ValueError, RecursionError):
             raise Rejected("expected one small JSON object with distinct site fields") from None
+        has_table = isinstance(info, dict) and "lookup" in info
+        if has_table:
+            target = info.pop("lookup")
         repeated = isinstance(info, dict) and "offsets" in info
         fields = {"symbol", "offsets" if repeated else "offset", "bytes", "inputs", "output", "program"}
         if not isinstance(info, dict) or info.keys() not in (fields, fields | {"clobbers"}):
@@ -135,30 +155,23 @@ class Site:
         placement = component.match(program, symbol, image)
         if page.macos and placement["platform"] != "macos-arm64":
             raise Rejected("this declaration requires macOS")
-        return cls(symbol, tuple(offsets), size, tuple(inputs), outputs, image, placement, guide, tuple(clobbers))
+        site = cls(symbol, tuple(offsets), size, tuple(inputs), outputs, image, placement, guide, tuple(clobbers))
+        if has_table:
+            from author.lookup import Lookup
+
+            return Lookup.select_table(program, page, site, target)
+        return site
 
     def link(self, program):
         return ["--linked", program, self.symbol], dict(Symbol=self.symbol)
 
     def statement(self, compiler, text):
-        page, = compiler.render(("policy.thy",), "window-page", text, OUTPUT)
-        rules = page.decode("ascii")
-        effect = r"(\r h t. T) wanted" if len(self.outputs) == 1 else r"shown (\r h answer after. T)"
-        checks = re.findall(r"^define (obligation_input_\d+) = ", rules, re.MULTILINE)
-        if checks != [f"obligation_input_{i}" for i in range(len(checks))]:
-            raise Rejected("expected consecutively numbered input obligations")
-        requirements = " /\\ ".join(["available", *checks])
-        if not {
-            r"define available = ?r h. asked (\i. T) (\i. T) r h;",
-            f"define callable = {requirements};",
-            rf"define policy image = callable /\ viable asked /\ covered 18 asked {effect} 0 image;",
-        }.issubset(rules.splitlines()):
-            raise Rejected("expected an ordinary stackless declaration with one or two word results")
+        rules, checks = typed(compiler, text, len(self.outputs))
         renamed = re.sub(r"\b(asked|wanted)\b", lambda m: "admitted" if m[0] == "asked" else "agreed", rules)
         source = declaration(renamed, self.offsets, self.size, self.inputs, self.outputs, self.clobbers, bool(checks))
 
         def submit(prover, model, policy, package):
-            return self.produce(compiler, text, prover, model, policy, package, len(checks))
+            return self.produce(compiler, text, prover, model, policy, package, checks)
 
         return source.encode("ascii"), submit
 

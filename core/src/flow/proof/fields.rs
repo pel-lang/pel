@@ -187,7 +187,15 @@ impl<'a> ByteFacts<'a> {
         }
     }
 
-    pub(super) fn observe(&mut self, writer: &mut Writer, x: Term) {
+    pub(super) fn observe(&mut self, writer: &mut Writer, value: Term) {
+        let (x, mask) = match writer.flow.node(value) {
+            Node::Bits(op @ (Logic::And | Logic::Or | Logic::Xor), a, b)
+                if writer.flow.number(b).is_some() =>
+            {
+                (a, Some((op, b)))
+            }
+            _ => (value, None),
+        };
         if writer.code.flat.is_empty() || !matches!(writer.flow.node(x), Node::Bits(Logic::Or, ..))
         {
             return;
@@ -225,5 +233,16 @@ impl<'a> ByteFacts<'a> {
             .to_mut()
             .claims
             .extend([equality.into(), bound.into()]);
+        if let Some((op, b)) = mask {
+            let Some(&masked) = writer.flow.ids.get(&Node::Bits(op, target, b)) else {
+                return;
+            };
+            let fact = Fact(value, Cmp::Eq, masked);
+            let text = writer.flow.state(fact, &plain);
+            writer.line(format!(
+                r#"have word "{text}" {{ have field "{equal}" {{ assumption }}; rewrite [field] }}"#
+            ));
+            self.facts.to_mut().claims.push(fact.into());
+        }
     }
 }

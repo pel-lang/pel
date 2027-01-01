@@ -95,7 +95,7 @@ impl Script {
         let goals = crate::request::var("PEL_GOALS").is_ok();
         let skips = crate::request::var("PEL_SKIP_FAILED").is_ok();
         while p.peek().is_some() {
-            if !p.at("theorem") {
+            if !p.at("theorem") && !p.at("define") {
                 self.ctx.thms.complete();
             }
             self.ctx.thms.check()?;
