@@ -108,7 +108,16 @@ impl Job {
             }
             args = rest;
         }
-        let [file, save, library, export, proof, names @ ..] = args else {
+        let [file, tail @ ..] = args else {
+            return None;
+        };
+        let compact = self.cache.shelf.is_some();
+        let tail = match tail {
+            [flag, rest @ ..] if compact && flag == "--compact" => rest,
+            _ if compact => return None,
+            _ => tail,
+        };
+        let [save, library, export, proof, names @ ..] = tail else {
             return None;
         };
         if save != "--save"
@@ -124,12 +133,13 @@ impl Job {
         }
         let text = std::fs::read_to_string(file).ok()?;
         if let [name] = names {
-            return (name.len() + text.len() <= 64 << 10
+            let start = text.trim_start();
+            return ((compact || name.len() + text.len() <= 64 << 10)
                 && !name.starts_with('-')
-                && text.trim_start().starts_with("theorem "))
+                && (start.starts_with("theorem ") || compact && start.starts_with("define ")))
             .then(|| (text, Some(name.clone())));
         }
-        if !names.is_empty() {
+        if compact || !names.is_empty() {
             return None;
         }
         let mut start = true;
@@ -215,7 +225,7 @@ impl Pending {
                 };
                 let _observation = source
                     .as_ref()
-                    .filter(|text| text.trim_start().starts_with("theorem "))
+                    .filter(|text| job.cache.shelf.is_some() || text.trim_start().starts_with("theorem "))
                     .map(|_| script.ctx.observe());
                 let mut retirement = None;
                 let response = job.run(Some((script, inputs, source)), &mut retirement);
@@ -293,7 +303,7 @@ impl Lessons {
     fn learn(
         &mut self,
         prefix: library::Prefix,
-        script: (String, String),
+        script: Option<(String, String)>,
         mut reads: pel_prover::tactic::Reads,
     ) -> Option<library::Prefix> {
         if self.scripts.len() >= 8
@@ -310,13 +320,16 @@ impl Lessons {
         }
         reads.names.extend(self.reads.iter().cloned());
         if self.full.is_some() && reads.names.len() == self.reads.len() {
-            self.scripts.push(script);
+            self.scripts.extend(script);
             return None;
+        }
+        if script.is_none() {
+            reads.retain_ordinary();
         }
         let selected = prefix.select(Some(&reads))?;
         self.full = Some(prefix);
         self.reads = reads.names;
-        self.scripts.push(script);
+        self.scripts.extend(script);
         Some(selected)
     }
 }
@@ -429,14 +442,20 @@ impl Plans {
         inputs: Vec<String>,
         stack: usize,
     ) -> Result<Response, String> {
-        let script = if job.cache.shelf.is_none() && !pel_prover::heap::tight() {
+        let script = if !pel_prover::heap::tight() {
             job.script()
         } else {
             None
         };
         if let Some((source, Some(export))) = script {
             let key = (source, export);
-            let (ready, job, inputs) = if self.proofs.scripts.contains(&key) {
+            let compact = job.cache.shelf.is_some();
+            let projected = if compact {
+                self.proofs.full.is_some()
+            } else {
+                self.proofs.scripts.contains(&key)
+            };
+            let (ready, job, inputs) = if projected {
                 let next = Pending::start(ready.prefix.clone(), stack);
                 let args = job.args.clone();
                 let result = ready.dispatch(
@@ -454,7 +473,7 @@ impl Plans {
                 let retry = Job {
                     args,
                     options: Default::default(),
-                    cache: Default::default(),
+                    cache: Caches { shelf: result.0.shelf, ..Default::default() },
                 };
                 let checked = next
                     .as_ref()
@@ -495,8 +514,8 @@ impl Plans {
                 .0
                 .reads
                 .take()
-                .and_then(|reads| self.proofs.learn(prefix, key, reads));
-            if let Some(next) = learned.or(previous) {
+                .and_then(|reads| self.proofs.learn(prefix, (!compact).then_some(key), reads));
+            if let Some(next) = learned.or(previous.filter(|_| !compact)) {
                 self.ready = Pending::start(next, stack);
             }
             return Ok(result);
@@ -542,7 +561,9 @@ impl Plans {
             job.fresh(stack)?
         };
         if result.1[0] != "ok" {
-            self.stop();
+            if result.0.shelf.is_none() || self.ready.is_none() {
+                self.stop();
+            }
         } else if paths.len() == count && self.ready.is_none() {
             self.stop();
             let retain = result.0.shelf.is_none() && !pel_prover::heap::tight();
@@ -908,6 +929,83 @@ mod tests {
             assert_eq!(plans.proofs.reads.contains("apart"), used);
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn resident_imports_follow_new_scripts_and_current_bytes() {
+        let dir = std::env::temp_dir().join(format!("pel-resident-imports-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = |name| dir.join(name).display().to_string();
+        let basis = path("basis.lib");
+        let source = path("module.thy");
+        let trace = path("module.holproof");
+        let saved = path("module.lib");
+        let stack = 16 << 20;
+        let install = |value: &str| {
+            let input = path("basis.thy");
+            let apart = if value == "F" {
+                "theorem apart [simp]: !x y. ~(marked x = hollow y)
+                    proof simp [marked_def, hollow_def]; intro; taut qed"
+            } else {
+                ""
+            };
+            let text = format!("define marked (x:bool) = T;
+                define hollow (x:bool) = {value};
+                theorem idle: T proof taut qed
+                theorem idle_pair [simp]: !x y. ~((x /\\ ~x) = (y \\/ ~y)) proof intro; taut qed
+                {apart}");
+            std::fs::write(&input, text).unwrap();
+            let job = Job {
+                args: vec![input, "--save".into(), basis.clone(), "--export".into(), path("basis.proof")],
+                options: Default::default(),
+                cache: Default::default(),
+            };
+            let (_, reply) = job.fresh(stack).unwrap();
+            assert_eq!(reply[0], "ok", "{reply:?}");
+        };
+        let mut plans = Plans::default();
+        let mut cache = Caches {
+            shelf: Some(pel_prover::resident::Shelf::new(1)),
+            ..Default::default()
+        };
+        let mut run = |law: &str, compact: bool| {
+            std::fs::write(&source, format!("define local = T; theorem done: {law} qed")).unwrap();
+            let mut args = vec!["--use".into(), basis.clone(), source.clone()];
+            if compact {
+                args.push("--compact".into());
+            }
+            args.extend(["--save".into(), saved.clone(), "--export".into(), trace.clone(), "done".into()]);
+            let job = Job {
+                args,
+                options: Default::default(),
+                cache: std::mem::take(&mut cache),
+            };
+            let (next, reply) = plans.preload(job, stack, 1).unwrap();
+            cache = next;
+            assert!(cache.shelf.is_some());
+            (reply, plans.proofs.reads.clone())
+        };
+        install("F");
+        let idle = "T proof apply idle";
+        let pair = "~(marked T = hollow F) proof simp";
+        assert_eq!(run(idle, true).0[0], "ok");
+        let (ok, reads) = run(idle, true);
+        assert!(ok[0] == "ok" && reads.contains("idle") && !reads.contains("apart"));
+        let (ok, reads) = run(pair, true);
+        assert!(ok[0] == "ok" && reads.contains("apart") && !reads.contains("idle_pair"), "{ok:?} {reads:?}");
+        let before = std::fs::read(&trace).unwrap();
+        assert_eq!(run(idle, true).0[0], "ok");
+        assert_eq!(run(pair, true).0[0], "ok");
+        assert_eq!(std::fs::read(&trace).unwrap(), before);
+        let (invalid, reads) = run("F proof taut", false);
+        assert_eq!(invalid[0], "failed");
+        assert!(reads.contains("apart"));
+        install("T");
+        assert_eq!(run(pair, true).0[0], "failed");
+        assert_eq!(run(idle, true).0[0], "ok");
+        install("F");
+        assert_eq!(run(pair, true).0[0], "ok");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

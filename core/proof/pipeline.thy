@@ -31,7 +31,3 @@ define traversal a x pc b y next test (effect:(num -> num) -> (num -> num) -> nu
       v 0 = r 0 /\ v 1 = u 0 /\ n = m /\ call_kept u v /\
       called b y next R W v z2 c2 n nf2 vf2 (\w z3 c3 t nf3 vf3.
         w 0 = u 0 /\ call_kept r w /\ effect r h (w 0) t)));
-
-primrec regions_join:
-  (!y. regions_join End y = y) /\
-  (!b x y. regions_join (Byte b x) y = Byte b (regions_join x y));

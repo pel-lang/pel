@@ -309,11 +309,15 @@ Interval and predicate names retain their ordinary identifier syntax.
   `Symbol`. This option is unavailable in verification sessions.
 - `--regions PROGRAM NAME1,NAME2,...` checks 1 to 32 distinct symbols
   in increasing virtual address order. Supply the comma-separated names
-  as one argument without spaces. Each name selects one record in
-  `body.bin`, in order. This option is unavailable in verification sessions.
+  as one argument without spaces. The first symbol selects code. Prefix
+  any later name with `@` to select read-only data, as in
+  `--regions PROGRAM classify,@table.0,@table.1`. The tag belongs to the
+  selection and receipt. Name length and uniqueness apply to the underlying
+  symbol. Each name selects one record in `body.bin`, in order. This
+  option is unavailable in verification sessions.
 
 Each name must identify a unique definition. The two names in an interval
-must differ. The reader compares each proved slice at the symbol address in
+must differ. The reader compares each proved code slice at the symbol address in
 both the text section and the executable, nonwritable file mapping. ELF
 function sizes must match the slices. On Mach-O the proved image, region
 lengths or interval split determine how many bytes to check.
@@ -332,22 +336,44 @@ There is no count, padding, name or trailing data in the file.
 | Field | Encoding |
 | --- | --- |
 | Offset | Unsigned 32-bit little-endian byte distance from the first selected symbol's virtual address |
-| Bytes | Unsigned 32-bit little-endian length of the code in bytes |
-| Code | Exactly `Bytes` bytes at this symbol |
+| Bytes | Unsigned 32-bit little-endian length of the region in bytes |
+| Contents | Exactly `Bytes` bytes at this symbol |
 
 The first offset is zero. Each offset and length is a multiple of four.
 Lengths are positive. The next offset must be at least the previous
 offset plus its length. The reader checks every address difference against
-the same program. Gaps between selected regions are unrestricted. Each
-mapping is checked separately, so file offsets may differ from virtual
-displacements or refer to shared bytes. With `--still` the reader checks
-the instructions of each region and skips the record headers.
+the same program. Gaps between selected regions are unrestricted. File
+offsets may differ from virtual displacements. Code regions may share
+file bytes. With `--still` the reader checks only the code regions.
 
 The selected predicate receives the complete encoding, including the
 offsets and lengths. The receipt's `Image` and `Bytes` cover that encoding.
 Its `Regions` array contains an object for each record in selection order
 with the string `Symbol` and numeric `Offset` and `Bytes`. The top level
 omits `Symbol`, `FirstSymbol`, `SecondSymbol` and `Split`.
+
+### Read-only data in regions
+
+For a tagged record, the reader checks the exact bytes at the named
+symbol. Its section and a single readable, nonwritable load segment
+must agree on the file location and cover the entire selected extent.
+The reader rejects overlapping data symbols and competing section or
+segment mappings of the selected addresses or file bytes.
+
+- ELF requires an `STT_OBJECT` of the exact proved size in an allocated
+  `.rodata` section of type `SHT_PROGBITS`. The section must be read-only,
+  nonexecutable, uncompressed and outside thread-local storage. Its load
+  segment may also contain executable code.
+- Mach-O requires a regular data symbol in `__TEXT,__const`. Neither
+  initial nor maximum protection may allow writes. Mach-O symbols have
+  no independent size field. The proved extent starts at the symbol and
+  must stay within the section and end before or at the next named constant.
+
+An execution claim that reads a constant remains conditional on the
+selected predicate's loaded-memory premise. At the claimed load address,
+memory must contain the specified bytes and permit the specified reads.
+The receipt establishes file placement and contents. It gives no guarantee
+that a loader or subsequent execution preserves those bytes.
 
 ## Verification sessions
 

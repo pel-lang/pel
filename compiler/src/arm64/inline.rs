@@ -246,7 +246,10 @@ pub fn run(
         prepare(body);
     }
     let mut budget = vec![448usize; bodies.len()];
-    let mut inlined = vec![false; bodies.len()];
+    let mut inlined = bodies
+        .iter()
+        .map(|b| !b.public && expanded.contains(&b.name))
+        .collect::<Vec<_>>();
     let readers = bodies
         .iter()
         .map(|b| {

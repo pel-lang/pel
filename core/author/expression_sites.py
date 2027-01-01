@@ -423,7 +423,179 @@ def _indexed_ranges(words, slots, lengths, equations):
 
 
 def _tokens(text):
-    return re.findall(r"\w+(?:\.\d+)?|==|>=|<=|->|\S", text) if len(text) <= 2048 else []
+    token = r"""b'(?:\\x[0-9a-fA-F]{2}|\\[0nrt\\'"]|[^'\\])'|\w+(?:\.\d+)?|==>|==|!=|>=|<=|->|&&|\S"""
+    return re.findall(token, text) if len(text) <= 2048 else []
+
+
+def _octet(token):
+    if token.startswith("b'"):
+        value, = ast.literal_eval(token)
+        return value
+    value = int(token, 0)
+    if not 0 <= value < 256:
+        raise ValueError
+    return value
+
+
+def _bytewise(page):
+    match _tokens(page.ensures[0]):
+        case ["result", "==", name, "(", data, ")"]:
+            index = None
+        case ["result", "==", name, "(", data, ",", index, ")"] if (index, "usize") in page.parameters:
+            pass
+        case _:
+            return None
+    definition, = (d for d in page.row.get("definitions", ()) if d["kind"] == "spec" and d["name"] == name)
+    tokens = _tokens(definition["text"])
+    if tokens[:1] == ["pub"]:
+        tokens = tokens[1:]
+    match tokens:
+        case ["spec", "fn", func, "(", source, ":", "&", "[", "u8", "]", ")", "->", "bool", "{", *body, "}"] if index is None:
+            pos = None
+        case ["spec", "fn", func, "(", source, ":", "&", "[", "u8", "]", ",", pos, ":", "usize", ")",
+              "->", "bool", "{", *body, "}"] if index is not None and pos != source:
+            pass
+        case _:
+            return None
+    if func != name:
+        return None
+    tests = [[]]
+    for token in body:
+        if token == "&&":
+            tests.append([])
+        else:
+            tests[-1].append(token)
+    if len(tests) not in (2, 4, 8):
+        return None
+    mask = target = 0
+    for i, test in enumerate(tests):
+        match test:
+            case ["(", array, "[", *at, "]", "&", bits, ")", "==", value] if array == source:
+                mask |= _octet(bits) << (8 * i)
+                target |= _octet(value) << (8 * i)
+            case _:
+                return None
+        if pos is None:
+            offset, = at
+            if i == 0:
+                index = offset
+            if int(offset, 0) != int(index, 0) + i:
+                return None
+        elif at != [pos, "+", str(i)] and not (i == 0 and at == [pos]):
+            return None
+    return data, index, 8 * len(tests), mask, target, True
+
+
+def _packed_terms(page):
+    cases = {}
+    for clause in page.ensures:
+        match _tokens(clause):
+            case ["(", data, "[", index, ":", "le", "u16" | "u32" | "u64" as kind, "]", "&", mask, ")",
+                  "==" | "!=" as op, literal, "==>", "result", "==", "true" | "false" as answer]:
+                equal = answer == ("true" if op == "==" else "false")
+                cases[op] = data, index, int(kind[1:]), int(mask, 0), int(literal, 0), equal
+            case _:
+                return None
+    if len(cases) != 2 or cases["=="] != cases["!="]:
+        return None
+    return cases["=="]
+
+
+def _packed_equation(page):
+    if tuple(page.row["results"]) != ("bool",) or len(page.ensures) not in (1, 2):
+        return None
+    bytewise = len(page.ensures) == 1
+    try:
+        terms = _bytewise(page) if bytewise else _packed_terms(page)
+        if terms is None:
+            return None
+        data, index, width, mask, target, equal = terms
+        if not 0 < mask < 1 << 64 or not 0 <= target < 1 << width or target & mask != target:
+            return None
+        view, position = (data, "&[u8]"), (index, "usize")
+        bounds = [_tokens(text) for text in page.requires]
+        span = _tokens(f"{data}.len()")
+        if page.parameters == [view]:
+            offset = int(index, 0)
+        elif page.parameters in ([view, position], [position, view]):
+            offset = None
+            bounds.remove([index, "<=", *span])
+            span += ["-", index]
+        else:
+            return None
+        limit, = bounds
+        if limit[:-2] != span or limit[-2] not in (">=", "=="):
+            return None
+        if not (offset or 0) + width // 8 <= int(limit[-1], 0) < 1 << 63:
+            return None
+        return page.parameters.index(view), offset, width, mask, target, equal, bytewise
+    except (ValueError, SyntaxError):
+        return None
+
+
+def _packed_compare(words, width, masked, target, equal):
+    cset = 0x1A9F17E0 if equal else 0x1A9F07E0
+    literal, value, lanes = None, 0, 0
+    for i, w in enumerate(words[:-1]):
+        step = _indexed_operation(w)
+        if step and step[0] == ("cmp", width):
+            if literal is None:
+                if step[2] != (masked, ("num", target)):
+                    return None
+            elif value != target or set(step[2]) != {masked, literal}:
+                return None
+            select = words[i + 1]
+            dest = select & 31
+            if select & 0x7FFFFFE0 == cset and dest in REGISTERS:
+                return i + 2, dest, literal
+            return None
+        d, lane = w & 31, w >> 21 & 3
+        if d not in REGISTERS or d == masked or 32 << (w >> 31) != width or 16 * lane >= width:
+            return None
+        part = (w >> 5 & 65535) << (16 * lane)
+        op = w & 0x7F800000
+        if literal is None and op in (0x52800000, 0x12800000):
+            literal = d
+            value = part if op == 0x52800000 else part ^ ((1 << width) - 1)
+        elif op == 0x72800000 and d == literal and not lanes >> lane & 1:
+            place = 65535 << (16 * lane)
+            if value & place == part:
+                return None
+            value = value & ~place | part
+        else:
+            return None
+        lanes |= 1 << lane
+    return None
+
+
+def _packed_ranges(words, view, offset, bits, mask, target, equal, bytewise):
+    for start, w in enumerate(words[:-3]):
+        loaded, base, index = w & 31, w >> 5 & 31, w >> 16 & 31
+        if 8 << (w >> 30) != bits or loaded not in REGISTERS or base not in REGISTERS:
+            continue
+        if offset is None:
+            if w & 0x3FE0FC00 != 0x38606800 or index not in REGISTERS or base == index:
+                continue
+        else:
+            index = None
+            if w & 0x3FC00000 == 0x39400000:
+                if (w >> 10 & 4095) * (bits // 8) != offset:
+                    continue
+            elif w & 0x3FE00C00 != 0x38400000 or offset >= 256 or w >> 12 & 511 != offset:
+                continue
+        width = 32 << (words[start + 1] >> 31)
+        match _operation(words[start + 1], width):
+            case ("&", masked, (src, ("num", constant))) if width >= bits and src == loaded:
+                if bytewise:
+                    constant &= (1 << bits) - 1
+                if constant != mask:
+                    continue
+            case _:
+                continue
+        result = _packed_compare(words[start + 2:start + 8], width, masked, target, equal)
+        if result:
+            size, dest, literal = result
+            yield _byte_result(start, 1 + size, view, base, index, dest, loaded, masked, literal)
 
 
 def _count_predicate(definition):
@@ -580,12 +752,12 @@ def _byte_literal(value):
     return 0x4F00E400 | (value >> 5) << 16 | (value & 31) << 5
 
 
-def _byte_result(start, end, view, base, key, dest):
+def _byte_result(start, end, view, base, key, dest, *temps):
     inputs = [] if key is None else [key]
     inputs[view:view] = [base, None]
     match = dict(offset=4 * start, bytes=4 * (end + 1), inputs=inputs, output=dest)
-    if dest >= 19:
-        match["clobbers"] = [dest]
+    if clobbers := sorted({r for r in (dest, *temps) if r is not None and r >= 19}):
+        match["clobbers"] = clobbers
     return match
 
 
@@ -740,7 +912,9 @@ def _strided_ranges(words, rule, initial, slot):
 def proposals(program: bytes, page, within: str | None = None) -> list[dict]:
     slots = window.parameters(page)
     if any(kind.startswith("&[") for _, kind in page.parameters):
-        rule, ranges = _indexed_equations(page, slots), _indexed_ranges
+        rule, ranges = _packed_equation(page), _packed_ranges
+        if rule is None:
+            rule, ranges = _indexed_equations(page, slots), _indexed_ranges
         if rule is None:
             rule, ranges = _count_equation(page), _count_ranges
         if rule is None:
@@ -750,7 +924,9 @@ def proposals(program: bytes, page, within: str | None = None) -> list[dict]:
     else:
         rule, ranges = _equations(page, slots), _ranges
     if rule is None:
-        return []
+        from author import lookup_sites
+
+        return lookup_sites.proposals(program, page, within)
     names = [within] if within is not None else sorted(component.retained_names(program))
     found = []
     budget = 256 * 1024

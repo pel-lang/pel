@@ -16,6 +16,51 @@ def record(offset, body):
     return pack("<II", offset, len(body)) + body
 
 
+CONSTANTS = pack("<III", 0xD10043FF, 0xD65F03C0, 0x91000240)
+
+
+def constants(mac, *, next_offset=20, writable=False):
+    base, at = 0x400000, 384
+    parts = FUNCTION + bytes(4) + CONSTANTS
+    labels = bytearray(b"\0.rodata\0")
+    entries = bytearray() if mac else bytearray(24)
+    for name, kind, section, offset, size in (
+        ("first", 2, 1, 0, 8), ("pel.bytes.0", 1, 2, 12, 8), ("last", 1, 2, next_offset, 4),
+    ):
+        if mac:
+            entries += pack("<IBBHQ", len(labels), 14, section, 0, base + offset)
+            labels += b"_"
+        else:
+            entries += pack("<IBBHQQ", len(labels), kind, 0, section, base + offset, size)
+        labels += name.encode("ascii") + b"\0"
+    table = at + len(parts)
+    if mac:
+        header = pack("<8I", 0xFEEDFACF, 0x100000C, 0, 2, 2, 256, 0, 0)
+        header += pack(
+            "<II16sQQQQIIII", 0x19, 232, b"__TEXT", base, len(parts), at, len(parts),
+            7 if writable else 5, 5, 2, 0,
+        )
+        for label, offset, size in ((b"__text", 0, 8), (b"__const", 12, 12)):
+            header += pack(
+                "<16s16sQQI28x", label, b"__TEXT", base + offset, size, at + offset,
+            )
+        header += pack("<6I", 2, 24, table, 3, table + len(entries), len(labels))
+        return header.ljust(at, b"\0") + parts + entries + labels
+    header = pack(
+        "<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01", 2, 183, 1, base,
+        64, table, 0, 64, 56, 2, 64, 5, 3,
+    )
+    sections = bytes(64)
+    for name, offset, size, flags, mode in ((0, 0, 8, 6, 5), (1, 12, 12, 2, 6 if writable else 4)):
+        va = base + offset
+        header += pack("<IIQQQQQQ", 1, mode, at + offset, va, va, size, size, 4)
+        sections += pack("<IIQQQQIIQQ", name, 1, flags, va, at + offset, size, 0, 0, 4, 0)
+    start = table + 5 * 64
+    sections += pack("<IIQQQQIIQQ", 0, 3, 0, 0, start + len(entries), len(labels), 0, 0, 1, 0)
+    sections += pack("<IIQQQQIIQQ", 0, 2, 0, 0, start, len(entries), 3, 1, 8, 24)
+    return header.ljust(at, b"\0") + parts + sections + entries + labels
+
+
 class LinkedRegions(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -159,6 +204,35 @@ class LinkedRegions(unittest.TestCase):
         data = elf([("first", FUNCTION), ("last", code)])
         self.check(data, "first,last", [("first", 0, 8), ("last", 8, 8)])
         self.check(data, "first,last", still=True, reject=b"moves the stack pointer")
+
+    def test_read_only_constants(self):
+        self.proof(record(0, FUNCTION) + record(12, CONSTANTS[:8]) + record(20, CONSTANTS[8:]))
+        names = "first,@pel.bytes.0,@last"
+        regions = [("first", 0, 8), ("@pel.bytes.0", 12, 8), ("@last", 20, 4)]
+        for mac in (False, True):
+            program = constants(mac)
+            self.check(program, names, regions, still=True)
+            changed = bytearray(program)
+            changed[program.index(CONSTANTS) + 8] ^= 1
+            self.check(changed, names, reject=b"linked bytes differ for last")
+            self.check(constants(mac, writable=True), names, reject=b"read-only data mapping")
+            for start in (12, 16):
+                self.check(constants(mac, next_offset=start), names, reject=b"overlapping data symbols")
+            self.check(program, names.replace("@", ""), reject=b"")
+        for invalid in ("@first,@pel.bytes.0,@last", "first,@first,@last", "first,@@x,@last"):
+            self.check(program, invalid, reject=b"distinct valid symbols")
+        self.readers((*self.verify, "--linked", self.program, "@first"), reject=b"invalid symbol name")
+
+    def test_constant_offset_from_code(self):
+        self.proof(record(0, FUNCTION) + record(12, CONSTANTS[:8]) + record(24, CONSTANTS[8:]))
+        for mac in (False, True):
+            self.check(constants(mac), "first,@pel.bytes.0,@last", reject=b"linked region offset differs for @last")
+
+    def test_constant_extent(self):
+        self.proof(record(0, FUNCTION) + record(12, CONSTANTS[:4]))
+        names = "first,@pel.bytes.0"
+        self.check(constants(True), names, [("first", 0, 8), ("@pel.bytes.0", 12, 4)])
+        self.check(constants(False), names, reject=b"ELF object of the proved size")
 
 
 if __name__ == "__main__":

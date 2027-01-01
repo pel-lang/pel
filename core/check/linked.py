@@ -52,7 +52,28 @@ def position(file, address, length, section):
     return offset + address - base
 
 
-def elf_location(file, wanted, length):
+def data_mapping(file, address, length, index, sections, segments):
+    base, size, start, _ = sections[index]
+    location = position(file, address, length, (base, size, start))
+
+    def intersects(base, size, start, count):
+        return overlaps(address, length, base, size) or overlaps(location, length, start, count)
+
+    for i, section in enumerate(sections):
+        if i != index:
+            require(not intersects(*section), "overlapping data sections")
+    base, memory, start, size, readonly = single(
+        (s for s in segments if intersects(*s[:4])), "missing or ambiguous data mapping"
+    )
+    require(readonly and size <= memory, "expected read-only data mapping")
+    require(
+        location == position(file, address, length, (base, size, start)),
+        "data load address differs",
+    )
+    return address, location
+
+
+def elf_location(file, wanted, length, *, data=False):
     header = read(file, 0, "16sHHIQQQIHHHHHH")
     magic, kind, cpu, version, _, ph, sh, _, size, ps, pn, ss, sn, _ = header
     require(
@@ -77,14 +98,55 @@ def elf_location(file, wanted, length):
     strings = sections[link]
     require(strings[1] == 3, "invalid ELF string table")
     extent(file, strings[4], strings[5])
-    _, info, _, section, addr, n = single(
+    entries = table(file, start, size // stride, "IBBHQQ")
+    if data:
+        require(size >= stride and file[start:start + stride] == bytes(stride), "invalid ELF symbol table")
+        entries = list(entries)
+    symbol = single(
         (
             s
-            for s in table(file, start, size // stride, "IBBHQQ")
+            for s in entries
             if s[3] and name(file, strings[4], strings[5], s[0], wanted)
         ),
         "missing or ambiguous linked symbol",
     )
+    _, info, _, section, addr, n = symbol
+    if data:
+        require(
+            info & 15 == 1 and n == length and section < sn,
+            "expected an ELF object of the proved size",
+        )
+        require(0 < header[-1] < sn, "invalid section name table")
+        labels = sections[header[-1]]
+        require(labels[1] == 3, "invalid section name table")
+        extent(file, labels[4], labels[5])
+        label, kind, flags, *_ = sections[section]
+        require(
+            name(file, labels[4], labels[5], label, b".rodata")
+            and kind == 1 and flags & 0xC07 == 2,
+            "expected read-only ELF .rodata",
+        )
+        for other in entries:
+            if (
+                other is symbol or not 0 < other[3] < sn
+                or not sections[other[3]][2] & 2 or other[1] & 15 in (3, 4, 6)
+            ):
+                continue
+            key, info, _, _, value, size = other
+            if not size and not info and key + 3 <= strings[5]:
+                marker = file[strings[4] + key:strings[4] + key + 3]
+                if marker in (b"$d\0", b"$d."):
+                    continue
+            require(not overlaps(addr, length, value, max(1, size)), "overlapping data symbols")
+        ranges = [
+            (s[3], s[5], s[4], 0 if s[1] == 8 else s[5]) if s[2] & 2 else (0, 0, 0, 0)
+            for s in sections
+        ]
+        segments = (
+            (p[3], p[6], p[2], p[5], p[1] & 6 == 4)
+            for p in table(file, ph, pn, "IIQQQQQQ") if p[0] == 1
+        )
+        return data_mapping(file, addr, length, section, ranges, segments)
     require(
         info & 15 == 2 and n == length and section < sn,
         "expected an ELF function of the proved size",
@@ -108,7 +170,7 @@ def elf_location(file, wanted, length):
     return addr, location
 
 
-def macho_location(file, wanted, length):
+def macho_location(file, wanted, length, *, data=False):
     magic, cpu, _, kind, count, size, _, _ = read(file, 0, "8I")
     require(
         (magic, cpu, kind) == (0xFEEDFACF, 0x100000C, 2),
@@ -127,7 +189,7 @@ def macho_location(file, wanted, length):
             "invalid Mach-O load command",
         )
         if cmd == 0x19:
-            segment, base, memory, offset, filesz, _, prot, total, _ = read(
+            segment, base, memory, offset, filesz, maximum, prot, total, _ = read(
                 file, cursor + 8, "16sQQQQIIII"
             )
             require(n == 72 + total * 80, "invalid Mach-O segment")
@@ -139,8 +201,9 @@ def macho_location(file, wanted, length):
                 text = (base, filesz, offset)
                 before = len(sections)
                 after = before + total
-            segments.append((base, memory))
-            sections.extend(table(file, cursor + 72, total, "16s16sQQI28x"))
+            readonly = segment.rstrip(b"\0") == b"__TEXT" and prot & 3 == 1 and maximum & 3 == 1
+            segments.append((base, memory, offset, filesz, readonly))
+            sections.extend(table(file, cursor + 72, total, "16s16sQQI12xI12x"))
         if cmd == 2:
             require(symbols is None and n == 24, "invalid Mach-O symbol table")
             symbols = read(file, cursor + 8, "4I")
@@ -152,20 +215,43 @@ def macho_location(file, wanted, length):
     require(text is not None, "expected one Mach-O text segment")
     start, count, strings, size = symbols
     extent(file, strings, size)
-    _, _, index, _, addr = single(
+    entries = table(file, start, count, "IBBHQ")
+    if data:
+        entries = list(entries)
+    symbol = single(
         (
             s
-            for s in table(file, start, count, "IBBHQ")
+            for s in entries
             if s[1] & 14 == 14 and name(file, strings, size, s[0], b"_" + wanted)
         ),
         "missing or ambiguous linked symbol",
     )
+    _, kind, index, _, addr = symbol
+    if data:
+        require(not kind & 0xE0 and before < index <= after, "missing Mach-O constant section")
+        section, segment, _, _, _, flags = sections[index - 1]
+        require(
+            segment.rstrip(b"\0") == b"__TEXT" and section.rstrip(b"\0") == b"__const"
+            and not flags & 0x800004FF,
+            "expected regular Mach-O __TEXT,__const data",
+        )
+        for other in entries:
+            if other is symbol or other[1] & 0xEE != 14:
+                continue
+            require(other[0] < size, "invalid Mach-O symbol name")
+            if file[strings + other[0]]:
+                require(not overlaps(addr, length, other[4], 1), "overlapping data symbols")
+        ranges = [
+            (base, n, off, 0 if flags & 255 in (1, 12, 18) else n)
+            for _, _, base, n, off, flags in sections
+        ]
+        return data_mapping(file, addr, length, index - 1, ranges, segments)
     require(before < index <= after, "missing Mach-O function section")
     single(
-        ((base, size) for base, size in segments if overlaps(addr, length, base, size)),
+        (s for s in segments if overlaps(addr, length, s[0], s[1])),
         "missing or ambiguous Mach-O load address",
     )
-    section, segment, base, size, offset = sections[index - 1]
+    section, segment, base, size, offset, _ = sections[index - 1]
     require(
         segment.rstrip(b"\0") == b"__TEXT" and section.rstrip(b"\0") == b"__text",
         "expected Mach-O function in __text",
@@ -208,6 +294,23 @@ def check(file, symbol, image):
     return locate(file, symbol, image)[0]
 
 
+def data_location(file, symbol, length):
+    require(valid_symbol(symbol), "invalid symbol name")
+    require(length > 0, "invalid data length")
+    wanted = symbol.encode("ascii")
+    if file.startswith(b"\x7fELF"):
+        address, location = elf_location(file, wanted, length, data=True)
+        return "linux-arm64", address, location
+    address, location = macho_location(file, wanted, length, data=True)
+    return "macos-arm64", address, location
+
+
+def locate_data(file, symbol, image):
+    platform, address, location = data_location(file, symbol, len(image))
+    require(file.startswith(image, location), "linked bytes differ for " + symbol)
+    return platform, address, location
+
+
 def check_interval(file, first, second, split, image):
     require(first != second, "expected distinct symbols")
     require(
@@ -224,8 +327,10 @@ def check_interval(file, first, second, split, image):
 
 
 def region_bodies(names, image):
+    symbols = [name.removeprefix("@") for name in names]
     require(
-        1 <= len(names) <= 32 and len(set(names)) == len(names) and all(map(valid_symbol, names)),
+        1 <= len(names) <= 32 and not names[0].startswith("@")
+        and len(set(symbols)) == len(names) and all(map(valid_symbol, symbols)),
         "expected one to 32 distinct valid symbols",
     )
     bodies = []
@@ -250,10 +355,13 @@ def region_bodies(names, image):
 def check_regions(file, names, image, objection=None):
     records = []
     for name, offset, body in region_bodies(names, image):
-        if objection:
-            error = objection(body)
-            require(not error, error)
-        platform, address, _ = locate(file, name, body)
+        if name.startswith("@"):
+            platform, address, _ = locate_data(file, name[1:], body)
+        else:
+            if objection:
+                error = objection(body)
+                require(not error, error)
+            platform, address, _ = locate(file, name, body)
         if not records:
             base = address
         require(address - base == offset, "linked region offset differs for " + name)

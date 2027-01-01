@@ -13,6 +13,7 @@ mod order;
 mod overwrite;
 pub(crate) mod pattern;
 pub(crate) mod pipeline;
+pub(crate) mod predicate;
 mod relation;
 mod results;
 pub(crate) mod retain;

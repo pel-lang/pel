@@ -1,7 +1,7 @@
 mod shapes;
 
 use crate::syntax::Tok;
-use crate::tactic::{Context, Step as Intro};
+use crate::tactic::{Context, Facts, Step as Intro};
 use crate::{derive, request, stats, Res};
 use pel_hol::term::{FxMap, Term};
 use pel_hol::thm::{Step, Thm};
@@ -11,10 +11,7 @@ use pel_hol::trace::{
 };
 use shapes::{Arena, Id, Shapes};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::sync::Arc;
-
-type Facts = BTreeMap<String, Thm>;
 
 const MAX_ARENA: usize = 32 << 20;
 const MAX_BYTES: usize = 64 << 20;
@@ -91,6 +88,7 @@ pub struct Shelf {
 struct State {
     prefix: usize,
     base: Vec<Thm>,
+    deferred: usize,
     shapes: Shapes,
     old: Arc<Book>,
     history: Vec<Arc<Book>>,
@@ -321,7 +319,9 @@ pub fn imports(libraries: &[(&String, String)], ctx: &Context) {
                 .map(|(_, text)| Box::<str>::from(text.as_str()))
                 .collect();
         }
-        state.base = ctx.simp_rules().to_vec();
+        let (rules, count) = ctx.resident_rules();
+        state.base = rules.to_vec();
+        state.deferred = count;
     });
 }
 
@@ -424,11 +424,12 @@ pub(crate) fn begin(
         let id = state.shapes.term(goal);
         let facts = &ctx.thms;
         let mut seen = FxMap::default();
-        let rules = ctx.simp_rules();
+        let (rules, deferred) = ctx.resident_rules();
         let Some(local) = rules.len().checked_sub(state.base.len()) else {
             return Ok((None, None));
         };
-        if state.old.imports.len() != state.new.imports.len() && !state.old.imports.is_empty()
+        if deferred != state.deferred
+            || state.old.imports.len() != state.new.imports.len() && !state.old.imports.is_empty()
             || !state
                 .base
                 .iter()

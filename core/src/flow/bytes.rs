@@ -15,6 +15,12 @@ pub(super) enum Shape {
     Low(usize, Box<Shape>),
 }
 
+pub(super) enum Rule {
+    Whole,
+    Parts,
+    Group(usize),
+}
+
 pub(super) enum Single {
     Known(u64),
     Read(String),
@@ -144,17 +150,18 @@ impl Shape {
         }
     }
 
-    fn parse(text: &str) -> Option<(Self, u64, Option<usize>)> {
+    fn parse(text: &str) -> Option<(Self, u64, Rule)> {
         let mut stack = Vec::new();
         let mut tokens = text.strip_prefix(PREFIX)?.split('_').peekable();
         let mut wanted = 0;
         while let Some(token) = tokens.next() {
             if tokens.peek().is_none() {
-                let index = match token {
-                    "w" => None,
-                    _ => Some(token.strip_prefix('z')?.parse().ok()?),
+                let rule = match token {
+                    "w" => Rule::Whole,
+                    "p" => Rule::Parts,
+                    _ => Rule::Group(token.strip_prefix('z')?.parse().ok()?),
                 };
-                return (stack.len() == 1).then(|| (stack.remove(0), wanted, index));
+                return (stack.len() == 1).then(|| (stack.remove(0), wanted, rule));
             }
             let (kind, rest) = token.split_at_checked(1)?;
             let next = match kind {
@@ -197,7 +204,7 @@ impl Shape {
         }
     }
 
-    fn at(&self, j: &str, load: &dyn Fn(&str) -> String) -> String {
+    pub(super) fn at(&self, j: &str, load: &dyn Fn(&str) -> String) -> String {
         match self {
             Self::Load(8) => load(j),
             Self::Load(n) => format!("(if {j} < {n} then {} else 0)", load(j)),
@@ -249,10 +256,27 @@ impl Shape {
         }
     }
 
-    pub(super) fn whole(&self, wanted: u64) -> String {
+    pub(super) fn low_mask(&self, j: usize) -> Option<String> {
+        let Self::Join(Logic::And, _, rhs) = self else {
+            return None;
+        };
+        let Self::Number(mask) = **rhs else {
+            return None;
+        };
+        let byte = mask >> (8 * j) & 255;
+        let size = byte + 1;
+        size.is_power_of_two().then(|| format!("have narrow \"!x. BAND x {byte} = MOD x {size}\" {{ intro; apply mask_low \"x\" \"{}\" >> simp [pow2_num] }}; ", size.trailing_zeros()))
+    }
+
+    pub(super) fn comparison(&self, wanted: u64, rule: Rule) -> String {
         let mut name = PREFIX.to_string();
         self.tokens(&mut name);
-        write!(name, "e{wanted:x}_w").unwrap();
+        write!(name, "e{wanted:x}_").unwrap();
+        match rule {
+            Rule::Parts => name.push('p'),
+            Rule::Whole => name.push('w'),
+            Rule::Group(index) => write!(name, "z{index}").unwrap(),
+        }
         name
     }
 
@@ -291,9 +315,6 @@ impl Shape {
 
     pub(super) fn groups(&self, wanted: u64) -> Option<Vec<Group>> {
         let mut out = Vec::<Group>::new();
-        let mut stem = PREFIX.to_string();
-        self.tokens(&mut stem);
-        write!(stem, "e{wanted:x}_").unwrap();
         for j in 0..8 {
             let lane = self.lane(j)?;
             let (Some(from), Some(class)) =
@@ -304,7 +325,7 @@ impl Shape {
             match out.last_mut() {
                 Some(last) if last.last + 1 == from && last.class == class => last.last = from,
                 _ => {
-                    let name = format!("{stem}z{}", out.len());
+                    let name = self.comparison(wanted, Rule::Group(out.len()));
                     out.push(Group {
                         first: from,
                         last: from,
@@ -464,38 +485,33 @@ qed", tree.word(), last("j")).unwrap();
 }
 
 fn theorem(name: &str) -> Option<String> {
-    let (tree, wanted, index) = Shape::parse(name)?;
-    let Some(index) = index else {
-        return Some(joined(name, &tree, wanted));
-    };
-    let group = tree.groups(wanted)?.into_iter().nth(index)?;
-    let gap = tree.gap();
+    let (tree, wanted, rule) = Shape::parse(name)?;
     let width = tree.width();
-    let (first, end) = (group.first, group.last + 1);
-    let byte = |_: &str| "b".to_string();
-    let facts = group.class.text("b");
-    let mut out = String::new();
-    let (low, high) = (first - gap, end - gap);
-    let body = format!(
-        "~({} = octave {wanted} j) \\/ j < {low} \\/ {high} <= j \\/ {facts}",
-        tree.at("j", &byte)
-    );
-    grid(&mut out, name, &body);
-    let mut steps = String::new();
-    let top = tree.steps(name, &mut out, &mut steps, &mut 0);
     let read = |j: &str| format!("(h (a + {j}))");
-    let place = tree.spot("j").unwrap_or_default();
     let last = tree.at("j", &read);
-    let fact = |x: &str| group.class.text(x);
-    writeln!(out, "theorem {name}: !(h:num -> num) a k. (!j. j < {width} ==> h (a + j) < 256) ==> {} = {wanted} ==> {first} <= k ==> k < {end} ==> {}
-proof
-  intro
-  have small \"!j. j < {width} ==> h (a + j) < 256\" {{ assumption }}
-{steps}  have goal \"{wanted} = fan (\\j. octave {wanted} j)\" {{ apply lane_number; simp }}
-  have none \"fan (\\j. {last}) = fan (\\j. octave {wanted} j)\" {{ note same word{top}; arith }}
-  have octets \"!j. j < 8 ==> octave {wanted} j < 256\" {{ intro; apply octave_byte }}
-  have clear \"!j. j < 8 ==> {last} = octave {wanted} j\" {{ note each fan_equal \"\\j. {last}\" \"\\j. octave {wanted} j\"; apply each >> assumption }}
-  have spot \"?j. k = j + {gap}\" {{ exists \"DIFF k {gap}\"; diffs; arith }}
+    let mut out = String::new();
+    let (claim, finish) = match rule {
+        Rule::Whole => return Some(joined(name, &tree, wanted)),
+        Rule::Parts => (
+            format!("k < 8 ==> {} = octave {wanted} k", tree.at("k", &read)),
+            "  apply clear; assumption".to_string(),
+        ),
+        Rule::Group(index) => {
+            let group = tree.groups(wanted)?.into_iter().nth(index)?;
+            let gap = tree.gap();
+            let (first, end) = (group.first, group.last + 1);
+            let byte = |_: &str| "b".to_string();
+            let facts = group.class.text("b");
+            let (low, high) = (first - gap, end - gap);
+            let body = format!(
+                "~({} = octave {wanted} j) \\/ j < {low} \\/ {high} <= j \\/ {facts}",
+                tree.at("j", &byte)
+            );
+            grid(&mut out, name, &body);
+            let place = tree.spot("j").unwrap_or_default();
+            let fact = |x: &str| group.class.text(x);
+            let claim = format!("{first} <= k ==> k < {end} ==> {}", fact("h (a + k)"));
+            let finish = format!("  have spot \"?j. k = j + {gap}\" {{ exists \"DIFF k {gap}\"; diffs; arith }}
   cases spot
   have near \"j < 8\" {{ arith }}
   have held \"{name} j (h (a + {place}))\" {{ apply {name}_all {{ assumption }} {{ apply small; arith }} }}
@@ -503,8 +519,22 @@ proof
   have open \"~({last} = octave {wanted} j) \\/ j < {low} \\/ {high} <= j \\/ {}\" {{ unfold_at held [{name}_def]; assumption }}
   have same \"k = {place}\" {{ arith }}
   rewrite [same]
-  cases open >> {{ absurd | assumption | arith }}
-qed", tree.word(), fact("h (a + k)"), fact(&format!("h (a + {place})"))).unwrap();
+  cases open >> {{ absurd | assumption | arith }}", fact(&format!("h (a + {place})")));
+            (claim, finish)
+        }
+    };
+    let mut steps = String::new();
+    let top = tree.steps(name, &mut out, &mut steps, &mut 0);
+    writeln!(out, "theorem {name}: !(h:num -> num) a k. (!j. j < {width} ==> h (a + j) < 256) ==> {} = {wanted} ==> {claim}
+proof
+  intro
+  have small \"!j. j < {width} ==> h (a + j) < 256\" {{ assumption }}
+{steps}  have goal \"{wanted} = fan (\\j. octave {wanted} j)\" {{ apply lane_number; simp }}
+  have none \"fan (\\j. {last}) = fan (\\j. octave {wanted} j)\" {{ note same word{top}; arith }}
+  have octets \"!j. j < 8 ==> octave {wanted} j < 256\" {{ intro; apply octave_byte }}
+  have clear \"!j. j < 8 ==> {last} = octave {wanted} j\" {{ note each fan_equal \"\\j. {last}\" \"\\j. octave {wanted} j\"; apply each >> assumption }}
+{finish}
+qed", tree.word()).unwrap();
     Some(out)
 }
 

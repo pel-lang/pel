@@ -7,6 +7,7 @@ mod encode;
 mod fusion;
 mod heap;
 mod inline;
+mod literals;
 mod lower;
 mod machine;
 mod partition;
@@ -188,7 +189,7 @@ impl Encoding {
                 || !module.graphs.iter().any(|g| {
                     g.symbol() == name
                         && g.interface.is_none()
-                        && (g.sig.public || g.local_entry().is_some())
+                        && (g.sig.public || g.retained_entry().is_some())
                 })
             {
                 return Err(format!(
@@ -314,6 +315,8 @@ impl Encoding {
         let choices = self.selection.checked(module, &coverage);
         let mut filters = BTreeMap::new();
         let mut fusion = fusion::Fusion::default();
+        let mut literals = literals::Literals::default();
+        let mut inlined = BTreeSet::new();
         let mut bodies = Vec::with_capacity(range.len());
         for i in selected {
             let g = &module.graphs[i];
@@ -348,6 +351,9 @@ impl Encoding {
                 synthesis::improve(g, &mut body, entry);
             }
             if search && range.len() == module.graphs.len() && !options.assume_inputs {
+                if let Some(dispatch) = literals.dispatch(module, g, options.keep_calls) {
+                    dispatch.emit(&mut body, &mut image, &mut inlined);
+                }
                 fusion.rewrite(
                     module,
                     g,
@@ -363,6 +369,12 @@ impl Encoding {
         let root = self.entry.map(|id| module.graphs[id].symbol());
         let specialize = |caller: usize, at, callee: usize| {
             let id = ids[callee];
+            if search && !shared && !options.assume_inputs {
+                if let Some(body) = literals.specialize(module, &module.graphs[ids[caller]], at, id)
+                {
+                    return Ok(Some(body));
+                }
+            }
             let contextual = choices.specialized(module, ids[caller], at, id);
             let inherited = if search && !assumes_inputs(ids[caller]) {
                 crate::range::inputs::reusable(module, &module.graphs[ids[caller]], at, id)
@@ -399,7 +411,6 @@ impl Encoding {
             Pipeline::Ordinary
         };
         let project = (search && !shared && options.entry == Some("main")).then_some(&mut image);
-        let mut inlined = BTreeSet::new();
         for body in inline::run(
             bodies,
             shared,

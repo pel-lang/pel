@@ -394,10 +394,24 @@ impl Graph {
     }
 
     pub fn local_entry(&self) -> Option<String> {
-        if self.sig.public
-            || self.symbol() == "pel_local.main"
-            || !self.word_signature()
-            || self.contract.selected.is_some()
+        if !self.word_signature() {
+            return None;
+        }
+        self.local_label()
+    }
+
+    pub fn retained_entry(&self) -> Option<String> {
+        if self.interface.is_none()
+            && self.sig.effects == Effects::Pure
+            && self.sig.result == ResultType::Value(Type::Bool)
+        {
+            return self.local_label();
+        }
+        self.local_entry()
+    }
+
+    fn local_label(&self) -> Option<String> {
+        if self.sig.public || self.symbol() == "pel_local.main" || self.contract.selected.is_some()
         {
             return None;
         }

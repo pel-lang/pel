@@ -180,6 +180,29 @@ file count and step count. The recipient still chooses the claim and
 executable independently and checks every dependency of the result.
 A missing step leaves the submission unverified.
 
+## Check a lookup table
+
+A compiler can replace a series of comparisons with a table lookup.
+A proof about the indexing instructions alone would leave the contents
+of the table unspecified.
+
+In [the mail index example](../examples/mailidx/README.md), select the
+comparison with `pel sites --expressions`. The site identifies a range
+of instructions and a read-only symbol. The recipient chooses the
+expected answer for each command and the default for every other key.
+The proof covers the actual bytes of the table and the instructions
+that locate and read it. You can change the indexing algorithm without
+changing the declaration.
+
+For a lookup, review `classified` in the approved statement. The image
+contains two regions, the enclosing function and the table. Use
+`--regions PROGRAM 'FUNCTION,@TABLE'` with both standalone readers,
+substituting the names from the reviewed site. The `@` marks a data
+symbol. Review the offsets and sizes in `Regions`. The theorem covers
+the selected range within the function. It assumes that the code and
+table are loaded at the stated separation and that the entry address
+has the stated remainder modulo 4096.
+
 ## Check a linked interval
 
 [The ELF reader](../examples/phnum) calls `count_offset` from `phnum`.

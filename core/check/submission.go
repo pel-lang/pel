@@ -195,15 +195,17 @@ func parseRegions(program, selection string) *regionsRequest {
 	names := strings.Split(selection, ",")
 	need(len(names) <= 32, "expected one to 32 distinct valid symbols")
 	seen := make(map[string]bool)
-	for _, name := range names {
-		need(linkedName(name) && !seen[name], "expected one to 32 distinct valid symbols")
-		seen[name] = true
+	for i, name := range names {
+		symbol := strings.TrimPrefix(name, "@")
+		need((i > 0 || name == symbol) && linkedName(symbol) && !seen[symbol], "expected one to 32 distinct valid symbols")
+		seen[symbol] = true
 	}
 	return &regionsRequest{program, names}
 }
 
 func (s *regionsRequest) match(r *judgment, image []byte, still bool) {
 	var codes []exportCode
+	constants := make(map[string][]byte)
 	var end uint64
 	for i, name := range s.names {
 		need(len(image) >= 8, "missing region header")
@@ -213,10 +215,14 @@ func (s *regionsRequest) match(r *judgment, image []byte, still bool) {
 		need(i > 0 || offset == 0, "first region must start at zero")
 		need(offset%4 == 0 && uint64(offset) >= end, "expected aligned, ordered, nonoverlapping regions")
 		need(size > 0 && size%4 == 0 && uint64(size) <= uint64(len(image)), "invalid region length")
-		if still {
-			checkStill(image[:size])
+		if strings.HasPrefix(name, "@") {
+			constants[name] = image[:size]
+		} else {
+			if still {
+				checkStill(image[:size])
+			}
+			codes = append(codes, exportCode{name: name, body: image[:size]})
 		}
-		codes = append(codes, exportCode{name: name, body: image[:size]})
 		r.Regions = append(r.Regions, linkedRegion{name, offset, size})
 		end = uint64(offset) + uint64(size)
 		image = image[size:]
@@ -226,9 +232,20 @@ func (s *regionsRequest) match(r *judgment, image []byte, still bool) {
 	must(err)
 	platform, locations := linkedLocations(data, codes, nil)
 	base := locations[0].address
-	for i, loc := range locations {
-		need(loc.address >= base && loc.address-base == uint64(r.Regions[i].Offset),
-			"linked region offset differs for "+r.Regions[i].Symbol)
+	var lookup func(exportCode) uint64
+	if len(constants) > 0 {
+		lookup = constantReader(data, platform)
+	}
+	for _, region := range r.Regions {
+		var address uint64
+		if body, ok := constants[region.Symbol]; ok {
+			address = lookup(exportCode{name: region.Symbol[1:], body: body})
+		} else {
+			address = locations[0].address
+			locations = locations[1:]
+		}
+		need(address >= base && address-base == uint64(region.Offset),
+			"linked region offset differs for "+region.Symbol)
 	}
 	r.Linked = fmt.Sprintf("%x", sha256.Sum256(data))
 	r.Platform = platform

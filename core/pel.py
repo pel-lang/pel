@@ -527,6 +527,9 @@ def sites(args):
             returned = ", ".join(f"x{n}" for n in outputs)
             path = args.out / f"{i}.json" if args.out else i
             print(f"{path}  {site['symbol']} [{offset}, {offset + site['bytes']})  {registers} -> {returned}")
+            if "lookup" in site:
+                table = site["lookup"]
+                print(f"  read-only table {table['symbol']} ({table['bytes']} bytes)")
             if None in site["inputs"]:
                 print("  an unbound slice length is quantified at entry")
             if site.get("clobbers"):
@@ -736,6 +739,8 @@ def linked_site(args):
         mappings = site_mappings(selection) if args.site_list else selection
         multiple = len(mappings) > 1
         sites = [window.Site.select(executable, page, data, guide=guide) for data in mappings]
+        if multiple and any(s.predicate != "sliced" for s in sites):
+            raise Rejected("check one table lookup at a time")
         points = [(s.symbol, offset, s.size, s.inputs, s.outputs) for s in sites for offset in s.offsets]
         if args.site_list and len(points) > SITE_LIMIT:
             raise Rejected(f"--site-list takes at most {SITE_LIMIT} instruction ranges")
@@ -786,10 +791,13 @@ def linked_site(args):
         for site, entry in zip(sites, entries, strict=True):
             r = entry["receipt"]
             before = ", ".join("length" if x is None else f"x{x}" for x in site.inputs)
+            extent = len(site.code.data) if site.predicate == "classified" else r["Bytes"]
             for at in site.offsets:
-                print(f"verified bytes [{at}, {at + site.size}) in {site.symbol} ({r['Bytes']} bytes)")
+                print(f"verified bytes [{at}, {at + site.size}) in {site.symbol} ({extent} bytes)")
             after = ", ".join(f"x{x}" for x in site.outputs)
             print(f"inputs {before}, result {after}, memory unchanged")
+            if site.predicate == "classified":
+                print(f"read-only table {site.table.name[1:]} ({len(site.table.data)} bytes), entry pc mod 4096 = {site.residue}")
             if None in site.inputs:
                 print("each unbound slice length is quantified at entry")
             if site.clobbers:
