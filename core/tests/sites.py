@@ -288,6 +288,110 @@ fn main() -> error with io {
             self.assertFalse(report["component"]["accepted"])
             self.assertFalse(failed.exists())
 
+    def test_checked_range_excludes_a_conditional_exit(self):
+        claim = """fn first(data: &[u8]) -> usize
+    stack 0
+    requires data.len() >= 8
+    ensures result == data.read_u32_le(0);
+"""
+        def program(branch):
+            part = bytes.fromhex("3f2000f1" + branch + "000040b9")
+            image = elf([(DOTTED, NOP + part + RET + RET)])
+            self.program.write_bytes(image)
+            self.select(program=pin(image), bytes=len(part), offset=4, inputs=[0, 1], output=0)
+
+        self.claim.write_text(claim)
+        flags = ("--site", self.site)
+        for branch in ("63000054", "c3ffff54"):
+            program(branch)
+            package = self.work / branch
+            checked = self.pel("check", self.claim, *flags, "--out", package)
+            self.assertEqual(checked["entry_status"], "assumed")
+            self.assertEqual(checked["program_status"], "open")
+            verify = ("verify", package, self.claim, *flags)
+            self.assertEqual(self.pel(*verify, "--python")["receipt"], checked["component"]["receipt"])
+            self.claim.write_text(claim.replace(">= 8", ">= 4"))
+            self.assertFalse(self.pel(*verify, status=1)["accepted"])
+            failed = self.pel("check", self.claim, *flags, "--out", self.package, status=1)
+            self.assertIn("branch at byte 4", failed["component"]["reason"])
+            self.assertFalse(self.package.exists())
+            self.claim.write_text(claim)
+            program("62000054")
+            self.assertFalse(self.pel(*verify, status=1)["accepted"])
+        for branch in ("62000054", "03000014", "6e000054", "43000054"):
+            program(branch)
+            failed = self.pel("check", self.claim, *flags, "--out", self.package, status=1)
+            self.assertFalse(failed["component"]["accepted"])
+            self.assertFalse(self.package.exists())
+
+    def test_decision_records_the_successor_instruction(self):
+        claim = """fn small(n: usize) -> bool
+    stack 0
+    ensures result == (n < 7);
+"""
+        self.claim.write_text(claim)
+        program = elf([(DOTTED, NOP + bytes.fromhex("7f1c00f1 43000054") + RET + RET)])
+        self.program.write_bytes(program)
+        fields = dict(program=pin(program), offset=4, bytes=8, inputs=[3])
+        self.select(**fields, output={"true": 16, "false": 12})
+        flags = ("--site", self.site)
+        report = self.pel("check", self.claim, *flags, "--out", self.package)
+        self.assertEqual((report["entry_status"], report["program_status"]), ("assumed", "open"))
+        verify = ("verify", self.package, self.claim, *flags)
+        self.assertEqual(self.pel(*verify, "--python")["receipt"], report["component"]["receipt"])
+        self.select(**fields, output={"true": 12, "false": 16})
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+        failed = self.work / "inverted"
+        report = self.pel("check", self.claim, *flags, "--out", failed, status=1)
+        self.assertFalse(report["component"]["accepted"])
+        self.assertFalse(failed.exists())
+        self.select(**fields, output={"true": 16, "false": 12})
+        self.claim.write_text(claim.replace("< 7", "< 8"))
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+        self.claim.write_text(claim)
+        for jump in ("04000014", "0e000054", "ffffff17"):
+            image = elf([(DOTTED, NOP + bytes.fromhex("7f1c00f1" + jump) + RET + RET)])
+            self.program.write_bytes(image)
+            self.select(program=pin(image), offset=4, bytes=8, inputs=[3], output={"true": 16, "false": 12})
+            report = self.pel("check", self.claim, *flags, "--out", failed, status=1)
+            self.assertFalse(report["component"]["accepted"])
+            self.assertFalse(failed.exists())
+
+    def test_decision_stops_before_an_interior_exit(self):
+        self.claim.write_text("""spec fn reserved(w: usize) -> bool { w == 32 || w == 11 || w == 12 }
+
+fn selected(word: usize) -> bool
+    stack 0
+    ensures result == reserved(word);
+""")
+        block = bytes.fromhex("012c00d1 3f0400f1 68000054 f35341a9 ffffffff 1f8000f1 a0ffff54")
+
+        def select(code=block, target=16):
+            program = elf([(DOTTED, NOP + code + RET)])
+            self.program.write_bytes(program)
+            self.select(program=pin(program), offset=4, bytes=len(code), inputs=[0], output={"true": target, "false": 32})
+
+        select()
+        flags = ("--site", self.site)
+        report = self.pel("check", self.claim, *flags, "--out", self.package)
+        policy = (self.package / "policy.thy").read_text()
+        self.assertIn("reaches (cut_fetch (p + 4 + 12)", policy)
+        self.assertIn("runs R W (Mach", policy)
+        verify = ("verify", self.package, self.claim, *flags)
+        self.assertEqual(self.pel(*verify, "--python")["receipt"], report["component"]["receipt"])
+        select(target=20)
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+        for target in (4, 5, 36):
+            select(target=target)
+            self.assertFalse(self.pel(*verify, status=1)["accepted"])
+        for changed in (block[:8] + bytes.fromhex("48000054") + block[12:],
+                        block[:-4] + bytes.fromhex("a1ffff54")):
+            select(changed)
+            failed = self.work / "invalid"
+            report = self.pel("check", self.claim, *flags, "--out", failed, status=1)
+            self.assertFalse(report["component"]["accepted"])
+            self.assertFalse(failed.exists())
+
     def test_count_from_a_typed_register(self):
         block = bytes.fromhex("6002c03d bc0c014e 9c8f206e 9cbb206e 9cbb314e 853f010e")
         program = elf([(DOTTED, NOP + block + RET)])

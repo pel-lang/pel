@@ -925,6 +925,10 @@ def proposals(program: bytes, page, within: str | None = None) -> list[dict]:
             rule, ranges = _mask_equation(page), _mask_ranges
     else:
         rule, ranges = _equations(page, slots), _ranges
+    if rule is None and page.row["results"] == ["bool"]:
+        from author import decision_sites
+
+        rule, ranges = decision_sites.equation(page, slots), decision_sites.ranges
     if rule is None:
         from author import lookup_sites
 

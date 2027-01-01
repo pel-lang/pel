@@ -237,7 +237,7 @@ qed
             imports = given + self.images()
             script = self.contract(given, goal) + self.code() + self.setup.theorem(self)
             script += self.site() + self.conclusion(goal)
-            parts = ("packing", "pass_input", "run_call", "join_layout", "run_pair", "run_setup")
+            parts = ("packing", "pass_input", "run_call", "run_frame", "join_layout", "run_pair", "run_setup")
             rules = [(pipeline.RULES / (name + ".thy")).read_bytes() for name in parts]
             return prefix_map.join(prover, model, policy, rules, self.image, self.inputs,
                                    imports.encode(), script.encode(), package)

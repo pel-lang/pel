@@ -785,15 +785,67 @@ can verify on its own with the corresponding single `--site`. Identical
 files in a bundle can share storage through hard links. Treat it as
 read-only. Copy a single folder elsewhere before editing its files.
 
-You can also provide a site for a straight-line computation with no
-matching leaf. Use a read-only declaration with `stack 0`. Specify the
-exact symbol name, including any dots. Choose an aligned offset and
-one to 128 instructions in a symbol of at most 16 KiB. Omit the final
-return. A straight-line calculation cannot include a branch.
+You can also provide a site for a calculation with no matching leaf.
+Use a read-only declaration with `stack 0`. Specify the exact symbol
+name, including any dots. Choose an aligned offset and one to 128
+instructions in a symbol of at most 16 KiB. Omit the final return.
+
+A conditional branch may target code outside the range if Pel can
+prove that it always falls through under the declared inputs. For
+example, a length check can branch to an error handler when fewer
+than eight bytes remain. A claim that requires at least eight bytes
+can cover the check and the load together. It leaves the error path
+open. The caller still has to establish the length at entry.
+
+An inlined predicate can leave its answer in the control flow.
+For a single `bool` result you can specify the next instruction for
+each outcome with `"output": {"false": 48, "true": 64}`. Both offsets
+count bytes from the start of the symbol. One exit must be at the end
+of the range. The other can fall inside the range when the compiler
+splits a test across several blocks. Both must name instructions in the
+symbol. The proof determines which exit is reached first, before the
+instruction there executes, and establishes that memory is unchanged.
+
+For a function named `valid` in `main.pel`, try
+`pel check . main.valid --expressions`. Pel can locate short sequences
+of comparisons and their input registers in the default build.
+It can also follow a chain of tests on one unsigned word when the
+compiler reorders the cases or combines adjacent values into a range.
+Review the equation and locations. The proof assumes the specified
+inputs at entry to the range. The rest of the function remains open.
+
+To start at the entry to the containing function, use
+`pel check . main.valid --expressions --from-entry --out proof`.
+For a single decision, Pel can trace register moves, stack saves and
+a guard that compares an argument to a constant. Review the proposed
+declaration and the `entry` field in `proof/site.json`.
+
+```json
+{"inputs": [2], "frame": 16, "equals": {"x1": 3}}
+```
+
+Here the predicate takes its argument from x2 at function entry. The
+claim requires x1 to equal 3 and a writable, aligned 16-byte stack
+frame below the incoming stack pointer, separate from the input data.
+Setup may write to that frame. The proof follows the machine code
+through setup to the first decision exit. It leaves calls into the
+function and execution after the decision open.
+
+A recipient can use `pel sites valid.peli --expressions --from-entry
+--program app --out choices` to inspect possible mappings. Supply the
+chosen mapping explicitly when checking the received proof.
+
+```sh
+pel verify proof valid.peli --program app --site choices/0.json --from-entry --python
+```
+
+The verifier requires the caller inputs and frame in the chosen site.
+A local range proof cannot satisfy this request.
 
 An instruction range takes up to twelve input words in x0 through
 x15 or x19 through x28. These registers describe the machine state at
 entry to the range. Ordinary function calls keep their calling convention.
+A fixed array reference such as `&[u64; 6]` takes one address slot.
 A slice takes two slots, its address and its length. If the computation
 doesn't read the length, you can write `null` in the length slot.
 The claim then holds for every length that satisfies the declaration.

@@ -248,7 +248,7 @@ impl Writer<'_> {
         Some(format!("have fits \"ordinary ({base}) ({room}) h\" {{ assumption }}; unfold_at fits [ordinary_def]; {{ arith | {{ simp >> arith }} }}"))
     }
 
-    fn small(&self, wide: bool, x: &str) -> String {
+    pub(super) fn small(&self, wide: bool, x: &str) -> String {
         match wide {
             true => format!("{{ apply low_word; {} }}", self.near_end(x)),
             false => format!("{{ apply low_half; {TRY} }}"),

@@ -236,6 +236,68 @@ fn main() -> error with io {
             self.assertFalse(refused["accepted"])
             self.assertEqual([item["component"]["accepted"] for item in refused["components"]], [False, True])
 
+    def test_unsigned_and_signed_comparisons_can_share_flags(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / "main.pel").write_text("""use io: read_all, write_all;
+
+pub fn ordered_bits(x: usize, y: usize) -> usize {
+    if x < y {
+        if (x as i64) < (y as i64) { return 1; }
+        return 2;
+    }
+    return 3;
+}
+
+pub fn threshold(x: usize) -> usize {
+    if x >= 15 {
+        if (x as i64) < 15 { return 5; }
+        return 7;
+    }
+    return 11;
+}
+
+fn main() -> error with io {
+    let data = read_all(0)?;
+    let x = data[0: le u64];
+    let y = data[8: le u64];
+    let mut out = local_array[u8](16);
+    out[0: le u64] = ordered_bits(x, y);
+    out[8: le u64] = threshold(x);
+    return write_all(1, out);
+}
+""")
+            bits, threshold = (root / name for name in ("ordered_bits.peli", "threshold.peli"))
+            bits.write_text("""fn ordered_bits(x: usize, y: usize) -> usize
+    stack 0
+    ensures x < y && (x as i64) < (y as i64) ==> result == 1,
+        x < y && !((x as i64) < (y as i64)) ==> result == 2,
+        x >= y ==> result == 3;
+""")
+            threshold.write_text("""fn threshold(x: usize) -> usize
+    stack 0
+    ensures x >= 15 && (x as i64) < 15 ==> result == 5,
+        x >= 15 && !((x as i64) < 15) ==> result == 7,
+        x < 15 ==> result == 11;
+""")
+            app, objects, proof = (root / name for name in ("app", "objects", "proof"))
+            subprocess.run([PEL, "build", root, "-o", app, "--objects", objects], check=True, timeout=30)
+            high = 1 << 63
+            for x, y, first, second in ((0, high, 2, 11), (high, high + 1, 1, 5), (15, 15, 3, 7)):
+                data = x.to_bytes(8, "little") + y.to_bytes(8, "little")
+                reply = subprocess.run([app], input=data, capture_output=True, check=True, timeout=5)
+                self.assertEqual(reply.stdout, first.to_bytes(8, "little") + second.to_bytes(8, "little"))
+            result = self.invoke(PEL, "check", root, "ordered_bits", "threshold", "--exact-result", "--out", proof, "--json")
+            self.assertEqual(result["program_status"], "open")
+            replay = (PEL, "verify", proof, bits, threshold, "--object", objects / "pel.program.o", "--program", app, "--json")
+            received = self.invoke(*replay)
+            linked = hashlib.sha256(app.read_bytes()).hexdigest()
+            self.assertTrue(received["accepted"])
+            self.assertEqual([item["component"]["receipt"]["Linked"] for item in received["components"]], [linked] * 2)
+            bits.write_text(bits.read_text().replace("result == 2", "result == 1"))
+            refused = self.invoke(*replay, status=1)
+            self.assertEqual([item["component"]["accepted"] for item in refused["components"]], [False, True])
+
     def test_short_packed_read_keeps_the_error_path(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)

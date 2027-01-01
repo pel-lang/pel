@@ -362,6 +362,8 @@ With `--ranges`, a counted loop that copies or fills consecutive integers can pr
 
 With search enabled, the backend can reuse a value read from a slice or record, or the low bytes written by a store. It matches the address and width along a single path. A call or control-flow join clears the saved values. A write invalidates every entry that might overlap it. Bounds and conversion checks stay in place, and signed reads still extend from the stored width. The encoder selects this change only if it emits fewer memory instructions without increasing the function size or stack frame. Use `--without-search` to compare the ordinary build.
 
+The native search also tracks signed and unsigned ranges of scalar registers. For example, loading a `u32` guarantees that the result fits in another `u32`. A successful index check can justify a later access with the same index and length. At a join the bound must hold on every incoming path, including loop backedges. Assigning a new index or length discards the old comparison. If the analysis runs out of work budget, the backend keeps the earlier code. It selects a shorter body only when the stack frame and number of memory instructions do not grow.
+
 These choices do not discharge a machine-code obligation. A proof for one object applies to its exact instructions. Recheck the selected function after changing optimization or linking.
 
 ## Record elements

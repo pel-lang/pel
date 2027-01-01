@@ -11,8 +11,16 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 type Reg = u16;
 
+#[derive(Clone, Copy)]
+pub(super) struct Comparison {
+    pub a: Term,
+    pub b: Term,
+    pub wide: bool,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Segment {
+    pub comparison: Option<Comparison>,
     pub code: Vec<Insn>,
     pub entry: BTreeMap<Term, Reg>,
     pub offset: usize,
@@ -2351,6 +2359,7 @@ impl Flow {
                     plan: BTreeMap::new(),
                     step_proofs: BTreeMap::new(),
                     sure: None,
+                    comparison: None,
                     seats: BTreeMap::new(),
                     code: m.code,
                     entry,

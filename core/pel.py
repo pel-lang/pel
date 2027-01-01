@@ -474,6 +474,8 @@ def sites(args):
 
     ready()
     executable = read(args.program)
+    if args.from_entry and not args.expressions:
+        raise Told("pel sites --from-entry needs --expressions")
     if args.name is not None:
         if args.expressions:
             raise Told("--expressions takes a .peli declaration without a function name")
@@ -487,6 +489,23 @@ def sites(args):
     after_probe = []
     if args.expressions:
         found = expression_sites.proposals(executable, page, args.within)
+        if args.from_entry:
+            from author.entered import Entered
+
+            candidates = []
+            for row in found:
+                site = window.Site.select(executable, page, json.dumps(row).encode("ascii"))
+                try:
+                    entered = Entered.trace(site, page)
+                except Rejected as reason:
+                    refused = reason
+                    continue
+                candidates.append(dict(row, entry=entered.mapping))
+            if found and not candidates:
+                raise refused
+            if args.site_list and len(candidates) > 1:
+                raise Told("select one decision from --out for a proof from entry")
+            found = candidates
     elif guide is not None or args.loops:
         found, extra = loop_sites.candidates(executable, page, args.within)
         after_probe = list(range(len(found), len(found) + len(extra)))
@@ -528,10 +547,15 @@ def sites(args):
         for i, site in enumerate(shown):
             offset = site["offset"]
             registers = ", ".join("length" if n is None else f"x{n}" for n in site["inputs"])
-            outputs = site["output"] if results == 2 else [site["output"]]
-            returned = ", ".join(f"x{n}" for n in outputs)
+            if isinstance(site["output"], dict):
+                returned = ", ".join(f"{name} at byte {site['output'][name]}" for name in ("false", "true"))
+            else:
+                outputs = site["output"] if results == 2 else [site["output"]]
+                returned = ", ".join(f"x{n}" for n in outputs)
             path = args.out / f"{i}.json" if args.out else i
             print(f"{path}  {site['symbol']} [{offset}, {offset + site['bytes']})  {registers} -> {returned}")
+            if "entry" in site:
+                print(f"  {entry_conditions(site['entry'])}")
             if "lookup" in site:
                 table = site["lookup"]
                 print(f"  read-only table {table['symbol']} ({table['bytes']} bytes)")
@@ -844,6 +868,12 @@ def expression_selection(args, state, report):
     return text, page, executable, site_mappings(json.dumps(entries).encode("ascii"))
 
 
+def entry_conditions(entry):
+    inputs = ", ".join(f"x{n}" for n in entry["inputs"])
+    guards = "".join(f", {reg} = {value}" for reg, value in entry.get("equals", {}).items())
+    return f"caller inputs {inputs}{guards}, {entry['frame']}-byte writable stack frame separate from the inputs"
+
+
 def linked_site(args):
     from author import linked, window
 
@@ -858,13 +888,13 @@ def linked_site(args):
         names = application.checked_symbols(args)
         if len(names) != 1 or not application.function_name(names[0]):
             raise Told("--expressions needs one public function or module.name")
-        linked_options(args, "--expressions", {"expressions", "function", "without_search", "keep_call", "link", "host"})
+        linked_options(args, "--expressions", {"expressions", "function", "without_search", "keep_call", "link", "host", "from_entry"})
         args.exact_result = True
     else:
         flag = "--site-list" if args.site_list else "--site"
         if not args.program or args.file.suffix != ".peli":
             raise Told(f"{flag} requires a .peli declaration and --program FILE")
-        allowed = {"site", "site_list"}
+        allowed = {"site", "site_list", "from_entry"}
         if produce:
             allowed.add("guide")
         linked_options(args, flag, allowed)
@@ -890,9 +920,24 @@ def linked_site(args):
                 mappings = site_mappings(selection) if args.site_list else selection
             multiple = len(mappings) > 1
             sites = [window.Site.select(executable, page, data, guide=guide) for data in mappings]
+            if args.from_entry:
+                from author.entered import Entered
+
+                if multiple:
+                    raise Rejected("select one decision for --from-entry")
+                site = sites[0]
+                if site.predicate != "entered":
+                    if not produce:
+                        raise Rejected("pin the caller inputs and frame in the entry field of the selected site")
+                    site = Entered.trace(site, page)
+                    sites = [site]
+                    row = json.loads(mappings[0])
+                    mappings = [(json.dumps(dict(row, entry=site.mapping)) + "\n").encode("ascii")]
+            if multiple and any(s.predicate == "entered" for s in sites):
+                raise Rejected("select one decision from entry at a time")
             if multiple and any(s.predicate != "sliced" for s in sites):
                 raise Rejected("check one table lookup at a time")
-            points = [(s.symbol, offset, s.size, s.inputs, s.outputs) for s in sites for offset in s.offsets]
+            points = [(s.symbol, offset, s.size, s.inputs, s.outputs, s.decision) for s in sites for offset in s.offsets]
             if (source or args.site_list) and len(points) > SITE_LIMIT:
                 raise Rejected(f"--site-list takes at most {SITE_LIMIT} instruction ranges")
             if len(set(points)) != len(points):
@@ -925,7 +970,11 @@ def linked_site(args):
             elif "sites" in report and (match := re.match(r"site ([0-9]{1,8}):", reason)):
                 reason += declaration_hint(args.bundle, text, int(match[1]))
         result = dict(accepted=False, reason=reason)
-    report = dict(scope="linked-sites" if multiple else "linked-site", program_status="open", entry_status="assumed", **report)
+    entered = result["accepted"] and not multiple and sites[0].predicate == "entered"
+    entry_status = "proved" if entered else "assumed" if result["accepted"] else "open"
+    report = dict(scope="linked-sites" if multiple else "linked-site", program_status="open", entry_status=entry_status, **report)
+    if entered:
+        report.update(function_status="open", caller_status="open")
     if produce:
         report["component"] = result
     else:
@@ -943,8 +992,17 @@ def linked_site(args):
             extent = len(site.code.data) if site.predicate == "classified" else r["Bytes"]
             for at in site.offsets:
                 print(f"verified bytes [{at}, {at + site.size}) in {site.symbol} ({extent} bytes)")
-            after = ", ".join(f"x{x}" for x in site.outputs)
-            print(f"inputs {before}, result {after}, memory unchanged")
+            if site.decision:
+                no, yes = site.decision
+                after = f"false at byte {site.offset + no}, true at byte {site.offset + yes}"
+            else:
+                after = ", ".join(f"x{x}" for x in site.outputs)
+            if entered:
+                print(f"proved setup from {site.symbol} entry under these conditions")
+                print(entry_conditions(site.mapping))
+                print(f"decision inputs {before}, result {after}, memory unchanged after setup")
+            else:
+                print(f"inputs {before}, result {after}, memory unchanged")
             if site.predicate == "classified":
                 print(f"read-only table {site.table.name[1:]} ({len(site.table.data)} bytes), entry pc mod 4096 = {site.residue}")
             if None in site.inputs:
@@ -956,9 +1014,12 @@ def linked_site(args):
         if produce and args.out:
             print(f"wrote {args.out} with {len(sites)} separate proofs" if multiple else
                   f"wrote {args.out} with the declaration, site, program, policy and proof")
-        print("assumes entry at each selected offset with the declared inputs" if len(points) > 1 else
-              "assumes entry at the selected offset with the declared inputs")
-        print("reachability and the rest of the program remain open")
+        if entered:
+            print("calls into the containing function and execution past the decision remain open")
+        else:
+            print("assumes entry at each selected offset with the declared inputs" if len(points) > 1 else
+                  "assumes entry at the selected offset with the declared inputs")
+            print("reachability and the rest of the program remain open")
     else:
         print(f"instruction range not proved\n{result['reason']}", file=sys.stderr)
     return 0 if result["accepted"] else 1
@@ -2696,7 +2757,8 @@ def parser(argv=()):
     p.add_argument("name", nargs="?", metavar="NAME", help="propose a loop proof for an ordered scan by public name or module.name")
     kind = p.add_mutually_exclusive_group()
     kind.add_argument("--loops", action="store_true", help="look for loops using the input types in a .peli declaration")
-    kind.add_argument("--expressions", action="store_true", help="find arithmetic, indexed selections or byte counts from the result equations in a .peli declaration")
+    kind.add_argument("--expressions", action="store_true", help="find arithmetic, decisions, indexed selections or byte counts from a .peli result equation")
+    p.add_argument("--from-entry", action="store_true", help="include caller inputs, guard and frame for an inlined decision")
     p.add_argument("--program", type=Path, required=True, metavar="FILE", help="search this linked executable")
     p.add_argument("--within", metavar="SYMBOL", help="restrict the search to one containing symbol")
     output = p.add_mutually_exclusive_group()
@@ -2799,8 +2861,9 @@ def execute(args):
             return sites(args)
         if args.command in ("define", "goals"):
             return inspect_source(args)
-        if args.command in ("check", "verify") and args.from_entry and not args.chain:
-            raise Told("--from-entry requires --chain")
+        if (args.command in ("check", "verify") and args.from_entry and not args.chain
+                and not (args.site or args.site_list or getattr(args, "expressions", False))):
+            raise Told("--from-entry requires --chain, --expressions or a selected decision")
         if args.command in ("check", "verify") and (args.chain or getattr(args, "from_proofs", None)):
             return linked_chain(args)
         if args.command in ("check", "verify") and args.symbol is not None:

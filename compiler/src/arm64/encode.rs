@@ -835,18 +835,26 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
         .or(linear.as_ref())
         .unwrap_or(&body);
     let (forwarded, removed) = super::region::forward(latest).unzip();
-    if linear.is_none() && addresses.is_none() && branches.is_none() && forwarded.is_none() {
+    let bounded = super::bounds::rewrite(forwarded.as_ref().unwrap_or(latest));
+    if linear.is_none()
+        && addresses.is_none()
+        && branches.is_none()
+        && forwarded.is_none()
+        && bounded.is_none()
+    {
         return encode(image, body, Some(&checked), |_, _, _, _, _| {});
     }
     let at = image.text.len();
     let refs = image.relocations.len();
     let baseline = Cost::measure(image, body, &checked)?;
     let mut stack = baseline.stack;
-    for (candidate, same_blocks, omit) in [
-        (linear, true, None),
-        (branches, false, None),
-        (addresses, same_blocks, None),
-        (forwarded, same_blocks, removed),
+    let mut reused = false;
+    for (candidate, same_blocks, omit, narrowed) in [
+        (linear, true, None, false),
+        (branches, false, None, false),
+        (addresses, same_blocks, None, false),
+        (forwarded, same_blocks, removed.as_ref(), false),
+        (bounded, false, removed.as_ref(), true),
     ] {
         let Some(proposal) = candidate else {
             continue;
@@ -859,19 +867,23 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
         image.constants = trial.constants;
         let Ok(cost) = produced else { continue };
         let current = &image.text[at..];
-        if trial.text.len() > current.len() || !baseline.accepts(&cost, same_blocks, omit.as_ref())
-        {
+        if trial.text.len() > current.len() || !baseline.accepts(&cost, same_blocks, omit) {
             continue;
         }
-        if omit.is_some() {
+        if (narrowed || omit.is_none()) && trial.text.len() == current.len() {
+            continue;
+        }
+        if narrowed || omit.is_some() {
+            let before = memory_instructions(current);
+            let after = memory_instructions(&trial.text);
             if cost.stack > stack
-                || memory_instructions(&trial.text) >= memory_instructions(current)
+                || after > before
+                || (omit.is_some() && !reused && after == before)
             {
                 continue;
             }
-        } else if trial.text.len() == current.len() {
-            continue;
         }
+        reused |= omit.is_some();
         stack = cost.stack;
         image.functions.last_mut().unwrap().size = trial.text.len();
         image.text.truncate(at);

@@ -40,23 +40,42 @@ fn model_source_of_checked_bounds() {
 fn preconditions_do_not_discharge_their_own_faults() {
     let src = "pub fn inspect(s:&[u8],i:usize)->usize requires s[i]>0, i<s.len() {return s[i];}";
     let m = build(src).unwrap();
-    let image = arm64::compile(
-        &m,
-        &arm64::Options {
-            ranges: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let options = arm64::Options {
+        ranges: true,
+        linux: cfg!(target_os = "linux"),
+        ..Default::default()
+    };
     assert_eq!(removed(src, "inspect"), (1, 2));
-    let traps = image
-        .text
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|w| **w == 0xd4200000u32.to_le_bytes())
-        .count();
-    assert_eq!(traps, 3);
+    for (image, expected) in [
+        (arm64::compile_without_search(&m, &options).unwrap(), 3),
+        (arm64::compile(&m, &options).unwrap(), 2),
+    ] {
+        let traps = image
+            .text
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|w| **w == 0xd4200000u32.to_le_bytes())
+            .count();
+        assert_eq!(traps, expected);
+        for args in ["NULL,0,0", "data,2,1"] {
+            support::run(
+                &image,
+                &format!(
+                    r#"
+W inspect(const uint8_t*, W, W);
+int main(void) {{
+    uint8_t data[] = {{17,0}};
+    if (inspect(data,2,0) != 17) return 1;
+    signal(SIGTRAP, trapped);
+    inspect({args});
+    return 2;
+}}
+"#,
+                ),
+            );
+        }
+    }
     let open = "pub fn get(s:&[u8],i:usize)->usize ensures i<s.len() {return s[i];}";
     assert_eq!(removed(open, "get"), (0, 1));
     let bad = "pub fn get(s:&[u8],i:usize)->usize requires i<s.len() || i==0 {return s[i];}";

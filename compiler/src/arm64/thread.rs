@@ -60,14 +60,8 @@ impl Path {
             } else {
                 return Some(predicate);
             };
-            let mut possible = [(0, 1), (1, 0), (0, 0)]
-                .into_iter()
-                .filter(|&(m, n)| known.test(m, n))
-                .map(|(m, n)| c.test(m, n));
-            if let Some(v) = possible.next() {
-                if possible.all(|w| w == v) {
-                    return Some(Plain(Num(v.into())));
-                }
+            if let Some(v) = c.assuming(known) {
+                return Some(Plain(Num(v.into())));
             }
         }
         Some(predicate)
@@ -201,6 +195,32 @@ pub(super) fn run(body: &mut Body) {
             let next = std::mem::take(&mut body.blocks[to]);
             body.blocks[i].ops.extend(next.ops);
             body.blocks[i].end = next.end;
+        }
+    }
+}
+
+#[test]
+fn path_implications_preserve_both_word_orders() {
+    use Cc::*;
+    let tests = [Eq, Ne, Lo, Ls, Hi, Hs, Lt, Le, Gt, Ge];
+    let words = [0, 1, (1 << 63) - 1, 1 << 63, u64::MAX];
+    for fact in tests {
+        for test in tests {
+            let mut answers = [false; 2];
+            for a in words {
+                for b in words {
+                    if fact.test(a, b) {
+                        answers[usize::from(test.test(a, b))] = true;
+                    }
+                }
+            }
+            let expected = match answers {
+                [true, false] => Some(false),
+                [false, true] => Some(true),
+                [true, true] => None,
+                _ => unreachable!(),
+            };
+            assert_eq!(test.assuming(fact), expected, "{fact:?} then {test:?}");
         }
     }
 }

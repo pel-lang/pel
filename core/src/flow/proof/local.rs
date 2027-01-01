@@ -252,9 +252,14 @@ pub(super) fn code(
         .unwrap();
         every.push((k, calls));
     }
+    let cut = super::super::adopt::window_cut(part.code.own);
     let mut term = "rest".to_string();
     for (i, op) in part.code.flat.iter().enumerate().rev() {
-        term = format!("Cons ({}) ({term})", positions.instruction(4 * i, *op));
+        let instruction = match op {
+            Insn::Word(word) if cut.is_some() => format!("understood {word}"),
+            _ => positions.instruction(4 * i, *op),
+        };
+        term = format!("Cons ({instruction}) ({term})");
     }
     let placed = part.code.placed.iter().rev();
     for &k in placed.filter(|_| part.code.flat.is_empty()) {
@@ -360,6 +365,22 @@ qed"#,
         held.join(" /\\ ")
     )
     .unwrap();
+    if let Some(at) = cut {
+        writeln!(
+            out,
+            r#"theorem live_instruction: !f p x i. ~(p = x) ==> f p = i ==> cut_fetch x f p = i
+proof intro; simp [cut_fetch_def, h1, h2] qed
+
+theorem at_decision: !f p. ready0 f p ==> ready0 (cut_fetch (p + {at}) f) p
+proof
+  intro
+  unfold_at h1 [ready0_def, code0_def, {defs}]
+  unfold [ready0_def, code0_def, {defs}]
+  conjs >> {{ assumption | simp | {{ apply live_instruction {{ arith }} {{ assumption }} }} }}
+qed"#
+        )
+        .unwrap();
+    }
     let open = match sites.is_empty() && aims.is_empty() && bells.is_empty() {
         true => "",
         false => "; cases h1",
