@@ -2775,6 +2775,7 @@ impl Flow {
                         Insn::Carry(d, 31)
                     }
                     Logic::Leading => Insn::Zeros(d, regs[0]),
+                    Logic::Mirror => Insn::Mirror(d, regs[0]),
                     Logic::Trailing => {
                         m.code.push(Insn::Mirror(d, regs[0]));
                         Insn::Zeros(d, d)

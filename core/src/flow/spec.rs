@@ -2351,6 +2351,10 @@ pub(super) trait Render {
             Node::Div(a, b) => format!("(DIV {} {})", self.show(a, names), self.show(b, names)),
             Node::Mod(a, b) => format!("(MOD {} {})", self.show(a, names), self.show(b, names)),
             Node::Bits(Logic::Leading, a, _) => format!("(aone 1 4 {})", self.show(a, names)),
+            Node::Bits(Logic::Mirror, a, _) => format!(
+                "(MOD (aone 1 0 {}) 18446744073709551616)",
+                self.show(a, names)
+            ),
             Node::Bits(Logic::Trailing, a, _) => format!(
                 "(aone 1 4 (MOD (aone 1 0 {}) 18446744073709551616))",
                 self.show(a, names)

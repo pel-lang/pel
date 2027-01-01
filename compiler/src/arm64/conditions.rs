@@ -46,7 +46,7 @@ fn all_checked(module: &Module, live: &[bool], target: usize) -> bool {
             for (index, step) in block.steps.iter().enumerate() {
                 if matches!(step.op, Op::Call(id, _) if id == target) {
                     used = true;
-                    let inherited = reusable(caller, (label, index), callee, target);
+                    let inherited = reusable(module, caller, (label, index), target);
                     if inherited.len() != callee.input_checks.len() {
                         return false;
                     }

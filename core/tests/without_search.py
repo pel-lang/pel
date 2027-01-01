@@ -420,6 +420,58 @@ fn main() -> error with alloc {
         self.assertFalse(verdict["proved"])
         self.assertIn("cannot prove", verdict["reason"])
 
+    def test_ordered_call_uses_the_proved_worker_only_after_validation(self):
+        self.source.write_text("""pub fn below(keys: &[u32], bound: usize) -> usize
+    requires forall k in 1..keys.len(): keys[k - 1] >= keys[k]
+{
+    for i in 0..keys.len() {
+        if keys[i] < bound { return i; }
+    }
+    return keys.len();
+}
+
+fn main() -> error with alloc {
+    let mut values = allocate[u32](71)?;
+    for i in 0..values.len() { values[i] = (71 - i) / 3; }
+    let keys = values[..];
+    for j in 1..keys.len() {
+        if keys[j - 1] < keys[j] { return 1; }
+    }
+    if below(keys, 17) != 21 { return 2; }
+    if below(keys, 24) != 0 { return 3; }
+    if below(keys, 0) != keys.len() { return 4; }
+    return 0;
+}
+""")
+        app, proof = self.root / "run", self.root / "proof"
+        options = ["--keep-call", "below"]
+        self.invoke(PEL, "build", self.root, *options, "-o", app)
+        self.invoke(app)
+        report = json.loads(self.invoke(PEL, "check", self.root, "below", *options,
+                                        "--exact-result", "--out", proof, "--json").stdout)
+        self.assertEqual(report["symbol"], "pel_body_below")
+        self.assertGreater(report["direct_branches"], 0)
+        self.assertEqual((proof / "program").read_bytes(), app.read_bytes())
+        policy = self.root / "worker.peli"
+        text = """fn pel_body_below(keys: &[u32], bound: usize) -> usize
+    stack 0
+    requires forall k in 1..keys.len(): keys[k - 1] >= keys[k]
+    ensures result <= keys.len(),
+        result < keys.len() ==> keys[result] < bound,
+        forall j in 0..result: keys[j] >= bound;
+"""
+        policy.write_text(text)
+        verify = [PEL, "verify", proof, policy, "--object", proof / "component.o",
+                  "--program", app, "--json"]
+        receipt = json.loads(self.invoke(*verify, "--python").stdout)["receipt"]
+        self.assertTrue(receipt["Python"])
+        self.assertEqual(receipt["Linked"], report["component"]["receipt"]["Linked"])
+        for other in (text.replace("pel_body_", ""), text.replace("keys[j] >= bound", "keys[j] > bound")):
+            policy.write_text(other)
+            rejected = json.loads(self.invoke(*verify, status=1).stdout)
+            self.assertFalse(rejected["accepted"])
+            self.assertNotIn("receipt", rejected)
+
     def test_quantified_check_precedes_the_result_scan(self):
         self.source.write_text("""pub fn earliest(tags: &[usize], target: usize) -> usize
     requires forall k in 1..tags.len(): tags[k-1] <= tags[k]

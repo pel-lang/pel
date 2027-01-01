@@ -404,7 +404,11 @@ fn layout(goal: Goal, probe: &proof::Probe, measure: bool) -> Result<(Unit, u64)
         let plan = |tight| loop {
             let before = probe.bare.borrow().len();
             let made = allocate(
-                crate::parse::observed(src, goal.prefixes())?,
+                if adopt::window().is_some() && adopt::alone() {
+                    adopt::declaration(src)?
+                } else {
+                    crate::parse::observed(src, goal.prefixes())?
+                },
                 goal,
                 (tight, deep),
                 probe,

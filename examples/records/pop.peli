@@ -1,0 +1,5 @@
+fn pop(marks: usize, start: usize) -> (usize, usize)
+    stack 0
+    requires marks != 0, start <= 18446744073709551551
+    ensures result.0 == start + marks.trailing_zeros() + 1,
+            result.1 == (marks & (marks - 1));

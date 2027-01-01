@@ -22,12 +22,15 @@ def decode(w):
     disp = w >> 5 & 0x7FFFF
     if w == 0xD65F03C0:
         return Instruction("Ret")
-    if w >> 26 == 37:
+    if w >> 26 in (5, 37):
+        link = w >> 26 == 37
         return Instruction(
-            "Bl",
+            "Bl" if link else "Branch",
             ((w & 0x3FFFFFF) * 4 - (w >> 25 & 1) * (1 << 28)) % (1 << 64),
-            ext=True,
+            ext=link,
         )
+    if w & 0xFFFF0000 == 0xD3400000 and d != 31 and n != 31:
+        return Instruction("Bfm", 1, 2, d, n, 0, w >> 10 & 63, ext=True)
     if w & 0xFFC003FF == 0xD10003FF:
         return Instruction("Subsp", imm)
     if w & 0xFFC003FF == 0x910003FF:
@@ -50,8 +53,8 @@ def decode(w):
         sf, lane = w >> 31, w >> 21 & 3
         if d != 31 and (sf or lane < 2):
             return Instruction("Movw", sf, w >> 29 & 3, d, lane, w >> 5 & 65535, ext=True)
-    if w & 0xFFE0EC00 == 0x9A800000:
-        return Instruction("Csel", 1, 0, 0, d, n, m, w >> 12 & 1, ext=True)
+    if w & 0xFFE06C00 == 0x9A800000:
+        return Instruction("Csel", 1, 0, 0, d, n, m, w >> 12 & 15, ext=True)
     if w & 0xFFC0001F == 0xF100001F:
         return Instruction("AddI", 1, 1, 1, 31, n, imm, ext=True)
     if w & 0xFF00001E == 0x54000008:
@@ -98,6 +101,11 @@ def pc(offset):
     return f"(p + {offset})" if offset else "p"
 
 
+class Registers(dict):
+    def __missing__(self, reg):
+        return f"r {reg}"
+
+
 class Proof:
     def __init__(self, data, entry, room, effect, callee=0):
         self.data = data
@@ -128,7 +136,7 @@ class Proof:
             raise ValueError("the caller must allocate the declared frame on entry")
         self.b = f"DIFF (r 31) {self.room}"
         self.saved = {}
-        self.word = {i: f"r {i}" for i in range(32)}
+        self.word = Registers()
         self.store = "h"
         self.protected = False
         self.path = set()
@@ -231,7 +239,7 @@ class Proof:
         )
         volatile = "".join(
             f'have local{reg} "~(i = {reg})" {{ arith }}; '
-            for reg in range(18) if self.word[reg] != f"r {reg}"
+            for reg in range(18) if reg in self.word
         )
         self.add(
             '{ unfold [observed_def]; conjs >> { simp [put_apply] | { intro; cases "i = 31" { simp [put_apply]; arith }; '
@@ -396,7 +404,7 @@ class Proof:
         for yes in (True, False):
             self.add("{")
             path = copy.copy(self)
-            path.word = self.word.copy()
+            path.word = Registers(self.word)
             path.saved = self.saved.copy()
             path.path = self.path.copy()
             path.decisions = self.decisions | {condition: yes}
@@ -411,12 +419,14 @@ class Proof:
             )
             self.walk(pos + 4)
             return
-        if self.z is None:
+        condition = self.hi if k in (8, 9) else self.z
+        if condition is None:
             raise ValueError(f"expected a preceding comparison at byte {pos}")
+        flags = "rewrite [unsigned_flags]; simp" if k in (8, 9) else "simp [aholds_def]"
         x, left = self.operand(n)
         y, right = self.operand(m)
-        for path, equal in self.choices(self.z):
-            first = equal == (k == 0)
+        for path, matched in self.choices(condition):
+            first = matched == (k in (0, 8))
             value = x if first else y
             rule = "pick_first" if first else "pick_second"
             keep = "apply keep_word" if first else "apply second_same; simp [alim_def]"
@@ -425,7 +435,7 @@ class Proof:
             )
             self.add(f"  {{ assumption }} {{ arith }} {left} {right}")
             self.add(
-                f"  {{ apply {rule} {{ simp [aholds_def] }} {{ {keep}; {WORD_BOUND} }} }} {{ assumption }}"
+                f"  {{ apply {rule} {{ {flags} }} {{ {keep}; {WORD_BOUND} }} }} {{ assumption }}"
             )
             path.word[d] = value
             path.walk(pos + 4)
@@ -537,24 +547,37 @@ class Proof:
                 self.add(
                     f'apply enter "{i.term}" {{ assumption }}; rewrite [go_def, next{pos}]'
                 )
-            elif i.op == "Bl":
-                self.framed()
+            elif i.op in ("Bl", "Branch"):
                 (d,) = i.args
                 target = (pos + d) % (1 << 64)
-                if target != self.callee:
-                    raise ValueError(f"call at byte {pos} misses the selected helper")
-                self.add(
-                    f'apply transfer_call "{d}" "p + {pos + 4}" "{pc(target)}" {{ assumption }} {{ assumption }}'
-                )
+                if i.op == "Bl":
+                    if target != self.callee:
+                        raise ValueError(f"call at byte {pos} misses the selected helper")
+                    self.framed()
+                    self.word[30] = f"p + {pos + 4}"
+                    self.add(
+                        f'apply transfer_call "{d}" "p + {pos + 4}" "{pc(target)}" {{ assumption }} {{ assumption }}'
+                    )
+                else:
+                    self.add(f'apply transfer_branch "{d}" "{pc(target)}" {{ assumption }}')
                 if target > pos:
                     self.add("  { apply wadd_small >> arith }")
                 else:
                     self.add(
-                        f'  {{ unfold [WADD_def]; apply arith_mod "p + {pos} + {d}" "WORD" "1" "{pc(target)}" >> arith }}'
+                        f'  {{ unfold [WADD_def]; apply arith_mod "{pc(pos)} + {d}" "WORD" "1" "{pc(target)}" >> arith }}'
                     )
-                self.word[30] = f"p + {pos + 4}"
                 pos = target
                 continue
+            elif i.op == "Bfm":
+                _, _, d, n, _, top = i.args
+                x = self.word[n]
+                self.add(
+                    f'apply narrow_word "{d}" "{n}" "{top}" "{1 << (top + 1)}" "{x}" "p + {pos + 4}"'
+                )
+                self.add(
+                    f"  {{ assumption }} {{ arith }} {{ arith }} {{ simp [put_apply] }} {WORD_BOUND} {{ arith }} {{ simp [pow2_num] }} {{ assumption }}"
+                )
+                self.word[d] = x
             elif i.op == "Mov":
                 d, n = i.args
                 self.word[d] = self.word[n]
@@ -692,7 +715,9 @@ proof
         )
         for reg in self.registers:
             self.add(f'have reg{reg} "r {reg} < WORD" {{ apply h2; arith }}')
-        if self.effect == "shown":
+        if self.effect == "shown" and any(
+            i.op in ("Ldst", "Ldsr") for i in self.inst.values()
+        ):
             self.add(
                 'have limit "r 0 + r 1 < WORD" { have area "ordinary (r 0) (r 1) h" { assumption }; unfold_at area [ordinary_def]; assumption }'
             )

@@ -85,3 +85,12 @@ proof
   intro; apply enter "Cmp n m" { assumption }
   rewrite [go_def, h2, h3, h4]; apply h5
 qed
+
+theorem transfer_branch: !off target f R W r z c p h nf vf P.
+  f p = Branch off ==> WADD p off = target ==>
+  returns f R W (Mach r z c target h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro; apply enter "Branch off" { assumption }
+  rewrite [go_def, h2]; assumption
+qed

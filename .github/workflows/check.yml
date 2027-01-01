@@ -14,7 +14,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 22
+    timeout-minutes: 27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,13 +33,15 @@ jobs:
               echo "Running $suite"
               python3 -IB "core/tests/$suite.py" || return 1
             done
-            python3 -IB core/tests/update_result.py -v
+            python3 -IB core/tests/update_result.py -v || return 1
+            python3 -IB core/tests/packed_branches.py -v
           }
           executions() {
             python3 -IB core/tests/execution_calls.py -v || return 1
             python3 -IB core/tests/execution_process.py -v ProgramEntry.test_streaming_filter_covers_requests_without_claiming_termination || return 1
             python3 -IB core/tests/page_frames.py -v PageFrames.test_fixed_page_write_and_read || return 1
-            python3 -IB core/tests/without_search.py -v
+            python3 -IB core/tests/without_search.py -v || return 1
+            python3 -IB core/tests/carry_branches.py -v
           }
           components() {
             python3 -IB core/tests/read_result.py -v || return 1
@@ -48,14 +50,17 @@ jobs:
               Components.test_carry_flag Components.test_scaled_index Components.test_component_export \
               Components.test_program_symbol Components.test_condition_in_a_program \
               Components.test_body_against_an_external_contract Components.test_unsigned_remainder \
-              Components.test_verify_group
+              Components.test_verify_group || return 1
+            python3 -IB core/tests/zipstat.py -v
           }
           formats() {
             python3 -IB core/tests/linked_interval.py -v || return 1
-            python3 -IB core/tests/retained_calls.py -v || return 1
-            python3 -IB core/tests/zipstat.py -v || return 1
-            python3 -IB core/tests/packed_branches.py -v || return 1
-            python3 -IB core/tests/carry_branches.py -v
+            python3 -IB core/tests/linked_names.py -v || return 1
+            python3 -IB core/tests/discover.py -v || return 1
+            python3 -IB core/tests/expression_sites.py -v || return 1
+            python3 -IB core/tests/loop_sites.py -v || return 1
+            python3 -IB core/tests/sites.py -v || return 1
+            python3 -IB core/tests/retained_calls.py -v
           }
           programs & examples=$!
           executions & calls=$!

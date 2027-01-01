@@ -105,18 +105,28 @@ fn total_word_operations_survive_calls_and_partial_operands() {
         let a = mix(x / y, y);
         return a.rotate_left_u32(1);
     }";
-    let exact = define(source).unwrap();
-    assert!(proved(&exact.source));
-    assert_eq!(image(source), image(&exact.source));
-    let unsafe_call = source.replace("if y == 0 { return 0; }", "");
-    assert!(!proved(&define(&unsafe_call).unwrap().source));
+    for expr in [
+        "a.rotate_left_u32(1)",
+        "a.leading_zeros()",
+        "a.trailing_zeros()",
+    ] {
+        let program = source.replace("a.rotate_left_u32(1)", expr);
+        let exact = define(&program).unwrap();
+        assert!(proved(&exact.source), "{expr}");
+        assert_eq!(image(&program), image(&exact.source), "{expr}");
+        let unsafe_call = program.replace("if y == 0 { return 0; }", "");
+        assert!(!proved(&define(&unsafe_call).unwrap().source), "{expr}");
+    }
     for expr in [
         "a.rotate_left_u32(y)",
         "a.rotate_left_u32(0)",
         "a.rotate_left_u32(32)",
-        "a.leading_zeros()",
-        "a.trailing_zeros()",
+        "a.leading_zeros(y)",
+        "a.trailing_zeros(y)",
     ] {
-        assert!(define(&source.replace("a.rotate_left_u32(1)", expr)).is_err());
+        assert!(
+            define(&source.replace("a.rotate_left_u32(1)", expr)).is_err(),
+            "{expr}"
+        );
     }
 }

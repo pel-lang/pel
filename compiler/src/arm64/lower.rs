@@ -9,7 +9,7 @@ use super::Support;
 use crate::calling::{Abi, Argument, Cleanup, Moves, Parameters, Pass, Plan};
 use crate::ir::{Actual, End, Graph, Lane, Module, Op, Payload, Slot, Step, Value};
 use crate::range::{Choices, SliceCheck};
-use crate::tree::{Binary, Endian, ResultType, Type, Unit, WordOp};
+use crate::tree::{Binary, Endian, ResultType, Type, Unit, WordOp, ZeroCount};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Words = [Arg; 2];
@@ -694,6 +694,16 @@ impl Writer<'_, '_> {
                 } else {
                     self.binary(op, self.v(x), self.v(y), d(), err);
                 }
+            }
+            Op::Zeros(op, v) => {
+                let x = self.v(v);
+                self.b.set(
+                    d(),
+                    match op {
+                        ZeroCount::Leading => Expr::Leading(x),
+                        ZeroCount::Trailing => Expr::Trailing(x),
+                    },
+                );
             }
             Op::Not(v) => self
                 .b

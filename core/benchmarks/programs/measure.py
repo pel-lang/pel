@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import sys
 from statistics import geometric_mean, median
 import time
 
@@ -17,8 +18,9 @@ def invoke(command, stdout, stderr, env, timed, stdin=os.devnull):
             elapsed = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW) - start
     result = dict(status=os.waitstatus_to_exitcode(status))
     if timed:
+        peak = usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss
         result.update(wall_ns=elapsed, user_s=usage.ru_utime, system_s=usage.ru_stime,
-                      wait4_peak_kib=usage.ru_maxrss, major_faults=usage.ru_majflt,
+                      wait4_peak_kib=peak, major_faults=usage.ru_majflt,
                       minor_faults=usage.ru_minflt, voluntary=usage.ru_nvcsw, involuntary=usage.ru_nivcsw)
     return result
 

@@ -57,6 +57,8 @@ pub(super) enum Arithmetic {
     Shl,
     Shr,
     Swap,
+    Leading,
+    Trailing,
     Rotate,
 }
 
@@ -149,6 +151,8 @@ impl Arithmetic {
             Shl => x.checked_shl(u32::try_from(y).ok()?),
             Shr => x.checked_shr(u32::try_from(y).ok()?),
             Swap => Some(x.swap_bytes()),
+            Leading => Some(u64::from(x.leading_zeros())),
+            Trailing => Some(u64::from(x.trailing_zeros())),
             Rotate => Some(u64::from((x as u32).rotate_left(y as u32))),
         }
     }
@@ -172,7 +176,7 @@ impl Binary {
                 return Number(0);
             }
             (WrappingAdd | WrappingSub | WrappingMul, _, _)
-            | (And | Or | Xor | Not | Swap | Rotate, _, _)
+            | (And | Or | Xor | Not | Swap | Leading | Trailing | Rotate, _, _)
             | (Div | Rem | Shl | Shr, _, Number(_))
             | (Add | Sub, _, Number(0))
             | (Add, Number(0), _)
@@ -215,6 +219,8 @@ impl<T: fmt::Display> fmt::Display for Infix<T> {
             Shr => ">>",
             Not => return write!(f, "!{a}"),
             Swap => return write!(f, "{a}.swap_bytes()"),
+            Leading => return write!(f, "{a}.leading_zeros()"),
+            Trailing => return write!(f, "{a}.trailing_zeros()"),
             Rotate => return write!(f, "{a}.rotate_left_u32({b})"),
         };
         write!(f, "{a} {sign} {b}")

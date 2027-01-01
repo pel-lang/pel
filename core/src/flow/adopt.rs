@@ -20,6 +20,71 @@ const HALF: u64 = 1 << 32;
 
 type State = BTreeMap<Reg, Term>;
 
+pub(super) struct Window {
+    inputs: Vec<Reg>,
+    outputs: Vec<Reg>,
+}
+
+static WINDOW: OnceLock<Window> = OnceLock::new();
+
+pub(super) fn window() -> Option<&'static Window> {
+    WINDOW.get()
+}
+
+pub fn slice(
+    src: &str,
+    bytes: Vec<u8>,
+    args: &str,
+    result: &str,
+    guided: bool,
+) -> Result<Unit, String> {
+    let reg = |s: &str| {
+        s.parse::<Reg>()
+            .ok()
+            .filter(|n| *n < 16 || (19..=28).contains(n))
+            .ok_or_else(|| "expected a register number from 0 to 15 or 19 to 28".to_string())
+    };
+    let inputs = args.split(',').map(reg).collect::<Result<Vec<_>, _>>()?;
+    if inputs.len() > 8 || inputs.iter().collect::<BTreeSet<_>>().len() != inputs.len() {
+        return Err("use one to eight different registers for the inputs".into());
+    }
+    let outputs = result.split(',').map(reg).collect::<Result<Vec<_>, _>>()?;
+    if outputs.iter().any(|n| *n >= 16) {
+        return Err("expected a result register from 0 to 15".into());
+    }
+    if outputs.len() > 2 || outputs.iter().collect::<BTreeSet<_>>().len() != outputs.len() {
+        return Err("use one or two distinct registers for the results".into());
+    }
+    WINDOW
+        .set(Window { inputs, outputs })
+        .map_err(|_| "already checked a window".to_string())?;
+    GIVEN
+        .set(bytes)
+        .map_err(|_| "already supplied machine code".to_string())?;
+    turn(if guided { 0 } else { ALONE });
+    let unit = super::compile(src, Goal::Proof)?;
+    if Some(unit.image.as_slice()) != given() {
+        return Err("the proof does not cover the exact instruction sequence".into());
+    }
+    Ok(unit)
+}
+
+pub(super) fn declaration(src: &str) -> Result<Function, String> {
+    let mut f = crate::parse::declaration(src)?;
+    if f.signature.stack.unwrap_or(0) != 0
+        || f.effects
+        || f.others.len() > 1
+        || !f.releases.is_empty()
+    {
+        return Err(
+            "expected a stackless declaration with up to two results and no effects".into(),
+        );
+    }
+    f.signature.exported(false)?;
+    f.signature.stack = None;
+    Ok(f)
+}
+
 static GIVEN: OnceLock<Vec<u8>> = OnceLock::new();
 static TURNED: AtomicUsize = AtomicUsize::new(0);
 static RAW: AtomicBool = AtomicBool::new(false);
@@ -416,6 +481,40 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
         code.push(op);
         steps.push(step);
     }
+    if let Some(window) = window() {
+        if part.law.signature.slots() != window.inputs.len()
+            || part.law.signature.stack.unwrap_or(0) != 0
+            || part.law.signature.has_writes()
+            || raw()
+            || !part.law.signature.beside.all.is_empty()
+            || !(1..=128).contains(&code.len())
+        {
+            return Err(
+                "a window needs a read-only, stackless declaration and one register per input word"
+                    .into(),
+            );
+        }
+        for (i, &step) in steps.iter().enumerate() {
+            if matches!(
+                step,
+                Scalar::Zero(..) | Scalar::Bit(..) | Scalar::Test(..) | Scalar::Jump(..)
+            ) && (bare || !step.lands(i).is_some_and(|(to, _)| to <= steps.len()))
+            {
+                return Err(
+                    "a branch needs a loop proof and must stay in the selected range".into(),
+                );
+            }
+            if matches!(step, Scalar::Break | Scalar::Ret)
+                || step.written().into_iter().any(|r| r >= 16)
+            {
+                return Err(
+                    "expected a range writing only x0 through x15 without a trap or return".into(),
+                );
+            }
+        }
+        steps.push(Scalar::Ret);
+        code.push(Insn::Ret);
+    }
     carries(&mut code, &mut steps);
     let far = |s: &Scalar| matches!(s, Scalar::Place(..));
     if let Some(i) = steps.iter().position(far) {
@@ -476,6 +575,14 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
         let own = part.flow.term(Node::Arg(slot));
         start.entry(slot as Reg).or_insert(own);
     }
+    if let Some(window) = window() {
+        start = window
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| (r, start[&(i as Reg)]))
+            .collect();
+    }
     if steps.iter().any(|s| matches!(s, Scalar::Choice(..))) {
         part.flow.untangled();
     }
@@ -515,6 +622,9 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
         })
         .max()
         .unwrap_or(0);
+    if window().is_some_and(|w| w.outputs.len() != result_words as usize) {
+        return Err("expected one register per result word".into());
+    }
     let mut needed = live(&steps, result_words);
     let mut guesses = vec![Vec::new()];
     let mut tried = 0;
@@ -570,6 +680,16 @@ fn read(part: &mut Part, bytes: &[u8], free: bool, bare: bool) -> Result<(), Str
                 part.code
                     .touched
                     .extend(steps.iter().flat_map(|step| step.written()));
+                if window().is_some() {
+                    if code.pop() != Some(Insn::Ret) {
+                        return Err("missing end of window".into());
+                    }
+                    for seg in part.code.segments.values_mut() {
+                        if seg.code.last() == Some(&Insn::Ret) {
+                            seg.code.pop();
+                        }
+                    }
+                }
                 part.code.size = 4 * code.len();
                 part.code.flat = code;
                 return Ok(());
@@ -802,7 +922,11 @@ fn live(steps: &[Scalar], result_words: Reg) -> Vec<BTreeSet<Reg>> {
             let step = steps[i];
             let mut now = BTreeSet::new();
             if step == Scalar::Ret {
-                now.extend(0..result_words);
+                if let Some(window) = window() {
+                    now.extend(window.outputs.iter().copied());
+                } else {
+                    now.extend(0..result_words);
+                }
             }
             for to in nexts(steps, i) {
                 now.extend(out[to].iter().copied());
@@ -922,7 +1046,10 @@ impl Walk<'_> {
                 if let Some(last) = stop.memory.filter(|_| memory.is_some()) {
                     self.leaves_with(k, last);
                 }
-                let given = (0..count as Reg).map(|r| stop.state.get(&r).copied());
+                let given = (0..count as Reg).map(|r| {
+                    let reg = window().map_or(r, |w| w.outputs[r as usize]);
+                    stop.state.get(&reg).copied()
+                });
                 if let Some(all) = given.collect::<Option<Vec<_>>>().filter(|_| self.free) {
                     self.flow.blocks[k].end = End::Return(line, all);
                 }
@@ -1230,8 +1357,9 @@ impl Walk<'_> {
     fn typed(&mut self, k: usize, terms: Vec<Term>) {
         for x in terms {
             for axiom in self.flow.axioms(x, false) {
-                let before = self.flow.facts_after(k);
-                let sure = |g: &Fact| before.contains(g) || self.flow.entails(&before, *g);
+                let mut before = self.flow.facts_after(k);
+                before.extend_from_slice(&self.flow.globals);
+                let sure = |g: &Fact| self.flow.entails(&before, *g);
                 let known = before.contains(&axiom.fact) || self.flow.vague(x, &axiom.fact);
                 if !known && axiom.guards.iter().all(sure) {
                     let block = &mut self.flow.blocks[k];
@@ -1253,11 +1381,17 @@ impl Walk<'_> {
             let last = self.flow.term(Node::Add(index, last));
             let inside = Fact(last, Cmp::Lt, self.flow.extent(region));
             let small = Fact(x, Cmp::Le, self.flow.constant(most));
+            let mut parts = Vec::new();
+            self.flow.subterms(index, &mut parts);
+            let address = parts
+                .iter()
+                .copied()
+                .filter(|x| terms.binary_search(x).is_ok())
+                .collect();
+            self.typed(k, address);
             let mut known = self.flow.facts_after(k);
             known.extend(self.known.iter().copied());
             let first = matches!(self.flow.node(memory), Node::Memory);
-            let mut parts = Vec::new();
-            self.flow.subterms(index, &mut parts);
             let gaps = parts.iter().all(|y| match self.flow.node(*y) {
                 Node::Sub(a, b) => self.flow.entails(&known, Fact(b, Cmp::Le, a)),
                 _ => true,
@@ -1268,7 +1402,7 @@ impl Walk<'_> {
                 continue;
             }
             let block = &mut self.flow.blocks[k];
-            if !fits {
+            if !fits || first && whole != inside && !known.contains(&whole) {
                 let need = Item::Need(block.line, crate::model::Reason::Access, whole.into());
                 block.items.push(need);
             }
@@ -2480,6 +2614,18 @@ impl Walk<'_> {
                 };
                 (d, value)
             }
+            Scalar::One(true, kind @ (0 | 4), d, n) => {
+                let x = get(self, n)?;
+                plan.push(x);
+                let node = match (kind, self.flow.node(x)) {
+                    (0, _) => Node::Bits(Logic::Mirror, x, zero),
+                    (_, Node::Bits(Logic::Mirror, arg, _)) => {
+                        Node::Bits(Logic::Trailing, arg, zero)
+                    }
+                    _ => Node::Bits(Logic::Leading, x, zero),
+                };
+                (d, self.flow.term(node))
+            }
             Scalar::One(wide, kind, d, n) => {
                 let order: &[usize] = match (wide, kind) {
                     (false, 2) => &[3, 2, 1, 0],
@@ -2779,6 +2925,21 @@ impl Walk<'_> {
         self.plan.insert(at, plan);
         if d != 31 {
             self.quotient_bounds(value);
+            if matches!(
+                self.flow.node(value),
+                Node::Bits(Logic::Leading | Logic::Trailing, ..)
+            ) {
+                for axiom in self.flow.axioms(value, false) {
+                    if axiom.fact.0 == value
+                        && axiom
+                            .guards
+                            .iter()
+                            .all(|g| self.flow.entails(&self.known, *g))
+                    {
+                        self.known.push(axiom.fact);
+                    }
+                }
+            }
             state.insert(d, value);
         }
         Ok(())

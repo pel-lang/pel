@@ -1,0 +1,6 @@
+fn after(starts: &[u64], pos: usize) -> usize
+    stack 0
+    requires forall k in 1..starts.len(): starts[k - 1] <= starts[k]
+    ensures result <= starts.len(),
+        result < starts.len() ==> starts[result] > pos,
+        forall j in 0..result: starts[j] <= pos;

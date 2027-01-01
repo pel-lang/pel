@@ -241,7 +241,7 @@ impl Visit for Elaborate<'_> {
             Kind::Truth(_) | Kind::Not(_) | Kind::Forall(..) => Ty::Bool,
             Kind::Number(_, u, _) => Ty::Number(*u),
             Kind::Bytes(_) => Ty::Number(Unit::BYTE).wrap(Shell::View(false)),
-            Kind::Length(_) => WORD,
+            Kind::Length(_) | Kind::Zeros(..) => WORD,
             Kind::Binary(op, ..) => {
                 use Binary::*;
                 match op {

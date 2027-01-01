@@ -1437,6 +1437,10 @@ impl<'a> Parser<'a> {
                 if field == "len" && self.eat("(") {
                     self.expect(")")?;
                     Kind::Length(Box::new(left))
+                } else if let Some(op) = ZeroCount::named(&field).filter(|_| self.at("(")) {
+                    self.expect("(")?;
+                    self.expect(")")?;
+                    Kind::Zeros(op, Box::new(left))
                 } else if let Some(op) = WordOp::named(&field).filter(|_| self.at("(")) {
                     self.expect("(")?;
                     let arg = self.expr(0)?;

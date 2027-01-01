@@ -643,13 +643,13 @@ impl<E> Graph<E> {
             None => Default::default(),
             Some(steps) => steps.ok_or("the preconditions need too many steps of a recursive specification for an entry witness")?,
         };
-        let (theorems, notes, unrolled) = steps;
+        let (mut theorems, notes, unrolled) = steps;
         let plain = self.library.functions.iter();
         let plain =
             plain.filter(|(name, _)| !theorems.contains(&format!("theorem {own}{name}_first:")));
         let rules = plain.map(|(name, _)| format!(", {name}_def"));
         let rules = rules.chain(unrolled.iter().map(|name| format!(", {name}")));
-        let rules = rules.collect::<String>();
+        let mut rules = rules.collect::<String>();
         let close = match &self.library.demand {
             None => String::new(),
             Some(demand) => {
@@ -665,7 +665,38 @@ impl<E> Graph<E> {
                             .collect()
                     }
                 };
-                let ops = "[and_byte, or_byte, xor_byte, anded_if, ored_if, xored_if, and_bit_def, or_bit_def, xor_bit_def]";
+                let counts = if demand.counts_zeros() {
+                    write!(
+                        theorems,
+                        r#"theorem {own}length: !n x. alen n x =
+  (if n = 0 then 0 else if x = 0 then 0 else 1 + alen (DIFF n 1) (DIV x 2))
+proof
+  apply num_induct
+  {{ intro; simp [alen_def] }}
+  {{ intro
+    have prev "DIFF (SUC n) 1 = n" {{ rewrite [arith_suc_add]; diffs; arith }}
+    have pos "~(SUC n = 0)" {{ rewrite [arith_suc_add]; arith }}
+    simp [alen_def, prev, pos] }}
+qed
+theorem {own}reverse: !n b x a. arev n b x a =
+  (if n = 0 then a else arev (DIFF n 1) b (DIV x b) (a * b + MOD x b))
+proof
+  apply num_induct
+  {{ intro; simp [arev_def] }}
+  {{ intro
+    have prev "DIFF (SUC n) 1 = n" {{ rewrite [arith_suc_add]; diffs; arith }}
+    have pos "~(SUC n = 0)" {{ rewrite [arith_suc_add]; arith }}
+    simp [arev_def, prev, pos] }}
+qed
+"#
+                    )
+                    .unwrap();
+                    rules.push_str(", aone_def, aclz_def, abits_def");
+                    format!(", {own}length, {own}reverse")
+                } else {
+                    String::new()
+                };
+                let ops = format!("[and_byte, or_byte, xor_byte, anded_if, ored_if, xored_if, and_bit_def, or_bit_def, xor_bit_def{counts}]");
                 let bits = format!("compute {ops}");
                 let rest = match wide {
                     true => format!("intro; {{ arith | {{ reduce {ops} >> {{ arith | ifs >> {{ arith | simp }} | close }} }} | ifs >> {{ arith | simp }} | {{ simp{open} >> ifs >> simp }} | close }}"),
@@ -680,7 +711,11 @@ impl<E> Graph<E> {
                     tries.push_str(&rest);
                     tries.push_str(&" }".repeat(places.len() + 1));
                 }
-                write!(tries, " | {bits} | {{ rewrite [nnf_imp]; {bits} }} | {{ intro; close }}").unwrap();
+                write!(
+                    tries,
+                    " | {bits} | {{ rewrite [nnf_imp]; {bits} }} | {{ intro; close }}"
+                )
+                .unwrap();
                 format!(" >> {{ conjs >> {{ assumption | arith | {{ simp{open} >> arith }} | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")
             }
         };

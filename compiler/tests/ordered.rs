@@ -390,3 +390,72 @@ fn rank_windows_cover_duplicates_outliers_and_the_original_failure_prefix() {
     support::function(&chosen, "below", true, &[]);
     support::run(&chosen, include_str!("rank_windows.c"));
 }
+
+#[test]
+fn complete_partitions_and_observable_exits_keep_the_original_answers() {
+    let source = r#"
+        pub fn upper(v:&[u32], key:usize) -> usize
+            requires forall k in 1..v.len(): v[k-1]<=v[k]
+        {
+            for i in 0..v.len() { if v[i]>key {return i;} }
+            return v.len();
+        }
+        pub fn threshold(v:&[u32]) -> usize {
+            for k in 1..v.len() { if v[k]<v[k-1] {return 800;} }
+            for i in 0..v.len() { if 15<=v[i] {return i;} }
+            return v.len();
+        }
+        pub fn marked(v:&[u32], key:usize, events:&mut [usize]) -> usize
+            requires forall k in 1..v.len(): v[k-1]<=v[k]
+        {
+            for i in 0..v.len() {
+                if key<v[i] {events[0]=i; return i;}
+            }
+            events[1]=key;
+            return v.len();
+        }
+        pub fn observed(v:&[u32], key:usize, witness:&[u8]) -> usize
+            requires forall k in 1..v.len(): v[k-1]<=v[k]
+        {
+            for i in 0..v.len() {
+                if v[i]>key {let seen=witness[i]; return i;}
+            }
+            return v.len();
+        }
+    "#;
+    for image in images(source) {
+        support::run(
+            &image,
+            r#"
+W upper(const uint32_t*,W,W);
+W threshold(const uint32_t*,W);
+W marked(const uint32_t*,W,W,W*,W);
+W observed(const uint32_t*,W,W,const uint8_t*,W);
+int main(void) {
+    uint32_t v[257];
+    W keys[]={0,1,14,15,16,17,UINT32_MAX,UINT64_MAX};
+    for(W n=0;n<=257;n++) {
+        if(n) v[n-1]=1+(n-1)/3;
+        W first=0;
+        while(first<n && v[first]<15) first++;
+        if(threshold(v,n)!=first) return 1;
+        for(W q=0;q<sizeof keys/sizeof keys[0];q++) {
+            W i=0,events[]={500,501};
+            while(i<n && v[i]<=keys[q]) i++;
+            if(upper(v,n,keys[q])!=i) return 2;
+            if(marked(v,n,keys[q],events,2)!=i) return 3;
+            if(events[0]!=(i<n?i:500) || events[1]!=(i<n?501:keys[q])) return 4;
+        }
+    }
+    if(observed(v,257,UINT64_MAX,NULL,0)!=257) return 5;
+    v[256]=0;
+    if(threshold(v,257)!=800) return 6;
+    v[256]=100;
+    signal(SIGTRAP,trapped);
+    observed(v,257,14,NULL,0);
+    return 7;
+}
+"#,
+        );
+    }
+}

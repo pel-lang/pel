@@ -289,8 +289,13 @@ of replaying the proof. `Files` and `Steps` include the four local proofs.
 For one `--verify` request, both verifiers accept either of the following
 options in place of `--image FILE`. Supply a little-endian ARM64 ELF
 executable or shared object with a symbol table, or an unstripped ARM64
-Mach-O executable. Use C symbol names without the leading underscore
-added by Mach-O.
+Mach-O executable. Omit the leading underscore added by Mach-O.
+
+For a single linked symbol, a name starts with an ASCII letter or underscore.
+Digits are allowed after the first character. A dot can separate nonempty
+components, including numeric ones. Names are at most 255 bytes. The reader
+compares each literal byte. A period in a name has no pattern meaning.
+Interval and predicate names retain their ordinary identifier syntax.
 
 - `--linked EXECUTABLE SYMBOL` checks all of `body.bin` at one symbol.
   The receipt identifies it in `Symbol`.

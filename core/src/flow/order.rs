@@ -14,6 +14,19 @@ struct Order {
     end: Expr,
 }
 
+pub(super) fn endpoint(c: &Claim) -> bool {
+    let (index, table) = match c.guards.as_slice() {
+        [Condition(Expr::Name(i), Cmp::Lt, Expr::Length(a))]
+        | [Condition(Expr::Length(a), Cmp::Gt, Expr::Name(i))] => (i, a),
+        _ => return false,
+    };
+    c.range.is_none()
+        && index == "result"
+        && [&c.goal.0, &c.goal.2].iter().any(|e| {
+            matches!(e, Expr::At(a, at, _) if a == table && matches!(&**at, Expr::Name(i) if i == index))
+        })
+}
+
 fn name(text: &str) -> Expr {
     Expr::Name(text.into())
 }

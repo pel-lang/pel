@@ -20,6 +20,7 @@ impl Insn {
             Movz(d, (word >> 5) as u16),
             Mov(d, m),
             Mirror(d, n),
+            Zeros(d, n),
             Lanes(super::Lanes::Narrow(super::SLOT + d, super::SLOT + n)),
             Add(d, n, m),
             Sub(d, n, m),

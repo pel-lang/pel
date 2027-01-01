@@ -116,3 +116,107 @@ fn no_prefix_error_or_observation_may_be_skipped() {
         assert_eq!(selected(&src), None, "{src}");
     }
 }
+
+#[test]
+fn direct_result_needs_the_original_index_and_the_entire_input_length() {
+    let source = "pub fn cut(a:&[u16], key:usize, b:&[usize], out:&mut [usize]) -> usize
+        requires forall t in 1..a.len(): a[t]>=a[t-1]
+    {
+        for p in 0..a.len() { if key<=a[p] {return p;} }
+        return a.len();
+    }";
+    let yields = |text: &str| {
+        let m = crate::build(text).unwrap();
+        let g = &m.graphs[m.find("cut").unwrap()];
+        let scans = crate::range::scan::collect(g);
+        crate::range::sequence::lookups(g, &scans)
+            .values()
+            .any(|op| op.returns_index)
+    };
+    assert!(yields(source));
+    assert!(yields(&source.replace("key<=a[p]", "a[p]>17")));
+    for altered in [
+        source.replace("return p;", "return key;"),
+        source.replace("return p;", "out[0]=p; return p;"),
+        source.replace("return p;", "let seen=b[p]; return p;"),
+        source.replace("return a.len();", "return b.len();"),
+        source.replace("return a.len();", "out[0]=key; return a.len();"),
+        source.replace("return a.len();", "return 0;"),
+        source.replace("0..a.len()", "1..a.len()"),
+        source.replace("0..a.len()", "0..b.len()"),
+        source.replace("requires", "ensures"),
+        source.replace("a:&[u16]", "a:&mut [u16]"),
+    ] {
+        assert!(!yields(&altered), "{altered}");
+    }
+}
+
+#[test]
+fn the_checked_worker_probes_only_a_nonempty_slice_before_partitioning() {
+    use crate::arm64::{
+        machine::{Exit, Expr, Inst, Num, Test},
+        Encoding, Options,
+    };
+    let source = "pub fn boundary(v:&[u32], key:usize)->usize
+        requires forall t in 1..v.len(): v[t-1]>=v[t]
+    {
+        for i in 0..v.len() { if v[i]<key {return i;} }
+        return v.len();
+    }
+    fn main()->error {
+        let mut raw=local_array[u32](5);
+        let v=raw[..];
+        for i in 1..v.len() {if v[i] > v[i-1] {return 7;}}
+        if boundary(v,1)!=0 {return 8;}
+        return 0;
+    }";
+    let m = crate::build(source).unwrap();
+    let opts = Options {
+        ranges: true,
+        entry: Some("main"),
+        keep_calls: &["boundary".to_owned()],
+        ..Default::default()
+    };
+    let mut loads = None;
+    Encoding::new(&m, &opts)
+        .unwrap()
+        .group(
+            &m,
+            &opts,
+            0..m.graphs.len(),
+            true,
+            |image, body, pipeline| {
+                if body.name == "pel_body_boundary" {
+                    let empty = Exit::Return(vec![Num(0)]);
+                    let (done, first) = body
+                        .order()
+                        .into_iter()
+                        .find_map(|i| match body.blocks[i].end {
+                            Exit::If(Test(Cc::Eq, _, Num(0)), done, first) => Some((done, first)),
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert_eq!(body.blocks[done].end, empty);
+                    let probe = &body.blocks[first];
+                    assert!(matches!(
+                        probe.end,
+                        Exit::If(Test(Cc::Hs, ..), _, found) if found == done
+                    ));
+                    assert!(probe
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op, Inst::Set(_, Expr::Load(..)))));
+                    loads = Some(
+                        body.order()
+                            .into_iter()
+                            .flat_map(|i| &body.blocks[i].ops)
+                            .filter(|op| matches!(op, Inst::Set(_, Expr::Load(..))))
+                            .count(),
+                    );
+                }
+                crate::arm64::generate(image, body, pipeline)
+            },
+        )
+        .unwrap();
+    assert_eq!(loads, Some(2));
+}

@@ -76,6 +76,13 @@ impl Demand {
         Self { flow, claims }
     }
 
+    pub fn counts_zeros(&self) -> bool {
+        self.flow
+            .nodes
+            .iter()
+            .any(|n| matches!(n, Node::Bits(Logic::Leading | Logic::Trailing, ..)))
+    }
+
     pub fn reads_words(&self) -> bool {
         self.flow
             .nodes
@@ -359,7 +366,9 @@ impl Sample<'_> {
                 Logic::Extend => Some(super::extended(a, b)),
                 Logic::Slide => Some((a.cast_signed() >> (b & 63)).cast_unsigned()),
                 Logic::Share => Some(super::shared(a, b)),
-                Logic::Leading | Logic::Trailing => None,
+                Logic::Leading => Some(u64::from(a.leading_zeros())),
+                Logic::Trailing => Some(u64::from(a.trailing_zeros())),
+                Logic::Mirror => Some(a.reverse_bits()),
             })?,
             Node::Decide(a, op, b) => Some(u64::from(self.test(Fact(a, op, b), frame)?)),
             Node::Load(_, region, index, size) => {

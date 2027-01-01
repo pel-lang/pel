@@ -214,3 +214,125 @@ int main(void) {
     }
     support::run(&image, &driver);
 }
+
+#[test]
+fn zero_counts_use_all_64_bits_in_code_constants_and_contracts() {
+    let source = r#"
+        const LOW:usize = MASK.trailing_zeros();
+        const MASK:u64 = 0x8000000000000000;
+        const BYTE:u8 = 1;
+        const TOTAL:usize = LOW + BYTE.leading_zeros() + 0.leading_zeros() + 0.trailing_zeros();
+        fn position[T](x:T) -> usize { return x.trailing_zeros(); }
+        pub fn total() -> usize { return TOTAL; }
+        pub fn lead(x:u64) -> usize { return x.leading_zeros(); }
+        pub fn trail(x:usize) -> u64 { return x.trailing_zeros(); }
+        pub fn chained(x:usize) -> usize { return x.trailing_zeros().leading_zeros(); }
+        pub fn first(bytes:&[u8]) -> usize requires bytes.len()>0 {
+            return bytes[0].leading_zeros();
+        }
+        pub fn byte_trail(x:u8) -> usize { return position(x); }
+        pub fn half_lead(x:u16) -> usize { return x.leading_zeros(); }
+        pub fn short_trail(x:u32) -> usize { return x.trailing_zeros(); }
+        pub fn promised(x:usize) -> usize ensures result == 0 { return x.trailing_zeros(); }
+        pub fn next(x:usize) -> (usize,error) { return ((x+1).trailing_zeros(),0); }
+        pub fn pair(a:usize,b:usize) -> usize
+            requires (a ^ b).trailing_zeros() <= 64
+            ensures result == (a ^ b).leading_zeros().wrapping_add(a.trailing_zeros())
+        {
+            return (a ^ b).leading_zeros().wrapping_add(a.trailing_zeros());
+        }
+    "#;
+    let module = build(source).unwrap();
+    let exact = |name| contracts::program_page(&module, module.find(name).unwrap(), 0).unwrap();
+    for (name, term) in [
+        ("lead", "result == x.leading_zeros()"),
+        ("trail", "result == x.trailing_zeros()"),
+        ("chained", "result == x.trailing_zeros().leading_zeros()"),
+        ("first", "result == bytes[0].leading_zeros()"),
+        ("promised", "result == x.trailing_zeros()"),
+        ("next", "result.0 == (x + 1).trailing_zeros()"),
+    ] {
+        let page = exact(name);
+        assert!(page.contains(term), "{page}");
+    }
+    let page = contracts::page(&module.graphs[module.find("pair").unwrap()], 0).unwrap();
+    let expr = "(a ^ b).leading_zeros().wrapping_add(a.trailing_zeros())";
+    assert!(
+        page.contains("requires (a ^ b).trailing_zeros() <= 64"),
+        "{page}"
+    );
+    assert!(page.contains(expr), "{page}");
+    let body = format!("impl pair {{ return {expr}; }}");
+    let again = implement(&body, &[], &[&page], false).unwrap();
+    assert_eq!(
+        contracts::page(&again.graphs[again.find("pair").unwrap()], 0).unwrap(),
+        page
+    );
+    for name in ["leading_zeros", "trailing_zeros"] {
+        for source in [
+            format!("pub fn f(x:bool)->usize {{return x.{name}();}}"),
+            format!("pub fn f(x:&[u8])->usize {{return x.{name}();}}"),
+            format!("pub fn f(x:usize)->usize {{return x.{name}(1);}}"),
+            format!("pub fn f(x:usize)->bool {{return x.{name}();}}"),
+            format!("pub fn f(x:bool)->usize requires x.{name}()==0 {{return 0;}}"),
+            format!("pub fn f()->bool ensures result.{name}()==0 {{return true;}}"),
+            format!("const BAD:usize=true.{name}();"),
+        ] {
+            assert!(build(&source).is_err(), "{source}");
+        }
+    }
+    let options = arm64::Options {
+        ranges: true,
+        linux: cfg!(target_os = "linux"),
+        ..Default::default()
+    };
+    for image in [
+        arm64::compile(&module, &options).unwrap(),
+        arm64::compile_without_search(&module, &options).unwrap(),
+    ] {
+        for name in ["lead", "trail", "chained"] {
+            support::function(&image, name, false, &[]);
+        }
+        support::run(
+            &image,
+            r#"
+typedef struct { W value, code; } Pair;
+W total(void), lead(W), trail(W), chained(W), first(const uint8_t*, W);
+W byte_trail(uint8_t), half_lead(uint16_t), short_trail(uint32_t), promised(W), pair(W, W);
+Pair next(W);
+static W high(W x) {
+    W n = 0;
+    for (W bit = UINT64_C(1) << 63; bit && !(bit & x); bit >>= 1) ++n;
+    return n;
+}
+static W low(W x) {
+    W n = 0;
+    for (W bit = 1; bit && !(bit & x); bit <<= 1) ++n;
+    return n;
+}
+static int check(W x) {
+    W y = 0xBB23AC944E202020ULL;
+    if (lead(x) != high(x) || trail(x) != low(x) || chained(x) != high(low(x))) return 1;
+    if (promised(x) != low(x) || pair(x, y) != high(x ^ y) + low(x)) return 2;
+    if (half_lead(x) != high((uint16_t)x) || short_trail(x) != low((uint32_t)x)) return 3;
+    Pair p = next(x);
+    return x == UINT64_MAX ? p.value != 0 || p.code != 75 : p.value != low(x + 1) || p.code != 0;
+}
+int main(void) {
+    if (total() != 254 || check(0) || check(UINT64_MAX)) return 1;
+    for (W i = 0; i < 256; i++) {
+        uint8_t b = i;
+        if (first(&b, 1) != high(i) || byte_trail(b) != low(i)) return 2;
+    }
+    for (W bit = 1; bit; bit <<= 1) if (check(bit) || check(~bit)) return 3;
+    W x = 37;
+    for (W i = 0; i < 20000; ++i) {
+        x = x * UINT64_C(6364136223846793005) + 1;
+        if (check(x)) return 4;
+    }
+    return 0;
+}
+"#,
+        );
+    }
+}

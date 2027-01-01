@@ -187,7 +187,8 @@ def macho(file, wanted, length):
 
 def locate(file, symbol, image):
     require(
-        re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,254}", symbol), "invalid symbol name"
+        len(symbol) <= 255 and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*(?:\.[a-zA-Z_0-9]+)*", symbol),
+        "invalid symbol name",
     )
     wanted = symbol.encode("ascii")
     if file.startswith(b"\x7fELF"):

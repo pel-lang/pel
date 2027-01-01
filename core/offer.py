@@ -48,6 +48,10 @@ def load(args, path):
 
 
 def issue(args, out):
+    if bool(args.site) != bool(args.program):
+        raise Rejected("use --site and --program together")
+    if args.site and (args.callee or args.relation or args.source.suffix != ".peli"):
+        raise Rejected("use --site with a single .peli declaration and no additional options")
     if args.function and not args.reference:
         raise Rejected("a public function belongs to a reference")
     if args.relation and (args.theory or args.prefix or args.fold):
@@ -59,7 +63,18 @@ def issue(args, out):
             predicate = args.theory
         else:
             compiler = Compiler(args.bin / "pel-core", store)
-            if args.interval_entry is not None:
+            if args.site:
+                import component
+                from author.window import Site
+                from contract import Unsaid
+
+                try:
+                    selected = Site.select(args.program.read_bytes(), component.declared(policy), args.site.read_bytes())
+                    policy, _ = selected.statement(compiler, policy)
+                except Unsaid as error:
+                    raise Rejected(str(error)) from None
+                predicate = selected.predicate
+            elif args.interval_entry is not None:
                 from author.retained import declaration
 
                 entry = args.interval_entry
@@ -305,7 +320,9 @@ def main():
         help="for callers that are proved apart, without stack or tables",
     )
     claim.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    claim.add_argument("--program", type=Path, help="check the local executable identity selected by --site")
     mode = claim.add_mutually_exclusive_group()
+    mode.add_argument("--site", type=Path, metavar="FILE.json", help="select an instruction range and register mapping")
     mode.add_argument("--interval-entry", type=int, metavar="OFFSET",
                       help="start at this caller byte offset within a linked interval")
     mode.add_argument("--prefix", action="store_true", help="select a record relation")

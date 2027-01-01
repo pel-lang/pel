@@ -10,6 +10,7 @@ use crate::ir::{End, Graph, Op, Step, Value, WORD};
 use crate::tree::{Binary, Type, WordOp};
 use std::rc::Rc;
 
+const EXPRESSION_LIMIT: usize = 192;
 const LIMIT: &str = "the exact result exceeds the expression or path budget";
 const UNSUPPORTED: &str =
     "exact result needs read-only, loop-free word computations, a first-match loop or a prefix update";
@@ -44,7 +45,7 @@ impl Expr {
         node: impl FnOnce(Box<Term>, Box<Term>) -> Node,
     ) -> Result<Self> {
         let size = self.size + rhs.size + 1;
-        if size > 192 {
+        if size > EXPRESSION_LIMIT {
             return Err(LIMIT);
         }
         let mut result = Self::new(ty, node(self.child(), rhs.child()));
@@ -291,6 +292,15 @@ impl Path {
                     34,
                 )?;
                 value
+            }
+            Op::Zeros(op, v) if ty == WORD && g.regs[v].ty.number() => {
+                let word = self.get(v)?;
+                if word.size >= EXPRESSION_LIMIT {
+                    return Err(LIMIT);
+                }
+                let mut result = Expr::new(WORD, Node::Zeros(op, word.child()));
+                result.size = word.size + 1;
+                result
             }
             Op::Not(v) if ty == Type::Bool => self.get(v)?.opposite(),
             Op::Binary(op, a, b) if g.regs[a].ty.number() && g.regs[b].ty.number() => {

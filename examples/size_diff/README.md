@@ -23,7 +23,11 @@ ASCII. Mach-O names lose one leading underscore.
 
 Run `pel check examples/size_diff difference` to check the absolute difference
 of two sizes in the linked code. See [the declaration and independent replay](../../docs/programming.md#checking-a-linked-function).
-This checks the arithmetic used for ordering. The parsers, sorting and I/O remain open.
+The proof covers the named function. To find arithmetic inlined into
+the sort, use the [same declaration](difference.peli) with
+[`pel sites`](../../docs/programming.md#checking-an-inlined-calculation).
+Repeat `--site` on `check` and `verify` to check several matches together.
+The parsers, sorting and I/O remain open.
 
 The tool keeps both input files in memory. Rows refer to names by their
 offsets in these files. The index uses one slot per row of capacity and

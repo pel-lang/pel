@@ -91,6 +91,9 @@ fn run() -> Result<(), String> {
     if mode == "watch" || mode == "watch-build" {
         return application::watch(args, mode == "watch-build");
     }
+    if mode == "ordered-guide" {
+        return application::ordered_guide(args);
+    }
     if mode == "project" {
         return application::run(args);
     }

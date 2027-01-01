@@ -572,6 +572,10 @@ impl Build<'_, '_> {
                 };
                 self.checked(Op::Part(v, lo, hi), self.ty(v), self.graph.regs[v].from)
             }
+            Kind::Zeros(op, e) => {
+                let v = self.word(e)?;
+                Ok(self.raw(Op::Zeros(*op, v), WORD, None))
+            }
             Kind::Not(e) => {
                 let a = self.truth(e)?;
                 Ok(self.raw(Op::Not(a), Type::Bool, None))

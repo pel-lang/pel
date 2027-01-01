@@ -187,7 +187,7 @@ func loopAlignment(image []byte) uint32 {
 
 func receive(args []string) {
 	if len(args) == 3 && args[0] == "--object" {
-		need(symbolName.MatchString(args[2]), "invalid symbol name")
+		need(linkedName(args[2]), "invalid symbol name")
 		data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 		must(err)
 		need(len(data) > 0 && len(data)%4 == 0 && len(data) < 1<<20, "invalid image")
@@ -542,7 +542,7 @@ func (s *session) verify(line []byte) (r receipt) {
 	}
 	if q.Linked != nil {
 		l := q.Linked
-		need(symbolName.MatchString(l.Symbol), "invalid symbol name")
+		need(linkedName(l.Symbol), "invalid symbol name")
 		executable, err := os.ReadFile(l.Path)
 		must(err)
 		r.Linked = fmt.Sprintf("%x", sha256.Sum256(executable))

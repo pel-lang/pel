@@ -27,12 +27,12 @@ EXAMPLES = {
     "deframe": "main.pel README.md",
     "indexed_file": "main.pel archive.pel README.md",
     "kv": "main.pel resp.pel snapshot.pel entry_end.peli README.md",
-    "location": "main.pel README.md",
+    "location": "main.pel after.peli README.md",
     "packet": "main.pel load16.peli load16.pel",
     "phnum": "main.pel phnum.peli README.md",
-    "records": "main.pel README.md",
+    "records": "main.pel pop.peli README.md",
     "reverse_lines": "main.pel lines.pel",
-    "size_diff": "main.pel elf.pel macho.pel table.pel README.md",
+    "size_diff": "main.pel difference.peli elf.pel macho.pel table.pel README.md",
     "store": "main.pel record_size.peli first_difference.peli README.md",
     "tail_bytes": "main.pel README.md",
     "zipstat": "main.pel directory.pel entry_end.peli README.md",
@@ -48,9 +48,9 @@ GROUPS = {
     "core/*.py": """activity application call_plan component composition contract definitions
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
-    "core/author/*.py": """arithmetic bookends capacity compose compute counts dispatch events
-        execution hol invoke joined packed_read page_call page_memory pages process projection retained retained_code returning
-        scopes stack_moves statement transfer unmap watch""",
+    "core/author/*.py": """arithmetic bookends capacity compose compute counts discover dispatch events expression_sites
+        execution hol invoke joined linked loop_sites packed_read page_call page_memory pages process projection retained retained_code returning
+        scopes stack_moves statement transfer unmap watch window""",
     "core/check/*.py": "linked native replay still submission",
     "prover/theories/*.thy": "bool num tree arith pel borrow arm machine decoding packed",
     "core/proof/*.thy": """adapter blocks bookends bridge bytes calls capacity compare counts

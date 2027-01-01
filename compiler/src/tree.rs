@@ -143,6 +143,34 @@ pub enum Binary {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZeroCount {
+    Leading,
+    Trailing,
+}
+
+impl ZeroCount {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Leading => "leading_zeros",
+            Self::Trailing => "trailing_zeros",
+        }
+    }
+
+    pub(crate) fn named(text: &str) -> Option<Self> {
+        [Self::Leading, Self::Trailing]
+            .into_iter()
+            .find(|op| op.name() == text)
+    }
+
+    pub(crate) fn evaluate(self, word: u64) -> u64 {
+        u64::from(match self {
+            Self::Leading => word.leading_zeros(),
+            Self::Trailing => word.trailing_zeros(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WordOp {
     WrapAdd,
     WrapSub,
@@ -284,6 +312,7 @@ pub enum Kind {
     Record(Type, Vec<(String, Expr)>),
     Variant(Type, String, Option<Box<Expr>>),
     Length(Box<Expr>),
+    Zeros(ZeroCount, Box<Expr>),
     Index(Box<Expr>, Box<Expr>, Option<ByteField>),
     Range(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
     Not(Box<Expr>),

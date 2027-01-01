@@ -207,6 +207,61 @@ fn main() -> error {
         expected.write_text(statement.replace("result == 7", "result == 0"))
         self.assertFalse(self.pel(*verify, status=1)["accepted"])
 
+    def test_port_rejection_keeps_the_value_only_after_a_successful_narrowing(self):
+        project = self.work / "ports"
+        project.mkdir()
+        (project / "main.pel").write_text("""pub fn reserve(port: u16) -> (u16, error) {
+    if port < 1024 { return (port, 13); }
+    return (port, 0);
+}
+
+pub fn listen_port(number: usize) -> (usize, error) {
+    match try reserve(number) {
+        ok(value) { return (value, 0); }
+        error(value, code) { return (value, code); }
+    }
+}
+
+fn main() -> error {
+    for n in 0..65540 {
+        match try listen_port(n) {
+            ok(value) {
+                if n < 1024 || n > 65535 || value != n { return 1; }
+            }
+            error(value, code) {
+                if n < 1024 {
+                    if code != 13 || value != n { return 2; }
+                } else if n <= 65535 || code != 34 || value != 0 { return 3; }
+            }
+        }
+    }
+    return 0;
+}
+""")
+        expected = self.work / "ports.peli"
+        statement = """fn listen_port(number: usize) -> (usize, error)
+    stack 16
+    ensures number > 65535 ==> result.0 == 0 && result.1 == 34,
+        number <= 65535 && number < 1024 ==> result.0 == number && result.1 == 13,
+        number <= 65535 && number >= 1024 ==> result.0 == number && result.1 == 0;
+"""
+        expected.write_text(statement)
+        proof = self.work / "port proof"
+        flags = ("--through", "reserve")
+        report = self.pel("check", project, "listen_port", *flags, "--out", proof)
+        self.assertTrue(report["exact_result"] and report["component"]["accepted"])
+        self.assertEqual(report["program_status"], "open")
+        verify = ("verify", proof, expected, *flags, "--program", self.run_fixture(project))
+        reply = self.pel(*verify, "--python")
+        self.assertTrue(reply["accepted"] and reply["python"])
+        self.assertEqual(reply["receipt"], report["component"]["receipt"])
+        plain = self.pel("check", project, "listen_port", *flags, "--without-search", "--contract", expected)
+        self.assertTrue(plain["component"]["accepted"])
+        expected.write_text(statement.replace("result.0 == number && result.1 == 13", "result.0 == 0 && result.1 == 13"))
+        self.assertFalse(self.pel(*verify, status=1)["accepted"])
+        refused = self.pel("check", project, "listen_port", *flags, "--contract", expected, status=1)
+        self.assertFalse(refused["component"]["accepted"])
+
     def test_proposed_stack_and_failed_selection(self):
         suggestion = self.pel("define", PROJECT, "phnum", "--exact-result")
         self.assertIn("--through count_offset", suggestion["object_issue"])

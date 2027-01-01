@@ -1,4 +1,20 @@
-use super::{lands, BTreeSet, Reg, Scalar, Second, Walk};
+use super::{lands, BTreeMap, BTreeSet, Reg, Scalar, Second, Walk};
+
+fn compared(steps: &[Scalar], mut head: usize) -> Option<(usize, Reg, Reg)> {
+    let mut inputs = BTreeMap::new();
+    while let Scalar::Logic(true, 1, false, dst, 31, Second::Reg(src, 0, 0)) = *steps.get(head)? {
+        if dst >= 31 || src >= 31 {
+            return None;
+        }
+        inputs.insert(dst, *inputs.get(&src).unwrap_or(&src));
+        head += 1;
+    }
+    let Scalar::Sum(true, true, true, 31, a, Second::Reg(b, 0, 0)) = steps[head] else {
+        return None;
+    };
+    let source = |r| inputs.get(&r).copied().unwrap_or(r);
+    Some((head, source(a), source(b)))
+}
 
 impl Walk<'_> {
     pub(super) fn interval(
@@ -10,9 +26,7 @@ impl Walk<'_> {
         if !matches!(carried.len(), 2 | 3) {
             return None;
         }
-        let Scalar::Sum(true, true, true, 31, a, Second::Reg(b, 0, 0)) = self.steps[head] else {
-            return None;
-        };
+        let (head, a, b) = compared(self.steps, head)?;
         let Scalar::Test(cond, _) = *self.steps.get(head + 1)? else {
             return None;
         };
@@ -28,5 +42,22 @@ impl Walk<'_> {
         carried.retain(|&r| r != lo && r != hi);
         carried.splice(0..0, [lo, hi]);
         Some(carried)
+    }
+}
+
+#[test]
+fn loop_comparison_uses_the_values_on_entry() {
+    let cmp = Scalar::Sum(true, true, true, 31, 3, Second::Reg(4, 0, 0));
+    let copy = |d, n| Scalar::Logic(true, 1, false, d, 31, Second::Reg(n, 0, 0));
+    let swaps = [copy(5, 3), copy(3, 4), copy(4, 5), cmp];
+    assert_eq!(compared(&swaps, 0), Some((3, 4, 3)));
+    assert_eq!(compared(&swaps, 3), Some((3, 3, 4)));
+    assert_eq!(compared(&swaps[..3], 0), None);
+    for op in [
+        copy(4, 31),
+        Scalar::Logic(false, 1, false, 4, 31, Second::Reg(2, 0, 0)),
+        Scalar::Logic(true, 1, false, 4, 31, Second::Reg(2, 0, 1)),
+    ] {
+        assert_eq!(compared(&[op, cmp], 0), None);
     }
 }

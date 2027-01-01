@@ -182,6 +182,18 @@ proof
   have whole "64 = alen 64 x + DIFF 64 (alen 64 x)" { apply diff_spec; assumption }
   arith
 qed
+theorem trailing_some: !x. x < 18446744073709551616 ==> 0 < x ==>
+  aone 1 4 (MOD (aone 1 0 x) 18446744073709551616) <= 63
+proof
+  intro
+  cases "64 <= aone 1 4 (MOD (aone 1 0 x) 18446744073709551616)"
+  { have none "MOD x 18446744073709551616 = 0"
+    { apply trailing_rest "x" "18446744073709551616" "64" { simp [pow2_num] } { arith } { assumption } { assumption } }
+    have full "MOD x 18446744073709551616 = x"
+    { apply arith_mod "x" "18446744073709551616" "0" "x" >> arith }
+    arith }
+  { arith }
+qed
 theorem length_some: !n x. 0 < x ==> alen (SUC n) x = 1 + alen n (DIV x 2)
 proof intro; rewrite [alen_def]; apply take_no { intro; arith } { rewrite [reflexive] } qed
 theorem zeros_some: !x. 0 < x ==> aone 1 4 x <= 63
@@ -1044,7 +1056,11 @@ pub(super) fn unit(
     let public = bare.as_ref().unwrap_or(&parts[last].law);
     let mut entry = String::new();
     if !feedback {
-        entry = public.witness("inhabited", "possible", "admitted", 0)?;
+        if super::adopt::window().is_some() {
+            out.push_str(&public.witness("inhabited", "available", "admitted", 0)?);
+        } else {
+            entry = public.witness("inhabited", "possible", "admitted", 0)?;
+        }
         if words > 0 {
             entry += &public.incoming(words, goal == Goal::Execution)?;
         }
@@ -1244,7 +1260,13 @@ pub(super) fn unit(
             if let Some(tag) = w.private {
                 w.contract(tag, number(index));
             }
-            w.meets();
+            if super::adopt::window().is_some() {
+                if index != 0 || last != 0 || w.private.is_some() || w.code.frame != 0 {
+                    return Err("expected one straight-line window".into());
+                }
+            } else {
+                w.meets();
+            }
             mark(&mut w.out, Place::Own(tags[index]));
             w.out.push_str(&codes[index].0);
             if probe.fine {
@@ -1266,38 +1288,42 @@ pub(super) fn unit(
                     w.repeat(k);
                 }
             }
-            match w.private.filter(|_| w.tall) {
-                Some(tag) if w.sunk() => w.plunge(tag)?,
-                Some(tag) => w.start(tag)?,
-                None => w.close(),
-            }
-            w.unit(&codes[index].1, &tags);
-            if index == last {
-                mark(&mut w.out, Place::Join);
-                w.out.push_str(&joined);
-            }
-            if let (Some(bound), true) = (stack, index == last) {
-                mark(&mut w.out, Place::Join);
-                match kernel {
-                    Some(_) => w.embark(bound),
-                    None if manner == Manner::Weaving => {
-                        let spot = crews.iter().flatten().next();
-                        w.muster(bound, *spot.ok_or(crate::THREADS)?);
-                    }
-                    None => match &front {
-                        Some(front) => w.hush(bound, front),
-                        None if still => w.settle_calm(bound, index + 1),
-                        None => w.settle(bound),
-                    },
+            if super::adopt::window().is_some() {
+                w.close_window();
+            } else {
+                match w.private.filter(|_| w.tall) {
+                    Some(tag) if w.sunk() => w.plunge(tag)?,
+                    Some(tag) => w.start(tag)?,
+                    None => w.close(),
                 }
-            }
-            if index == last {
-                match (kernel, stack) {
-                    (Some(kernel), _) => {
-                        w.receive(if stack.is_some() { 0 } else { index + 1 }, kernel)
+                w.unit(&codes[index].1, &tags);
+                if index == last {
+                    mark(&mut w.out, Place::Join);
+                    w.out.push_str(&joined);
+                }
+                if let (Some(bound), true) = (stack, index == last) {
+                    mark(&mut w.out, Place::Join);
+                    match kernel {
+                        Some(_) => w.embark(bound),
+                        None if manner == Manner::Weaving => {
+                            let spot = crews.iter().flatten().next();
+                            w.muster(bound, *spot.ok_or(crate::THREADS)?);
+                        }
+                        None => match &front {
+                            Some(front) => w.hush(bound, front),
+                            None if still => w.settle_calm(bound, index + 1),
+                            None => w.settle(bound),
+                        },
                     }
-                    (None, None) => w.implement(),
-                    _ => {}
+                }
+                if index == last {
+                    match (kernel, stack) {
+                        (Some(kernel), _) => {
+                            w.receive(if stack.is_some() { 0 } else { index + 1 }, kernel)
+                        }
+                        (None, None) => w.implement(),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -2258,6 +2284,7 @@ qed"#,
             Some(tag) if self.behavior.private_history => format!("(done{tag} prior r h)"),
             Some(tag) if self.behavior.events && !self.top => format!("(done{tag} log r h)"),
             Some(tag) => format!("(done{tag}{} r h)", self.frames()),
+            None if super::adopt::window().is_some() => "(window_end p r h)".into(),
             None => "(expected r h)".into(),
         }
     }
@@ -3624,7 +3651,11 @@ qed"#,
                     i = self.counted(m, i, at, [t, n, d])?;
                     continue;
                 }
-                Insn::Mirror(d, n) if m.made.contains_key(&i) => {
+                Insn::Mirror(d, n)
+                    if m.made.get(&i).is_some_and(|&x| {
+                        matches!(self.flow.node(x), Node::Lane(super::act::Act::First, ..))
+                    }) =>
+                {
                     let x = m.made[&i];
                     self.placed_first(m, x, at, [d, n])?;
                     i += 3;
@@ -3778,6 +3809,13 @@ qed"#,
                 _ => self.step(m, i, at, op)?,
             }
             i += 1;
+        }
+        if super::adopt::window().is_some() && matches!(self.flow.blocks[k].end, End::Return(..)) {
+            if offset + 4 * i != self.code.own {
+                return Err("a return path ends outside the window".into());
+            }
+            self.line("apply leave");
+            return self.finish(k, m, facts);
         }
         let Some(sure) = self.code.segments[&k].sure else {
             let segment = &self.code.segments[&k];
@@ -5454,6 +5492,16 @@ qed"#,
             self.line(format!("have walked \"{result}\" {{ {proof} }}"));
         }
         let value = values.join("\"; exists \"");
+        if super::adopt::window().is_some() {
+            if !(1..=2).contains(&all.len()) || memory != "h" {
+                return Err(
+                    "expected one or two words and unchanged memory at the end of the window"
+                        .into(),
+                );
+            }
+            self.line(format!("unfold [window_end_def]; exists \"{value}\"; split\n  {{ simp [window_at_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {{ intro; arith }} | simp }} }}"));
+            return Ok(());
+        }
         if let (Some(tag), true) = (self.private, self.tall) {
             self.leave(tag, m, &value, &memory, &proofs, frame);
             return Ok(());
@@ -5565,6 +5613,31 @@ define done{tag} (r:num -> num) (h:num -> num) s = ?{names} m. settles s (\u. {}
 
     fn tabled(&self) -> bool {
         self.top && !self.data.blocks.is_empty()
+    }
+
+    fn close_window(&mut self) {
+        let first = self.flow.order[0];
+        let n = self.code.own;
+        let known = self.known(first).texts(self.flow, &plain).len();
+        let whole = self.whole();
+        let open = match self.flow.blocks[first].stated.is_empty() {
+            true => String::new(),
+            false => "\n  have allowed \"admitted R W r h\" { assumption }\n  unfold_at allowed [admitted_def]".into(),
+        };
+        writeln!(
+            self.out,
+            r#"
+theorem run_window: !f R W (r:num -> num) (u:num -> num) z c p (h:num -> num) nf vf.
+  {whole} ==> p + {n} < WORD ==> admitted R W r h ==> at{first} p r h (Mach u z c p h nf vf) ==>
+  returns f R W (Mach u z c p h nf vf) (window_end p r h)
+proof
+  intro{open}
+  apply go{first} "f" "R" "W" "r" "h" "p"{}{} {{ assumption }}
+qed"#,
+            self.basics(),
+            format!(" {TRY}").repeat(known)
+        )
+        .unwrap();
     }
 
     fn close(&mut self) {

@@ -24,6 +24,37 @@ commands compile the actual Pel examples with the default optimizer and
 build the reference programs locally. Quick mode skips clocks and proofs.
 It uses Clang and Rust on macOS and adds GCC on Linux.
 
+## Check the inlined instructions
+
+Use the results of either default run. This step reads the original
+executables and leaves the measurement folder untouched.
+
+```sh
+python3 -IB core/benchmarks/programs/check_sites.py build/programs-check --out build/sites
+```
+
+The script compares each executable with its digest in `builds.json`,
+locates instruction ranges and checks each proposal with the Go and Python
+readers. It uses separate declarations from the example directories.
+
+| Program | Claim at the selected instruction range |
+| --- | --- |
+| location | [Find the first greater offset](../../../examples/location/after.peli) in an ordered slice. |
+| records | [Advance past the first newline](../../../examples/records/pop.peli) represented by a nonzero mask and clear its bit. |
+| size_diff | [Compute the absolute difference](../../../examples/size_diff/difference.peli) of two sizes. |
+
+Review the symbol, register assignment, offset and length of each match.
+The claim assumes entry at that point with the specified inputs.
+It leaves open how control reaches the range, the use of the result,
+other implementations and the rest of the program. The number of matches
+does not indicate how frequently they run.
+
+The output retains a proof for each match. Matches for one declaration
+share a checker session. Each reader replays the final proof and checks
+the executable for every match. The `summary.json` file reports discovery,
+proof and replay costs per program and reused steps per range. A failed
+check leaves the timing run available.
+
 ## Compare calls to the checked functions
 
 The default comparison leaves inlining to the compiler. To measure a

@@ -1,5 +1,5 @@
 use crate::contracts::{Node, Term};
-use crate::ir::{Actual, Graph, Label, Op, Slot, Value};
+use crate::ir::{Actual, Graph, Label, Module, Op, Slot, Value};
 use crate::tree::{Effects, Type};
 use std::collections::BTreeSet;
 
@@ -34,6 +34,16 @@ pub(super) fn immutable(g: &Graph, i: Slot) -> bool {
         && p.address.is_none()
         && p.home.is_none()
         && (ty.scalar() || matches!(ty,Type::View(u,false) if u.integer()))
+}
+
+fn local_view(g: &Graph, i: Slot) -> bool {
+    let p = &g.places[i];
+    i >= g.sig.inputs.len()
+        && p.parent.is_some()
+        && !p.mutable
+        && p.address.is_none()
+        && p.home.is_none()
+        && matches!(p.ty, Type::View(u, false) if u.integer())
 }
 
 fn output(g: &Graph, value: Value) -> bool {
@@ -77,15 +87,16 @@ pub(super) fn stable(g: &Graph, target: Option<usize>) -> bool {
 }
 
 pub(crate) fn reusable(
+    module: &Module,
     caller: &Graph,
     at: (Label, usize),
-    callee: &Graph,
     target: usize,
 ) -> BTreeSet<Label> {
+    let callee = &module.graphs[target];
     let mut skipped = BTreeSet::new();
     if (caller.input_checks.is_empty() && caller.iterations.is_empty())
         || callee.input_checks.is_empty()
-        || !stable(caller, Some(target))
+        || caller.interface.is_some()
         || !stable(callee, None)
     {
         return skipped;
@@ -99,7 +110,7 @@ pub(crate) fn reusable(
     let mut loads = vec![None; caller.regs.len()];
     for s in caller.blocks.iter().flat_map(|b| &b.steps) {
         if let (Some(v), Op::Load(slot)) = (s.value, &s.op) {
-            if immutable(caller, *slot) {
+            if immutable(caller, *slot) || local_view(caller, *slot) {
                 loads[v] = Some(*slot);
             }
         }
@@ -110,22 +121,23 @@ pub(crate) fn reusable(
         .map(|(i, a)| {
             let Actual::Value(v) = *a else { return None };
             let slot = loads[v]?;
-            (immutable(callee, i) && caller.sig.inputs[slot] == callee.sig.inputs[i])
-                .then_some(slot)
+            (immutable(callee, i) && caller.places[slot].ty == callee.sig.inputs[i]).then_some(slot)
         })
         .collect::<Vec<_>>();
-    for (&entry, check) in &callee.input_checks {
-        let term = &callee.contract.pre[check.clause];
-        if caller
-            .input_checks
-            .values()
-            .any(|fact| same(term, &caller.contract.pre[fact.clause], &inputs))
-        {
-            skipped.insert(entry);
+    if !caller.input_checks.is_empty() && stable(caller, Some(target)) {
+        for (&entry, check) in &callee.input_checks {
+            let term = &callee.contract.pre[check.clause];
+            if caller
+                .input_checks
+                .values()
+                .any(|fact| same(term, &caller.contract.pre[fact.clause], &inputs))
+            {
+                skipped.insert(entry);
+            }
         }
     }
     if skipped.len() < callee.input_checks.len() {
-        super::sequence::reuse(caller, at.0, callee, &inputs, &mut skipped);
+        super::sequence::reuse(module, caller, at, callee, &inputs, &mut skipped);
     }
     skipped
 }

@@ -30,7 +30,8 @@ pub fn pressure({params}) -> (usize, error) with io {{
 }}
 "#
         );
-        let image = arm64::compile(&build(&source).unwrap(), &Default::default()).unwrap();
+        let module = build(&source).unwrap();
+        let image = arm64::compile(&module, &Default::default()).unwrap();
         support::function(
             &image,
             "pressure",
@@ -78,5 +79,10 @@ int main(void) {{
 "#
         );
         support::run(&image, &driver);
+        let options = arm64::Options {
+            ranges: true,
+            ..Default::default()
+        };
+        support::run(&arm64::compile(&module, &options).unwrap(), &driver);
     }
 }

@@ -85,3 +85,22 @@ proof
   have room "high * pow2 bits < pow2 64" { rewrite [pow2_64, h2]; unfold_at h4 [WORD_def]; arith }
   rewrite [same]; apply bor_disjoint; conjs >> assumption
 qed
+
+theorem narrow_word: !d n top cap x next f R W (r:num -> num) z c p h nf vf P.
+  f p = Ext (Bfm 1 2 d n 0 top) ==> ~(d = 31) ==> ~(n = 31) ==>
+  r n = x ==> x < WORD ==> x < cap ==> pow2 (top + 1) = cap ==> WADD p 4 = next ==>
+  returns f R W (Mach (UPDATE r d x) z c next h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have small "MOD x cap = x" { apply arith_mod "x" "cap" "0" "x" >> arith }
+  have unit "DIV x 1 = x" { arith }
+  have low "0 <= top" { arith }
+  have width "DIFF (top + 1) 0 = top + 1" { arith }
+  have same "abfm 1 2 0 top (aget 1 r d) x = x"
+  { simp [abfm_def, abfk_def, abfsrc_def, abfpos_def, afield_def, pow2_num, low, width, h7, unit, small]; arith }
+  apply code_part "1" "2" "n" "0" "top" "x" "aget 1 r d" "d" "x" "next"
+    { assumption } { assumption } { apply read_register >> assumption } { simp }
+    { rewrite [same]; simp [alim_def]; apply within_word; assumption }
+    { assumption } { assumption }
+qed

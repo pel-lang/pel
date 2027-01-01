@@ -416,6 +416,20 @@ fn run(mapped: &mut bool, open: &mut bool) -> Result<(), String> {
             return Ok(());
         }
     }
+    if let [_, action, image, source, out, inputs, result] = argv.as_slice() {
+        if matches!(action.as_str(), "window" | "guided-window") {
+            let bytes = fs::read(image).map_err(|e| e.to_string())?;
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let unit = pel_core::flow::adopt::slice(
+                &source,
+                bytes,
+                inputs,
+                result,
+                action == "guided-window",
+            )?;
+            return certificate(&unit, Path::new(out), mapped);
+        }
+    }
     if let [_, action, image, source, out, stored @ ..] = argv.as_slice() {
         let goal = match action.as_str() {
             "prove" => Some(Goal::Proof),

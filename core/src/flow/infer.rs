@@ -27,6 +27,7 @@ impl Flow {
                     Logic::Xor => (0, (a.1 + b.1).min(MAX)),
                     Logic::Leading | Logic::Trailing => (0, 64),
                     Logic::Minus
+                    | Logic::Mirror
                     | Logic::Swap
                     | Logic::Flip
                     | Logic::Extend

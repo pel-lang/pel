@@ -210,6 +210,24 @@ impl Walk<'_> {
                     }
                 }
             }
+            if let [_, hi] = terms[..] {
+                let upper = self
+                    .flow
+                    .asked
+                    .iter()
+                    .filter(|c| {
+                        c.bound.is_none()
+                            && matches!(c.guards.as_slice(),
+                        [Fact(x, Cmp::Lt, n)] | [Fact(n, Cmp::Gt, x)]
+                            if *n == initial[1] && matches!(self.flow.node(*x), Node::Answer(0)))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for goal in upper {
+                    let invariant = self.flow.finished(&goal, &[hi], memory);
+                    stated.push((line, invariant));
+                }
+            }
             let block = &mut self.flow.blocks[k];
             block.end = end;
             block.line = line;

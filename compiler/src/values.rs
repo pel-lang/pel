@@ -60,7 +60,7 @@ pub(crate) fn resolve(defs: &[Definition]) -> Result<Scope> {
                     users[*dep].push(id);
                     waiting[id] += 1;
                 }
-                Kind::Not(a) | Kind::Length(a) => terms.push(a),
+                Kind::Not(a) | Kind::Length(a) | Kind::Zeros(_, a) => terms.push(a),
                 Kind::Binary(_, a, b) | Kind::Index(a, b, _) => {
                     terms.extend([b.as_ref(), a.as_ref()])
                 }
@@ -178,6 +178,10 @@ fn evaluate(x: &Expr, scope: &Scope) -> Result<Value> {
             }
             Ok(Number(n))
         }
+        Kind::Zeros(op, a) => match evaluate(a, scope)? {
+            Number(n) => Ok(Number(op.evaluate(n))),
+            _ => Err(bad()),
+        },
         Kind::Not(a) => match evaluate(a, scope)? {
             Truth(v) => Ok(Truth(!v)),
             _ => Err(bad()),

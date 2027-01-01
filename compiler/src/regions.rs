@@ -328,6 +328,24 @@ fn effects(module: &Module, g: &Graph, step: &Step) -> Vec<Use> {
     }
 }
 
+pub(crate) fn invalidates_view(module: &Module, g: &Graph, step: &Step, view: Slot) -> bool {
+    match &step.op {
+        Op::Bind(p, _) | Op::Vacant(p) | Op::Project(p) if *p == view => return true,
+        Op::Call(_, args)
+            if args
+                .iter()
+                .any(|a| matches!(a, Actual::Out(p) if *p == view)) =>
+        {
+            return true
+        }
+        _ => {}
+    }
+    let root = g.root(view);
+    effects(module, g, step)
+        .into_iter()
+        .any(|Use(at, mode)| mode != Access::Read && g.root(at.slot(g)) == root)
+}
+
 fn ancestor(g: &Graph, a: Slot, mut b: Slot) -> bool {
     while a != b {
         let Some(p) = g.places[b].parent else {
