@@ -15,7 +15,9 @@ type Result<T> = std::result::Result<T, String>;
 pub(crate) struct Concrete {
     pub records: Vec<Record>,
     pub functions: Vec<Function>,
+    pub branded_values: bool,
     pub workers: BTreeMap<usize, [usize; 2]>,
+    pub specializations: BTreeMap<usize, Vec<Type>>,
 }
 pub(crate) fn reserved(name: &str) -> bool {
     name.starts_with("pel_")
@@ -26,6 +28,7 @@ pub(crate) fn reserved(name: &str) -> bool {
                 | "take"
                 | "allocate"
                 | "local_array"
+                | "needs_drop"
                 | "le_view"
                 | "resize"
                 | "parallel"
@@ -61,7 +64,11 @@ struct Instance(Item, Vec<Type>, Vec<usize>);
 
 fn part(argument: Type) -> Option<Unit> {
     match argument {
-        Type::Number(u) | Type::Buffer(u) | Type::View(u, _) => Some(u),
+        Type::Number(u)
+        | Type::ScalarRef(u, _)
+        | Type::Buffer(u)
+        | Type::View(u, _)
+        | Type::Edit(u) => Some(u),
         Type::Bool => Some(Unit::BOOL),
         Type::Record(id, _) => Some(Unit::row(id)),
         _ => None,
@@ -124,6 +131,7 @@ struct Family<'a> {
     captured: Vec<BTreeSet<usize>>,
     edges: Relations,
     jobs: Vec<Instance>,
+    lifts: Vec<(usize, usize)>,
     pairs: parallel::Pairs,
 }
 
@@ -158,11 +166,17 @@ impl Family<'_> {
         }
         let arguments = parameters
             .iter()
-            .map(|ty| {
-                if matches!(ty, Ty::Layer(Shell::Borrow(_) | Shell::Edit, _)) {
-                    return Err("generic arguments require values or slices".into());
+            .enumerate()
+            .map(|(i, ty)| {
+                let ty = self.materialize(caller, ty, false)?;
+                if let (Item::Record(id), true) = (item, ty.requires_place()) {
+                    match self.source.callback_inputs.get(&id) {
+                        Some(&inputs) if i < inputs => {}
+                        Some(_) => return Err("a function value cannot return a borrowed record, scalar reference or buffer reference".into()),
+                        None => return Err("record generic arguments require values or slices".into()),
+                    }
                 }
-                self.materialize(caller, ty, false)
+                Ok(ty)
             })
             .collect::<Result<Vec<_>>>()?;
         let key = Instance(item, arguments, operations);
@@ -175,6 +189,13 @@ impl Family<'_> {
             symbol.push('.');
             match ty {
                 Type::Buffer(_) => symbol.push_str("buf."),
+                Type::Edit(_) => symbol.push_str("edit."),
+                Type::Record(_, Mode::Shared) | Type::ScalarRef(_, Mode::Shared) => {
+                    symbol.push_str("ref.")
+                }
+                Type::Record(_, Mode::Unique) | Type::ScalarRef(_, Mode::Unique) => {
+                    symbol.push_str("unique.")
+                }
                 Type::View(_, true) => symbol.push_str("mut."),
                 Type::View(_, false) => symbol.push_str("view."),
                 _ => {}
@@ -247,12 +268,17 @@ impl Family<'_> {
                     Shell::Buffer => Type::Buffer(element.element()?),
                     Shell::View(m) => Type::View(element.element()?, *m),
                     Shell::Edit => Type::Edit(element.element()?),
-                    Shell::Borrow(m) => {
-                        let Type::Record(row, Mode::Owned) = element else {
-                            return Err("a borrowed type parameter must select a record".into());
-                        };
-                        Type::Record(row, *m)
-                    }
+                    Shell::Borrow(m) => match element {
+                        Type::Record(row, Mode::Owned) => Type::Record(row, *m),
+                        Type::Number(u) => Type::ScalarRef(u, *m),
+                        Type::Bool => Type::ScalarRef(Unit::BOOL, *m),
+                        Type::Buffer(u) if *m == Mode::Unique => Type::Edit(u),
+                        Type::Buffer(u) if *m == Mode::Shared => Type::View(u, false),
+                        _ => return Err(
+                            "a borrowed type parameter must select a record, a buffer or a scalar"
+                                .into(),
+                        ),
+                    },
                 }
             }
         };
@@ -315,6 +341,14 @@ impl Family<'_> {
         match job.0 {
             Item::Record(id) => {
                 let mut r = self.source.records[id].clone();
+                if !job.1.is_empty() {
+                    let args = job
+                        .1
+                        .iter()
+                        .map(|ty| ty.spelling(&out.records))
+                        .collect::<Vec<_>>();
+                    r.spelling = Some(format!("{}[{}]", r.name, args.join(", ")));
+                }
                 r.name = self.rows[out.records.len()].name.clone();
                 r.arity = 0;
                 let fields = &self.model.declarations.records[id].fields;
@@ -337,6 +371,18 @@ impl Family<'_> {
                     })
                     .collect::<Result<_>>()?;
                 let target = out.functions.len();
+                if let Some(&declaration) = self.source.lift_targets.get(&id) {
+                    let parameters = (0..job.1.len())
+                        .map(|i| Ty::Param((job.0, i)))
+                        .collect::<Vec<_>>();
+                    let callee =
+                        self.request(job, Item::Function(declaration), &parameters, vec![])?;
+                    out.branded_values |= !self.captured[callee].is_empty();
+                    self.lifts.push((target, callee));
+                }
+                if !job.1.is_empty() && job.2.is_empty() && job.1.iter().all(|ty| ty.scalar()) {
+                    out.specializations.insert(target, job.1.clone());
+                }
                 let render = Render {
                     target,
                     name: self.names[target].clone(),
@@ -413,6 +459,7 @@ fn instantiate(
         captured: Vec::new(),
         edges: Relations::default(),
         jobs: Vec::new(),
+        lifts: Vec::new(),
         pairs: parallel::Pairs::default(),
     };
     let mut add = |item| {
@@ -433,7 +480,9 @@ fn instantiate(
     let mut output = Concrete {
         records: vec![],
         functions: vec![],
+        branded_values: false,
         workers: BTreeMap::new(),
+        specializations: BTreeMap::new(),
     };
     let mut next = 0;
     while let Some(job) = family.jobs.get(next).cloned() {
@@ -454,7 +503,7 @@ fn instantiate(
             variants::share(id, &mut output.records, template)?;
         }
     }
-    crate::parse::callable::dispatch(&mut output.functions)?;
+    crate::parse::callable::dispatch(&mut output.functions, &family.lifts)?;
     family.pairs.emit(&mut output)?;
     Ok(output)
 }

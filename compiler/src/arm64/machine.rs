@@ -136,9 +136,11 @@ pub struct Body {
     pub name: String,
     pub public: bool,
     pub params: Vec<Option<Reg>>,
+    pub(super) fresh: Vec<super::slices::Fresh>,
     pub input_bits: [u8; 8],
     pub blocks: Vec<Block>,
     pub frame: usize,
+    pub(super) allocation_ends: Vec<usize>,
     pub local_arrays: bool,
     pub registers: usize,
     pub at: Label,
@@ -252,9 +254,11 @@ impl Body {
             name: name.into(),
             public,
             params: vec![],
+            fresh: vec![],
             input_bits: [64; 8],
             blocks: vec![Block::default()],
             frame: 0,
+            allocation_ends: vec![],
             local_arrays: false,
             registers: 0,
             at: 0,
@@ -290,6 +294,9 @@ impl Body {
     pub fn space(&mut self, bytes: usize) -> Arg {
         let here = self.frame;
         self.frame += bytes.next_multiple_of(8);
+        if bytes != 0 {
+            self.allocation_ends.push(self.frame);
+        }
         Stack(here)
     }
 

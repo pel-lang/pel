@@ -19,7 +19,7 @@ impl Difference {
 
 pub(super) enum Effect {
     Register,
-    Memory,
+    Store,
     Pair,
     Subtract(Difference),
     Flags,
@@ -57,13 +57,12 @@ impl State {
         let d = word & 31;
         match effect {
             Effect::Register => self.written(d),
-            Effect::Memory | Effect::Pair => {
-                if word & (1 << 22) != 0 {
-                    self.written(d);
-                    if matches!(effect, Effect::Pair) {
-                        self.written((word >> 10) & 31);
-                    }
-                } else if self.comparison.is_some_and(Difference::reads_stack) {
+            Effect::Pair if word & (1 << 22) != 0 => {
+                self.written(d);
+                self.written((word >> 10) & 31);
+            }
+            Effect::Store | Effect::Pair => {
+                if self.comparison.is_some_and(Difference::reads_stack) {
                     self.comparison = None;
                 }
             }

@@ -69,6 +69,24 @@ class LoopSites(unittest.TestCase):
                     selected = Site.select(data, page, json.dumps(expected).encode())
                     self.assertEqual(selected.image[selected.offset:selected.offset+selected.size], code(words))
 
+    def test_handoff_includes_only_a_store_of_the_delivered_register(self):
+        page = declaration("&[u8]")
+        words = reduction()
+        for platform, file, prefix in FORMATS:
+            for register in (0, 1):
+                with self.subTest(platform=platform, register=register):
+                    store = 0xF90003E0 | (3 << 10) | register
+                    body = code([COPY_SUM, store, RET] + words + [branch(-len(words)-3)])
+                    program = file([(prefix + "sum", body)])
+                    ordinary, = proposals(program, page)
+                    self.assertNotIn("handoff", ordinary)
+                    (selected,), tails = candidates(program, page, handoff=True)
+                    self.assertFalse(tails)
+                    move = dict(offset=0, register=0)
+                    if register == 0:
+                        move["stack"] = 24
+                    self.assertEqual(selected, ordinary | dict(handoff=move))
+
     def test_countdown_and_scalar_order(self):
         words = loop([0xAA0303E7, 0xD2800009], [0xD10004E7, load(1), 0xCA0501EF, 0x8B0F0129], 7)
         data = picture(words + [COPY_SUM, RET])

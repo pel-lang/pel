@@ -69,6 +69,241 @@ class Applications(unittest.TestCase):
                     raise
             self.assertEqual(child.returncode, 0, child.stdout.read(1500) if child.returncode else None)
 
+    def test_generic_numbers_are_checked_before_the_call(self):
+        main = self.work / "main.pel"
+        main.write_text("""use vector: Vector, vector, append, items;
+use ring: Ring, ring, push_back, front;
+
+fn add(bytes: &mut Vector[u8], n: usize) -> error with alloc {
+    return append(bytes, n + 1);
+}
+
+fn enqueue(n: i64, readings: &mut Ring[i32]) -> error with alloc {
+    return push_back(readings, n);
+}
+
+fn main() -> error with alloc {
+    let mut bytes = vector[u8]()?;
+    add(bytes, 254)?;
+    match try add(bytes, 255) {
+        ok { return 1; }
+        error(code) { if code != 34 { return 2; } }
+    }
+    if items(bytes).len() != 1 || items(bytes)[0] != 255 { return 3; }
+    let mut readings = ring[i32](2)?;
+    match try enqueue(-2147483649, readings) {
+        ok { return 4; }
+        error(code) { if code != 34 { return 5; } }
+    }
+    if front(readings).len() != 0 { return 6; }
+    enqueue(-2147483648, readings)?;
+    if front(readings)[0] != -2147483648 { return 7; }
+    return 0;
+}
+""")
+        for flags in ([], ["--without-search"]):
+            self.invoke(PEL, "run", self.work, *flags)
+
+    def test_concrete_generic_functions(self):
+        main = self.work / "main.pel"
+        main.write_text("""use picks: shorter, clamp as count;
+use other: clamp as limit;
+
+fn clamp_8(x: usize) -> usize { return x; }
+
+fn main() -> error {
+    let mut a = local_array[u8](6);
+    let mut b = local_array[u16](7);
+    let mut c = local_array[usize](8);
+    if count(a, 9) != 6 || count(b, 9) != 7 { return 3; }
+    if shorter(b, a) != 6 || shorter(a, c) != 6 { return 4; }
+    if limit(a, 3) != 2 || clamp_8(count(c, 9)) != 8 { return 2; }
+    return 0;
+}
+""")
+        (self.work / "picks.pel").write_text("""fn shorter[A, B](a: &[A], b: &[B]) -> usize {
+    if a.len() < b.len() { return a.len(); }
+    return b.len();
+}
+
+fn clamp[T](xs: &[T], n: usize) -> usize {
+    if n < xs.len() { return n; }
+    return xs.len();
+}
+""")
+        (self.work / "other.pel").write_text("""fn clamp[T](xs: &[T], n: usize) -> usize {
+    if n == 0 { return 0; }
+    return n - 1;
+}
+""")
+        names = ["picks.clamp[u8]", "picks.clamp[u16]", "picks.clamp[u64]", "picks.shorter[u16,u8]",
+                 "picks.shorter[u8, usize]", "other.clamp[u8]", "main.clamp_8"]
+        expected = [name.replace("u64", "usize").replace(" ", "") for name in names]
+        keep = [word for name in names for word in ("--keep-call", name)]
+        app, obj, proof = [self.work / name for name in ("app", "objects", "proof")]
+        self.invoke(PEL, "build", main, *keep, "--objects", obj, "-o", app)
+        self.invoke(app)
+        result = self.invoke(PEL, "check", main, *names, *keep, "--exact-result", "--json", "--out", proof)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["program_status"], "open")
+        rows = report["components"]
+        self.assertEqual([row["function"] for row in rows], expected)
+        self.assertEqual(len({row["symbol"] for row in rows}), len(names))
+        policies = []
+        for i, row in enumerate(rows):
+            self.assertTrue(row["component"]["accepted"])
+            self.assertEqual(row["component"]["receipt"]["Symbol"], row["symbol"])
+            self.assertGreater(row["direct_branches"], 0)
+            policy = self.work / f"entry{i}.peli"
+            policy.write_text(row["declaration"])
+            policies.append(policy)
+        verify = [PEL, "verify", proof, *policies, "--object", obj / "pel.program.o", "--program", app, "--json"]
+        self.assertTrue(json.loads(self.invoke(*verify).stdout)["accepted"])
+        for bad in ("picks.clamp", "picks.clamp[u32]", "main.count[u8]", "picks.shorter[u8,u16]",
+                    "picks.shorter[u8]", "other.clamp[u16]", "picks.clamp[bool]"):
+            stale = self.work / "stale"
+            rejected = self.invoke(PEL, "build", main, "--keep-call", bad, "-o", stale, status=1)
+            self.assertIn(b"no eligible local function", rejected.stderr)
+            if bad == "picks.clamp":
+                self.assertIn(b"picks.clamp[u8]", rejected.stderr)
+                self.assertIn(b"picks.clamp[u16]", rejected.stderr)
+            if bad.startswith("picks.clamp"):
+                self.assertNotIn(b"other.clamp", rejected.stderr)
+            if bad.startswith("other.clamp"):
+                self.assertNotIn(b"picks.clamp", rejected.stderr)
+            self.assertFalse(stale.exists())
+        self.invoke(PEL, "check", main, "picks.clamp[u64]", "picks.clamp[usize]", status=2)
+
+    def test_generic_diagnostics_use_the_callers_vocabulary(self):
+        main = self.work / "main.pel"
+        source = """use slice: position as locate;
+
+fn main() -> error {
+    let n: usize = 98;
+    if locate("abc", n) != 1 { return 1; }
+    return 0;
+}
+"""
+        main.write_text(source.replace(", n)", ", n == 98)"))
+        result = self.invoke(PEL, "check", "--types", main, status=1)
+        self.assertIn(b"main.pel:5:", result.stderr)
+        self.assertIn(b"type argument 1 of 'locate'", result.stderr)
+        self.assertIn(b"u8 and bool", result.stderr)
+        self.assertNotIn(b"local5_slice", result.stderr)
+        main.write_text(source)
+        self.invoke(PEL, "run", main)
+        main.write_text(source.replace("locate(", "locate[u8]("))
+        self.invoke(PEL, "run", main)
+        for cmd in (("define", main, "locate[u8]"), ("build", main, "--keep-call", "locate[u8]")):
+            bad = self.invoke(PEL, *cmd, status=2)
+            self.assertIn(b"defining module", bad.stderr)
+        bad = self.invoke(PEL, "build", main, "--keep-call", "main.locate[u8]", status=1)
+        self.assertIn(b"renamed import", bad.stderr)
+
+    def test_generic_search_uses_the_selected_width_in_the_loop_and_contract(self):
+        main = self.work / "main.pel"
+        main.write_text("""use slice: position as locate;
+
+fn main() -> error {
+    let mut words = local_array[usize](4);
+    let mut shorts = local_array[u16](3);
+    shorts[1] = 65535;
+    words[2] = 65536;
+    if locate("aba", 97) != 0 || locate("aba", 99) != 3 { return 1; }
+    if locate(shorts, 65535) != 1 || locate(shorts, 1) != 3 { return 2; }
+    if locate(words, 65536) != 2 || locate(words, 0) != 0 { return 3; }
+    if locate("", 255) != 0 { return 4; }
+    return 0;
+}
+""")
+        names = [f"slice.position[{ty}]" for ty in ("u8", "u16", "usize")]
+        keep = [arg for name in names for arg in ("--keep-call", name)]
+        app, obj, proof = [self.work / name for name in ("app", "objects", "proof")]
+        self.invoke(PEL, "build", main, *keep, "--objects", obj, "-o", app)
+        self.invoke(app)
+        result = self.invoke(PEL, "check", main, *names, *keep, "--exact-result", "--json", "--out", proof)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["program_status"], "open")
+        self.assertEqual([row["function"] for row in report["components"]], names)
+        pages = []
+        for row, ty, limit in zip(report["components"], ("u8", "u16", "u64"), (255, 65535, None)):
+            self.assertTrue(row["component"]["accepted"])
+            self.assertGreater(row["direct_branches"], 0)
+            bound = "" if limit is None else f"    requires needle <= {limit}\n"
+            page = self.work / f"{ty}.peli"
+            page.write_text(f"""fn {row['symbol']}(data: &[{ty}], needle: usize) -> usize
+    stack 0
+{bound}    ensures result <= data.len(),
+        result < data.len() ==> data[result] == needle,
+        forall j in 0..result: data[j] != needle;
+""")
+            pages.append(page)
+        verify = [PEL, "verify", proof, *pages, "--object", obj / "pel.program.o", "--program", app, "--json"]
+        self.assertTrue(json.loads(self.invoke(*verify).stdout)["accepted"])
+        pages[0].write_text(pages[0].read_text().replace("<= 255", "<= 256"))
+        bad = json.loads(self.invoke(*verify, status=1).stdout)
+        self.assertFalse(bad["accepted"])
+        self.assertEqual([row["component"]["accepted"] for row in bad["components"]], [False, True, True])
+
+    def test_private_callbacks_cross_modules_without_exporting_names(self):
+        for module, step in (("left", 1), ("right", 3)):
+            (self.work / f"{module}.pel").write_text("""seal {
+    private fn adjust(n: usize) -> usize { return n + STEP; }
+    private fn double(n: usize) -> usize { return n * 2; }
+    fn choose() -> fn(usize) -> usize { return fn adjust; }
+    fn direct(n: usize) -> usize { return double(n); }
+}
+""".replace("STEP", str(step)))
+        main = self.work / "main.pel"
+        main.write_text("""use left: choose as first, direct;
+use right: choose as second;
+
+fn run(n: usize, other: bool) -> usize {
+    let mut op = first();
+    if other { op = second(); }
+    return op(n);
+}
+
+fn main() -> error {
+    if run(8, false) != 9 || run(8, true) != 11 || direct(8) != 16 { return 1; }
+    return 0;
+}
+""")
+        for index, mode in enumerate(([], ["--without-search"])):
+            app, report = self.work / f"app{index}", self.work / f"open{index}.json"
+            self.invoke(PEL, "build", self.work, *mode, "-o", app, "--obligations", report)
+            self.invoke(app)
+            model = json.loads(report.read_bytes())
+            self.assertEqual(model["status"], "open")
+            self.assertEqual(model["components"], {})
+            functions = model["functions"]
+            targets = {"pel_local.local4_left_adjust", "pel_local.local5_right_adjust"}
+            lifts = {name.replace("lift..", "") for name in functions if name.startswith("pel_local.lift..")}
+            self.assertEqual(lifts, targets)
+            dispatch, = [name for name in functions if name.startswith("pel_local.invoke..")]
+            self.assertCountEqual(functions[dispatch]["calls"], targets)
+            for name, function in functions.items():
+                if name != dispatch:
+                    self.assertTrue(targets.isdisjoint(function["calls"]), name)
+        left = self.work / "left.pel"
+        sealed, original = left.read_text(), main.read_text()
+        by_name = original.replace("choose as first", "adjust as first").replace("first()", "fn first")
+        self.assert_edits(self.work, [
+            (None, None, 0),
+            (main, by_name, 1),
+            (left, sealed.replace("private fn adjust", "fn adjust"), 0),
+            (left, sealed, 1),
+            (main, original, 0),
+        ])
+        for imports, call, reason in [
+            ("use left: adjust as hidden;", "let op = fn hidden; return op(1);", b"private to its seal"),
+            ("use left: adjust;", "return adjust(1);", b"private to its seal"),
+            ("use left;", "let op = fn adjust; return op(1);", b"unknown call"),
+        ]:
+            main.write_text(f"{imports}\nfn main() -> error {{ {call} }}")
+            result = self.invoke(PEL, "check", "--types", self.work, status=1)
+            self.assertIn(reason, result.stderr)
+
     def test_local_entries_use_the_defining_module_and_stay_local(self):
         main = self.work / "main.pel"
         main.write_text("""use window: length;
@@ -256,6 +491,238 @@ fn main() -> error {
             expected.write_text(other)
             self.assertFalse(json.loads(self.invoke(*verify, status=1).stdout)["accepted"])
 
+    def test_read_advances_the_supplied_scalar_only_on_success(self):
+        source = self.work / "main.pel"
+        source.write_text(r"""fn next_word(input: &[u8], pos: &mut usize) -> (usize, error) {
+    let before = pos;
+    if before > input.len() || input.len() - before < 2 { fail 22; }
+    let value = input[before: le u16];
+    pos = before + 2;
+    return (value, 0);
+}
+
+fn main() -> error {
+    let text = "a\x0f\x02\x20\x03.";
+    let mut p = 1;
+    if next_word(text, p)? != 527 || p != 3 {return 1;}
+    if next_word(text, p)? != 800 || p != 5 {return 2;}
+    match try next_word(text, p) {
+        ok(v) {return 3;}
+        error(e) { if e != 22 || p != 5 {return 4;} }
+    }
+    p = 18446744073709551615;
+    match try next_word(text, p) {
+        ok(v) {return 5;}
+        error(e) { if e != 22 || p != 18446744073709551615 {return 6;} }
+    }
+    return 0;
+}
+""")
+        name = "main.next_word"
+        keep = ("--keep-call", name)
+        app, directory, proof = [self.work / label for label in ("app", "objects", "proof")]
+        self.invoke(PEL, "build", source, *keep, "-o", app, "--objects", directory)
+        self.invoke(app)
+        plain = self.work / "ordinary"
+        self.invoke(PEL, "build", source, *keep, "--without-search", "-o", plain)
+        self.invoke(plain)
+        expected = self.work / "cursor.peli"
+        law = """fn pel_local_next_word(bytes: &[u8], cursor: &mut [u64; 1]) -> (usize, error)
+    stack 0
+    ensures old(cursor[0]) > bytes.len() ==> result.0 == 0 && result.1 == 22 && cursor[0] == old(cursor[0]),
+        old(cursor[0]) <= bytes.len() && bytes.len() - old(cursor[0]) < 2 ==> result.0 == 0 && result.1 == 22 && cursor[0] == old(cursor[0]),
+        old(cursor[0]) <= bytes.len() && bytes.len() - old(cursor[0]) >= 2 ==> result.0 == bytes[old(cursor[0]): le u16] && result.1 == 0 && cursor[0] == old(cursor[0]) + 2;
+"""
+        expected.write_text(law)
+        self.invoke(PEL, "check", source, name, *keep, "--exact-result", "--out", proof)
+        self.assertEqual(identity(app), identity(proof / "program"))
+        verify = (PEL, "verify", proof, expected, "--object", directory / "pel.program.o", "--program", app, "--json")
+        checked = json.loads(self.invoke(*verify).stdout)
+        self.assertEqual(checked["scope"], "component")
+        self.assertEqual(checked["program_status"], "open")
+        self.assertEqual(checked["receipt"]["Linked"], identity(app)["sha256"])
+        self.assertEqual(checked["receipt"]["Symbol"], "pel_local_next_word")
+        for wrong in [law.replace("+ 2;", "+ 1;"), law.replace("== old(cursor[0]),", "== 0,", 1),
+                      law.replace("le u16", "be u16")]:
+            expected.write_text(wrong)
+            self.assertFalse(json.loads(self.invoke(*verify, status=1).stdout)["accepted"])
+
+    def test_exact_record_update_preserves_partial_progress(self):
+        source = ROOT / "examples/records"
+        name = "main.record"
+        keep = ("--keep-call", name)
+        app, directory, proof = [self.work / label for label in ("app", "objects", "proof")]
+        self.invoke(PEL, "build", source, *keep, "-o", app, "--objects", directory)
+        text = self.work / "records"
+        text.write_bytes(b"abcdefgh\nxx\n123456789")
+        self.assertEqual(self.invoke(app, text, "3").stdout, b"3 2 9 0\n")
+        proposal = self.invoke(PEL, "define", source, name, *keep, "--exact-result").stdout.decode()
+        self.assertIn("stats: &mut [u64; 4]", proposal)
+        self.assertIn("old(stats[1]).add_high(1) != 0 ==> result == 75 && stats[0] == old(stats[0]) + 1", proposal)
+        page = self.work / "stats.peli"
+        page.write_text(proposal)
+        self.invoke(PEL, "check", source, name, *keep, "--exact-result", "--out", proof)
+        verify = (PEL, "verify", proof, page, "--object", directory / "pel.program.o", "--program", app, "--json")
+        self.assertTrue(json.loads(self.invoke(*verify).stdout)["accepted"])
+        page.write_text(proposal.replace("old(stats[0]) + 1", "old(stats[0])", 1))
+        self.assertFalse(json.loads(self.invoke(*verify, status=1).stdout)["accepted"])
+
+    def test_checked_read_into_an_inlined_decision(self):
+        (self.work / "main.pel").write_text("""use io: read_all, write_all;
+use process: argument_count;
+
+fn delimiter(c: usize) -> bool {
+    return c == 44 || c == 59 || c == 9;
+}
+
+fn field(bytes: &[u8], at: usize) -> error with io {
+    if at >= bytes.len() { return 2; }
+    if !delimiter(bytes[at]) { return 3; }
+    return write_all(1, bytes[..at]);
+}
+
+fn main() -> error with io {
+    let input = read_all(0)?;
+    return field(input, argument_count());
+}
+""")
+        program = self.work / "field"
+        self.invoke(PEL, "build", self.work, "-o", program)
+        for c in range(256):
+            delimiter = c in (9, 44, 59)
+            response = self.invoke(program, "next", data=bytes([65, c]), status=0 if delimiter else 1)
+            self.assertEqual(response.stdout, b"A" if delimiter else b"")
+        for args in ((), ("next",), ("a", "b")):
+            self.assertFalse(self.invoke(program, *args, data=b","[:len(args)], status=1).stdout)
+
+        proof = self.work / "decision"
+        name = "main.delimiter"
+        check = self.invoke(PEL, "check", self.work, name, "--expressions", "--from-entry",
+                            "--program", program, "--out", proof, "--json")
+        result = json.loads(check.stdout)
+        self.assertTrue(result["component"]["accepted"])
+        site = result["site"]
+        read = {"read": "u8", "base": 0, "length": 1, "index": 2}
+        entry = {"inputs": [read], "frame": 0, "check": 0, "outside": 8}
+        self.assertEqual(site["entry"], entry)
+        self.assertEqual(site["symbol"], "pel_local_field")
+        self.assertEqual(site["inputs"], [1])
+        self.assertEqual(site["program"], identity(program)["sha256"])
+        declaration, location = self.work / "delimiter.peli", self.work / "at.json"
+        declaration.write_bytes(self.invoke(PEL, "define", self.work, name, "--exact-result").stdout)
+        self.assertEqual(result["declaration"], declaration.read_text())
+        proposed = self.invoke(PEL, "sites", declaration, "--program", program,
+                               "--expressions", "--from-entry", "--json")
+        self.assertEqual(json.loads(proposed.stdout)["proposals"], [site])
+        verify = (PEL, "verify", proof, declaration, "--site", location, "--from-entry", "--json", "--program")
+        location.write_text(json.dumps(site))
+        replay = json.loads(self.invoke(*verify, program, "--python").stdout)
+        self.assertTrue(replay["accepted"])
+        self.assertTrue(replay["python"])
+        self.assertEqual(replay["receipt"], result["component"]["receipt"])
+        self.assertEqual(replay["receipt"]["Predicate"], "entered")
+        for report in (result, replay):
+            self.assertEqual(report["scope"], "linked-site")
+            self.assertEqual(report["entry_status"], "proved")
+            self.assertEqual(report["function_status"], "open")
+            self.assertEqual(report["caller_status"], "open")
+            self.assertEqual(report["program_status"], "open")
+        for change in ({"frame": 16}, {"frame": False}, {"check": False}, {"check": 8},
+                       {"outside": 12}, {"outside": 24}, {"outside": site["offset"] - 4},
+                       {"inputs": [read | {"index": 3}]}, {"inputs": [read | {"base": False}]},
+                       {"inputs": [read | {"length": 2}]}, {"inputs": [read | {"read": "u16"}]}):
+            with self.subTest(change=change):
+                location.write_text(json.dumps(dict(site, entry=entry | change)))
+                self.assertFalse(json.loads(self.invoke(*verify, program, status=1).stdout)["accepted"])
+
+        body = bytearray(program.read_bytes())
+        start = replay["program"]["at"]
+        wrong, failed = self.work / "wrong", self.work / "failed"
+        for at, bit in ((entry["check"] + 4, 1), (site["offset"] - 4, 32)):
+            altered = body.copy()
+            altered[start + at] ^= bit
+            wrong.write_bytes(altered)
+            location.write_text(json.dumps(dict(site, program=identity(wrong)["sha256"])))
+            self.assertFalse(json.loads(self.invoke(*verify, wrong, status=1).stdout)["accepted"])
+            changed = self.invoke(PEL, "check", declaration, "--program", wrong, "--site", location,
+                                  "--from-entry", "--out", failed, "--json", status=1)
+            self.assertFalse(json.loads(changed.stdout)["component"]["accepted"])
+            self.assertFalse(failed.exists())
+
+    def test_scaled_read_into_an_inlined_decision(self):
+        source = """use io: read_all, write_all;
+use process: argument_count;
+
+fn marker(n: usize) -> bool {
+    return n == 127 || n == 169 || n == 769;
+}
+
+fn lookup(words: &[u16], at: usize) -> error with io {
+    if at >= words.len() { return 2; }
+    if !marker(words[at]) { return 3; }
+    return write_all(1, "yes");
+}
+
+fn main() -> error with io {
+    let raw = read_all(0)?;
+    let entries = le_view[u16](raw)?;
+    return lookup(entries, argument_count());
+}
+"""
+        declaration = self.work / "marker.peli"
+        declaration.write_text("""spec fn accepts(v_n: usize) -> bool {
+    v_n == 127 || v_n == 169 || v_n == 769
+}
+
+fn pel_local_marker(n: usize) -> bool
+    stack 0
+    ensures result == accepts(n);
+""")
+        for width in (2, 4, 8):
+            kind = f"u{8 * width}"
+            with self.subTest(kind=kind):
+                main = self.work / "main.pel"
+                main.write_text(source.replace("[u16]", f"[{kind}]"))
+                program = self.work / kind
+                self.invoke(PEL, "build", main, "-o", program)
+                for words, expected in (([], False), ([127], False), ([7, 127], True), ([169, 769], True),
+                                        ([169, 259], False), ([769, 0], False), ([127, 127 + (1 << 8)], False),
+                                        ([1, (1 << (8 * width)) - 1], False)):
+                    data = b"".join(n.to_bytes(width, "little") for n in words)
+                    reply = self.invoke(program, "second", data=data, status=0 if expected else 1)
+                    self.assertEqual(reply.stdout, b"yes" if expected else b"")
+                proof = self.work / (kind + ".proof")
+                claim = (PEL, "check", main, "main.marker", "--expressions", "--from-entry",
+                         "--program", program, "--out", proof, "--json")
+                result = json.loads(self.invoke(*claim).stdout)
+                self.assertTrue(result["component"]["accepted"])
+                site = result["site"]
+                read = {"read": kind, "base": 0, "length": 1, "index": 2}
+                self.assertEqual(site["entry"]["inputs"], [read])
+                self.assertEqual(result["entry_status"], "proved")
+                self.assertEqual(result["component"]["receipt"]["Predicate"], "entered")
+                sites = self.invoke(PEL, "sites", declaration, "--program", program,
+                                    "--expressions", "--from-entry", "--json")
+                self.assertEqual(json.loads(sites.stdout)["proposals"], [site])
+                location = self.work / "site.json"
+                location.write_text(json.dumps(site))
+                verify = (PEL, "verify", proof, declaration, "--site", location, "--from-entry",
+                          "--program", program, "--json")
+                replay = json.loads(self.invoke(*verify).stdout)
+                self.assertTrue(replay["accepted"])
+                self.assertEqual(replay["receipt"], result["component"]["receipt"])
+                self.assertEqual(replay["entry_status"], "proved")
+                for field in ("caller_status", "function_status", "program_status"):
+                    self.assertEqual(replay[field], "open")
+                wrong = site["entry"] | {"inputs": [read | {"read": "u8"}]}
+                location.write_text(json.dumps(dict(site, entry=wrong)))
+                rejected = json.loads(self.invoke(*verify, status=1).stdout)
+                self.assertFalse(rejected["accepted"])
+                self.assertEqual(rejected["entry_status"], "open")
+                changed = self.invoke(PEL, "check", declaration, "--program", program, "--site", location,
+                                      "--from-entry", "--json", status=1)
+                self.assertFalse(json.loads(changed.stdout)["component"]["accepted"])
+
     def test_inlined_decision_in_the_default_program(self):
         (self.work / "main.pel").write_text("""use process: argument_count;
 use io: write_all;
@@ -287,9 +754,48 @@ fn main() -> error with io {
 
         proof, declaration, location = [self.work / name for name in ("claim", "valid.peli", "site.json")]
         name = "main.valid"
-        source = self.invoke(PEL, "define", self.work, name, "--exact-result").stdout
-        declaration.write_bytes(source)
+        define = (PEL, "define", self.work, name)
+        source = self.invoke(*define, "--exact-result").stdout
+        self.assertIn(b"row: &[u64; 3]", source)
+        fixed = ("--specialize", "row.begin=0", "--specialize", "row.capacity=3")
         check = (PEL, "check", self.work, name, "--expressions", "--program", program)
+        scalar = self.work / "scalar"
+        statement = self.invoke(*define, *fixed).stdout
+        self.assertEqual(statement.split(b"\nfn ")[0], source.split(b"\nfn ")[0])
+        self.assertIn(b"(row_end: usize)", statement)
+        self.assertIn(b"accepts_record(0, row_end, 3)", statement)
+        draft = json.loads(self.invoke(*define, *fixed, "--json").stdout)
+        self.assertEqual(draft["check"][4:], ["--expressions", *fixed])
+        self.assertNotIn("object", draft)
+        report = json.loads(self.invoke(*check, *fixed, "--out", scalar, "--json").stdout)
+        self.assertTrue(report["component"]["accepted"])
+        self.assertEqual(report["scope"], "linked-site")
+        self.assertEqual(report["specialization"], list(fixed[1::2]))
+        self.assertEqual(report["declaration"].encode(), statement)
+        self.assertEqual(report["entry_status"], "assumed")
+        self.assertEqual(report["function_status"], "open")
+        self.assertEqual(report["program_status"], "open")
+        self.assertEqual(report["site"]["symbol"], "pel_local_main")
+        self.assertEqual(len(report["site"]["inputs"]), 1)
+        declaration.write_bytes(statement)
+        location.write_text(json.dumps(report["site"]))
+        verify = (PEL, "verify", scalar, declaration, "--program", program, "--site", location, "--json")
+        replay = json.loads(self.invoke(*verify, "--python").stdout)
+        self.assertTrue(replay["accepted"] and replay["python"])
+        self.assertEqual(replay["entry_status"], "assumed")
+        self.assertEqual(replay["program_status"], "open")
+        for wrong in (source, statement.replace(b"row_end, 3", b"row_end, 4")):
+            declaration.write_bytes(wrong)
+            self.assertFalse(json.loads(self.invoke(*verify, status=1).stdout)["accepted"])
+        unavailable = self.invoke(*check, *fixed, "--from-entry", "--json", status=1)
+        self.assertFalse(json.loads(unavailable.stdout)["component"]["accepted"])
+
+        program = self.work / "retained"
+        keep = ("--keep-call", "main.emit")
+        self.invoke(PEL, "build", self.work, *keep, "-o", program)
+        self.assertEqual(self.invoke(program, "one", "two").stdout, b"AB")
+        declaration.write_bytes(source)
+        check = (PEL, "check", self.work, name, "--expressions", "--program", program, *keep)
         report = json.loads(self.invoke(*check, "--out", proof, "--json").stdout)
         self.assertEqual(report["scope"], "linked-site")
         self.assertTrue(report["component"]["accepted"])
@@ -311,7 +817,7 @@ fn main() -> error with io {
         self.assertEqual(checked["entry_status"], "proved")
         self.assertEqual(checked["caller_status"], "open")
         self.assertEqual(checked["program_status"], "open")
-        pinned = dict(site, entry={"inputs": [2], "frame": 16, "equals": {"x1": 3}})
+        pinned = dict(site, entry={"inputs": [2], "frame": 0, "equals": {"x1": 3}})
         self.assertEqual(checked["site"], pinned)
         candidates = self.invoke(PEL, "sites", declaration, "--expressions", "--program", program,
                                  "--from-entry", "--json")
@@ -326,7 +832,7 @@ fn main() -> error with io {
         self.assertEqual(replay["receipt"]["Predicate"], "entered")
         self.assertEqual(replay["entry_status"], "proved")
         for change in ({"inputs": [0]}, {"inputs": [False]}, {"equals": {"x1": 4}},
-                       {"equals": {"x2": 3}}, {"frame": 32}, {"frame": 0}):
+                       {"equals": {"x2": 3}}, {"frame": 32}, {"frame": 16}):
             with self.subTest(entry=change):
                 location.write_text(json.dumps(dict(pinned, entry=pinned["entry"] | change)))
                 self.assertFalse(json.loads(self.invoke(*stronger, status=1).stdout)["accepted"])
@@ -347,6 +853,90 @@ fn main() -> error with io {
             with self.subTest(output=output):
                 location.write_text(json.dumps(dict(site, output=output)))
                 self.assertFalse(json.loads(self.invoke(*verify, status=1).stdout)["accepted"])
+
+    def test_specialized_predicate_from_a_callers_checked_read(self):
+        (self.work / "boundary.pel").write_text("""fn ends(c: usize, slash: usize) -> bool {
+    return c == 63 || c == 35 || c == slash;
+}
+""")
+        (self.work / "main.pel").write_text("""use boundary: ends;
+use process: argument_count;
+use io: read_all, write_all;
+
+fn authority(uri: &[u8], stop: usize) -> error with io {
+    if stop >= uri.len() { return 2; }
+    if !ends(uri[stop], 47) { return 3; }
+    return write_all(1, uri[..stop]);
+}
+
+fn main() -> error with io {
+    let uri = read_all(0)?;
+    return authority(uri, argument_count());
+}
+""")
+        program, claim, bundle = [self.work / n for n in ("parse", "ends.peli", "proof")]
+        self.invoke(PEL, "build", self.work, "-o", program)
+        for separator in b"/#?:":
+            good = separator != 58
+            result = self.invoke(program, "-", data=bytes([65, separator]), status=0 if good else 1)
+            self.assertEqual(result.stdout, b"A" if good else b"")
+        args = ("boundary.ends", "--specialize", "slash=47")
+        claim.write_bytes(self.invoke(PEL, "define", self.work, *args).stdout)
+        self.assertIn(b"accepts(c, 47)", claim.read_bytes())
+        result = self.invoke(PEL, "check", self.work, *args, "--expressions", "--from-entry",
+                             "--program", program, "--out", bundle, "--json")
+        report = json.loads(result.stdout)
+        self.assertEqual(report["entry_status"], "proved")
+        self.assertEqual(report["caller_status"], "open")
+        self.assertEqual(report["site"]["symbol"], "pel_local_authority")
+        sites = self.work / "sites"
+        self.invoke(PEL, "sites", claim, "--program", program, "--expressions", "--from-entry", "--out", sites)
+        command = (PEL, "verify", bundle, claim, "--site", sites / "0.json", "--program", program,
+                   "--from-entry", "--json")
+        replay = json.loads(self.invoke(*command, "--python").stdout)
+        self.assertTrue(replay["accepted"] and replay["python"])
+        self.assertEqual(replay["receipt"], report["component"]["receipt"])
+        claim.write_bytes(claim.read_bytes().replace(b"accepts(c, 47)", b"accepts(c, 46)"))
+        self.assertFalse(json.loads(self.invoke(*command, status=1).stdout)["accepted"])
+
+    def test_specializing_predicate_inputs(self):
+        (self.work / "main.pel").write_text("""struct Rule { minimum: u8, limit: u16 }
+fn falls(rule: Rule, n: usize) -> bool {
+    return rule.minimum < rule.limit && n < rule.limit;
+}
+fn accepts(x: usize, y: usize) -> bool {
+    return x < y;
+}
+fn guarded(x: usize, y: usize) -> bool requires x <= 100 {
+    return x < y;
+}
+fn main() -> error {
+    let bounds = Rule { minimum: 1, limit: 10 };
+    if !falls(bounds, 5) || !accepts(1, 2) || !guarded(2, 3) { return 1; }
+    return 0;
+}
+""")
+        define = (PEL, "define", self.work)
+        proposal = self.invoke(*define, "main.falls", "--specialize", "rule.minimum=255")
+        self.assertIn(b"rule_limit: usize", proposal.stdout)
+        self.assertIn(b"requires rule_limit <= 65535", proposal.stdout)
+        self.assertIn(b"accepts_record(255, rule_limit, n)", proposal.stdout)
+        scalar = self.invoke(*define, "main.accepts", "--specialize", "y=9")
+        self.assertIn(b"accepts(x, 9)", scalar.stdout)
+        for name, pairs, why in (
+            ("falls", ["rule.missing=1"], "field or input"),
+            ("falls", ["rule.minimum=256"], "outside"),
+            ("falls", ["rule.minimum=1", "rule.minimum=2"], "repeated"),
+            ("accepts", ["x=0", "y=1"], "leave"),
+            ("accepts", ["x"], "NAME=NUMBER"),
+            ("accepts", ["y=-1"], "outside"),
+            ("guarded", ["x=0"], "written clauses"),
+        ):
+            with self.subTest(function=name, pairs=pairs):
+                options = [item for pair in pairs for item in ("--specialize", pair)]
+                failed = self.invoke(*define, "main." + name, *options, "--json", status=2)
+                self.assertIn(why, json.loads(failed.stdout)["reason"])
+        self.invoke(PEL, "check", self.work, "main.accepts", "--specialize", "x=4", status=2)
 
     def test_record_predicate_follows_the_compiled_layout(self):
         types = self.work / "pricing.pel"
@@ -891,6 +1481,37 @@ fn main() -> error {return value(0);}
             self.invoke(out, data=frame, status=1)
             self.assert_fresh(out, *args)
 
+    def test_no_result_calls_and_entry(self):
+        app = self.work / "main.pel"
+        host = self.work / "host.c"
+        host.write_text("""#include <stdio.h>
+void pel_host_report(const uint8_t *data, uint64_t n) {
+    fwrite(data, 1, n, stdout);
+}
+""")
+        app.write_text("""extern fn report(data: &[u8]) with io;
+fn emit(values: &[u8]) with io {
+    if values.len() == 0 { return; }
+    report(values);
+}
+fn main() with io {
+    let output = fn emit;
+    output("");
+    return output("ok");
+}
+""")
+        for mode in ([], ["--without-search"]):
+            out = self.work / ("ordinary" if mode else "optimized")
+            report = out.with_suffix(".json")
+            self.invoke(PEL, "build", app, *mode, "--host", host, "--obligations", report, "-o", out)
+            self.assertEqual(self.invoke(out).stdout, b"ok")
+            record = json.loads(report.read_text())
+            self.assertEqual(record["functions"]["pel_local.main"]["status"], "open")
+            self.assertEqual(record["executable"], identity(out))
+        app.write_text("fn main() { return 0; }")
+        failed = self.invoke(PEL, "check", "--types", app, status=1)
+        self.assertIn(b"wrong return shape", failed.stderr)
+
     def test_reachable_native_calls(self):
         app = self.work / "main.pel"
         source = """seal {
@@ -946,6 +1567,112 @@ fn main() -> error with io { return status(); }
             self.invoke(PEL, "build", app, "-o", path, status=2)
         self.assertEqual(shared.read_text(), body)
         self.assertFalse(chosen.exists())
+
+    def test_two_applications_share_one_tree_of_modules(self):
+        shared, helpers, pack, query = (self.work / n for n in ("shared code", "extra", "pack", "query"))
+        for folder in (shared, helpers, pack, query):
+            folder.mkdir()
+        codec = shared / "codec.pel"
+        codec.write_text("""use numbers: limit;
+fn amount(value: usize) -> usize { return limit(value); }
+""")
+        chosen = helpers / f"numbers.{application.SYSTEM}.pel"
+        chosen.write_text("fn limit(n: usize) -> usize { if n < 5 { return n; } return 5; }")
+        for project, sample, expected in ((pack, 7, 5), (query, 4, 4)):
+            manifest = project / "pel.paths"
+            manifest.write_bytes(b"../shared code\r\n\n../extra\n")
+            entry = project / "main.pel"
+            entry.write_text(f"""use codec: amount as calculate;
+fn main() -> error {{ if calculate({sample}) != {expected} {{ return 2; }} return 0; }}
+""")
+            program, report = project / "output", project / "open.json"
+            self.invoke(PEL, "check", project, "--types")
+            self.invoke(PEL, "build", project, "-o", program, "--obligations", report)
+            self.invoke(program)
+            inputs = json.loads(report.read_text())["inputs"]
+            self.assertEqual(inputs, {p.name: identity(p) for p in (entry, manifest, codec, chosen)})
+            self.invoke(PEL, "run", project, "--without-search")
+        for path in (manifest, codec, chosen, shared / "numbers.pel", helpers / "codec.peli"):
+            with self.subTest(path=path):
+                before = path.read_bytes() if path.exists() else None
+                self.invoke(PEL, "build", query, "-o", path, status=2)
+                self.assertEqual(path.read_bytes() if path.exists() else None, before)
+        duplicate = helpers / "codec.pel"
+        duplicate.write_bytes(codec.read_bytes())
+        failed = self.invoke(PEL, "check", pack, "--types", status=1)
+        self.assertIn(b"ambiguous module 'codec'", failed.stderr)
+        self.assertIn(b"shared code", failed.stderr)
+        self.assertIn(b"extra", failed.stderr)
+
+    def test_module_directories_are_relative_unique_and_unambiguous(self):
+        entry = self.work / "main.pel"
+        entry.write_text("fn main() -> error { return 0; }")
+        imports = self.work / "pel.paths"
+        more = self.work / "lib"
+        more.mkdir()
+        out = self.work / "result"
+        for data, message in [
+            (b"\xff", b"UTF-8"),
+            (b"\nno such folder\n", b"pel.paths:2:"),
+            (b".\n", b"repeated module directory"),
+            (b"lib\n ./lib/ \n", b"repeated module directory"),
+            (b"main.pel\n", b"module directory"),
+            (b"lib\x00here\n", b"relative directory"),
+            (str(more).encode(), b"relative directory"),
+        ]:
+            with self.subTest(data=data):
+                imports.write_bytes(data)
+                error = self.invoke(PEL, "build", "main.pel", "-o", out, status=1)
+                self.assertIn(message, error.stderr)
+                self.assertFalse(out.exists())
+        imports.write_bytes(b"   \n lib \n")
+        self.invoke(PEL, "run", "main.pel")
+        entry.write_text("use vector: Vector; fn main() -> error { return 0; }")
+        (more / "vector.pel").write_text("struct Vector { n: usize }")
+        denied = self.invoke(PEL, "check", entry, "--types", status=1)
+        self.assertIn(b"both a standard module and a local file", denied.stderr)
+
+    def test_watch_tracks_module_paths_and_competing_sources(self):
+        project, first, second = (self.work / n for n in ("app", "current", "next"))
+        for folder in (project, first, second):
+            folder.mkdir()
+        out = self.work / "output"
+        entry = project / "main.pel"
+        entry.write_text("use value: code; fn main() -> error { return code(); }")
+        manifest, shared = project / "pel.paths", first / "value.pel"
+        body = "fn code() -> usize { return 0; }"
+        shared.write_text(body)
+        (second / shared.name).write_text(body.replace("0", "1"))
+        with self.watching(PEL, "build", project, "-o", out) as edit:
+            self.assertIn(b"value.pel", edit())
+            self.assertIn(b"wrote ", edit(manifest, "../current\n"))
+            self.invoke(out)
+            self.assertIn(b"wrote ", edit(manifest, "../next\n"))
+            self.invoke(out, status=1)
+            self.assert_fresh(out, project)
+            self.assertIn(b"ambiguous module", edit(manifest, "../next\n../current\n"))
+            self.invoke(out, status=1)
+            self.assertIn(b"wrote ", edit(shared, None))
+            self.assertIn(b"ambiguous module", edit(project / shared.name, body))
+            self.assertIn(b"wrote ", edit(manifest, None))
+            self.invoke(out)
+            self.assert_fresh(out, project)
+        self.invoke(PEL, "build", project, "-o", manifest, status=2)
+        self.assertFalse(manifest.exists())
+
+    def test_shared_module_and_policy_use_the_same_directory(self):
+        app = self.work / "packet"
+        shutil.copytree(ROOT / "examples/packet", app)
+        shared = self.work / "shared"
+        shared.mkdir()
+        (app / "pel.paths").write_text("../shared\n")
+        for name in ("load16.pel", "load16.peli"):
+            (app / name).rename(shared / name)
+        out = self.work / "decoder"
+        self.invoke(PEL, "build", app, "-o", out)
+        self.assertEqual(self.invoke(out, data=b"\x03\x00abc").stdout, b"abc")
+        (shared / "load16.peli").rename(app / "load16.peli")
+        self.invoke(PEL, "build", app, "-o", out, status=1)
 
     def test_target_component_uses_the_shared_declaration(self):
         packet = self.work / "decoder"
@@ -1215,6 +1942,37 @@ fn main() -> error {
                 self.assertEqual(live["declaration"], rebuilt["declaration"])
                 self.assertTrue(live["component"]["accepted"])
                 self.assertEqual(live["component"]["receipt"]["Interface"], rebuilt["component"]["receipt"]["Interface"])
+
+    def test_proposals_use_the_supplied_policy_without_consuming_an_edit(self):
+        path = self.work / "main.pel"
+        path.write_text("fn main() -> error { return 0; }\n")
+        command = [application.compiler(), "watch", path, ROOT / "lib"]
+        declaration = """fn paint(dst: &mut [u64], n: usize) -> usize stack 0
+    requires n <= dst.len()
+    ensures result == n, forall i in 0..n: dst[i] == old(dst[i]) | 8,
+        forall i in n..dst.len(): dst[i] == old(dst[i]);"""
+        file = self.work / "paint.peli"
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            try:
+                generation = application.Generation(child, self.work, {}, 0, 0, None, {})
+                self.assertEqual(application.request(child, b"?")[0], b"units")
+                self.assertTrue(generation.current())
+                first = generation.proposal(declaration)
+                self.assertTrue(first)
+                path.write_text("fn main() -> error { return 1; }\n")
+                changed = declaration.replace("| 8", "| 16")
+                file.write_text(changed)
+                expected = self.invoke(application.compiler(), "proposal", "--policy", file).stdout
+                self.assertNotEqual(first, expected)
+                self.assertEqual(generation.proposal(changed), expected)
+                self.assertIsNone(generation.proposal("fn paint("))
+                self.assertEqual(generation.proposal(declaration), first)
+                self.assertFalse(generation.current())
+                self.assertEqual(application.request(child, b"?")[0], b"units")
+                self.assertTrue(generation.current())
+            finally:
+                child.stdin.close()
+            self.assertEqual(child.wait(timeout=10), 0)
 
     def test_linked_requests_follow_loaded_bytes_and_module_selection(self):
         path = self.work / "main.pel"
@@ -1955,6 +2713,43 @@ fn fill(c: &mut Column) -> error with alloc {
             self.invoke(app)
             self.assert_fresh(app, path)
 
+    def test_parallel_io_keeps_effects_and_joins_before_cleanup(self):
+        path = self.work / "main.pel"
+        text = """use file: File, create_file, write_file;
+
+fn write_to(out: &mut File, data: &[u8]) -> error with io {
+    write_file(out, data)?;
+    return 0;
+}
+
+fn main() -> error with io {
+    using first = create_file("first")?;
+    using second = create_file("second")?;
+    parallel(write_to(first, "abc"), write_to(second, "xyz"))?;
+    return 0;
+}
+"""
+        path.write_text(text)
+        report, app = self.work / "open.json", self.work / "files"
+        for opts in ((), ("--without-search",)):
+            self.invoke(PEL, "build", path, *opts, "-o", app, "--obligations", report)
+            ledger = json.loads(report.read_text())
+            group, = [f for f in ledger["functions"].values() if f.get("parallel_io")]
+            self.assertEqual(group["parallel"], group["calls"])
+            self.assertEqual(group["status"], "open")
+            for name in ("concurrent_io", "host_thread_safety", "thread_scheduling"):
+                self.assertIn(name, ledger["open"])
+            self.invoke(app)
+            for name, data in (("first", b"abc"), ("second", b"xyz")):
+                self.assertEqual((self.work / name).read_bytes(), data)
+                (self.work / name).unlink()
+            app.unlink()
+            report.unlink()
+
+        path.write_text(text.replace("write_to(second,", "write_to(first,"))
+        error = self.invoke(PEL, "build", path, "-o", app, status=1)
+        self.assertIn(b"overlapping loans", error.stderr)
+
     def test_parallel_operands_complete_once_before_either_call(self):
         path = self.work / "main.pel"
         source = """struct Seen { count: usize }
@@ -2216,13 +3011,14 @@ finally:
         self.assertEqual(check["entry"], "main")
         functions = check["functions"]
         self.assertTrue(all(unit["status"] == "open" and unit["kind"] == "body" for unit in functions.values()))
+        vector = "pel_local.local6_vector_"
         self.assertEqual(functions["pel_local.main"]["calls"], [
-            "pel_local.read_all", "pel_local.reverse_lines", "pel_local.items.8", "pel_local.write_all",
+            "pel_local.read_all", "pel_local.reverse_lines", vector + "items.8", "pel_local.write_all",
         ])
         self.assertCountEqual(functions["pel_local.reverse_lines"]["calls"], [
-            "pel_local.vector.8", "pel_local.reserve.8", "pel_local.append.8", "pel_local.append.8",
+            vector + "vector.8", vector + "reserve.8", vector + "append.8", vector + "append.8",
         ])
-        self.assertEqual(functions["pel_local.append.8"]["calls"], ["pel_local.reserve.8"])
+        self.assertEqual(functions[vector + "append.8"]["calls"], [vector + "reserve.8"])
 
         binary = self.work / "reverse_lines"
         report = self.work / "open.json"

@@ -191,7 +191,7 @@ pub(super) fn escapes(
             | Op::Adopt(p)
             | Op::Drop(p)
             | Op::Release(p) => slot(*p),
-            Op::Install(p, q) | Op::Move(p, q) => slot(*p) || slot(*q),
+            Op::Install(p, q) | Op::Move(p, q) | Op::Take(p, q) => slot(*p) || slot(*q),
             Op::Bind(p, v) | Op::Resize(p, v) => slot(*p) || value(*v),
             Op::Len(v)
             | Op::LeView(v)

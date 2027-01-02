@@ -20,7 +20,7 @@ pub(super) use tally::chain;
 const EXPRESSION_LIMIT: usize = 192;
 const LIMIT: &str = "the exact result exceeds the expression or path budget";
 const UNSUPPORTED: &str =
-    "exact result needs read-only, loop-free word computations, a first-match loop, a byte count, an in-place byte filter or a slice range update";
+    "exact result needs a loop-free scalar or record computation, a first-match loop, a byte count, an in-place byte filter or a slice range update";
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone)]
@@ -140,6 +140,7 @@ struct Path {
 
 enum Checks<'a, 'b> {
     Prove(&'a mut Output<'b>),
+    Predicate,
     Recover {
         status: Value,
         failed: &'a mut Vec<Path>,
@@ -157,6 +158,15 @@ impl Checks<'_, '_> {
                 Ok(())
             }
             Self::Prove(out) => path.require(out, condition),
+            Self::Predicate => {
+                if facts::established(path, &condition.term)
+                    || bounds::guaranteed(path.guard.as_ref().map(|g| &*g.term), &condition.term)
+                {
+                    Ok(())
+                } else {
+                    Err("slice bounds are not established on this path")
+                }
+            }
             Self::Recover { status, failed } => {
                 let mut other = path.clone();
                 if bounds::guaranteed(path.guard.as_ref().map(|g| &*g.term), &condition.term) {
@@ -215,21 +225,37 @@ impl Path {
         Ok(())
     }
 
-    fn returns(&self, out: &mut Output, value: Option<Expr>, status: Option<Expr>) -> Result<()> {
+    fn returns(
+        &self,
+        out: &mut Output,
+        value: Option<Expr>,
+        status: Option<Expr>,
+        outputs: &[(usize, Expr)],
+    ) -> Result<()> {
         let equation = |node, rhs| Expr::new(WORD, node).binary(Binary::Eq, &rhs, Type::Bool);
         let result = value.map(|v| equation(Node::Result, v)).transpose()?;
         let error = status.map(|e| equation(Node::Error, e)).transpose()?;
-        match (result, error) {
-            (Some(a), Some(b)) => match a.binary(Binary::And, &b, Type::Bool) {
-                Ok(both) => self.require(out, both),
+        let mut terms = result.into_iter().chain(error);
+        let mut clause = terms.next().ok_or(UNSUPPORTED)?;
+        let writes = outputs.iter().map(|(slot, dest)| {
+            let value = self
+                .slots
+                .get(*slot)
+                .and_then(Option::as_ref)
+                .ok_or(UNSUPPORTED)?;
+            dest.binary(Binary::Eq, value, Type::Bool)
+        });
+        for next in terms.map(Ok).chain(writes) {
+            let next = next?;
+            clause = match clause.binary(Binary::And, &next, Type::Bool) {
+                Ok(both) => both,
                 Err(_) => {
-                    self.require(out, a)?;
-                    self.require(out, b)
+                    self.require(out, clause)?;
+                    next
                 }
-            },
-            (Some(x), None) | (None, Some(x)) => self.require(out, x),
-            _ => Err(UNSUPPORTED),
+            };
         }
+        self.require(out, clause)
     }
 
     fn require(&self, out: &mut Output, clause: Expr) -> Result<()> {
@@ -477,7 +503,8 @@ fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Re
     let sig = &g.sig;
     let counted = !g.iterations.is_empty();
     if g.iterations.len() > 1
-        || !(g.exact_signature(counted) || !counted && checks.is_none() && g.signed_signature())
+        || !(g.exact_signature(counted || checks.is_none())
+            || !counted && checks.is_none() && g.signed_signature())
         || (functions.is_empty() || counted) && g.calls().next().is_some()
     {
         return Err(UNSUPPORTED);
@@ -516,6 +543,6 @@ fn evaluate(g: &Graph, functions: &[Graph], checks: Option<&mut Coverage>) -> Re
     if let [it] = g.iterations[..] {
         return counted::clauses(g, it, entry, &mut out, writer);
     }
-    calls::run(g, functions, entry, &mut out)?;
+    calls::run(g, functions, entry, &mut out, &[])?;
     Derived::new(out.clauses)
 }

@@ -43,6 +43,36 @@ cat search/guide.peli search/0.json
 against the [rule for duplicate starts](after.peli). This assumes the input is ordered
 at the start of the loop.
 
+## Follow the search result
+
+Where does the resolver get the line number? In the default `locate` above,
+the loop ends with the answer in one register. A branch takes execution
+back to an instruction that copies the answer to another register.
+Use `--handoff` to include that branch and move in the proof.
+
+```sh
+pel sites examples/location after --program locate --handoff --out delivery
+pel check examples/location/after.peli --program locate --site delivery/0.json --guide delivery/guide.pel --out delivered
+```
+
+As the recipient, choose your own [declaration](after.peli) and executable.
+Find the site independently. Check that the proposal names
+`pel_local_resolve` and review the loop inputs, result and receiving register.
+
+```sh
+pel sites examples/location/after.peli --loops --handoff --program locate --out selected
+cat selected/0.json
+pel verify delivered examples/location/after.peli --program locate --site selected/0.json --python
+```
+
+Both readers check that the receiving register holds the first index
+whose start exceeds the offset, or the slice length if none does.
+They assume an ordered readable slice at loop entry. The path into the
+loop, other lookup paths and what the resolver does after the move remain
+open. See [how to review the handoff](../../docs/programming.md#following-a-loop-result).
+
+## Other checks
+
 The [batch step](advance.peli) describes two index updates that share
 a stride. You can [find and check this calculation](../../docs/programming.md#checking-a-step-in-a-batch)
 without keeping a call or naming the registers in your source.

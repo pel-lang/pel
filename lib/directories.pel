@@ -1,0 +1,69 @@
+use directory_entries: O_DIRECTORY, PATH_MAX, ENAMETOOLONG, read_batch, decode_entry;
+use file_flags: CLOEXEC;
+
+seal {
+    affine struct Directory {
+        fd: u32,
+        data: Buffer[u8],
+        offset: usize,
+        left: usize,
+        done: bool,
+    }
+
+    private unsafe extern "posix" fn directory_open(path: ptr &[u8], flags: u32, ... mode: u32) -> (u32, error) with io = "open";
+    private unsafe extern "posix" fn directory_close(fd: u32) -> error with io = "close";
+
+    private fn close_directory(dir: &mut Directory) -> error with io {
+        directory_close(dir.fd)?;
+        return 0;
+    }
+
+    fn open_directory(path: &[u8]) -> (Directory, error) with io finally close_directory {
+        if path.len() == 0 { fail 22; }
+        if path.len() >= PATH_MAX { fail ENAMETOOLONG; }
+        let mut data = allocate[u8](16384)?;
+        for i in 0..path.len() {
+            if path[i] == 0 { fail 22; }
+            data[i] = path[i];
+        }
+        data[path.len()] = 0;
+        while true {
+            match try directory_open(data, O_DIRECTORY | CLOEXEC, 0) {
+                ok(fd) {
+                    return (Directory {
+                        fd: fd, data: move(data), offset: 0, left: 0, done: false,
+                    }, 0);
+                }
+                error(code) { if code != 4 { fail code; } }
+            }
+        }
+    }
+
+    private fn dot(name: &[u8]) -> bool {
+        if name.len() == 1 { return name[0] == 46; }
+        return name.len() == 2 && name[0] == 46 && name[1] == 46;
+    }
+
+    fn read_directory(dir: &mut Directory) -> (&[u8], error) with io {
+        while !dir.done {
+            if dir.left == 0 {
+                match try read_batch(dir.fd, dir.data) {
+                    ok(n) {
+                        dir.offset = 0;
+                        dir.left = n;
+                        if n == 0 { dir.done = true; break; }
+                    }
+                    error(code) {
+                        if code == 4 { continue; }
+                        fail code;
+                    }
+                }
+            }
+            let entry = decode_entry(dir.data[dir.offset..], dir.left)?;
+            dir.offset = dir.offset + entry.size;
+            dir.left = entry.left;
+            if !dot(entry.name) { return (entry.name, 0); }
+        }
+        return ("", 0);
+    }
+}

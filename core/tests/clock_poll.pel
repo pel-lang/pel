@@ -1,0 +1,29 @@
+use tcp: serve_ipv4, wait_until, local_pair, wait_with_until, wait_ready;
+use time: monotonic_ns;
+
+extern fn poll_calls() -> usize with io;
+
+fn main() -> error with io {
+    using server = brand G in serve_ipv4(0x7f000001, 0, 8, 1)?;
+    let answer = wait_until(server, 7012000001)?;
+    match answer {
+        event(bad) { return 1; }
+        expired {}
+    }
+    match try wait_until(server, 18446744073709551615) {
+        ok(bad) { return 2; }
+        error(code) { if code != 5 { return 3; } }
+    }
+    if poll_calls() != 3 || monotonic_ns()? != 9000000000 { return 4; }
+    using pair = local_pair()?;
+    match try wait_with_until(server, pair.second, 9001000000) {
+        ok(bad) { return 5; }
+        error(code) { if code != 22 { return 6; } }
+    }
+    match try wait_ready(server) {
+        ok(bad) { return 7; }
+        error(code) { if code != 5 { return 8; } }
+    }
+    if poll_calls() != 5 { return 9; }
+    return 0;
+}

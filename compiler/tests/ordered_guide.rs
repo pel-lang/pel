@@ -147,16 +147,18 @@ fn command_reads_the_selected_module_and_refuses_stale_output() {
             .output()
             .unwrap()
     };
-    let run = |output| invoke("cut", output);
-    let reply = run("first");
-    assert!(
-        reply.status.success(),
-        "{}",
-        String::from_utf8_lossy(&reply.stderr)
-    );
+    let generate = |name, output| {
+        let reply = invoke(name, output);
+        assert!(
+            reply.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reply.stderr)
+        );
+    };
+    generate("cut", "first");
     let expected = guide(SCAN, "cut");
     fs::write(&module, SCAN.replace("a[i] > key", "a[i] >= key")).unwrap();
-    assert!(!run("first").status.success());
+    assert!(!invoke("cut", "first").status.success());
     assert_eq!(
         fs::read_to_string(dir.join("first/guide.pel")).unwrap(),
         expected.source
@@ -165,19 +167,23 @@ fn command_reads_the_selected_module_and_refuses_stale_output() {
         fs::read_to_string(dir.join("first/guide.peli")).unwrap(),
         expected.declaration
     );
-    assert!(run("second").status.success());
+    generate("cut", "second");
     assert!(fs::read_to_string(dir.join("second/guide.peli"))
         .unwrap()
         .contains("a[result] >= key"));
     fs::write(&module, SCAN.replace("a[i] > key", "a[i] == key")).unwrap();
-    assert!(!run("unsupported").status.success());
+    assert!(!invoke("cut", "unsupported").status.success());
     assert!(!dir.join("unsupported").exists());
     fs::write(&module, SCAN.replace("pub fn", "fn")).unwrap();
-    let wrong = invoke("main.cut", "wrong");
-    assert!(!wrong.status.success());
-    assert!(String::from_utf8_lossy(&wrong.stderr).contains("index.cut"));
-    assert!(!dir.join("wrong").exists());
-    assert!(invoke("index.cut", "local").status.success());
+    let missing = |name| {
+        let wrong = invoke(name, "wrong");
+        assert!(!wrong.status.success());
+        assert!(!dir.join("wrong").exists());
+        String::from_utf8(wrong.stderr).unwrap()
+    };
+    let wrong = missing("main.cut");
+    assert!(wrong.contains("index.cut"), "{wrong}");
+    generate("index.cut", "local");
     for (file, text) in [
         ("guide.peli", expected.declaration),
         ("guide.pel", expected.source),
@@ -187,5 +193,26 @@ fn command_reads_the_selected_module_and_refuses_stale_output() {
             text.replace("fn cut(", "fn pel_local_cut(")
         );
     }
+    fs::write(
+        dir.join("other.pel"),
+        SCAN.replace("pub fn cut(a: &[u64]", "fn cut[T](a: &[T]"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.pel"),
+        r#"use index: cut;
+        use other: cut as locate;
+        fn main() -> error {
+            let mut table = local_array[u64](1);
+            return cut(table, 6) + locate("x", 6);
+        }"#,
+    )
+    .unwrap();
+    let instance = missing("other.cut[u16]");
+    assert!(instance.contains("other.cut[u8]"), "{instance}");
+    assert!(!instance.contains("index.cut"), "{instance}");
+    generate("other.cut[u8]", "generic");
+    let alias = missing("main.locate[u8]");
+    assert!(alias.contains("renamed import"), "{alias}");
     fs::remove_dir_all(dir).unwrap();
 }

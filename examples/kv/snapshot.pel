@@ -1,5 +1,6 @@
 use byte_map: ByteMap, byte_map, length, visit, get, insert, remove;
-use file: File, open_file, read_file, write_file, publish_new, publish_replace;
+use bufio: Output, output, write_buffered, flush;
+use file: File, open_file, read_file, write_file, write_some, publish_new, replace_with;
 use io: block_end;
 use resp: MAX_BULK, MAX_KEY;
 
@@ -83,26 +84,40 @@ fn copy_entry(target: &mut ByteMap[Buffer[u8]], key: &[u8], values: &[Buffer[u8]
     return 0;
 }
 
-fn save_entry(file: &mut File, key: &[u8], values: &[Buffer[u8]]) -> error with io {
+struct Sink {
+    file: &mut File,
+    output: &mut Output,
+}
+
+fn put(sink: &mut Sink, data: &[u8]) -> error with io {
+    let n = write_buffered[File, fn write_some](sink.output, sink.file, data)?;
+    return 0;
+}
+
+fn save_entry(sink: &mut Sink, key: &[u8], values: &[Buffer[u8]]) -> error with io {
     let mut sizes = local_array[u8](8);
     sizes[0: le u32] = key.len();
     sizes[4: le u32] = values[0].len();
-    write_file(file, sizes)?;
-    write_file(file, key)?;
-    write_file(file, values[0])?;
-    return 0;
+    put(sink, sizes)?;
+    put(sink, key)?;
+    return put(sink, values[0]);
 }
 
-fn save(file: &mut File, tables: &[ByteMap[Buffer[u8]]]) -> error with io {
+fn write_entries(sink: &mut Sink, entries: &ByteMap[Buffer[u8]]) -> error with io {
     let mut count = local_array[u8](4);
-    count[0: le u32] = length(tables[0]);
-    write_file(file, MAGIC)?;
-    write_file(file, count)?;
-    visit[Buffer[u8], File, fn save_entry](tables[0], file)?;
-    return 0;
+    count[0: le u32] = length(entries);
+    put(sink, MAGIC)?;
+    put(sink, count)?;
+    return visit[Buffer[u8], Sink, fn save_entry](entries, sink);
 }
 
-fn update(store: &mut Store, path: &[u8], key: &[u8], value: &[u8], erase: bool) -> (bool, error) with io {
+fn save(file: &mut File, store: &Store) -> error with io {
+    let mut out = output(block_end(0, store.bytes))?;
+    write_entries(Sink { file: file, output: out }, store.entries)?;
+    return flush[File, fn write_some](out, file);
+}
+
+fn update(store: &Store, target: &mut Store, path: &[u8], key: &[u8], value: &[u8], erase: bool) -> (bool, error) with io {
     let old = get(store.entries, key);
     let mut bytes = store.bytes;
     if old.len() == 0 {
@@ -115,16 +130,16 @@ fn update(store: &mut Store, path: &[u8], key: &[u8], value: &[u8], erase: bool)
         bytes = bytes + 8 + key.len() + value.len();
         if bytes > MAX_FILE { fail DATABASE_FULL; }
     }
-    let mut next = allocate[ByteMap[Buffer[u8]]](1)?;
-    visit[Buffer[u8], ByteMap[Buffer[u8]], fn copy_entry](store.entries, next[0])?;
+    let mut next = byte_map[Buffer[u8]]()?;
+    visit[Buffer[u8], ByteMap[Buffer[u8]], fn copy_entry](store.entries, next)?;
     if erase {
-        let removed = remove(next[0], key)?;
+        let removed = remove(next, key)?;
     } else {
         let copy = copy_bytes(value)?;
-        insert(next[0], key, move(copy))?;
+        insert(next, key, move(copy))?;
     }
-    publish_replace[ByteMap[Buffer[u8]], fn save](path, next)?;
-    store.entries = take(next[0]);
-    store.bytes = bytes;
+    let candidate = Store { entries: move(next), bytes: bytes };
+    replace_with[&Store, fn save](path, candidate)?;
+    target = move(candidate);
     return (true, 0);
 }

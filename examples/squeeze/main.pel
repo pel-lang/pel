@@ -1,0 +1,22 @@
+use transfer: flush;
+
+fn main() -> error with io {
+    let mut data = local_array[u8](2048);
+    let mut line_start = true;
+    let mut blank = false;
+    while true {
+        let n = read(0, data)?;
+        if n == 0 { return 0; }
+        let mut end = 0;
+        for i in 0..n {
+            let byte = data[i];
+            let newline = byte == 10;
+            if newline && blank { continue; }
+            blank = line_start && newline;
+            line_start = newline;
+            data[end] = byte;
+            end = end + 1;
+        }
+        flush(1, data[..end])?;
+    }
+}

@@ -78,6 +78,21 @@ impl Unit {
         matches!(self, Self::BYTE | Self::HALF | Self::INT | Self::WORD)
     }
 
+    pub(crate) fn scalar_name(self) -> Option<&'static str> {
+        match self {
+            Self::BOOL => Some("bool"),
+            Self::BYTE => Some("u8"),
+            Self::HALF => Some("u16"),
+            Self::INT => Some("u32"),
+            Self::WORD => Some("usize"),
+            Self::I8 => Some("i8"),
+            Self::I16 => Some("i16"),
+            Self::I32 => Some("i32"),
+            Self::I64 => Some("i64"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn scalar_symbol(self) -> String {
         match self {
             Self::BOOL => "bool".into(),
@@ -113,10 +128,53 @@ pub enum Type {
     Buffer(Unit),
     Edit(Unit),
     Record(usize, Mode),
+    ScalarRef(Unit, Mode),
     Borrow(usize, Mode),
 }
 
 impl Type {
+    pub(crate) fn spelling(self, records: &[Record]) -> String {
+        let element = |u: Unit| {
+            let mut text = match u.base_record() {
+                Some(id) => records[id].label().to_owned(),
+                None => Unit::leaf(u.atom).scalar_name().unwrap_or("_").to_owned(),
+            };
+            for _ in 0..u.layers {
+                text = format!("Buffer[{text}]");
+            }
+            text
+        };
+        match self {
+            Self::Record(id, mode) => {
+                let prefix = match mode {
+                    Mode::Owned => "",
+                    Mode::Shared => "&",
+                    Mode::Unique => "&mut ",
+                };
+                format!("{prefix}{}", records[id].label())
+            }
+            Self::ScalarRef(u, Mode::Unique) => format!("&mut {}", element(u)),
+            Self::ScalarRef(u, _) => format!("&{}", element(u)),
+            Self::Bool => "bool".into(),
+            Self::Number(u) => element(u),
+            Self::Buffer(u) => format!("Buffer[{}]", element(u)),
+            Self::Edit(u) => format!("&mut Buffer[{}]", element(u)),
+            Self::View(u, false) => format!("&[{}]", element(u)),
+            Self::View(u, true) => format!("&mut [{}]", element(u)),
+            _ => format!("{self:?}"),
+        }
+    }
+
+    pub(crate) fn requires_place(self) -> bool {
+        matches!(
+            self,
+            Self::Edit(_)
+                | Self::ScalarRef(..)
+                | Self::Borrow(..)
+                | Self::Record(_, Mode::Shared | Mode::Unique)
+        )
+    }
+
     pub(crate) fn signed(self) -> bool {
         matches!(self, Self::Number(u) if u.signed())
     }
@@ -142,6 +200,7 @@ impl Type {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultType {
+    Void,
     Value(Type),
     Fallible(Type),
     Status,
@@ -412,6 +471,8 @@ pub struct Application {
 #[derive(Clone, Debug)]
 pub struct Program {
     pub(crate) constants: std::sync::Arc<crate::values::Scope>,
+    pub(crate) lift_targets: std::collections::BTreeMap<usize, usize>,
+    pub(crate) callback_inputs: std::collections::BTreeMap<usize, usize>,
     pub uses: Vec<Application>,
     pub records: Vec<Record>,
     pub functions: Vec<Function>,
@@ -438,11 +499,22 @@ impl Representation {
 #[derive(Clone, Debug)]
 pub struct Record {
     pub name: String,
+    pub(crate) spelling: Option<String>,
     pub affine: bool,
     pub cases: Vec<(String, Option<usize>)>,
     pub arity: usize,
     pub representation: Representation,
     pub fields: Vec<(String, Type)>,
+}
+
+impl Record {
+    pub(crate) fn label(&self) -> &str {
+        self.spelling.as_deref().unwrap_or(&self.name)
+    }
+
+    pub(crate) fn groups_loans(&self) -> bool {
+        self.fields.iter().any(|(_, ty)| ty.requires_place())
+    }
 }
 
 #[derive(Clone, Debug)]

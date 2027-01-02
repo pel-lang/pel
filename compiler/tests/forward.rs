@@ -167,16 +167,179 @@ fn forwarding_checks_the_whole_result_and_each_input() {
         fn g(a:Buffer[u8])->(usize,error) with alloc {return f(a);}",
         "expected Buffer",
     );
-    for source in [
-        "fn f()->(Buffer[u8],error) with alloc {return (allocate[u8](1)?,0);}
-        fn g()->(Buffer[u8],error) with alloc {return f();}",
-        "fn f(x:&[u8])->(&[u8],error) {return (x,0);}
-        fn g(a:&[u8])->(&[u8],error) {return f(a);}",
-        "struct H {id:usize} fn close(h:&mut H)->error {return 0;}
+    reject(
+        "affine struct H {id:usize} fn close(h:&mut H)->error {return 0;}
         fn f()->(H,error) finally close {return (H{id:1},0);}
         fn g()->(H,error) {return f();}",
+        "using binding",
+    );
+    reject(
+        "fn f(a:&[u8])->(&[u8],error) {return (a,0);}
+        fn g(a:&[u8])->(&mut [u8],error) {return f(a);}",
+        "matching fallible results",
+    );
+    reject(
+        "fn f(a:&[u8])->(&[u8],error) {return (a,0);}
+        fn g()->(&[u8],error) with alloc {let a=allocate[u8](3)?;return f(a);}",
+        "escapes local",
+    );
+    reject(
+        "fn f(a:&[u8])->(&[u8],error) {return (a,0);}
+        fn g(a:&[u8])->(&[u8],error) {return f(a);}
+        fn h()->(usize,error) with alloc {
+            let mut a=allocate[u8](2)?;let x=g(a)?;resize(a,1)?;return (x[0],0);
+        }",
+        "conflict",
+    );
+    reject(
+        "fn f()->(Buffer[u8],error) with alloc {return (allocate[u8](2)?,0);}
+        fn g()->(Buffer[u8],error) {return f();}",
+        "Alloc effects",
+    );
+    reject(
+        "fn f()->(Buffer[u8],error) with alloc {return (allocate[u8](2)?,0);}
+        fn g()->(Buffer[u8],error) with alloc {return f()?;}",
+        "return a complete value",
+    );
+}
+
+#[test]
+fn direct_builtin_results_keep_their_types_and_effects() {
+    for (source, message) in [
+        (
+            "fn g()->(u8,error) with io {return write(1,\"x\");}",
+            "matching fallible results",
+        ),
+        (
+            "fn g()->(usize,error) {return write(1,\"x\");}",
+            "Io effects",
+        ),
+        (
+            "fn g(a:&[u8])->(&[u16],error) {return le_view[u32](a);}",
+            "matching fallible results",
+        ),
+        (
+            "fn g()->(Buffer[u16],error) with alloc {return allocate[u8](4);}",
+            "matching fallible results",
+        ),
+        (
+            "fn g(a:&mut Buffer[u8])->(usize,error) with alloc {return resize(a,8);}",
+            "matching fallible results",
+        ),
+        (
+            "fn g()->(&[u16],error) with alloc {let a=allocate[u8](4)?;return le_view[u16](a);}",
+            "escapes local",
+        ),
     ] {
-        reject(source, "return a complete value");
+        let err = build(source).expect_err(source);
+        assert!(err.contains(message), "{err}, expected {message}");
+    }
+    let module = build(
+        r#"
+        fn grow(data:&mut Buffer[usize],n:usize)->error with alloc {return resize(data,n);}
+        pub fn size(n:usize)->(usize,error) with alloc {
+            let mut data=allocate[usize](1)?;
+            grow(data,n)?;
+            return (data.len(),0);
+        }
+    "#,
+    )
+    .unwrap();
+    let driver = concat!(
+        include_str!("host.h"),
+        r#"
+typedef struct { W value, status; } Pair;
+Pair size(W);
+int main(void) {
+    Pair p;
+    for(W fail=0;fail<=2;fail++) {
+        reset(fail);
+        p=size(4096);
+        require(p.status==(fail ? 12 : 0) && p.value==(fail ? 0 : 4096));
+        clean();
+    }
+    return 0;
+}
+"#
+    );
+    for abi in [arm64::Abi::Fields, arm64::Abi::Indirect] {
+        run_both(&module, abi, true, driver);
+    }
+}
+
+#[test]
+fn forwarding_keeps_views_and_delays_publication_until_cleanup() {
+    let module = build(
+        r#"
+        struct Window { data:&[u8], off:usize }
+        fn select(s:&[u8],i:usize)->(Window,error) {
+            return (Window{data:s[i..],off:i},0);
+        }
+        fn position(s:&[u8],i:usize)->(Window,error) {return select(s,i);}
+        fn view[T](s:&[T],i:usize)->(&[T],error) {return (s[..i],0);}
+        fn prefix[T](s:&[T],i:usize)->(&[T],error) {return view(s,i);}
+        fn suffix(s:&mut [u8],i:usize)->(&mut [u8],error) {return (s[i..],0);}
+        fn rest(s:&mut [u8],i:usize)->(&mut [u8],error) {return suffix(s,i);}
+        pub fn change(s:&mut [u8],i:usize)->(usize,error) {
+            let w=position(s,i)?;
+            let old=prefix(w.data,1)?[0];
+            let mut tail=rest(s,i)?;
+            tail[0]=old+1;
+            return (old,0);
+        }
+        struct Packet { data:Buffer[u8], offsets:Buffer[usize] }
+        affine struct Token { code:usize }
+        fn finish(t:&mut Token)->error {return t.code;}
+        fn begin(code:usize)->(Token,error) finally finish {return (Token{code:code},0);}
+        fn zeros(n:usize)->(Buffer[u8],error) with alloc {return allocate[u8](n);}
+        fn make(n:usize)->(Buffer[u8],error) with alloc {return zeros(n);}
+        fn load(code:usize)->(Packet,error) with alloc {
+            let first=make(7)?;
+            let second=allocate[usize](3)?;
+            if code!=0 {fail code;}
+            return (Packet{data:move(first),offsets:move(second)},0);
+        }
+        fn stage(primary:usize,cleanup:usize)->(Packet,error) with alloc {
+            using token=begin(cleanup)?;
+            let allocate_packet=fn load;
+            return allocate_packet(primary);
+        }
+        pub fn use_packet(primary:usize,cleanup:usize)->(usize,error) with alloc {
+            let p=stage(primary,cleanup)?;
+            return (p.data.len()+p.offsets.len(),0);
+        }
+        "#,
+    )
+    .unwrap();
+    let driver = concat!(
+        include_str!("host.h"),
+        r#"
+typedef struct { W value, status; } Pair;
+Pair change(uint8_t *, W, W), use_packet(W, W);
+int main(void) {
+    uint8_t data[] = {3,5,7,9};
+    for(W i=0;i<6;i++) {
+        Pair p=change(data,4,i);
+        require(p.status==(i<4 ? 0 : 34));
+        require(p.value==(i<4 ? 3+2*i : 0));
+        for(W j=0;j<4;j++) require(data[j]==3+2*j+(j<=i));
+    }
+    for(W failure=0;failure<=2;failure++)
+    for(W first=0;first<=31;first+=31)
+    for(W last=0;last<=32;last+=32) {
+        reset(failure);
+        Pair result=use_packet(first,last);
+        W code=failure ? 12 : first ? first : last;
+        require(result.status==code && result.value==(code ? 0 : 10));
+        require(attempts==(failure ? failure : 2) && releases==(failure ? failure-1 : 2));
+        clean();
+    }
+    return 0;
+}
+"#
+    );
+    for abi in [arm64::Abi::Fields, arm64::Abi::Indirect] {
+        run_both(&module, abi, true, driver);
     }
 }
 
@@ -199,7 +362,7 @@ fn paired_and_status_returns_survive_argument_checks_and_cleanup() {
             return take_owner(move(data),c);
         }
         struct State {log:&mut [usize], used:usize, mask:usize}
-        struct Handle {id:usize}
+        affine struct Handle {id:usize}
         fn mark(s:&mut State,n:usize)->error {
             s.log[s.used]=n;
             s.used=s.used+1;
@@ -360,7 +523,16 @@ int main(void) {
 }
 "#
     );
-    run_both(&build(source).unwrap(), arm64::Abi::Fields, true, driver);
+    let direct = "
+        pub fn fetch(data:&mut [u8], n:usize)->(usize,error) with io {
+            return read(0,data[..n]);
+        }
+        pub fn send_part(data:&[u8])->(usize,error) with io {
+            return write(1,data);
+        }";
+    for function in [source, direct] {
+        run_both(&build(function).unwrap(), arm64::Abi::Fields, true, driver);
+    }
 }
 
 #[test]

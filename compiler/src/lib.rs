@@ -4,6 +4,7 @@ pub mod contracts;
 pub mod ir;
 mod layout;
 mod lex;
+pub mod linux;
 mod lower;
 pub mod object;
 mod origins;
@@ -44,16 +45,19 @@ pub fn implement(
     share_brands: bool,
 ) -> Result<ir::Module, String> {
     let mut program = parse_bound(text, interfaces, claims)?;
-    let typed = check(&program)?;
-    if !share_brands || !collapse_brands(&mut program) {
+    let (typed, branded_values) = check(&program)?;
+    if !share_brands || !collapse_brands(&mut program, branded_values) {
         return Ok(typed);
     }
     drop(typed);
-    check(&program)
+    check(&program).map(|(typed, _)| typed)
 }
 
-fn collapse_brands(program: &mut tree::Program) -> bool {
+fn collapse_brands(program: &mut tree::Program, branded_values: bool) -> bool {
     use tree::Representation::Brand;
+    if branded_values {
+        return false;
+    }
     let mut sites = program
         .records
         .iter()
@@ -78,10 +82,10 @@ fn collapse_brands(program: &mut tree::Program) -> bool {
     true
 }
 
-fn check(program: &tree::Program) -> Result<ir::Module, String> {
+fn check(program: &tree::Program) -> Result<(ir::Module, bool), String> {
     let concrete = specialize::resolve(program)?;
     let mut module = lower::lower(&concrete)?;
     origins::connect(&mut module)?;
     regions::check(&mut module)?;
-    Ok(module)
+    Ok((module, concrete.branded_values))
 }

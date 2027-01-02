@@ -1,0 +1,74 @@
+use directories: open_directory, read_directory;
+use vector: Vector, vector, extend, append, items, items_mut;
+use ordering: stable_sort;
+
+struct Entry {
+    start: usize,
+    key: usize,
+    size: usize,
+    newer: bool,
+}
+
+struct Names {
+    bytes: Vector[u8],
+    entries: Vector[Entry],
+}
+
+fn names() -> (Names, error) with alloc {
+    return (Names { bytes: vector[u8]()?, entries: vector[Entry]()? }, 0);
+}
+
+fn scan(list: &mut Names, path: &[u8], newer: bool, fold: bool) -> error with io {
+    using dir = open_directory(path)?;
+    while true {
+        let name = read_directory(dir)?;
+        if name.len() == 0 { break; }
+        let start = items(list.bytes).len();
+        extend(list.bytes, name)?;
+        let mut key = start;
+        if fold {
+            for i in 0..name.len() {
+                let c = name[i];
+                if c < 65 || c > 90 { continue; }
+                if key == start {
+                    key = start + name.len();
+                    extend(list.bytes, name)?;
+                }
+                items_mut(list.bytes)[key + i] = c + 32;
+            }
+        }
+        append(list.entries, Entry { start: start, key: key, size: name.len(), newer: newer })?;
+    }
+    return 0;
+}
+
+fn spelling(bytes: &[u8], e: Entry) -> &[u8] {
+    return bytes[e.start..e.start + e.size];
+}
+
+fn key(bytes: &[u8], e: Entry) -> &[u8] {
+    return bytes[e.key..e.key + e.size];
+}
+
+fn compare(a: &[u8], b: &[u8]) -> i64 {
+    let mut n = a.len();
+    if b.len() < n { n = b.len(); }
+    for i in 0..n {
+        if a[i] < b[i] { return -1; }
+        if a[i] > b[i] { return 1; }
+    }
+    if a.len() < b.len() { return -1; }
+    if a.len() > b.len() { return 1; }
+    return 0;
+}
+
+fn before(bytes: &[u8], a: Entry, b: Entry) -> bool {
+    let order = compare(key(bytes, a), key(bytes, b));
+    if order != 0 { return order < 0; }
+    if a.newer != b.newer { return b.newer; }
+    return compare(spelling(bytes, a), spelling(bytes, b)) < 0;
+}
+
+fn sort(list: &mut Names) -> error with alloc {
+    return stable_sort[Entry, u8, fn before](items(list.bytes), items_mut(list.entries));
+}

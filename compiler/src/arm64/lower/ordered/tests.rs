@@ -185,6 +185,7 @@ fn the_checked_worker_probes_only_a_nonempty_slice_before_partitioning() {
             &opts,
             0..m.graphs.len(),
             true,
+            None,
             |image, body, pipeline| {
                 if body.name == "pel_body_boundary" {
                     let empty = Exit::Return(vec![Num(0)]);

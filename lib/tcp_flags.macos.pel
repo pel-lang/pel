@@ -3,12 +3,15 @@ const MSG_NOSIGNAL: u32 = 0x80000;
 const O_NONBLOCK: u32 = 4;
 const EAGAIN: usize = 35;
 const ECONNABORTED: usize = 53;
+const ENOTCONN: usize = 57;
+const SHUTDOWN_PAIR_WRITER: bool = true;
 
 seal {
     private unsafe extern "posix" fn poll(rows: ptr &mut [u8], count: u32, timeout: u32) -> (u32, error) with io;
 
-    fn poll_rows(rows: &mut Buffer[u8], count: usize) -> (usize, error) with io {
-        if count == 0 || count > rows.len() / 8 { fail 22; }
-        return (poll(rows, count, 0xffffffff)?, 0);
+    fn poll_rows(rows: &mut Buffer[u8], count: usize, timeout: u32) -> (usize, error) with io {
+        if count > rows.len() / 8 || (count == 0 && timeout == 0xffffffff) { fail 22; }
+        if timeout > 2147483647 && timeout != 0xffffffff { fail 22; }
+        return (poll(rows, count, timeout)?, 0);
     }
 }

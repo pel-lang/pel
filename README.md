@@ -45,7 +45,8 @@ executable](docs/programming.md#checking-a-linked-function).
 A recipient can [replay the proof](docs/replay.md) without the compiler or prover.
 
 The [key-value server](examples/kv/README.md) combines TCP, a byte map and
-file snapshots. Try it with a Python client or `redis-cli`.
+file snapshots. Try it with a Python client or `redis-cli`, then
+[export a snapshot](examples/kv_dump/README.md) as a stream of RESP2 requests.
 
 [Relief](examples/relief/README.md) ranks peaks and basins in parallel.
 It includes a sample elevation grid.

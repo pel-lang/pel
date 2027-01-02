@@ -163,7 +163,7 @@ impl Names<'_> {
             | Op::Project(p)
             | Op::Vacant(p)
             | Op::Adopt(p) => self.modify(*p, None),
-            Op::Move(a, b) | Op::Install(a, b) => {
+            Op::Move(a, b) | Op::Take(a, b) | Op::Install(a, b) => {
                 self.modify(*a, None);
                 self.modify(*b, None);
             }

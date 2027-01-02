@@ -12,14 +12,8 @@ pub(crate) fn is_function(record: &Record) -> bool {
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Input {
-    Value,
-    Reference(Mode),
-    Edit,
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Output {
+    Void,
     Value,
     Pair,
     Status,
@@ -27,15 +21,21 @@ enum Output {
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Shape {
-    inputs: Vec<Input>,
+    inputs: usize,
     output: Output,
     effects: Effects,
+}
+
+struct ValueSite {
+    line: usize,
+    seal: Option<usize>,
+    arity: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Values {
     shapes: BTreeMap<Shape, usize>,
-    targets: BTreeMap<String, usize>,
+    targets: BTreeMap<String, Vec<ValueSite>>,
 }
 
 impl Values {
@@ -68,13 +68,14 @@ fn helper(line: usize, name: String, result: ResultType) -> Function {
 
 impl Shape {
     fn arity(&self) -> usize {
-        (self.inputs.len() + usize::from(self.output != Output::Status)).max(1)
+        (self.inputs + usize::from(matches!(self.output, Output::Pair | Output::Value))).max(1)
     }
 
     fn dispatcher(&self, record: usize, uses: &mut Vec<Application>) -> Function {
         let parameter = |i| Type::Number(Unit::param(i));
-        let output = parameter(self.inputs.len());
+        let output = parameter(self.inputs);
         let result = match self.output {
+            Output::Void => ResultType::Void,
             Output::Status => ResultType::Status,
             Output::Pair => ResultType::Fallible(output),
             Output::Value => ResultType::Value(output),
@@ -88,13 +89,8 @@ impl Shape {
             arguments: (0..f.arity).map(parameter).collect(),
         });
         f.inputs.push(("callee".into(), receiver));
-        for (i, input) in self.inputs.iter().enumerate() {
-            let ty = match input {
-                Input::Value => parameter(i),
-                Input::Reference(mode) => Type::Borrow(i, *mode),
-                Input::Edit => Type::Edit(Unit::param(i)),
-            };
-            f.inputs.push((format!("arg{i}"), ty));
+        for i in 0..self.inputs {
+            f.inputs.push((format!("arg{i}"), parameter(i)));
         }
         f
     }
@@ -128,21 +124,8 @@ impl Parser<'_> {
         Ok((inputs, result, effects))
     }
 
-    fn callable(&mut self, inputs: Vec<Type>, result: ResultType, effects: Effects) -> Type {
-        let mut arguments = Vec::new();
-        let mut modes = Vec::new();
-        for ty in inputs {
-            let (mode, value) = match ty {
-                Type::Record(id, mode @ (Mode::Shared | Mode::Unique)) => {
-                    (Input::Reference(mode), Type::Record(id, Mode::Owned))
-                }
-                Type::Borrow(i, mode) => (Input::Reference(mode), Type::Number(Unit::param(i))),
-                Type::Edit(u) => (Input::Edit, Type::Number(u)),
-                _ => (Input::Value, ty),
-            };
-            modes.push(mode);
-            arguments.push(value);
-        }
+    fn callable(&mut self, mut arguments: Vec<Type>, result: ResultType, effects: Effects) -> Type {
+        let inputs = arguments.len();
         let output = match result {
             ResultType::Value(ty) => {
                 arguments.push(ty);
@@ -152,10 +135,11 @@ impl Parser<'_> {
                 arguments.push(ty);
                 Output::Pair
             }
+            ResultType::Void => Output::Void,
             ResultType::Status => Output::Status,
         };
         let shape = Shape {
-            inputs: modes,
+            inputs,
             output,
             effects,
         };
@@ -164,6 +148,7 @@ impl Parser<'_> {
         } else {
             let id = self.records.len() + self.identities.len();
             self.identities.push(Record {
+                spelling: None,
                 name: format!("Function..{id}"),
                 affine: false,
                 cases: vec![],
@@ -191,17 +176,30 @@ impl Parser<'_> {
         }
         let token = self.here();
         let name = self.name()?;
-        if self.operations.contains(&name) || self.at("[") {
+        if self.operations.contains(&name) {
             return Err(self.error("a function value needs a concrete named function"));
         }
         self.reference(token);
+        let arguments = if self.at("[") {
+            self.supplied()?
+        } else {
+            Arguments::default()
+        };
+        if !arguments.operations.is_empty() {
+            return Err(self.error("a function value accepts only type arguments"));
+        }
         self.values
             .targets
             .entry(name.clone())
-            .or_insert(token.line);
+            .or_default()
+            .push(ValueSite {
+                line: token.line,
+                seal: self.seal,
+                arity: arguments.types.len(),
+            });
         Ok(Kind::Call(
             format!("{LIFT}{name}"),
-            Arguments::default(),
+            arguments,
             vec![],
             false,
         ))
@@ -214,31 +212,62 @@ impl Parser<'_> {
         let functions: BTreeMap<_, _> = program
             .functions
             .iter()
-            .map(|f| (f.name.as_str(), f))
+            .enumerate()
+            .map(|(id, f)| (f.name.as_str(), id))
             .collect();
         let mut generated = vec![];
-        for (name, line) in std::mem::take(&mut self.values.targets) {
-            let target = functions
+        for (name, sites) in std::mem::take(&mut self.values.targets) {
+            let line = sites[0].line;
+            let &id = functions
                 .get(name.as_str())
                 .ok_or_else(|| format!("line {line}: unknown function '{name}'"))?;
-            if name == "main"
-                || target.private
-                || target.generative
-                || target.cleanup.is_some()
-                || target.generic()
-                || !matches!(target.specification, Specification::Inline)
+            let target = &program.functions[id];
+            if let Some(site) = sites
+                .iter()
+                .find(|site| target.private && site.seal != target.seal)
             {
                 return Err(format!(
-                    "line {line}: '{name}' is not an ordinary concrete Pel function"
+                    "line {}: '{name}' is private to its seal",
+                    site.line
+                ));
+            }
+            let excluded = if name == "main" {
+                Some("the program entry")
+            } else if target.generative {
+                Some("a generative function")
+            } else if target.cleanup.is_some() {
+                Some("a function with a finalizer")
+            } else if !matches!(target.specification, Specification::Inline) {
+                Some("an external function")
+            } else if !target.operations.is_empty() {
+                Some("a function with operation parameters")
+            } else {
+                None
+            };
+            if let Some(kind) = excluded {
+                return Err(format!(
+                    "line {line}: cannot use '{name}' as a function value because it is {kind}"
+                ));
+            }
+            if let Some(site) = sites.iter().find(|site| site.arity != target.arity) {
+                let plural = if target.arity == 1 { "" } else { "s" };
+                return Err(format!(
+                    "line {}: function value '{name}' expects {} explicit type argument{plural}, got {}",
+                    site.line, target.arity, site.arity
                 ));
             }
             let inputs = target.inputs.iter().map(|(_, ty)| *ty).collect();
             let ty = self.callable(inputs, target.result, target.effects);
-            let f = helper(line, format!("{LIFT}{name}"), ResultType::Value(ty));
+            let mut f = helper(line, format!("{LIFT}{name}"), ResultType::Value(ty));
+            f.arity = target.arity;
+            program
+                .lift_targets
+                .insert(program.functions.len() + generated.len(), id);
             generated.push(f);
         }
         program.functions.extend(generated);
         for (shape, &record) in &self.values.shapes {
+            program.callback_inputs.insert(record, shape.inputs);
             program
                 .functions
                 .push(shape.dispatcher(record, &mut self.uses));
@@ -278,16 +307,10 @@ fn route(f: &Function, names: &[String], first: usize) -> Stmt {
                 }
             })
             .collect();
-        let pair = matches!(f.result, ResultType::Fallible(ty) if !ty.scalar());
-        let call = Expr {
+        Action::Return(vec![Expr {
             line,
-            kind: Kind::Call(name.clone(), Arguments::default(), arguments, pair),
-        };
-        Action::Return(if pair {
-            vec![call, number(line, 0)]
-        } else {
-            vec![call]
-        })
+            kind: Kind::Call(name.clone(), Arguments::default(), arguments, false),
+        }])
     } else {
         let mid = names.len() / 2;
         let field = Kind::Field(Box::new(variable(line, "callee")), "selector".into());
@@ -305,18 +328,17 @@ fn route(f: &Function, names: &[String], first: usize) -> Stmt {
     Stmt { line, kind }
 }
 
-pub(crate) fn dispatch(functions: &mut [Function]) -> Checked<()> {
+pub(crate) fn dispatch(functions: &mut [Function], lifts: &[(usize, usize)]) -> Checked<()> {
     let mut targets: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    for f in functions.iter_mut().filter(|f| f.seal == Some(SCOPE)) {
-        let Some(name) = f.name.strip_prefix(LIFT) else {
-            continue;
-        };
+    for &(lift, target) in lifts {
+        let name = functions[target].name.clone();
+        let f = &mut functions[lift];
         let ResultType::Value(ty @ Type::Record(record, _)) = f.result else {
             return Err("missing function value type".into());
         };
         let names = targets.entry(record).or_default();
         let selector = number(f.line, names.len());
-        names.push(name.into());
+        names.push(name);
         let kind = Kind::Record(ty, vec![("selector".into(), selector)]);
         f.body.push(Stmt {
             line: f.line,

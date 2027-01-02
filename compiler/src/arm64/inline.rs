@@ -1,5 +1,7 @@
 mod constants;
+mod records;
 use super::machine::*;
+use super::trials::{Comparison, Trials};
 use std::collections::{BTreeMap, BTreeSet};
 
 const BUDGET: usize = 448;
@@ -80,8 +82,15 @@ fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body, specialize: boo
     for mut b in callee.blocks.iter().cloned() {
         for op in &mut b.ops {
             op.visit(&mut rename);
-            if let Inst::Set(r, _) = op {
-                *r += start;
+            match op {
+                Inst::Set(r, _) => *r += start,
+                Inst::Call(_, _, results, _, site) => {
+                    for r in results.iter_mut().flatten() {
+                        *r += start;
+                    }
+                    *site = None;
+                }
+                Inst::Store(..) => {}
             }
         }
         b.end.visit(&mut rename);
@@ -236,7 +245,7 @@ fn project_fields(
     Some((super::promote::fields(candidate)?, helpers))
 }
 
-fn repeated(body: &Body, at: Label) -> bool {
+pub(super) fn repeated(body: &Body, at: Label) -> bool {
     let mut seen = vec![false; body.blocks.len()];
     let mut next = body.blocks[at].end.targets().collect::<Vec<_>>();
     while let Some(i) = next.pop() {
@@ -298,7 +307,7 @@ pub fn run(
     mut bodies: Vec<Body>,
     shared: bool,
     entry: Option<&str>,
-    project: Option<&mut super::Object>,
+    project: Option<(&mut super::Object, &mut Trials<'_>)>,
     keep: impl Fn(&str) -> bool,
     expanded: &mut BTreeSet<String>,
     mut specialize: impl FnMut(usize, (Label, usize), usize) -> Result<Option<Body>, String>,
@@ -382,7 +391,7 @@ pub fn run(
             break;
         }
     }
-    if let Some(image) = project {
+    if let Some((image, trials)) = project {
         let ids = bodies
             .iter()
             .enumerate()
@@ -393,7 +402,7 @@ pub fn run(
             if let Some((candidate, helpers)) =
                 inline_loop_calls(&bodies[i], &bodies, &ids, budget[i])
             {
-                if super::encode::reduces_frame(image, &bodies[i], &candidate) {
+                if trials.accepts(image, Comparison::Frame, &bodies[i], &candidate) {
                     for id in helpers {
                         expanded.insert(bodies[id].name.clone());
                         inlined[id] = true;
@@ -409,7 +418,7 @@ pub fn run(
             if let Some((candidate, helpers)) =
                 project_fields(i, &bodies, &ids, budget[i], &mut used)
             {
-                if !super::encode::cheaper_projection(image, &bodies[i], &candidate) {
+                if !trials.accepts(image, Comparison::Projection, &bodies[i], &candidate) {
                     continue;
                 }
                 expanded.extend(used);
@@ -419,6 +428,15 @@ pub fn run(
                 }
             }
         }
+        records::run(
+            image,
+            trials,
+            &mut bodies,
+            &ids,
+            &mut budget,
+            expanded,
+            &mut inlined,
+        );
     }
     for body in &mut bodies {
         for op in body.blocks.iter_mut().flat_map(|b| &mut b.ops) {

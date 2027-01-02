@@ -6,6 +6,8 @@ typedef struct { int8_t scale; uint8_t tag; int16_t offset; int32_t sample; int6
 _Static_assert(sizeof(Reading) == 16, "reading stride");
 
 Result packed(uint8_t *, W, W, W, W, int64_t);
+int64_t both_views(const uint16_t *, W, W);
+Result low_half(const uint8_t *, W, W);
 typedef Result Replace(void *, W, W, int64_t);
 extern Replace replace8, replace16, replace32, replace64;
 Result retain_reading(Reading *, W, W);
@@ -89,6 +91,14 @@ static void exercise(W width, Replace *replace) {
 }
 
 int main(void) {
+    const uint16_t words[] = {0, 32767, 32768, 65535};
+    for (W i = 0; i < 4; ++i) {
+        int64_t value = words[i] < 32768 ? words[i] : words[i] - 65536;
+        assert(both_views(words, 4, i) == value + words[i]);
+    }
+    const uint8_t packed_words[] = {0, 1, 128, 0, 0};
+    check(low_half(packed_words, 5, 1), (W)-32767, 0);
+    check(low_half(packed_words, 4, 1), 0, 34);
     Replace *replace[] = {replace8, replace16, replace32, replace64};
     for (W i = 0; i < 4; ++i) exercise(1u << i, replace[i]);
     Reading sample = {-121, 193, -23456, -123456789, INT64_MIN};

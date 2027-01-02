@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -110,6 +111,87 @@ class Clients(unittest.TestCase):
                     peer.shutdown(socket.SHUT_WR)
                     expect(peer, bulk(message))
                     ended(peer)
+
+    def test_deadlines_reclaim_partial_frames_at_capacity(self):
+        for tool in self.tools:
+            path = self.work / tool.name
+            with self.subTest(tool=tool.name), ExitStack() as live:
+                port = live.enter_context(running(tool, path, limit_files, idle_ms=600))
+                active = live.enter_context(connect(port))
+                idle = [live.enter_context(connect(port)) for _ in range(15)]
+                for peer in idle:
+                    peer.sendall(PING + request(b"SET", b"x", b"y")[:-1])
+                    expect(peer, PONG)
+                queued = live.enter_context(connect(port))
+                queued.sendall(PING)
+                self.assertFalse(select.select([queued], [], [], 0.02)[0])
+                self.keep_active(active, queued)
+                expect(queued, PONG)
+                for peer in idle:
+                    ended(peer)
+                for peer in (active, queued):
+                    peer.sendall(PING + request(b"GET", b"x"))
+                    expect(peer, PONG + NIL)
+                for _ in range(32):
+                    self.assertEqual(exchange(port, PING), PONG)
+                self.assertEqual(contents(path), {})
+
+    def keep_active(self, peer, waiting):
+        limit = time.monotonic() + 5
+        while True:
+            peer.sendall(PING)
+            expect(peer, PONG)
+            if select.select([waiting], [], [], 0.05)[0]:
+                return
+            self.assertLess(time.monotonic(), limit)
+
+    def test_read_and_queue_during_publication(self):
+        query = request(b"GET", b"state")
+        for name, flags in (("default", []), ("ordinary", ["--without-search"])):
+            path = self.work / (name + ".db")
+            path.write_bytes(snapshot([(b"state", b"old")]))
+            tool = self.work / name
+            host = Path(__file__).with_name("kv_sync.c")
+            subprocess.run([PEL, "build", PROJECT, *flags, "--host", host, "-o", tool],
+                           cwd=self.work, check=True, timeout=90)
+            with self.subTest(tool=name), ExitStack() as stack:
+                gate, child = socket.socketpair()
+                stack.enter_context(gate)
+                stack.enter_context(child)
+                gate.settimeout(5)
+                port = stack.enter_context(running(tool, path, channel=child, idle_ms=800))
+                a, b, reader = [stack.enter_context(connect(port)) for _ in range(3)]
+                a.sendall(request(b"SET", b"state", b"new") + PING)
+                expect(gate, b"S")
+                b.sendall(request(b"SET", b"state", b"failed") + query)
+                reader.sendall(PING + query)
+                expect(reader, PONG + bulk(b"old"))
+                with connect(port) as stalled:
+                    stalled.sendall(PING + query[:-1])
+                    expect(stalled, PONG)
+                    self.keep_active(reader, stalled)
+                    ended(stalled)
+                self.assertEqual(contents(path), {b"state": b"old"})
+                self.assertFalse(select.select([a, b, gate], [], [], 0)[0])
+                gate.sendall(b"Y")
+                expect(gate, b"S")
+                expect(a, OK + PONG)
+                reader.sendall(query)
+                expect(reader, bulk(b"new"))
+                self.assertEqual(contents(path), {b"state": b"new"})
+                gate.sendall(b"N")
+                expect(b, FAILED + bulk(b"new"))
+                self.assertEqual(contents(path), {b"state": b"new"})
+
+                peers = [a, b, reader] + [stack.enter_context(connect(port)) for _ in range(13)]
+                for i, peer in enumerate(peers):
+                    peer.sendall(request(b"SET", bytes([i]), b"v") + PING)
+                for _ in peers:
+                    expect(gate, b"S")
+                    gate.sendall(b"Y")
+                for peer in peers:
+                    expect(peer, OK + PONG)
+                self.assertEqual(contents(path), {b"state": b"new"} | {bytes([i]): b"v" for i in range(16)})
 
     def test_failed_publication_is_invisible(self):
         initial = snapshot([(b"a", b"x" * 64), (b"b", b"y")])

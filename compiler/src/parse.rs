@@ -180,6 +180,8 @@ fn declarations(
 ) -> Checked<Program> {
     let mut program = Program {
         constants: parser.constants.clone(),
+        lift_targets: BTreeMap::new(),
+        callback_inputs: BTreeMap::new(),
         uses: Vec::new(),
         records: vec![],
         functions: vec![],
@@ -389,8 +391,30 @@ impl<'a> Parser<'a> {
     }
 
     fn result(&mut self) -> Checked<(ResultType, Effects)> {
-        self.expect("->")?;
-        let result = if self.eat("(") {
+        let result = if !self.receiver && !self.at("->") {
+            ResultType::Void
+        } else {
+            self.expect("->")?;
+            self.explicit_result()?
+        };
+        let effects = if self.eat("with") {
+            if self.eat("alloc") {
+                Effects::Alloc
+            } else {
+                self.expect("io")?;
+                Effects::Io
+            }
+        } else {
+            Effects::Pure
+        };
+        Ok((result, effects))
+    }
+
+    fn explicit_result(&mut self) -> Checked<ResultType> {
+        Ok(if self.eat("(") {
+            if !self.receiver && self.eat(")") {
+                return Ok(ResultType::Void);
+            }
             let callable = self.at("fn");
             let ty = self.ty()?;
             if callable && self.eat(")") {
@@ -405,18 +429,7 @@ impl<'a> Parser<'a> {
             ResultType::Status
         } else {
             ResultType::Value(self.ty()?)
-        };
-        let effects = if self.eat("with") {
-            if self.eat("alloc") {
-                Effects::Alloc
-            } else {
-                self.expect("io")?;
-                Effects::Io
-            }
-        } else {
-            Effects::Pure
-        };
-        Ok((result, effects))
+        })
     }
 
     fn reference(&mut self, token: Token<'a>) {
@@ -459,13 +472,8 @@ impl<'a> Parser<'a> {
             return Err(self.error(format!("reserved or conflicting constant '{name}'")));
         }
         self.expect(":")?;
-        let ty = if self.eat("bool") {
-            Type::Bool
-        } else if matches!(
-            self.here().text,
-            "usize" | "u64" | "u32" | "u16" | "u8" | "i8" | "i16" | "i32" | "i64"
-        ) {
-            Type::Number(self.unit()?)
+        let ty = if let Some(unit) = self.primitive() {
+            unit.value_type()
         } else if self.eat("&") && self.eat("[") && self.eat("u8") && self.eat("]") {
             Type::View(Unit::BYTE, false)
         } else {
@@ -544,15 +552,12 @@ impl<'a> Parser<'a> {
         Ok(ops)
     }
 
-    fn argument(&mut self) -> Checked<Type> {
-        let ty = self.ty()?;
-        if matches!(
-            ty,
-            Type::Edit(_) | Type::Borrow(..) | Type::Record(_, Mode::Shared | Mode::Unique)
-        ) {
-            return Err(self.error("generic arguments require values or slices"));
+    fn record_arguments(&mut self) -> Checked<Vec<Type>> {
+        let args = self.arguments()?;
+        if args.iter().any(|ty| ty.requires_place()) {
+            return Err(self.error("record generic arguments require values or slices"));
         }
-        Ok(ty)
+        Ok(args)
     }
 
     fn arguments(&mut self) -> Checked<Vec<Type>> {
@@ -561,9 +566,9 @@ impl<'a> Parser<'a> {
         if self.depth > 96 {
             return Err(self.error("type expression too deep"));
         }
-        let mut args = vec![self.argument()?];
+        let mut args = vec![self.ty()?];
         while self.eat(",") {
-            args.push(self.argument()?);
+            args.push(self.ty()?);
         }
         self.expect("]")?;
         self.depth -= 1;
@@ -617,7 +622,7 @@ impl<'a> Parser<'a> {
                 if !args.operations.is_empty() {
                     return Err(self.error("expected a function argument after 'fn'"));
                 }
-                args.types.push(self.argument()?);
+                args.types.push(self.ty()?);
             }
             if !self.eat(",") {
                 break;
@@ -678,7 +683,7 @@ impl<'a> Parser<'a> {
             .push((token, Role::Record, false));
         self.i += 1;
         let arguments = if self.at("[") {
-            self.arguments()?
+            self.record_arguments()?
         } else {
             Vec::new()
         };
@@ -691,7 +696,7 @@ impl<'a> Parser<'a> {
     }
     fn application(&mut self, id: usize) -> Checked<usize> {
         let arguments = if self.records[id].1 {
-            self.arguments()?
+            self.record_arguments()?
         } else {
             Vec::new()
         };
@@ -703,27 +708,28 @@ impl<'a> Parser<'a> {
         Ok(handle)
     }
 
+    fn primitive(&mut self) -> Option<Unit> {
+        let u = match self.here().text {
+            "bool" => Unit::BOOL,
+            "usize" | "u64" => Unit::WORD,
+            "u32" => Unit::INT,
+            "u16" => Unit::HALF,
+            "u8" => Unit::BYTE,
+            "i64" => Unit::I64,
+            "i32" => Unit::I32,
+            "i16" => Unit::I16,
+            "i8" => Unit::I8,
+            _ => return None,
+        };
+        self.i += 1;
+        Some(u)
+    }
+
     fn unit(&mut self) -> Checked<Unit> {
         if self.eat("fn") {
             self.function_type()?.element()
-        } else if self.eat("bool") {
-            Ok(Unit::BOOL)
-        } else if self.eat("usize") || self.eat("u64") {
-            Ok(Unit::WORD)
-        } else if self.eat("u16") {
-            Ok(Unit::HALF)
-        } else if self.eat("u32") {
-            Ok(Unit::INT)
-        } else if self.eat("u8") {
-            Ok(Unit::BYTE)
-        } else if self.eat("i8") {
-            Ok(Unit::I8)
-        } else if self.eat("i16") {
-            Ok(Unit::I16)
-        } else if self.eat("i32") {
-            Ok(Unit::I32)
-        } else if self.eat("i64") {
-            Ok(Unit::I64)
+        } else if let Some(unit) = self.primitive() {
+            Ok(unit)
         } else if let Some(i) = self.parameters.iter().position(|name| self.at(name)) {
             self.i += 1;
             Ok(Unit::param(i))
@@ -766,12 +772,6 @@ impl<'a> Parser<'a> {
             }
             self.expect(":")?;
             let ty = self.ty()?;
-            if matches!(
-                ty,
-                Type::Edit(_) | Type::Borrow(..) | Type::Record(_, Mode::Unique | Mode::Shared)
-            ) {
-                return Err(self.error("a record can hold a slice, a value or storage"));
-            }
             fields.push((field, ty));
             if !self.eat(",") {
                 break;
@@ -782,6 +782,7 @@ impl<'a> Parser<'a> {
         }
         self.expect("}")?;
         Ok(Record {
+            spelling: None,
             name,
             affine,
             cases: Vec::new(),
@@ -810,10 +811,7 @@ impl<'a> Parser<'a> {
                     return Err(self.error("a zero enum needs a first variant without a payload"));
                 }
                 let ty = self.ty()?;
-                if matches!(
-                    ty,
-                    Type::Edit(_) | Type::Record(_, Mode::Unique | Mode::Shared)
-                ) {
+                if ty.requires_place() {
                     return Err(self.error("an enum can hold a slice, a value or storage"));
                 }
                 self.expect(")")?;
@@ -835,6 +833,7 @@ impl<'a> Parser<'a> {
         }
         self.expect("}")?;
         Ok(Record {
+            spelling: None,
             name,
             affine: false,
             fields,
@@ -873,7 +872,11 @@ impl<'a> Parser<'a> {
                 return Ok(Type::Edit(self.bracket()?));
             }
             if !self.at("[") {
-                return self.record_type(if edit { Mode::Unique } else { Mode::Shared });
+                let mode = if edit { Mode::Unique } else { Mode::Shared };
+                if let Some(unit) = self.primitive() {
+                    return Ok(Type::ScalarRef(unit, mode));
+                }
+                return self.record_type(mode);
             }
             Ok(Type::View(self.bracket()?, edit))
         } else if self.eat("Buffer") {
@@ -941,7 +944,7 @@ impl<'a> Parser<'a> {
                         .iter()
                         .any(|(_, t)| *t != word && !matches!(t, Type::View(Unit::BYTE, _)))
                 {
-                    return Err(self.error("host functions need with io, word or byte-slice inputs, and a word, error or (usize, error) result"));
+                    return Err(self.error("host functions need with io, word or byte-slice inputs, and a word, error, (usize, error) or no result"));
                 }
             } else {
                 self.native_signature(&f, abi, args)?;
@@ -992,10 +995,11 @@ impl<'a> Parser<'a> {
             return Err(self.error("a native call can use at most eight argument registers"));
         }
         match (abi, f.result) {
+            (ForeignAbi::C, ResultType::Void) => Ok(()),
             (ForeignAbi::C, ResultType::Value(t)) if integer(t) => Ok(()),
             (ForeignAbi::Posix, ResultType::Fallible(t)) if integer(t) => Ok(()),
             (ForeignAbi::Posix, ResultType::Status) => Ok(()),
-            (ForeignAbi::C, _) => Err(self.error("C calls return u32 or usize")),
+            (ForeignAbi::C, _) => Err(self.error("C calls return u32 or usize or have no result")),
             _ => Err(self.error("posix calls return error, (u32, error) or (usize, error)")),
         }
     }
@@ -1150,6 +1154,7 @@ impl<'a> Parser<'a> {
         let id = self.uses.len();
         let index = self.identities.len();
         self.identities.push(Record {
+            spelling: None,
             affine: false,
             cases: Vec::new(),
             name: format!("brand{index}_{name}"),
@@ -1256,7 +1261,9 @@ impl<'a> Parser<'a> {
             Action::For(id, lo, hi, body)
         } else {
             let action = if self.eat("return") {
-                let result = if self.eat("(") {
+                let result = if self.at(";") {
+                    vec![]
+                } else if self.eat("(") {
                     let first = self.expr(0)?;
                     if self.eat(",") {
                         let mut parts = vec![first, self.expr(0)?];
@@ -1434,6 +1441,7 @@ impl<'a> Parser<'a> {
                         | "move"
                         | "allocate"
                         | "local_array"
+                        | "needs_drop"
                         | "le_view"
                         | "resize"
                         | "parallel"

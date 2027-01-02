@@ -49,4 +49,24 @@ seal {
         v.length = v.length - 1;
         return (take(v.storage[v.length]), 0);
     }
+
+    fn capacity[T](v: &Vector[T]) -> usize {
+        return v.storage.len();
+    }
+
+    fn truncate[T](v: &mut Vector[T], length: usize) with alloc {
+        if length >= v.length { return; }
+        if !needs_drop[T]() {
+            v.length = length;
+            return;
+        }
+        while length < v.length {
+            v.length = v.length - 1;
+            let removed = take(v.storage[v.length]);
+        }
+    }
+
+    fn clear[T](v: &mut Vector[T]) with alloc {
+        truncate(v, 0);
+    }
 }

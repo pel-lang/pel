@@ -1,0 +1,77 @@
+use time: monotonic_ns, deadline_ms, remaining_ms;
+use tcp: Server, Ready, serve_ipv4, server_port, wait_ready, wait_until, wait_with_until,
+    connect_ipv4, accept_ready, set_interest, write_stream, receive_ready, retire,
+    peer_equal, peer_hash, peer_slot, local_pair;
+
+const HERE: usize = 0x7f000001;
+const MAX: usize = 18446744073709551615;
+
+fn timeout[S](server: &mut Server[S], stop: usize) -> error with io {
+    let answer = wait_until(server, stop)?;
+    match answer {
+        event(unexpected) { return 1; }
+        expired { if monotonic_ns()? < stop { return 2; } }
+    }
+    return 0;
+}
+
+fn expect[S](server: &mut Server[S]) -> (Ready[S], error) with io {
+    let answer = wait_until(server, deadline_ms(5000)?)?;
+    match answer {
+        event(found) { return (found, 0); }
+        expired { fail 3; }
+    }
+}
+
+fn test_clock() -> error with io {
+    if remaining_ms(0, 0) != 0 || remaining_ms(MAX, MAX - 1) != 0 ||
+            remaining_ms(0, MAX) != 18446744073710 || remaining_ms(MAX - 1, MAX) != 1 {
+        return 4;
+    }
+    if remaining_ms(17, 1000017) != 1 || remaining_ms(17, 1000018) != 2 { return 5; }
+    match try deadline_ms(MAX) {
+        ok(unexpected) { return 6; }
+        error(code) { if code != 75 { return 7; } }
+    }
+    return 0;
+}
+
+fn main() -> error with io {
+    test_clock()?;
+    using s = brand S in serve_ipv4(HERE, 0, 8, 1)?;
+    let port = server_port(s)?;
+    let start = monotonic_ns()?;
+    let stop = deadline_ms(20)?;
+    if stop < start + 20000000 { return 8; }
+    timeout(s, stop)?;
+    using client = connect_ipv4(HERE, port)?;
+    timeout(s, 0)?;
+    let connection = expect(s)?;
+    if !connection.listener { return 9; }
+    let first = accept_ready(s)?;
+    set_interest(s, first, false, false)?;
+    timeout(s, deadline_ms(10)?)?;
+    write_stream(client, "a")?;
+    set_interest(s, first, true, false)?;
+    using pair = local_pair()?;
+    write_stream(pair.first, "b")?;
+    let notice = wait_with_until(s, pair.second, MAX)?;
+    match notice {
+        event(ready) { if !ready.interrupted { return 10; } }
+        expired { return 11; }
+    }
+    timeout(s, 0)?;
+    let data = expect(s)?;
+    if !data.readable || !peer_equal(data.peer, first) { return 12; }
+    let mut one = local_array[u8](1);
+    if receive_ready(s, data.peer, one)? != 1 || one[0] != 97 { return 13; }
+    retire(s, first)?;
+    using replacement = connect_ipv4(HERE, port)?;
+    let again = wait_ready(s)?;
+    if !again.listener { return 14; }
+    let second = accept_ready(s)?;
+    if peer_slot(first) != peer_slot(second) || peer_equal(first, second) ||
+            peer_hash(first) == peer_hash(second) { return 15; }
+    retire(s, second)?;
+    return 0;
+}

@@ -53,6 +53,12 @@ pub(super) struct Translation {
 }
 
 impl Translation {
+    pub(super) fn alias(&self, resolved: &str) -> Option<&str> {
+        let mut matches = self.references.iter().filter(|(_, name)| *name == resolved);
+        let (name, _) = matches.next()?;
+        matches.next().is_none().then_some(name.as_str())
+    }
+
     pub fn render(&self, item: &Item, member: &Member) -> Result<(String, usize)> {
         let mut text = item.raw[member.begin..member.label].to_owned();
         text.push_str(&self.symbol);
@@ -223,7 +229,9 @@ fn symbols(units: &[Unit]) -> Result<BTreeMap<Key, String>> {
         for m in &u.item.members {
             let mut symbol = m.name.clone();
             if !m.public
-                && (counts[&symbol] > 1 || m.role != Role::Function && reserved.contains(&symbol))
+                && (m.generic
+                    || counts[&symbol] > 1
+                    || m.role != Role::Function && reserved.contains(&symbol))
             {
                 let ns = match m.role {
                     Role::Record => "Type",

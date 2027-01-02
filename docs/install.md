@@ -23,10 +23,12 @@ line tools and SDK. On Linux you need binutils and the libc development files.
 Pel writes AArch64 object files and invokes `ld` directly. Ordinary Pel
 programs need no C compilation. Use `--host` to add a C adapter.
 
-Everything stays in this folder, except a cache of proofs in `~/.cache/pel`. To
-use `pel` in new terminals, add the `export` line with the full path to your shell
-profile. To update, run `git pull` and `sh core/build.sh`. To remove Pel, delete
-the folder.
+To use `pel` in new terminals, add the `export` line with the full path to your
+shell profile. To update a source checkout, run `git pull` and `sh core/build.sh`.
+To remove it, take its `bin` entry out of your profile and save any local work
+before deleting the checkout. Other installations can share the cache in
+`~/.cache/pel`. For an extracted archive, follow the
+[upgrade and removal instructions](distribution.md#upgrade-or-remove).
 
 Now [write a program](programming.md) or [check a whole program](start.md).
 

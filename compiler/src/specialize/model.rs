@@ -47,6 +47,9 @@ impl Model {
             }
             let mut body = source.functions[id].clone();
             let plan = declarations.plan(id, &source.uses, &mut body)?;
+            if let Some(&target) = source.lift_targets.get(&id) {
+                queue.push_back(target);
+            }
             for site in &plan.0 {
                 if let Use::Call(call, _) = &site.usage {
                     queue.extend(call.targets());
@@ -82,13 +85,20 @@ impl Value {
         self.ty = match (&self.ty, mode) {
             (_, Mode::Owned) => return self,
             (Ty::Record(..), _) => self.ty.wrap(Shell::Borrow(mode)),
-            (Ty::Layer(Shell::Buffer | Shell::View(_), u), Mode::Shared) => {
+            (Ty::Layer(Shell::Borrow(_), record), Mode::Shared) => {
+                (**record).clone().wrap(Shell::Borrow(Mode::Shared))
+            }
+            (Ty::Layer(Shell::Buffer | Shell::View(_) | Shell::Edit, u), Mode::Shared) => {
                 (**u).clone().wrap(Shell::View(false))
             }
             (Ty::Layer(Shell::Buffer, u), Mode::Unique) => (**u).clone().wrap(Shell::Edit),
             _ => self.ty,
         };
-        self.writable = mode == Mode::Unique;
+        self.writable = mode == Mode::Unique
+            && !matches!(
+                self.ty,
+                Ty::Layer(Shell::Borrow(Mode::Shared) | Shell::View(false), _)
+            );
         self
     }
 }
@@ -180,7 +190,7 @@ impl Elaborate<'_> {
             Context::Cleanup => return Err(format!("unknown finalizer '{name}'")),
             _ => {}
         }
-        let element = if matches!(name, "allocate" | "local_array" | "le_view")
+        let element = if matches!(name, "allocate" | "local_array" | "le_view" | "needs_drop")
             && spec.types.len() == 1
             && spec.operations.is_empty()
         {
@@ -191,9 +201,14 @@ impl Elaborate<'_> {
             None
         };
         let output = match (name, inputs) {
+            ("needs_drop", []) => Some(Ty::Bool),
             ("allocate", [_]) => element.clone().map(|x| x.wrap(Shell::Buffer)),
             ("local_array", [_]) => element.clone().map(|x| x.wrap(Shell::View(true))),
             ("le_view", [_]) => element.clone().map(|x| x.wrap(Shell::View(false))),
+            ("take", [Some(Ty::Layer(Shell::Borrow(Mode::Unique), ty))]) => Some((**ty).clone()),
+            ("take", [Some(Ty::Layer(Shell::Edit, ty))]) => {
+                Some((**ty).clone().wrap(Shell::Buffer))
+            }
             ("move" | "take", [ty]) => ty.clone(),
             ("read" | "write", _) => Some(WORD),
             _ => None,

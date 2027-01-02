@@ -60,7 +60,7 @@ class TcpReady(unittest.TestCase):
     def server(self, tool, mode, capacity=2, count=1):
         with subprocess.Popen([tool], cwd=self.work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, bufsize=0,
-                              preexec_fn=limit_files if mode == 3 else None) as child:
+                              preexec_fn=limit_files if mode in (3, 7, 10) else None) as child:
             try:
                 child.stdin.write(bytes((mode, capacity, count)))
                 yield child
@@ -171,9 +171,47 @@ class TcpReady(unittest.TestCase):
             with self.subTest(tool=tool.name), self.server(tool, 6):
                 pass
 
+    def test_local_pair_duplex_and_cleanup(self):
+        for tool in self.tools:
+            with self.subTest(tool=tool.name), self.server(tool, 7, count=32):
+                pass
+
+    def test_full_shutdown_after_partial_read_and_half_close(self):
+        for tool in self.tools:
+            with self.subTest(tool=tool.name), self.server(tool, 10, count=32):
+                pass
+
+    def test_switch_drain_and_change_interest(self):
+        for tool in self.tools:
+            with self.subTest(tool=tool.name), self.server(tool, 8):
+                pass
+
+    def test_wake_empty_and_full_server(self):
+        for tool in self.tools:
+            with self.subTest(tool=tool.name), self.server(tool, 9) as child:
+                with connect(self.number(child)) as stream:
+                    port = self.number(child)
+                    self.assertFalse(select.select([child.stdout], [], [], 0.05)[0])
+                    stream.sendall(b"x")
+                    self.assertEqual(self.number(child), 1)
+                    with connect(port) as peer:
+                        self.assertEqual(self.number(child), 2)
+                        self.assertFalse(select.select([child.stdout], [], [], 0.05)[0])
+                        stream.sendall(b"y")
+                        self.assertEqual(self.number(child), 3)
+                        stream.shutdown(socket.SHUT_WR)
+                        self.assertEqual(self.number(child), 4)
+                        peer.sendall(b"!")
+                        self.assertEqual(receive(peer, 1), b"!")
+
     def test_scope(self):
         source = self.work / "invalid.pel"
-        start = """use tcp: Peer, serve_ipv4, accept_ready, retire;
+        start = """use tcp: Peer, Stream, serve_ipv4, accept_ready, retire, local_pair, write_stream;
+fn send_both(a: &mut Stream, b: &mut Stream) -> error with io {
+    write_stream(a, ".")?;
+    write_stream(b, ".")?;
+    return 0;
+}
 fn main() -> error with io {
 """
         acquire = "    using s = brand First in serve_ipv4(0x7f000001, 0, 2, 2)?;\n"
@@ -182,6 +220,10 @@ fn main() -> error with io {
     retire(t, peer)?;
 """
         for body, error in (
+            ("let pair = local_pair()?;", "requires a using binding"),
+            ("using pair = local_pair()?; let copy = move(pair.first);", "cannot move a borrowed record"),
+            ("using pair = local_pair()?; let fd = pair.second.fd;", "is sealed"),
+            ("using pair = local_pair()?; send_both(pair.first, pair.first)?;", "overlapping loans"),
             (acquire.replace("using s", "let s"), "requires a using binding"),
             (acquire + other.replace("Second", "First"), "fresh type name"),
             (acquire + "let x = move(s);", "cannot move a borrowed record"),
@@ -202,10 +244,12 @@ fn main() -> error with io {
             report = json.loads(tool.with_suffix(".json").read_bytes())
             self.assertEqual(report["status"], "open")
             calls = report["functions"]
-            for name in ("poll", "socket", "fcntl", "bind", "listen", "getsockname", "accept", "recv", "send", "close"):
+            for name in ("poll", "socket", "socketpair", "fcntl", "bind", "listen", "getsockname",
+                         "accept", "recv", "send", "shutdown", "close"):
                 self.assertEqual(calls[name]["abi"], "posix")
                 self.assertEqual(calls[name]["status"], "open")
             self.assertEqual(calls["poll"]["pointer_args"], [0])
+            self.assertEqual(calls["socketpair"]["pointer_args"], [3])
             self.assertEqual(calls["fcntl"]["variadic_from"], 2)
 
 

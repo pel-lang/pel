@@ -9,6 +9,12 @@ pub struct Project {
     pub request: Snapshot,
     pub components: BTreeMap<String, Snapshot>,
     files: BTreeMap<String, (PathBuf, String)>,
+    pub module_paths: Option<ModulePaths>,
+}
+
+pub struct ModulePaths {
+    pub text: String,
+    pub directories: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -76,7 +82,46 @@ impl ProjectLoader {
             .clone()
     }
 
-    fn source(&mut self, root: &Path, library: &Path, name: &str) -> Result<PathBuf> {
+    fn module_paths(&mut self, root: &Path) -> Result<Option<ModulePaths>> {
+        let path = root.join("pel.paths");
+        if !self.exists(&path)? {
+            return Ok(None);
+        }
+        let text = self.text(&path)?;
+        let mut directories = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (i, line) in text.lines().enumerate() {
+            let name = line.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let error = |message: &str| format!("{}:{}: {message}", path.display(), i + 1);
+            if Path::new(name).is_absolute() || name.contains('\0') {
+                return Err(error("expected a relative directory"));
+            }
+            let relative = Path::new(name);
+            let relative = relative.strip_prefix(".").unwrap_or(relative);
+            if relative.as_os_str().is_empty() || !seen.insert(relative) {
+                return Err(error(&format!("repeated module directory '{name}'")));
+            }
+            let dir = root.join(relative);
+            if !self.exists(&dir.join(".")).map_err(|reason| {
+                error(&format!("cannot use module directory '{name}': {reason}"))
+            })? {
+                return Err(error(&format!("module directory '{name}' does not exist")));
+            }
+            directories.push(dir);
+        }
+        Ok(Some(ModulePaths { text, directories }))
+    }
+
+    fn source(
+        &mut self,
+        root: &Path,
+        extra: &[PathBuf],
+        library: &Path,
+        name: &str,
+    ) -> Result<PathBuf> {
         let system = if self.linux { "linux" } else { "macos" };
         let mut select = |dir: &Path| -> Result<Option<PathBuf>> {
             let shared = dir.join(format!("{name}.pel"));
@@ -92,7 +137,19 @@ impl ProjectLoader {
                 (false, false) => Ok(None),
             }
         };
-        let local = select(root)?;
+        let mut local = select(root)?;
+        for directory in extra {
+            if let Some(other) = select(directory)? {
+                if let Some(first) = local {
+                    return Err(format!(
+                        "ambiguous module '{name}', found {} and {}",
+                        first.display(),
+                        other.display()
+                    ));
+                }
+                local = Some(other);
+            }
+        }
         if root != library {
             if let Some(standard) = select(library)? {
                 if let Some(local) = local {
@@ -103,6 +160,12 @@ impl ProjectLoader {
                 }
                 return Ok(standard);
             }
+        }
+        if local.is_none() && !extra.is_empty() {
+            return Err(format!(
+                "cannot find module '{name}' beside the entry, in {} or in the standard library",
+                root.join("pel.paths").display()
+            ));
         }
         Ok(local.unwrap_or_else(|| root.join(format!("{name}.pel"))))
     }
@@ -133,6 +196,10 @@ impl ProjectLoader {
         selected: Option<(&str, &str)>,
     ) -> Result<Project> {
         let dir = path.parent().unwrap_or(Path::new("."));
+        let module_paths = self.module_paths(dir)?;
+        let extra = module_paths
+            .as_ref()
+            .map_or(&[][..], |p| p.directories.as_slice());
         let entry = selected.map_or("main", |(name, _)| name);
         let root = path
             .file_stem()
@@ -172,7 +239,7 @@ impl ProjectLoader {
             let (file, body) = if let Some(data) = first.take() {
                 (path.to_path_buf(), data)
             } else {
-                let file = self.source(dir, library, &name)?;
+                let file = self.source(dir, extra, library, &name)?;
                 let data = self.text(&file)?;
                 (file, data)
             };
@@ -275,6 +342,7 @@ impl ProjectLoader {
         self.bodies = paired;
         Ok(Project {
             request,
+            module_paths,
             files,
             components,
         })
@@ -315,7 +383,19 @@ impl Project {
             let (path, text) = &self.files[&item.module];
             let original =
                 text[..item.offset].bytes().filter(|b| *b == b'\n').count() + 1 + index - start;
-            return format!("{}:{original}: {msg}", path.display());
+            let mut words = msg.split('\'').map(str::to_owned).collect::<Vec<_>>();
+            for name in words.iter_mut().skip(1).step_by(2) {
+                if let Some(alias) = item.translation.alias(name) {
+                    *name = alias.to_owned();
+                } else if let Some(decl) =
+                    request.declarations().iter().find(|d| d.resolved == *name)
+                {
+                    if decl.resolved != decl.name {
+                        *name = format!("{}.{}", decl.module, decl.name);
+                    }
+                }
+            }
+            return format!("{}:{original}: {}", path.display(), words.join("'"));
         }
         reason
     }

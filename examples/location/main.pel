@@ -1,3 +1,4 @@
+use slice: equal;
 use file: open_file, contents;
 use io: MAX_BYTES, write_all;
 use process: argument, argument_count;
@@ -64,14 +65,6 @@ fn locations(index: &[u8], requests: &[u8]) -> (Buffer[u8], error) with alloc {
 fn load(path: &[u8]) -> (Buffer[u8], error) with io {
     using file = open_file(path)?;
     return (contents(file)?, 0);
-}
-
-fn equal(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
-    for i in 0..a.len() {
-        if a[i] != b[i] { return false; }
-    }
-    return true;
 }
 
 fn main() -> error with io {

@@ -1,0 +1,25 @@
+extern fn exchange(peer: usize, value: usize) -> usize with io;
+
+struct Message { word: usize, count: usize }
+
+fn send(message: &mut Message, side: usize, code: usize) -> error with io {
+    message.word = exchange(side, message.word);
+    message.count = message.count + 1;
+    return code;
+}
+
+pub fn trade(first: usize, second: usize) -> usize with io {
+    let mut a = Message { word: 7, count: 0 };
+    let mut b = Message { word: 31, count: 0 };
+    let mut status = 0;
+    match try parallel(send(a, 0, first), send(b, 1, second)) {
+        ok {}
+        error(code) { status = code; }
+    }
+    if a.count == 0 && b.count == 0 {
+        if a.word != 7 || b.word != 31 { return 72; }
+        return status;
+    }
+    if a.count != 1 || b.count != 1 || a.word != 31 || b.word != 7 { return 73; }
+    return status;
+}

@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAM = r"""use digits: format_uint;
-use file: File, publish_new, publish_replace, write_file, write_all_at;
+use file: File, create_with, replace_with, publish_new, publish_replace, write_file, write_all_at;
 use io: read_all, write_all;
 use process: argument;
 
@@ -28,6 +28,20 @@ fn equal(a: &[u8], b: &[u8]) -> bool {
 fn reject(out: &mut File, data: &[u8]) -> error with io {
     write_file(out, data)?;
     return 1234;
+}
+
+struct Batch { data: Buffer[u8], sent: usize }
+
+fn send(out: &mut File, batch: &mut Batch) -> error with io {
+    write_file(out, batch.data)?;
+    batch.sent = batch.data.len();
+    return 0;
+}
+
+fn drain(out: &mut File, data: &mut Buffer[u8]) -> error with io {
+    write_file(out, data)?;
+    resize(data, 0)?;
+    return 0;
 }
 
 fn paused(out: &mut File, offsets: &[usize]) -> error with io {
@@ -47,8 +61,15 @@ fn run() -> error with io {
         publish_replace[usize, fn paused](path, offsets)?;
         return 0;
     }
-    let data = read_all(0)?;
-    if equal(mode, "new") {
+    let mut data = read_all(0)?;
+    if equal(mode, "batch") {
+        let mut batch = Batch { data: move(data), sent: 0 };
+        create_with[&mut Batch, fn send](path, batch)?;
+        if batch.sent != batch.data.len() { return 98; }
+    } else if equal(mode, "drain") {
+        replace_with[&mut Buffer[u8], fn drain](path, data)?;
+        if data.len() != 0 { return 99; }
+    } else if equal(mode, "new") {
         publish_new[u8, fn write_file](path, data)?;
     } else if equal(mode, "fail") {
         publish_replace[u8, fn reject](path, data)?;
@@ -108,6 +129,15 @@ class ReplaceFile(unittest.TestCase):
         for name, pointers in (("rename", [0, 1]), ("link", [0, 1]), ("unlink", [0]), ("mkstemp", [0])):
             self.assertEqual(self.calls[name], {"kind": "host", "abi": "posix", "status": "open",
                                                "pointer_args": pointers, "calls": []})
+
+    def test_writers_borrow_records_and_owners(self):
+        dest = self.work / "batch"
+        self.invoke(dest, b"first", "batch")
+        self.invoke(dest, b"other", "batch", errno.EEXIST)
+        self.assertEqual(dest.read_bytes(), b"first")
+        self.invoke(dest, b"last", "drain")
+        self.assertEqual(dest.read_bytes(), b"last")
+        self.assertEqual(list(self.work.iterdir()), [dest])
 
     def test_create_and_replace(self):
         dest = self.work / "data file"

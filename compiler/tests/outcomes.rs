@@ -35,7 +35,7 @@ fn alternatives_are_nominal_and_exhaustive() {
         ("Maybe[u8]::some", "wrong payload"),
         ("Maybe[u8]::missing", "unknown variant"),
         ("Maybe[u64]::some(0)", "incompatible record"),
-        ("Maybe[u8]::some(false)", "expected Number"),
+        ("Maybe[u8]::some(false)", "expected u8, found bool"),
         ("Maybe[u8] { some: 4 }", "representation of"),
     ] {
         reject(
@@ -273,7 +273,7 @@ fn values_can_contain_loans_but_storage_cannot_hold_them() {
         ("fn f()->error with alloc{let b=allocate[&[u8]](2)?;return 0;}","element must"),
         ("fn f(a:Option[&mut Buffer[u8]])->usize{return 0;}","generic arguments"),
         ("fn f()->(Option[&[u8]],error) with alloc{let b=allocate[u8](1)?;return (Option[&[u8]]::some(b),0);}","escapes local"),
-        ("fn f(x:&[u8])->Option[&mut [u8]]{return Option[&mut [u8]]::some(x);}","expected View"),
+        ("fn f(x:&[u8])->Option[&mut [u8]]{return Option[&mut [u8]]::some(x);}","expected &mut [u8], found &[u8]"),
         ("fn f(v:Option[Buffer[u8]])->usize{return 0;}","allocation authority"),
         ("fn looped[T]()->usize{return looped[Buffer[T]]();} pub fn g()->usize{return looped[usize]();}","grow on a recursive path"),
         ("struct List[T]{items:Buffer[T]} fn f(x:&List[&[u8]])->usize{return 0;}","element must"),

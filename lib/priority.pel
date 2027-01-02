@@ -1,0 +1,117 @@
+use hash_map: HashMap, hash_map, length as map_length, get, get_mut, insert, remove;
+
+seal {
+    zero struct Item[K] {
+        key: K,
+        priority: usize,
+        order: usize,
+    }
+
+    struct PriorityQueue[K] {
+        heap: Buffer[Item[K]],
+        positions: HashMap[K, usize],
+        order: usize,
+    }
+
+    fn priority_queue[K](hash: fn(K) -> usize, equal: fn(K, K) -> bool) -> (PriorityQueue[K], error) with alloc {
+        return (PriorityQueue[K] {
+            heap: allocate[Item[K]](0)?,
+            positions: hash_map[K, usize](hash, equal)?,
+            order: 0,
+        }, 0);
+    }
+
+    fn length[K](q: &PriorityQueue[K]) -> usize {
+        return map_length(q.positions);
+    }
+
+    fn first_priority[K](q: &PriorityQueue[K]) -> (usize, error) {
+        if length(q) == 0 { fail 2; }
+        return (q.heap[0].priority, 0);
+    }
+
+    fn first_key[K](q: &PriorityQueue[K]) -> (K, error) {
+        if length(q) == 0 { fail 2; }
+        return (q.heap[0].key, 0);
+    }
+
+    private fn earlier[K](a: &Item[K], b: &Item[K]) -> bool {
+        if a.priority != b.priority { return a.priority < b.priority; }
+        return a.order < b.order;
+    }
+
+    private fn place[K](q: &mut PriorityQueue[K], at: usize, item: Item[K]) -> error {
+        let mut slot = get_mut(q.positions, item.key);
+        slot[0] = at;
+        q.heap[at] = item;
+        return 0;
+    }
+
+    private fn repair[K](q: &mut PriorityQueue[K], start: usize, item: Item[K]) -> error {
+        let mut at = start;
+        while at != 0 {
+            let parent = (at - 1) / 2;
+            let above = q.heap[parent];
+            if !earlier(item, above) { break; }
+            place(q, at, above)?;
+            at = parent;
+        }
+        if at == start {
+            let n = length(q);
+            while at < n / 2 {
+                let mut child = at * 2 + 1;
+                if child + 1 < n && earlier(q.heap[child + 1], q.heap[child]) {
+                    child = child + 1;
+                }
+                let below = q.heap[child];
+                if !earlier(below, item) { break; }
+                place(q, at, below)?;
+                at = child;
+            }
+        }
+        return place(q, at, item);
+    }
+
+    fn set_priority[K](q: &mut PriorityQueue[K], key: K, priority: usize) -> error with alloc {
+        let hit = get(q.positions, key);
+        if hit.len() != 0 {
+            let at = hit[0];
+            let mut item = q.heap[at];
+            if item.priority == priority { return 0; }
+            item.priority = priority;
+            return repair(q, at, item);
+        }
+        let at = length(q);
+        let order = q.order + 1;
+        if at == q.heap.len() {
+            let mut capacity = at * 2;
+            if capacity == 0 { capacity = 8; }
+            resize(q.heap, capacity)?;
+        }
+        insert(q.positions, key, at)?;
+        q.order = order;
+        return repair(q, at, Item[K] { key: key, priority: priority, order: order });
+    }
+
+    fn discard[K](q: &mut PriorityQueue[K], key: K) -> error with alloc {
+        match try remove(q.positions, key) {
+            ok(at) {
+                let n = length(q);
+                let last = take(q.heap[n]);
+                if n == 0 { q.order = 0; }
+                if at != n { return repair(q, at, last); }
+                return 0;
+            }
+            error(code) {
+                if code == 2 { return 0; }
+                return code;
+            }
+        }
+    }
+
+    fn pop_first[K](q: &mut PriorityQueue[K]) -> (K, error) with alloc {
+        let key = first_key(q)?;
+        discard(q, key)?;
+        return (key, 0);
+    }
+}

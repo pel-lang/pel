@@ -164,6 +164,15 @@ digest you selected. The receipt gives the size of the complete symbol
 in `Bytes`. The claim covers the instruction range you reviewed. The
 path into the loop, the next branch and the other lookup paths remain open.
 
+For the [proof that follows the result](../examples/location/README.md#follow-the-search-result),
+send `delivered/submission` as `submission` and add `--handoff` to the recipient's
+`pel sites` command. Review the destination and register in `handoff`
+and any [stack slot](programming.md#following-a-loop-result) before
+preparing the claim. Look for `delivered_site` in the statement and the
+receipt. It includes `sliced` and checks the branch, move and any selected
+store. The two claims have different identifiers. Keep the same enclosing
+symbol in both `--linked` arguments.
+
 When a site uses a slice, check whether its length names a register.
 A null slot quantifies the length independently of the register file.
 Review any extra registers listed in `clobbers`. The proof leaves
@@ -247,6 +256,13 @@ It holds for every sequence of bytes of the intervening length. The
 whole span must be loaded and protected against writes. The return
 address must lie outside it. These conditions do not establish any
 independent property of functions in the gap.
+
+For a borrowed slice, check the memory premises even if the caller
+can reject an unexpected length immediately. With `&[u64]`, the byte
+length is eight times the element count and must be less than 2⁶³.
+The entire range must fit in the address space, be readable and be
+disjoint from the frame. The helper is checked along paths from the
+caller. Its other uses need their own claims.
 
 For a local caller declared in `storage.peli` and a helper named
 `pel_local_blocks`, you can prepare the statement without a submission.

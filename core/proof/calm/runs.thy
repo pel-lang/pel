@@ -365,13 +365,14 @@ proof
   { rewrite [here]; intro; have go "calms Z f (with_frame (with_frame R t s) b (UPDATE r 31 t 31)) (with_frame (with_frame W t s) b (UPDATE r 31 t 31)) (Mach (UPDATE (UPDATE r 31 t) 31 b) z c q (veil H i h) nf vf) P" { apply sink >> assumption }; unfold_at go [here]; assumption } { assumption }
 qed
 
-theorem calms_climb: !n b q Z f R W (h:num -> num) (r:num -> num) z c p nf vf P.
+theorem calms_climb_with: !A B n b q Z f R W (h:num -> num) (r:num -> num) z c p nf vf P.
   f p = Addsp n ==> WADD (r 31) n = b ==> r 31 + n = b ==> WADD p 4 = q ==> (!x. r 31 <= x ==> x < b ==> Z x) ==> 0 < n ==>
-  calms Z f no_place no_place (Mach (UPDATE r 31 b) z c q h nf vf) P ==>
+  (!lo X Y. grants R W X Y lo (r 31) ==> grants A B X Y lo b) ==>
+  calms Z f A B (Mach (UPDATE r 31 b) z c q h nf vf) P ==>
   calms Z f R W (Mach r z c p h nf vf) P
 proof
   intro; unfold [calms_def, calm_run_def]; intro
-  unfold_at h9 [stack_top_def]; unfold_at h10 [stack_top_def]; unfold_at h15 [stack_top_def]; unfold_at h11 [stack_top_def]
+  unfold_at h10 [stack_top_def]; unfold_at h11 [stack_top_def]; unfold_at h16 [stack_top_def]; unfold_at h12 [stack_top_def]
   have small "r 31 <= top" { assumption }
   have step_ "?m. k 1 = go (Addsp n) X Y r z c p m nf vf /\ (!x. ~under_sp lo (r 31) x ==> m x = h x) /\ (!x. under_sp lo (r 31) x ==> m x = g 0 x) /\ place_of (k 0) = p /\ stack_top (k 0) = r 31 /\ (a <= p /\ p < b') /\ (!x. ~(Y x \/ under_sp lo top x) ==> m x = h0 x)"
   { apply first_step "f" "a" "b'" "Y" "X" "lo" "top" "h0" >> { { assumption } | { simp } } }
@@ -388,11 +389,23 @@ proof
     split { unfold [leaves_rest_def]; rewrite [memory_def]; assumption }
     split { intro; have z0 "m' = 0" { arith }; rewrite [z0, pk]; split >> assumption }
     { intro; by_cases "m' = 0" { have z0 "m' = 0" { assumption }; rewrite [z0, sk]; split >> assumption } { have z1 "m' = 1" { arith }; rewrite [z1, k1, stack_top_def, at_b]; split { arith } { assumption } } } }
-  apply calms_go "Z" "f" "no_place" "no_place" "Mach (UPDATE r 31 b) z c q h nf vf" "P" "lo" "low" "top" "X" "Y" "h0" "a" "b'" "g" "k" "1"
-  { assumption } { assumption } { assumption } { unfold [grants_def]; have never "!x. ~no_place x" { intro; intro; have w "no_place x" { assumption }; unfold_at w [no_place_def]; absurd }
+  apply calms_go "Z" "f" "A" "B" "Mach (UPDATE r 31 b) z c q h nf vf" "P" "lo" "low" "top" "X" "Y" "h0" "a" "b'" "g" "k" "1"
+  { assumption } { assumption } { assumption } { rewrite [here]; apply h7; assumption } { assumption } { assumption } { assumption }
+qed
+
+theorem calms_climb: !n b q Z f R W (h:num -> num) (r:num -> num) z c p nf vf P.
+  f p = Addsp n ==> WADD (r 31) n = b ==> r 31 + n = b ==> WADD p 4 = q ==> (!x. r 31 <= x ==> x < b ==> Z x) ==> 0 < n ==>
+  calms Z f no_place no_place (Mach (UPDATE r 31 b) z c q h nf vf) P ==>
+  calms Z f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  apply calms_climb_with "no_place" "no_place" "n" "b" "q"
+  { assumption } { assumption } { assumption } { assumption } { assumption } { assumption }
+  { intro; unfold [grants_def]; have never "!x. ~no_place x" { intro; intro; have w "no_place x" { assumption }; unfold_at w [no_place_def]; absurd }
     split { intro1; intro1; have n1 "~no_place x" { apply never }; absurd }
     split { intro1; intro1; have n1 "~no_place x" { apply never }; absurd }
-    { intro1; intro1; have n1 "~no_place x" { apply never }; have raw "no_place x \/ no_place x" { assumption }; cases raw >> absurd } } { assumption } { assumption } { assumption }
+    { intro1; intro1; have n1 "~no_place x" { apply never }; have raw "no_place x \/ no_place x" { assumption }; cases raw >> absurd } }
+  { assumption }
 qed
 
 define houses (Z:num -> bool) (H:num -> bool) = !x. H x ==> Z x;

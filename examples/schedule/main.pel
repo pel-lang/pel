@@ -1,0 +1,93 @@
+use pool: Key, pool;
+use vector: vector;
+use byte_map: byte_map;
+use io: IO_BLOCK;
+use graph: Graph, Job, Ticket, lookup, touch, put, dependency, forget, claim, ticket, stats, describe;
+use plan: ready;
+use slice: equal;
+use wire: Reply, send, parse, COMMAND, LONG;
+
+const LIMIT: usize = 512;
+
+fn whitespace(c: u8) -> bool { return c == 32 || c == 9 || c == 13; }
+
+fn process[B](db: &mut Graph[B], line: &[u8], out: &mut Reply) -> error with io {
+    let mut begins = local_array[usize](3);
+    let mut ends = local_array[usize](3);
+    let mut n = 0;
+    let mut i = 0;
+    while i < line.len() {
+        if whitespace(line[i]) { i = i + 1; continue; }
+        if n == 3 { return COMMAND; }
+        begins[n] = i;
+        while i < line.len() && !whitespace(line[i]) { i = i + 1; }
+        ends[n] = i;
+        n = n + 1;
+    }
+    if n == 0 { return COMMAND; }
+    let op = line[begins[0]..ends[0]];
+    if n == 1 {
+        if equal(op, "stats") { return stats(db, out); }
+        if equal(op, "ready") { return ready(db, out); }
+        return COMMAND;
+    }
+    let a = line[begins[1]..ends[1]];
+    if n == 2 {
+        let finish = equal(op, "finish");
+        if finish || equal(op, "ticket") { return ticket(db, parse(a)?, finish, out); }
+        let drop = equal(op, "drop");
+        let dirty = equal(op, "touch");
+        let run = equal(op, "claim");
+        if !drop && !dirty && !run && !equal(op, "status") { return COMMAND; }
+        let task = lookup(db, a)?;
+        if drop { return forget(db, task); }
+        if dirty { return touch(db, task); }
+        if run { return claim(db, task, out); }
+        return describe(db, task, out);
+    }
+    if n != 3 { return COMMAND; }
+    let b = line[begins[2]..ends[2]];
+    if equal(op, "put") { return put(db, a, b); }
+    let add = equal(op, "need");
+    if !add && !equal(op, "cut") { return COMMAND; }
+    let target = lookup(db, a)?;
+    let source = lookup(db, b)?;
+    return dependency(db, target, source, add);
+}
+
+fn dispatch[B](db: &mut Graph[B], line: &[u8], n: usize, out: &mut Reply) -> error with io {
+    if n > line.len() { return send(out, LONG); }
+    match try process(db, line[..n], out) {
+        ok { return send(out, 0); }
+        error(code) { return send(out, code); }
+    }
+}
+
+fn main() -> error with io {
+    let jobs = brand G in pool[Job[G]]()?;
+    let mut db = Graph[G] {
+        jobs: move(jobs), names: byte_map[Key[G]]()?, history: vector[Ticket[G]]()?,
+        epoch: 0, edges: 0,
+    };
+    let mut out = Reply { data: vector[u8]()? };
+    let mut data = allocate[u8](IO_BLOCK)?;
+    let mut line = local_array[u8](LIMIT);
+    let mut n = 0;
+    while true {
+        let size = read(0, data)?;
+        if size == 0 { break; }
+        for i in 0..size {
+            if data[i] == 10 {
+                dispatch(db, line, n, out)?;
+                n = 0;
+            } else if n < LIMIT {
+                line[n] = data[i];
+                n = n + 1;
+            } else {
+                n = LIMIT + 1;
+            }
+        }
+    }
+    if n != 0 { return dispatch(db, line, n, out); }
+    return 0;
+}

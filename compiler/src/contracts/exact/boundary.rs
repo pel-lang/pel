@@ -3,10 +3,11 @@ use crate::calling::{Abi, Argument, Parameters};
 use crate::contracts::{consequences, input_type, write_clauses};
 use crate::ir::{Graph, Module, Payload, WORD};
 use crate::storage::Frame;
-use crate::tree::{Binary, Mode, Type, Unit};
+use crate::tree::{Binary, Mode, ResultType, Type, Unit};
 use std::collections::BTreeSet;
 
-const UNSUPPORTED: &str = "exact record entry needs read-only inputs and unsigned numeric fields";
+const UNSUPPORTED: &str =
+    "exact record entry needs unsigned numeric fields and a supported memory layout";
 const MISMATCH: &str = "record field does not match its ABI location";
 
 pub(super) fn names(g: &Graph, names: Vec<String>) -> Contract {
@@ -124,11 +125,21 @@ pub(super) fn signature(
             Argument::Field(i) => {
                 let name = g.contract.names[i].replace('.', "_");
                 let arg = g.sig.inputs[i];
+                if g.sig.by_address[i] {
+                    let bits = 8 * width(arg)?;
+                    entry.bind(&name, format!("&mut [u{bits}; 1]"), 1)?;
+                    entry.places.push(format!("{name}[0]"));
+                    continue;
+                }
                 let ty = input_type(g.sig.public, &name, arg, pre).map_err(|_| UNSUPPORTED)?;
                 entry.bind(&name, ty, if matches!(arg, Type::View(..)) { 2 } else { 1 })?;
                 entry.places.push(name);
             }
-            Argument::Record(first, row, Mode::Owned | Mode::Shared) => {
+            Argument::Record(first, row, mode) => {
+                let write = mode == Mode::Unique;
+                if first != entry.places.len() {
+                    return Err(MISMATCH);
+                }
                 let frame = &m.memory.frames[row];
                 let Some((name, _)) = g.contract.names.get(first).and_then(|n| n.split_once('.'))
                 else {
@@ -138,14 +149,14 @@ pub(super) fn signature(
                     let i = entry.places.len() + j;
                     if params.locations.get(i) != Some(&Some((first, *offset)))
                         || g.sig.inputs.get(i) != Some(ty)
+                        || g.sig.by_address.get(i) != Some(&write)
                         || g.contract.names[i] != format!("{name}{path}")
                     {
                         return Err(MISMATCH);
                     }
                 }
-                entry.record(name, frame, false)?;
+                entry.record(name, frame, write)?;
             }
-            _ => return Err(UNSUPPORTED),
         }
     }
     if entry.places.len() != g.sig.inputs.len() {
@@ -192,7 +203,7 @@ pub(super) fn publish(g: &Graph, path: &Path, out: &mut Output, values: &[Payloa
     {
         return Err(UNSUPPORTED);
     }
-    path.returns(out, Some(Expr::word(0)), None)?;
+    path.returns(out, Some(Expr::word(0)), None, &[])?;
     for (index, (leaf, payload)) in layout.leaves.iter().zip(values).enumerate() {
         let Payload::Value(v) = payload else {
             return Err(UNSUPPORTED);
@@ -216,10 +227,24 @@ pub(in crate::contracts) fn derive(
         return Err(LIMIT);
     }
     let mut pre = vec![];
-    let (arguments, contract, padding) = signature(m, g, abi, &mut pre)?;
+    let (arguments, mut contract, padding) = signature(m, g, abi, &mut pre)?;
+    pre.extend(g.contract.pre.iter().map(|term| term.display(&contract)));
+    let mut post: Vec<String> = g
+        .contract
+        .post
+        .iter()
+        .flat_map(|term| consequences(term, &contract))
+        .collect();
     let mut entry = Path::new(g);
+    let mut outputs = Vec::new();
     for (i, &ty) in g.sig.inputs.iter().enumerate() {
         entry.slots[i] = Some(Expr::new(ty, Node::Input(i)));
+        if g.sig.by_address[i] {
+            let place = contract.names[i].clone();
+            contract.names[i] = format!("old({place})");
+            outputs.push((i, Expr::new(ty, Node::Input(contract.names.len()))));
+            contract.names.push(place);
+        }
     }
     let mut premises = Path::new(g);
     for t in &g.contract.pre {
@@ -234,24 +259,23 @@ pub(in crate::contracts) fn derive(
         in_loop: false,
         checks: None,
     };
-    calls::run(g, &m.graphs, entry, &mut out)?;
-    let mut post: Vec<String> = g
-        .contract
-        .post
-        .iter()
-        .flat_map(|term| consequences(term, &contract))
-        .collect();
+    calls::run(g, &m.graphs, entry, &mut out, &outputs)?;
     for clause in out.clauses {
         if !post.contains(&clause) {
             post.push(clause);
         }
     }
-    if post.is_empty() || g.sig.physical_result().value() != Some(WORD) {
+    if post.is_empty() {
         return Err(UNSUPPORTED);
     }
     post.extend(padding);
-    pre.extend(g.contract.pre.iter().map(|term| term.display(&contract)));
-    let mut page = format!("fn {symbol}({arguments}) -> usize\n    stack 0");
+    let result = match g.sig.physical_result() {
+        ResultType::Value(WORD) => "usize",
+        ResultType::Status => "error",
+        ResultType::Fallible(WORD) => "(usize, error)",
+        _ => return Err(UNSUPPORTED),
+    };
+    let mut page = format!("fn {symbol}({arguments}) -> {result}\n    stack 0");
     write_clauses(&mut page, "requires", pre.into_iter());
     write_clauses(&mut page, "ensures", post.into_iter());
     page.push_str(";\n");

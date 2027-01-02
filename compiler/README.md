@@ -36,11 +36,15 @@ cc tests/faults.c faults.o -o faults
 
 By default the input is an ordered list of ASCII files forming one module. Keep declarations and complete seal blocks within a file. For a named project use the selection mode below. All functions are checked. Private code has concrete instances for the types it uses. Loops iterate over half-open ranges with the endpoints evaluated once. The language evaluates operands from left to right, including the receiver and index before the right side of an indexed store. Boolean operators short circuit. A function has pure computation with access to argument slices, allocation authority or allocation and descriptor I/O authority. There is no hidden operator overloading.
 
+Omit the result or write `-> ()` for a function that returns no value. A call is a statement and produces no status. Reaching the end of the body, `return;` and `return f(args);` with another such function all run the usual cleanup. Use `match try` to handle fallible calls locally. Effects are still explicit. The hosted entry point accepts `fn main()` and exits successfully on normal return. The static Linux filter requires an error result. No-result functions have no independent machine receipt yet.
+
 A fallible signature propagates checked failures along explicit graph edges and clears the value on propagation. Explicit returns may supply their own pair. Other signatures trap on a failed check. Termination, stack use and absence of traps are open obligations.
 
-Use `return f(args);` when both functions return `error` or the same `(T, error)` for an integer or Boolean `T`. If `f` returns `(n, 34)`, the caller returns both words unchanged. Writing `return (f(args)?, 0);` would propagate `(0, 34)`. Argument checks and `using` cleanup still run as usual. The first error wins. A cleanup error after success clears the value. For buffers, views and records, return an explicit success pair or use `fail`. Scoped acquisitions require `using`.
+Use `return f(args);` when both functions return `error` or exactly the same `(T, error)`. A scalar result can carry partial progress. If `f` returns `(n, 34)`, a direct return preserves both words. Writing `return (f(args)?, 0);` would propagate `(0, 34)`. Buffers, views and records become available to the caller only on success. Their usual ownership and loan checks apply. Argument checks and `using` cleanup still run. The first error wins. A cleanup error after success clears the value. Scoped acquisitions require `using`.
 
 A buffer owns zero or more initialized elements. A resize takes an editable owner, preserves the common prefix, initializes newly visible elements to zero and invalidates derived views. A growth above the signed byte limit fails before calling the allocator. Failed allocation preserves the descriptor and returns 12. Zero size releases the storage. A failed inner operation releases local owners in reverse order before propagating the error. Explicit movement empties the old slot and changes who performs cleanup. Loans extend to their last live use through loops and evaluation temporaries. Release has no recoverable error in the chosen libc interface. These rules neither roll back prior external effects nor protect against an allocator violating its contract.
+
+In generic code, `needs_drop[T]()` is a boolean constant after specialization. It is true if a value of type `T` can own a buffer, including through a field or enum payload. A borrowed view has no buffer to release. The predicate says nothing about a separate `using` finalizer, or whether the value can be copied. Both branches of a conditional still undergo type, effect and loan checking. The [vector module](../lib/vector.pel) uses it to truncate a vector of scalar records without visiting the discarded elements.
 
 A request that changes the size of heap storage is an observable operation, even if the caller uses only its status. Valid growth requests the new byte size once. Shrinking a buffer of plain elements to a shorter nonempty buffer also requests its new size. For elements that own storage, a shorter nonempty buffer retains its backing allocation after destroying the removed suffix. A request with unchanged size does nothing. An empty result from a failed request must be distinguished from a successful empty buffer. An owned value with no remaining uses still owes cleanup. These requirements do not constrain compiler-created temporaries invisible to the program. Run `sh tests/allocation.sh` to test failure at each request with both the normal allocator symbols and the testing interface.
 
@@ -149,6 +153,10 @@ For this build the caller must establish every precondition. Omit `--assume-inpu
 
 `programs/vector.pel` defines storage and a logical length in an ordinary generic product. The library chooses how to grow. The `Catalog` type in `programs/catalog.pel` owns two vectors. Its constructor returns ownership through a fallible call. The lookup returns named views without a copy. A caller can extend the catalog after the last use of those views. Run `sh tests/native.sh` to exercise both optimization levels and fault-injected storage.
 
+A private callback can accept [a group of loans](../docs/programming.md#borrowing-several-values-in-a-callback). Each component has the same calling convention and access checks it would have as a separate parameter. The group has no stored layout. The compiler checks arguments against the original places and follows the source of each returned view. Grouped parameters cannot cross the public ABI. A proof of a callee with individual parameters gives no guarantee about a caller that groups loans.
+
+For an integer or boolean input, `&mut T` passes the address of exactly one value of type `T`. An edit writes only the bytes of that value. A shared scalar captures its value at argument evaluation. An indexed mutable argument checks its bounds before the next argument is evaluated. An encoded byte field has no directly borrowable address. A borrowed scalar cannot be returned or passed through the public ABI. When `T` is an owned buffer, `&mut T` gives the callee the ability to resize it and `&T` gives a read-only slice.
+
 Inputs and results have logical layouts. Each private input path becomes a scalar, a view, or an address for exclusive editing. Private products and loans use separate result slots. A successful return transfers all owners after evaluating the complete product. Earlier failures unwind partial construction. The caller never observes a partially constructed product. The checked graph records the precise source of each returned loan by following the value across calls. Each loan in a private result must have the same argument source on every path that returns a nonstatic view. A view into the callee's own storage cannot escape. Cyclic provenance is rejected.
 
 Multiple possible argument sources and ownership or allocation facts in public machine contracts remain open. The compiler selects a private calling convention for each product. There is no public ABI for products.
@@ -240,12 +248,31 @@ The separate `proposal` command can suggest a body for a contract.
 It produces text for review. It never supplies a missing implementation
 during a build.
 
+A private helper can also use equal slice lengths common to all its
+call sites. For example, a caller may allocate scratch space with one
+element per input item. Reusing the input length is subject to a size
+and stack check. At a fresh allocation, every index in a nonempty
+zeroed table initially points into the table. This bound can survive a
+loop if each store preserves it. An unaccounted write, call or partial
+store discards the assumption. The analysis excludes retained calls and
+public entries.
+
 The analysis tracks empty buffer descriptors. A private function can use this fact when all possible call sites supply an empty owner or a loan of one. A change of a caller can invalidate an assumption in a callee even when its source is unchanged. The resident generator includes those assumptions in code identity.
 
 These compiler analyses carry no authority in the verifier. Independent
 replay checks the submitted machine instructions against the selected
 declaration. If the declaration allows several results, a proof of that
 declaration alone cannot tell which one the author chose.
+
+In an application you can name a concrete generic helper by its
+defining module, source name and type arguments, for example
+`'slice.equal[u8]'`. The compiler gets the argument types from
+specialization. A selector cannot instantiate new code or select a
+different module through an import alias. The local object symbol
+includes the resolved function name and argument widths. Use the
+reported symbol when reviewing a declaration. Each recipient still
+checks the actual instructions at that symbol in the supplied object
+and executable.
 
 `pel check DIR NAME --exact-result` asks the front end for a stronger
 declaration. It walks the typed graph before optimization, including
@@ -374,6 +401,8 @@ An element type can name a concrete record containing integers, booleans and nes
 
 An indexed assignment captures the destination view and index exactly once in that order. Evaluate and convert the right side before the bounds check on the destination. Materialize all source fields before the first store. A mutation that would relocate an active view is rejected. For a fallible operation, earlier successful statements are still visible on later failure. The compiler emits a single checked address per accessed element, with field operations using displacements from that address. An invalid index reaches the error exit without dereferencing a pointer. Plain elements can be passed by value or through shared arguments. A mutable record parameter currently needs a named editable place.
 
+A function type argument can be a shared or exclusive loan of a record or scalar, or a reference to an editable buffer. For example, `apply[&mut Page, fn flush](page)` specializes the parameter `T` in `apply` and the input `T` of its operation to `&mut Page`. The generated calls use the usual loan, origin and effect rules. These arguments require a place. A generic record cannot store them and a function cannot return them. Use slices for stored and returned views.
+
 The compiler discovers generic instances from actual calls, including transitively and recursively. Non-generic function declarations are still checked even when private. A generic body that has no uses is parsed but does not undergo instance checks. A family may depend on several concrete or parameterized types and on operations. Interior references and cyclic value layouts are outside this storage model. The machine receiver has no record representation on the new path yet. This is execution coverage only.
 
 `programs/vector.pel`, `programs/stable.pel` and `programs/sort.pel` form a line sorter. Select either `sort_all` or `sort_unique` as the entry point. Both read arbitrary bytes from a pipe, store payload and line descriptors in separate vectors, sort with a stable bottom-up merge and batch output. The two modes share the complete program. The public `sort_spans` also supports internal differential testing. Its caller must supply spans within the referenced input. The client does not yet have a machine receipt.
@@ -396,7 +425,7 @@ The example supplies a C test double. Link a separate implementation in its plac
 
 `programs/sequence.pel` and `programs/groups.pel` use the vector library for rows that each own a second vector. A caller can edit the fields of a single checked element in place and lend its contents to helpers. A projection keeps its enclosing storage alive, including while later arguments are evaluated. Two different fields at the same evaluated element have distinct places. Index expressions that might alias remain conservative.
 
-`take(rows[i])` produces the stored value and replaces every field with its zero value. A buffer's zero value owns no allocation. The same operation works on an individual field. `rows[i] = move(item)` releases previous contents, installs the new value and consumes the source owners. A whole row with an owner has no implicit copy. The library implements exchange and unordered removal in terms of these operations. The compiler has no operation specific to either algorithm.
+`take(place)` returns the previous value of a mutable binding, field or indexed element and resets it to its zero value. Through an exclusive loan it resets the caller's storage. A buffer becomes empty and owns no allocation. A record follows the same zero-state rules as an element in a new buffer. Taking an owner requires allocation authority for cleanup. The original place remains available immediately. A live loan into the value, a borrowed view or a scoped resource prevents the transfer. `rows[i] = move(item)` releases previous contents, installs the new value and consumes the source owners. A whole row with an owner has no implicit copy. The library implements exchange and unordered removal in terms of these operations. The compiler has no operation specific to either algorithm.
 
 A buffer can hold integers, booleans, records or other buffers. For example, `allocate[Buffer[u8]](n)?` creates `n` empty buffers. Owning elements stay private. A public slice cannot bring borrowed storage that purports to contain live owned allocations. Other options such as a view into a neighboring field, a nonzero default or a user destructor are outside the current model. A user-defined invariant must separately account for the default state. Types that refer to themselves through a buffer have a finite descriptor layout.
 
@@ -416,7 +445,11 @@ The recursive sort in `programs/arrange.pel` divides its input and scratch stora
 
 Type formation precedes physical layout. An application such as `Vector[Pair[u8,u32]]` gets one concrete nominal instance. Repeated uses share it, including `usize` and `u64` on the current target. The collector starts at concrete declarations and follows referenced applications. Templates without a concrete use are parsed and checked for declaration errors. The bodies are checked at their concrete uses. An explicit concrete function supplies the public ABI.
 
-A generic call can omit its type arguments when the input expressions determine them. The caller's type variables stay distinct even when a particular use would happen to assign them the same width. The compiler checks the selected operation signatures and the inferred type arguments together. A direct integer literal can take its type from another argument or a selected operation regardless of argument order. If only integer literals constrain a type parameter, it defaults to `i64` when any has a minus sign and to `usize` otherwise. Named constants keep their declared type. Conflicting typed arguments are rejected. Give explicit types for an ambiguous call or a constructor whose element type has no input. An explicit parameterized operation can still be passed with `fn` inside the brackets.
+A generic call can omit its type arguments when the input expressions determine them. The caller's type variables stay distinct even when a particular use would happen to assign them the same width. The compiler checks the selected operation signatures and the inferred type arguments together. A direct integer literal can take its type from another argument or a selected operation regardless of argument order. If only integer literals constrain a type parameter, it defaults to `i64` when any has a minus sign and to `usize` otherwise. Named constants keep their declared type.
+
+An input such as `&mut Vector[T]`, `&[T]` or `&mut T` fixes the type of the elements already in storage. If that type is an integer, an argument passed by value as `T` uses the same checked conversion as an explicit call. For example, `append(bytes, n + 1)` on a `Vector[u8]` behaves like `append[u8](bytes, n + 1)`. The expression keeps its original arithmetic width. A conversion outside the range of `u8` fails with status 34 before `append` runs. The rule also applies when the value comes first.
+
+Two storage inputs must agree on `T`. If only by-value operands determine `T`, conflicting typed arguments are rejected. Give explicit types for an ambiguous call or a constructor whose element type has no input. An explicit parameterized operation can still be passed with `fn` inside the brackets.
 
 A type parameter can reach a parameter of another definition unchanged or under one or more type constructors. A cycle containing a growing edge would generate infinitely many concrete applications. The collector rejects such a cycle before expanding the family. Permutations, arguments fixed to closed types and recursion at a fixed element type remain possible. Directly recursive value layouts are a separate error. The parser and emitter retain finite input and symbol size budgets.
 
@@ -446,8 +479,23 @@ fn merge[T](combine: fn(T, T) -> T, a: T, b: T) -> T {
 Use a [compile-time operation](#function-parameters-at-compile-time) when the
 selection is fixed at the call site.
 
+For a generic function, give every type argument when creating the value.
+For example, `fn before[i32]` and `fn before[u32]` select two instances
+of `before[T]`. The compiler does not infer a missing argument from the
+destination or from a later call. An enclosing type parameter or local
+brand can supply the argument. In the [index example](tests/instantiated_values.pel),
+`factory[S]` passes `fn hash[S]` and `fn same[S]` to `index`. Its callbacks
+accept only peers of that brand. A direct call and a function value with
+the same type arguments use the same specialized body.
+
+The parameter types include any loans introduced by specialization.
+For instance, `fn inspect[&Counter]` in the example has type
+`fn(&Counter) -> usize`. The loan begins when the caller passes a counter.
+Storing the callback does not borrow a counter.
+
 The type includes parameter order, access modes, result, error channel and
-effects. A callback of type `fn(&mut Counter) -> error with io` can update
+effects. A callback of type `fn(&mut Counter)` takes a mutable loan and returns no value.
+A callback of type `fn(&mut Counter) -> error with io` can update
 the counter and perform I/O. Invoking it requires `with io`. A caller that
 returns an effectful function can be pure. Write
 `-> (fn(usize) -> usize) with io` when the caller performs I/O and the
@@ -460,6 +508,10 @@ Reading a callback from a borrowed record or a matched table entry copies
 the selected function. Replacing the original field requires editable access
 and leaves the copy unchanged.
 
+Inside a seal, `fn name` can refer to a concrete `private fn` in that same
+block. Passing or returning the value lets the recipient invoke it. The
+name stays private, even in another block of the same module.
+
 The value occupies one word. The compiler assigns each possible target of
 a concrete signature a private index and lowers selection to branches and
 direct calls. Each signature invoked this way needs a matching `fn name`
@@ -469,8 +521,9 @@ has no zero initializer and cannot be created by a cast, imported through the
 C ABI or exported as a code pointer. To store optional callbacks in an
 allocated table, use a [zero-initializable enum](tests/function_values.pel)
 whose first case is empty. A function value cannot name an entry point,
-host function, generic definition, scope guard, private or generative
-function. Use an ordinary concrete wrapper for a specialized operation.
+external function, scope guard or generative function. A target may have
+type parameters only. If it needs a compile-time operation, write a
+wrapper that supplies the operation.
 
 A proof about a target covers its stated inputs and bytes. Proving the
 caller also requires checking target selection and the arguments at the call.
@@ -503,7 +556,7 @@ See `programs/stable.pel` and `programs/reorder.pel` for a stable sort parameter
 
 A private function with allocation authority can accept owned storage by value. Use `move(x)` for a named owner. A new value from a constructor, an evaluated call or `take` can be passed directly. For a copyable numeric input `move` simply supplies the value. One generic append now handles both plain and owning elements.
 
-A named, owned record copies when all its leaf fields are scalar and no part is affine. In a value context, a shared or exclusive borrow can supply an independent copy of a plain record, including a nested field. A plain record has only open records and scalar leaves throughout, with no affine parts. Each field is read when the argument is evaluated. Parameters of type `&T` and `&mut T` still borrow the original place. A borrow never permits `move`.
+A named, owned record copies when all its leaf fields are scalar and no part is affine. In a value context, a shared or exclusive borrow can supply an independent copy of a plain record, including a nested field. Every record in this copy must be open or a sealed `zero struct`, with only scalar leaves and no affine parts. The copy retains all type arguments, including local identities. A sealed field remains private. Each field is read when the argument is evaluated. Parameters of type `&T` and `&mut T` still borrow the original place. A borrow never permits `move`.
 
 Assignment to a mutable record, an editable record parameter or an owned buffer evaluates the right side before installing the new fields. The destination must still be live. A successful replacement releases the previous buffers and transfers new ownership. A failed right side unwinds any temporary owners and skips the installation. Previous side effects remain observable. Whole-record replacement excludes affine records and embedded views.
 
@@ -549,10 +602,11 @@ The rule consumes no bytes, generates no destructor and needs no allocation perm
 
 `parallel(first(...), second(...))` needs allocation or I/O authority.
 The compiler specializes the two calls, then checks both sets of
-arguments as one call. Each worker returns `error`, optionally uses
-`alloc` and accepts numbers, booleans and shared or exclusive loans
-of records and slices. Records passed to workers cannot contain
-borrowed slices. Both workers can borrow the same read-only input.
+arguments as one call. A pair that can perform I/O requires `with io`.
+Each worker returns `error` and accepts numbers, booleans and loans.
+Groups formed at the call site pass each loan directly. A record
+passed as one stored value cannot contain borrowed slices. Both workers can borrow the same read-only input,
+including a record that owns buffers.
 Writes need disjoint storage. The checker follows subranges whose
 offsets it can express relative to the same slice. Separate leaf
 fields in one array of records remain disjoint even with dynamic indices.
@@ -561,14 +615,19 @@ Arguments are evaluated once in source order before either worker
 starts. The operation returns the first nonzero status in source order
 after both workers finish. See the [example](../docs/programming.md#running-two-workers).
 
-The field ABI runs both calls sequentially. In the mixed and indirect
-ABIs the calling frame holds the first worker's argument words and
-status. The thread entry loads these words and makes an ordinary call,
-including any stack arguments. Successful thread creation publishes
-the arguments. Successful join makes the status and worker updates
-available before any loan ends. A failed start
-takes the sequential path. Failure to join stops the process, since
-returning could leave a worker using storage after its lifetime.
+The calling frame holds the first worker's argument words and status.
+The thread entry loads these words and makes an ordinary call, including
+any stack arguments. Successful thread creation publishes the arguments.
+Successful join makes the status and worker updates available before
+any loan ends. Failure to join stops the process, since returning could
+leave a worker using storage after its lifetime.
+
+If either worker declares `with io`, all three ABIs require a second
+thread. On creation failure the call returns the OS error before either
+worker starts. The arguments have already been evaluated. Workers may
+communicate, so running them one at a time could block indefinitely.
+For a pair without I/O, the field ABI runs both calls sequentially and
+the other ABIs use that path if thread creation fails.
 
 Scheduling, allocation outcomes and completion time can vary. The
 operation provides no shared mutable state, cancellation or detached
@@ -590,6 +649,8 @@ Run `PEL_ABI=mixed sh tests/native.sh` and repeat for the other two conventions.
 ## Editing a project
 
 The `workspace` library keeps versioned source documents. It resolves the requested entry and its dependencies, including constants, record definitions and generic functions. A module has a simple identifier. `use data;` makes its definitions available to this file. `use data: read_entry, Table;` imports two specific declarations. The `pub` marker controls the machine interface. `use data: Table as Index, make as create;` gives imports local names. Name resolution uses the defining module of each reference. Private machine symbols and record names can differ in the selected text to keep distinct definitions apart. An ambiguous reference and two simultaneous exports of one machine name are errors.
+
+For applications, the [entry file and its optional `pel.paths`](../docs/programming.md#files-and-names) determine which directories can supply local modules. A project snapshot includes the file contents and the presence or absence of each possible source for the selected target. Creating a second definition of an imported module invalidates the previous selection. A watch request with ambiguous inputs leaves the last successful output intact.
 
 Changes name an exact base revision. Byte offsets are zero-based. Replacing part of one declaration normally reindexes just that declaration. A structural change can reindex the file. A syntactically incomplete edit still publishes a new source version. A request holds an immutable copy of the selection. Call `current` before applying a result. The analyzer retains a bounded number of selections with their semantic results and reuses them by exact declarations and resolved dependencies. It does not infer a machine proof.
 
@@ -639,7 +700,7 @@ Generation numbers apply only within this process and client. Send zero on a fre
 
 ## Local identities and sealed records
 
-A seal block gives a set of definitions joint access to the representation of its records. Code outside that block can name a type, pass whole values, move owners and use the functions provided by the block. It cannot construct the record or inspect or modify a field. Generic bodies keep the access of the defining block when specialized. A separate block has no access to the first. A `private fn` inside a seal can only be called by functions within that block. Other functions may be called through normal name resolution. The implementation and its dependencies must uphold their own invariants.
+A seal block gives a set of definitions joint access to the representation of its records. Code outside that block can name a type, pass whole values, move owners and use the functions provided by the block. It cannot construct the record or inspect or modify a field. Generic bodies keep the access of the defining block when specialized. A separate block has no access to the first. Only code in the defining seal can name a `private fn` in a call or a [function value](#function-values). Other functions may be called through normal name resolution. The implementation and its dependencies must uphold their own invariants.
 
 A generative function in the block returns one of its sealed records with its first type parameter as a direct type argument. Each local introduction supplies a fresh type for this parameter. The caller can use the name in the remaining type arguments and for the rest of the current block.
 
@@ -659,7 +720,9 @@ Ordinary sealed records do not admit construction by zero initialization. The co
 
 The [scheduler](programs/queue.pel) uses typed handles around a circular list. The [archive](programs/archive.pel) transfers nested buffers between distinct stores, using two optional typed handles per ticket. Specialization can duplicate otherwise similar helpers for distinct brands. The editor selects an entire seal as one source item and preserves the enclosing braces. Edits inside it or changes to an identity binder can rebuild the complete selection. The block's members are still separate declarations and may occupy separate machine objects. The runtime ABI and receiver are unchanged. The source checks do not prove a representation invariant or establish a machine claim.
 
-The optional `--share-brands` mode first checks the complete program with distinct brands, including provenance and loans. If there are multiple brand sites, it then rebuilds the graph using a common type index only for these phantom identities. Other type arguments remain distinct. The second graph also undergoes ordinary checks and drives code generation and reports. This can avoid duplicate specializations at the expense of an extra frontend pass. A rejection during the first pass is final. When identities have been combined, editing a selected body triggers both complete checks again. No machine equivalence between these modes has been proved.
+The optional `--share-brands` mode first checks the complete program with distinct brands, including provenance and loans. A rejection during this pass is final. If a runtime function value selects a target whose type arguments contain a local brand, the program keeps its distinct brands. This keeps the sets of possible calls and returned loan sources separate.
+
+Otherwise, when there are multiple brand sites, the compiler rebuilds the graph using a common type index only for these phantom identities. Other type arguments remain distinct. The second graph also undergoes ordinary checks and drives code generation and reports. This can avoid duplicate specializations at the expense of an extra frontend pass. When identities have been combined, editing a selected body triggers both complete checks again. No machine equivalence between these modes has been proved.
 
 ## Selecting a project from the command line
 

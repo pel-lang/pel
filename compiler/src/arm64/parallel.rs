@@ -37,7 +37,7 @@ pub(super) fn start(name: &str, worker: Worker<'_>) -> Body {
     b
 }
 
-pub(super) fn join(name: &str, first: Worker<'_>, second: Worker<'_>) -> Body {
+pub(super) fn join(name: &str, first: Worker<'_>, second: Worker<'_>, io: bool) -> Body {
     let mut b = Body::new(name, false);
     let left: Vec<_> = (0..first.words).map(|_| b.argument()).collect();
     let right = (0..second.words).map(|_| b.argument()).collect();
@@ -56,12 +56,20 @@ pub(super) fn join(name: &str, first: Worker<'_>, second: Worker<'_>) -> Body {
     let lost = b.block();
     b.end(Exit::If(Test(Cc::Ne, error, Num(0)), fallback, run));
     b.at = fallback;
-    let status = b.invoke(first.name, left);
-    b.store(context, 0, 8, status);
-    b.end(Exit::Jump(run));
+    if io {
+        b.end(Exit::Return(vec![error]));
+    } else {
+        let status = b.invoke(first.name, left);
+        b.store(context, 0, 8, status);
+        b.end(Exit::Jump(run));
+    }
     b.at = run;
     let other = b.invoke(second.name, right);
-    b.end(Exit::If(Test(Cc::Eq, error, Num(0)), wait, done));
+    if io {
+        b.end(Exit::Jump(wait));
+    } else {
+        b.end(Exit::If(Test(Cc::Eq, error, Num(0)), wait, done));
+    }
     b.at = wait;
     let handle = b.load(thread, 0, 8);
     let joined = b.invoke("pthread_join", vec![handle, Num(0)]);

@@ -38,15 +38,49 @@ proof
   unfold_at inside [veil_self]; assumption
 qed
 
+theorem grants_restored: !R W X Y lo a b. grants R W X Y lo a ==>
+  grants (off_stack R a b) (off_stack W a b) X Y lo b
+proof
+  intro; unfold_at h1 [grants_def]; unfold [grants_def, off_stack_def]
+  have rd "!x. R x ==> X x" { assumption }
+  have wr "!x. W x ==> Y x" { assumption }
+  have old "!x. R x \/ W x ==> ~under_sp lo a x" { assumption }
+  split { intro; apply rd; assumption }; split { intro; apply wr; assumption }
+  intro1; intro1; intro1
+  have area "under_sp lo b x" { assumption }; unfold_at area [under_sp_def]
+  have either "R x /\ ~(a <= x /\ x < b) \/ W x /\ ~(a <= x /\ x < b)" { assumption }
+  have before "x < a"
+    { by_cases "x < a" { assumption }
+      { have gone "a <= x /\ x < b" { split >> arith }; cases either >> absurd } }
+  have safe "~under_sp lo a x" { apply old; cases either >> { { left; assumption } | { right; assumption } } }
+  apply safe; unfold [under_sp_def]; split >> assumption
+qed
+
+theorem protected_late: !n b top q f R W (r:num -> num) z c p h nf vf P.
+  f p = Subsp n ==> WADD p 4 = q ==> r 31 = top ==> top = b + n ==> top < WORD ==> 0 < n ==>
+  permits R b n ==> permits W b n ==> ordinary b n h ==>
+  (!m. framed (byte_in b n) h m ==>
+    returns (hushed f) R W (Mach (UPDATE r 31 b) z c q m nf vf)
+      (\t. calms (byte_in b n) f R W t P)) ==>
+  returns (hushed f) (off_stack R b top) (off_stack W b top) (Mach r z c p h nf vf)
+    (\t. calms (byte_in b n) f (off_stack R b top) (off_stack W b top) t P)
+proof
+  intro; apply leave
+  have go_ "calms (byte_in b n) f (off_stack R b (r 31)) (off_stack W b (r 31)) (Mach r z c p h nf vf) P"
+    { apply protected_lower "n" "b" "q" >> { assumption | arith } }
+  unfold_at go_ [h3]; assumption
+qed
+
 theorem protected_raise: !n b q f R W (r:num -> num) z c p h nf vf P.
   f p = Addsp n ==> WADD p 4 = q ==> r 31 = b ==> b + n < WORD ==> 0 < n ==>
-  returns (hushed f) no_place no_place (Mach (UPDATE r 31 (b + n)) z c q h nf vf)
-    (\t. calms (byte_in b n) f no_place no_place t P) ==>
+  returns (hushed f) (off_stack R b (b + n)) (off_stack W b (b + n)) (Mach (UPDATE r 31 (b + n)) z c q h nf vf)
+    (\t. calms (byte_in b n) f (off_stack R b (b + n)) (off_stack W b (b + n)) t P) ==>
   returns (hushed f) R W (Mach r z c p h nf vf) (\t. calms (byte_in b n) f R W t P)
 proof
   intro; apply leave
-  apply calms_climb "n" "b + n" "q" { assumption } { apply wadd_small >> arith } { arith } { assumption }
+  apply calms_climb_with "off_stack R b (b + n)" "off_stack W b (b + n)" "n" "b + n" "q" { assumption } { apply wadd_small >> arith } { arith } { assumption }
     { intro; unfold [byte_in_def]; split >> arith } { assumption }
+    { intro; apply grants_restored; unfold_at h7 [h3]; assumption }
   apply calms_lift; assumption
 qed
 

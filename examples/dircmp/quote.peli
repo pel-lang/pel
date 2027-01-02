@@ -1,0 +1,8 @@
+spec fn needs_escape(byte: usize) -> bool {
+    byte < 32 || byte == 37 || byte > 126
+}
+
+fn quote(c: usize) -> bool
+    stack 0
+    requires c <= 255
+    ensures result == needs_escape(c);

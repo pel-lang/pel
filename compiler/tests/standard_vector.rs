@@ -89,26 +89,32 @@ fn run_native(module: &str, entry: &str) {
     std::fs::create_dir(&dir).unwrap();
     let object = dir.join("vector.o");
     let executable = dir.join("vector");
-    run(Command::new(env!("CARGO_BIN_EXE_pel-compiler"))
-        .args([
-            "object",
-            "--select",
-            module,
-            entry,
-            "--hooks",
-            "--ranges",
-            "../lib/vector.pel",
-        ])
-        .arg(format!("tests/{module}.pel"))
-        .arg("-o")
-        .arg(&object));
-    run(Command::new("cc")
-        .arg("-std=c11")
-        .arg(format!("tests/{module}.c"))
-        .arg(&object)
-        .arg("-o")
-        .arg(&executable));
-    run(&mut Command::new(&executable));
+    for ordinary in [false, true] {
+        let mut compiler = Command::new(env!("CARGO_BIN_EXE_pel-compiler"));
+        compiler.arg("object");
+        if ordinary {
+            compiler.arg("--without-search");
+        }
+        run(compiler
+            .args([
+                "--select",
+                module,
+                entry,
+                "--hooks",
+                "--ranges",
+                "../lib/vector.pel",
+            ])
+            .arg(format!("tests/{module}.pel"))
+            .arg("-o")
+            .arg(&object));
+        run(Command::new("cc")
+            .arg("-std=c11")
+            .arg(format!("tests/{module}.c"))
+            .arg(&object)
+            .arg("-o")
+            .arg(&executable));
+        run(&mut Command::new(&executable));
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -122,4 +128,10 @@ fn nested_vectors_survive_growth_removal_and_failed_allocations() {
 #[test]
 fn owned_buffers_survive_transfers_and_recursive_tree_cleanup() {
     run_native("owned_elements", "owned_elements");
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn reuse_releases_owned_elements_and_keeps_capacity() {
+    run_native("reuse", "exercise");
 }

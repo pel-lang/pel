@@ -144,9 +144,13 @@ def stage(tool, path, entry, system, out, report):
 
 
 def publish(output, target, binary, data):
+    publish_bytes(output, target, binary, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode())
+
+
+def publish_bytes(output, target, binary, data):
     with tempfile.TemporaryDirectory(dir=target.parent) as report_dir:
-        pending = Path(report_dir) / "report.json"
-        pending.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        pending = Path(report_dir) / "report"
+        pending.write_bytes(data)
         pending.chmod(0o600)
         os.link(binary, output)
         try:

@@ -1,0 +1,61 @@
+use io: IO_BLOCK, TOO_LARGE, write_all;
+
+const HEX: &[u8] = "0123456789ABCDEF";
+
+struct Output {
+    data: Buffer[u8],
+    used: usize,
+    zero: bool,
+}
+
+fn output(zero: bool) -> (Output, error) with alloc {
+    return (Output { data: allocate[u8](IO_BLOCK)?, used: 0, zero: zero }, 0);
+}
+
+fn flush(out: &mut Output) -> error with io {
+    write_all(1, out.data[..out.used])?;
+    out.used = 0;
+    return 0;
+}
+
+fn quote(c: u8) -> bool {
+    return c < 32 || c == 37 || c > 126;
+}
+
+fn escapes(name: &[u8]) -> usize {
+    let mut count = 0;
+    for i in 0..name.len() {
+        if quote(name[i]) { count = count + 1; }
+    }
+    return count;
+}
+
+fn field(out: &mut Output, name: &[u8], separator: u8) -> error with io {
+    let mut width = name.len() + 1;
+    if !out.zero { width = width + 2 * escapes(name); }
+    if width > out.data.len() { return TOO_LARGE; }
+    if out.data.len() - out.used < width { flush(out)?; }
+    let mut at = out.used;
+    for i in 0..name.len() {
+        let c = name[i];
+        if !out.zero && quote(c) {
+            out.data[at] = 37;
+            out.data[at + 1] = HEX[c >> 4];
+            out.data[at + 2] = HEX[c & 15];
+            at = at + 3;
+        } else {
+            out.data[at] = c;
+            at = at + 1;
+        }
+    }
+    if out.zero { out.data[at] = 0; }
+    else { out.data[at] = separator; }
+    out.used = at + 1;
+    return 0;
+}
+
+fn row(out: &mut Output, status: &[u8], old: &[u8], new: &[u8]) -> error with io {
+    field(out, status, 9)?;
+    field(out, old, 9)?;
+    return field(out, new, 10);
+}

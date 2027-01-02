@@ -1,0 +1,6 @@
+fn compact(bytes: &mut [u8], start: usize, count: usize) -> usize
+    stack 0
+    requires start <= bytes.len(), count <= bytes.len() - start
+    ensures result == count,
+        forall j in 0..count: bytes[j] == old(bytes[start + j]),
+        forall j in count..bytes.len(): bytes[j] == old(bytes[j]);

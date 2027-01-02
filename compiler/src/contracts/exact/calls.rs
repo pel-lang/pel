@@ -2,9 +2,16 @@ use super::{Checks, Expr, Output, Path, Result, LIMIT, UNSUPPORTED};
 use crate::ir::{Actual, End, Graph, Op, Step, WORD};
 use crate::tree::{Binary, Type};
 
-pub(super) fn run(g: &Graph, functions: &[Graph], entry: Path, out: &mut Output) -> Result<()> {
+pub(super) fn run(
+    g: &Graph,
+    functions: &[Graph],
+    entry: Path,
+    out: &mut Output,
+    outputs: &[(usize, Expr)],
+) -> Result<()> {
     let mut walk = Walk {
         functions,
+        outputs,
         remaining: 128,
         stack: Vec::new(),
     };
@@ -14,12 +21,14 @@ pub(super) fn run(g: &Graph, functions: &[Graph], entry: Path, out: &mut Output)
 
 struct Walk<'a> {
     functions: &'a [Graph],
+    outputs: &'a [(usize, Expr)],
     remaining: usize,
     stack: Vec<super::bounds::Site>,
 }
 
 struct Exit {
     guard: Option<Expr>,
+    slots: Vec<Option<Expr>>,
     value: Option<Expr>,
     status: Option<Expr>,
 }
@@ -38,7 +47,9 @@ impl Walk<'_> {
         let target = self.functions.get(*id).ok_or(UNSUPPORTED)?;
         let sig = &target.sig;
         if !(target.exact_signature(out.checks.is_none())
-            || out.checks.is_none() && target.signed_signature())
+            || out.checks.is_none()
+                && (target.signed_signature()
+                    || (target.record_signature() && sig.output.is_none())))
             || target.require_plain_image().is_err()
             || target.contract.selected.is_some()
             || !target.iterations.is_empty()
@@ -53,14 +64,27 @@ impl Walk<'_> {
         }
         let mut entry = Path::new(target);
         entry.guard = path.guard.clone();
-        for (i, arg) in args.iter().enumerate() {
-            let Actual::Value(v) = arg else {
-                return Err(UNSUPPORTED);
+        let mut edits = Vec::new();
+        for (i, &arg) in args.iter().enumerate() {
+            let input = match arg {
+                Actual::Value(v)
+                    if !sig.by_address[i] && !matches!(sig.inputs[i], Type::View(_, true)) =>
+                {
+                    path.get(v)?
+                }
+                Actual::Edit(p) if sig.by_address[i] && sig.inputs[i].number() => {
+                    if edits.iter().any(|&(_, prior)| prior == p) {
+                        return Err(UNSUPPORTED);
+                    }
+                    edits.push((i, p));
+                    path.slots
+                        .get(p)
+                        .and_then(Clone::clone)
+                        .ok_or(UNSUPPORTED)?
+                }
+                _ => return Err(UNSUPPORTED),
             };
-            if matches!(sig.inputs[i], Type::View(_, true)) {
-                return Err(UNSUPPORTED);
-            }
-            entry.slots[i] = Some(path.get(*v)?);
+            entry.slots[i] = Some(input);
         }
         let mut continuations = Vec::new();
         self.stack.push((at.0, at.1, *id));
@@ -69,6 +93,9 @@ impl Walk<'_> {
         for done in returned {
             let mut next = path.clone();
             next.guard = done.guard;
+            for &(i, p) in &edits {
+                next.slots[p] = Some(done.slots[i].clone().ok_or(UNSUPPORTED)?);
+            }
             if let Some(slot) = step.value {
                 next.values[slot] = done.value;
             }
@@ -99,10 +126,11 @@ impl Walk<'_> {
                 }
                 return Ok(());
             }
-            path.returns(out, value, status)
+            path.returns(out, value, status, self.outputs)
         } else {
             exits.push(Exit {
                 guard: path.guard,
+                slots: path.slots,
                 value,
                 status,
             });

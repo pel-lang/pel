@@ -156,11 +156,11 @@ impl ResultType {
     pub fn value(self) -> Option<Type> {
         match self {
             Self::Value(t) | Self::Fallible(t) => Some(t),
-            Self::Status => None,
+            Self::Void | Self::Status => None,
         }
     }
     pub fn fails(self) -> bool {
-        !matches!(self, Self::Value(_))
+        matches!(self, Self::Fallible(_) | Self::Status)
     }
 }
 
@@ -243,6 +243,7 @@ pub enum Op {
     Adopt(Slot),
     Resize(Slot, Value),
     Move(Slot, Slot),
+    Take(Slot, Slot),
     Drop(Slot),
     Release(Slot),
     Len(Value),
@@ -344,8 +345,15 @@ pub(crate) struct InputCheck {
     pub exit: Label,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Structure {
+    pub joins: std::collections::BTreeMap<Label, Option<Label>>,
+    pub loops: std::collections::BTreeMap<Label, Option<Label>>,
+}
+
 #[derive(Debug)]
 pub struct Graph {
+    pub(crate) structure: Structure,
     pub(crate) workers: Option<[usize; 2]>,
     pub(crate) uses_parallel: bool,
     pub(crate) short_circuits: std::collections::BTreeMap<Label, (Binary, Slot)>,
@@ -372,6 +380,7 @@ pub struct Graph {
 pub struct Module {
     pub graphs: Vec<Graph>,
     pub memory: crate::storage::Memory,
+    pub(crate) specializations: std::collections::BTreeMap<usize, Vec<Type>>,
 }
 
 impl Graph {
@@ -382,6 +391,10 @@ impl Graph {
 
     pub fn parallel_workers(&self) -> Option<[usize; 2]> {
         self.workers
+    }
+
+    pub fn parallel_io(&self) -> bool {
+        self.workers.is_some() && self.sig.effects == Effects::Io
     }
 
     pub fn require_plain_image(&self) -> Result<(), String> {
@@ -450,6 +463,7 @@ impl Graph {
         let numeric = |ty: Type| ty == WORD || narrow && ty.number() && (signed || !ty.signed());
         self.interface.is_none()
             && sig.effects == Effects::Pure
+            && sig.result != ResultType::Void
             && sig.result.value().is_none_or(numeric)
             && sig.output.is_none()
             && sig.cleanup.is_none()
@@ -474,48 +488,58 @@ impl Graph {
     pub(crate) fn record_signature(&self) -> bool {
         let sig = &self.sig;
         let numeric = |ty| matches!(ty,Type::Number(unit) if unit.unsigned());
-        let record_argument = sig
+        let writes = sig.by_address.contains(&true);
+        let aggregate = sig
             .parameters
             .iter()
-            .any(|p| matches!(p.ty, Type::Record(..)));
+            .any(|p| matches!(p.ty, Type::Record(..) | Type::ScalarRef(..)));
         self.interface.is_none()
             && self.contract.selected.is_none()
             && !sig.public
             && sig.effects == Effects::Pure
             && sig.cleanup.is_none()
             && self.cleanup.is_empty()
-            && !sig.by_address.contains(&true)
             && sig
                 .inputs
                 .iter()
                 .all(|&t| numeric(t) || matches!(t, Type::View(u, false) if u.unsigned()))
-            && sig
-                .parameters
-                .iter()
-                .all(|p| !matches!(p.ty, Type::Record(_, crate::tree::Mode::Unique)))
             && match &sig.output {
                 Some(layout) => {
-                    sig.result == ResultType::Value(layout.ty)
+                    !writes
+                        && sig.result == ResultType::Value(layout.ty)
                         && matches!(layout.ty, Type::Record(..))
                         && !layout.leaves.is_empty()
                         && layout.leaves.iter().all(|p| numeric(p.ty))
                 }
-                None => record_argument && sig.result == ResultType::Value(WORD),
+                None => {
+                    aggregate
+                        && matches!(
+                            sig.result,
+                            ResultType::Value(WORD)
+                                | ResultType::Status
+                                | ResultType::Fallible(WORD)
+                        )
+                }
             }
     }
 
     pub fn retained_entry(&self) -> Option<String> {
         if self.interface.is_none()
             && self.sig.effects == Effects::Pure
-            && (self.sig.result == ResultType::Value(Type::Bool) || self.record_signature())
+            && (self.sig.result == ResultType::Value(Type::Bool)
+                || self.exact_signature(true)
+                || self.record_signature())
         {
             return self.local_label();
         }
         self.local_entry()
     }
 
-    fn local_label(&self) -> Option<String> {
-        if self.sig.public || self.symbol() == "pel_local.main" || self.contract.selected.is_some()
+    pub fn local_label(&self) -> Option<String> {
+        if self.interface.is_some()
+            || self.sig.public
+            || self.symbol() == "pel_local.main"
+            || self.contract.selected.is_some()
         {
             return None;
         }
@@ -561,6 +585,23 @@ impl Graph {
 }
 
 impl Module {
+    pub fn local_instance(&self, id: usize) -> Option<(&str, String)> {
+        let name = self.graphs.get(id)?.symbol().strip_prefix("pel_local.")?;
+        let Some((base, _)) = name.split_once('.') else {
+            return Some((name, String::new()));
+        };
+        let arguments = self.specializations.get(&id)?;
+        let mut suffix = String::from("[");
+        for (i, ty) in arguments.iter().enumerate() {
+            if i > 0 {
+                suffix.push(',');
+            }
+            suffix.push_str(ty.scalar_unit()?.scalar_name()?);
+        }
+        suffix.push(']');
+        Some((base, suffix))
+    }
+
     pub fn reachable(&self, entry: Option<usize>) -> Vec<bool> {
         let Some(root) = entry else {
             return vec![true; self.graphs.len()];

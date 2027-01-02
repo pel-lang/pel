@@ -1,8 +1,8 @@
 use super::{paths, Available, Word, AVAILABLE};
 use crate::arm64::machine::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Cell {
     address: Word,
     width: usize,
@@ -151,6 +151,83 @@ impl Memory {
     }
 }
 
+struct Joins {
+    incoming: Vec<usize>,
+    repeated: Vec<bool>,
+}
+
+fn entries(body: &Body, stable: &[bool], joins: &Joins) -> Option<Vec<Option<Vec<Cell>>>> {
+    let mut entry = vec![None; body.blocks.len()];
+    entry[0] = Some(Vec::<Cell>::new());
+    let mut work = VecDeque::from([0]);
+    let mut active = vec![false; body.blocks.len()];
+    let mut budget = 16_384usize;
+    while let Some(i) = work.pop_front() {
+        active[i] = false;
+        let block = &body.blocks[i];
+        budget = budget.checked_sub(1 + block.ops.len())?;
+        let mut cells = entry[i].clone()?;
+        let mut mem = Memory::default();
+        for op in &block.ops {
+            match *op {
+                Inst::Call(..) => cells.clear(),
+                Inst::Store(addr, w, _) => {
+                    if cells.is_empty() {
+                        continue;
+                    }
+                    let address = mem.address(addr, stable);
+                    cells.retain(|c| address.as_ref().is_some_and(|a| c.disjoint(a, w)));
+                }
+                Inst::Set(d, e) => {
+                    cells.retain(|c| {
+                        !c.address.terms.contains_key(&d) && c.value != Expr::Copy(Var(d))
+                    });
+                    let Expr::Load(addr, width @ (1 | 2 | 4 | 8)) = e else {
+                        continue;
+                    };
+                    if !joins.repeated[d] || !stable[d] || cells.len() >= AVAILABLE {
+                        continue;
+                    }
+                    let Some(address) = mem.address(addr, stable) else {
+                        continue;
+                    };
+                    if !address.terms.contains_key(&d)
+                        && !cells
+                            .iter()
+                            .any(|c| c.address == address && c.width == width)
+                    {
+                        cells.push(Cell {
+                            address,
+                            width,
+                            value: Expr::Copy(Var(d)),
+                        });
+                    }
+                }
+            }
+        }
+        for target in block.end.targets() {
+            if let Some(old) = &mut entry[target] {
+                let before = old.len();
+                old.retain(|c| cells.contains(c));
+                if before == old.len() {
+                    continue;
+                }
+            } else {
+                entry[target] = Some(cells.clone());
+            }
+            if !std::mem::replace(&mut active[target], true) {
+                work.push_back(target);
+            }
+        }
+    }
+    for (state, &incoming) in entry.iter_mut().zip(&joins.incoming) {
+        if incoming <= 1 {
+            *state = None;
+        }
+    }
+    Some(entry)
+}
+
 pub(in crate::arm64) fn forward(body: &Body) -> Option<(Body, BTreeSet<(Label, Reg)>)> {
     if !body.blocks.iter().any(|b| {
         b.ops
@@ -159,10 +236,68 @@ pub(in crate::arm64) fn forward(body: &Body) -> Option<(Body, BTreeSet<(Label, R
     }) {
         return None;
     }
+    rewrite(body, None)
+}
+
+pub(in crate::arm64) fn joined(body: &Body) -> Option<(Body, BTreeSet<(Label, Reg)>)> {
+    if body.blocks.len() > 384
+        || body.registers > 2048
+        || !body.blocks.iter().any(|b| matches!(b.end, Exit::If(..)))
+    {
+        return None;
+    }
+    let mut seen = vec![Vec::<(Label, Address, usize, Reg)>::new(); body.registers];
+    let mut incoming = vec![0; body.blocks.len()];
+    let mut repeated = vec![false; body.registers];
+    let mut budget = 1536usize;
+    for i in body.order() {
+        let b = &body.blocks[i];
+        budget = budget.checked_sub(b.ops.len())?;
+        for target in b.end.targets() {
+            incoming[target] += 1;
+        }
+        for op in &b.ops {
+            let Inst::Set(d, Expr::Load(addr, width)) = *op else {
+                continue;
+            };
+            let (Offset(Var(base), _) | Index(Var(base), _, _)) = addr else {
+                continue;
+            };
+            let prior = &mut seen[base];
+            if let Some(&(j, _, _, r)) = prior.iter().find(|&&(_, a, w, _)| addr == a && width == w)
+            {
+                if j != i {
+                    repeated[r] = true;
+                    repeated[d] = true;
+                }
+            } else if prior.len() < AVAILABLE {
+                prior.push((i, addr, width, d));
+            }
+        }
+    }
+    if !repeated.contains(&true) || !incoming.iter().any(|&n| n > 1) {
+        return None;
+    }
+    rewrite(body, Some(Joins { incoming, repeated }))
+}
+
+fn rewrite(body: &Body, joins: Option<Joins>) -> Option<(Body, BTreeSet<(Label, Reg)>)> {
     let mut removed = BTreeSet::new();
+    let mut merged = None;
     let proposal = paths(
         body,
         |state: &mut Memory, label, block, stable| {
+            if let Some(plan) = &joins {
+                if label == 0 {
+                    merged = entries(body, stable, plan);
+                }
+                if let Some(cells) = merged.as_mut().and_then(|v| v[label].take()) {
+                    state.cells = cells;
+                }
+                if state.cells.is_empty() && state.aliases.is_empty() {
+                    return false;
+                }
+            }
             let before = removed.len();
             for op in &mut block.ops {
                 if let Some(dst) = state.update(op, stable) {
@@ -180,6 +315,85 @@ pub(in crate::arm64) fn forward(body: &Body) -> Option<(Body, BTreeSet<(Label, R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_requires_the_same_read_on_every_path() {
+        let mut b = Body::new("field", false);
+        let base = b.argument();
+        let other = b.argument();
+        let first = b.load(base, 8, 4);
+        let change = b.block();
+        let done = b.block();
+        b.end(Exit::If(Test(Cc::Eq, first, Num(0)), change, done));
+        b.at = change;
+        b.store(base, 0, 8, Num(3));
+        b.end(Exit::Jump(done));
+        b.at = done;
+        let later = b.load(base, 8, 4);
+        b.end(Exit::Return(vec![later]));
+        assert!(forward(&b).is_none());
+        let (trial, removed) = joined(&b).unwrap();
+        assert_eq!(removed, BTreeSet::from([(done, 3)]));
+        assert_eq!(trial.blocks[done].end, Exit::Return(vec![first]));
+        for barrier in [
+            Inst::Store(Offset(base, 7), 2, Num(9)),
+            Inst::Store(Offset(other, 0), 1, Num(2)),
+            Inst::Store(Offset(Stack(0), 0), 8, Num(3)),
+            Inst::Call("edit".into(), vec![base], vec![], 1, None),
+            Inst::Set(0, Expr::Copy(other)),
+            Inst::Set(2, Expr::Copy(Num(0))),
+        ] {
+            let mut changed = b.clone();
+            changed.blocks[change].ops[0] = barrier;
+            assert!(joined(&changed).is_none());
+        }
+        let read = b.blocks[0].ops.pop().unwrap();
+        b.blocks[0].end = Exit::If(Test(Cc::Eq, other, Num(0)), change, done);
+        b.blocks[change].ops.push(read);
+        assert!(joined(&b).is_none());
+    }
+
+    #[test]
+    fn a_backedge_can_revoke_an_indexed_read() {
+        let mut b = Body::new("loop", false);
+        let base = b.argument();
+        let index = b.argument();
+        let n = b.argument();
+        let address = Index(base, index, 2);
+        let first = b.value(Expr::Load(address, 4));
+        let head = b.block();
+        let step = b.block();
+        let done = b.block();
+        b.end(Exit::Jump(head));
+        b.at = head;
+        b.end(Exit::If(Test(Cc::Eq, n, Num(0)), done, step));
+        b.at = step;
+        b.set(2, Expr::Math(Alu::Sub, n, Num(1)));
+        b.end(Exit::Jump(head));
+        b.at = done;
+        let last = b.value(Expr::Load(address, 4));
+        b.end(Exit::Return(vec![first, last]));
+        let dead = b.block();
+        b.blocks[dead]
+            .ops
+            .push(Inst::Set(50, Expr::Load(Offset(Var(51), 0), 4)));
+        let (trial, removed) = joined(&b).unwrap();
+        assert_eq!(removed, BTreeSet::from([(done, 4)]));
+        assert_eq!(trial.blocks[done].end, Exit::Return(vec![first; 2]));
+        for op in [
+            Inst::Set(1, Expr::Math(Alu::Add, index, Num(1))),
+            Inst::Store(address, 4, Num(7)),
+            Inst::Call("change".into(), vec![base], vec![], 1, None),
+        ] {
+            let mut changed = b.clone();
+            changed.blocks[step].ops.push(op);
+            assert!(joined(&changed).is_none());
+        }
+        for (addr, width) in [(address, 2), (Index(base, index, 1), 4)] {
+            b.blocks[done].ops[0] = Inst::Set(4, Expr::Load(addr, width));
+            assert!(joined(&b).is_none());
+        }
+    }
 
     #[test]
     fn overlapping_and_unknown_writes_kill_prior_reads() {

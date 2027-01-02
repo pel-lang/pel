@@ -12,7 +12,7 @@ fn record_event(a: &mut Audit, event: usize) -> error {
 }
 
 seal {
-    struct Permit {
+    affine struct Permit {
         payload: Buffer[u8],
     }
 

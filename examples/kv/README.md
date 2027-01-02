@@ -1,7 +1,7 @@
 # A small persistent RESP2 server
 
 Run from the directory containing `examples`, with Pel on your path.
-The server takes one snapshot path. It opens the file or creates an
+Run `kv SNAPSHOT [IDLE_MS]`. The server opens the file or creates an
 empty snapshot, listens on `127.0.0.1` with an OS-assigned port and prints
 the decimal port followed by a newline. Keep the file in a trusted local
 directory and run only one server per path.
@@ -85,19 +85,36 @@ writable and continues serving other clients. It resumes at the first
 unsent byte. After the reply it checks for another buffered request
 before reading again.
 
-Commands run one at a time against the shared store. Requests on one
-connection keep their order. Requests from different clients can
-interleave, even within a pipeline. A GET reply keeps the value it
-read if another client changes the key before the reply finishes.
-Snapshot publication is synchronous and can delay all clients.
+A write pauses its connection until the snapshot is ready. The server
+queues at most one change per client and publishes one change at a time.
+While a worker copies and writes the next snapshot, the event loop
+answers PING and GET from other clients. Reads see the last committed
+map. Once the worker finishes, the server installs the new map before
+sending a success reply. A failed write leaves the old map in place.
+
+Requests on one connection keep their order. Requests from different
+clients can interleave, even within a pipeline. A GET reply keeps the
+value it read if another client changes the key before the reply finishes.
+A long write can delay other writers. Each update creates a local pair
+of streams and starts a worker thread.
 
 When all slots are busy, new connections wait in the OS backlog until
-a slot opens. A full backlog can prevent a connection. Use trusted local
-clients only. Idle clients can hold slots indefinitely. There is no
-authentication, encryption, timeout or file locking.
+a slot opens. A full backlog can prevent a connection. By default, idle
+clients can hold slots indefinitely. To reclaim a slot after 30 seconds
+without a read or write, run `"$work/kv" "$work/notes.db" 30000`.
+The optional limit is a decimal number of milliseconds from 1 to
+4,294,967,295.
+
+Each accepted connection starts with a full interval. A successful
+transfer resets it. An expired connection closes without a reply, even
+in the middle of a frame. The server suspends the timer while a change
+is queued or being written, then starts a fresh interval for the reply.
+A client can stay connected by sending a few bytes at a time. Use
+trusted local clients only. There is no authentication, encryption
+or file locking.
 
 From a source checkout, `python3 -IB core/tests/kv_clients.py -v` tests
-stalled readers and writers, slot reuse, failed updates and recovery
+stalled readers and writers, idle expiry, slot reuse and recovery
 in the default and `--without-search` builds.
 
 ## Snapshot behavior
@@ -110,10 +127,12 @@ Order is unspecified. Startup rejects truncation, duplicate keys, bad
 headers, oversized fields and trailing bytes. There is no checksum.
 
 For an update, `byte_map.visit` copies the live entries into a separate
-map. A second traversal writes the changed map through `publish_replace`.
-Only after publication does it replace the live map. This costs a full
-copy and rewrite per change. Both maps must fit in memory. A rejected
-write leaves the old map available. A missing-key delete skips the write.
+map. A second traversal borrows the temporary file and a buffer of up
+to 64 KiB together. The writer flushes the last block before `replace_with`
+publishes the snapshot. The live map changes only after publication.
+Each change costs a full copy and rewrite. Both maps must fit in memory.
+A failed write leaves the old map available. A missing-key delete skips
+the write.
 
 Creation uses a hard link. Replacement syncs and closes a temporary file
 before renaming it over the destination. Use a regular file on a local
@@ -150,7 +169,7 @@ open. To inspect the obligations first, run
 `pel goals examples/kv bulk_end --keep-call bulk_end`. It exits 1 while
 they are pending. In a source checkout, `python3 -IB core/tests/kv.py -v`
 runs the loopback tests in the default and `--without-search` builds
-and checks both linked helpers in separate builds.
+and checks the linked helpers in separate builds.
 
 ## Check a snapshot entry
 
@@ -178,6 +197,28 @@ This checks one entry's length fields and end offset. The caller still
 splits the key from the value and checks the file signature, entry count,
 duplicate keys and trailing bytes. Those checks, map updates and file
 operations remain outside the proof.
+
+## Check a partially received request
+
+One read can contain a complete request and the start of another.
+After replying, the server moves the remaining bytes to the front of
+the input buffer. The source and destination can overlap.
+
+Use the default executable and object from the snapshot check above.
+Compare the proposed effect with [the expected update](compact.peli).
+
+```sh
+pel define examples/kv compact --exact-result
+pel check examples/kv compact --exact-result --out "$work/compact-proof"
+pel verify "$work/compact-proof" examples/kv/compact.peli --object "$work/entry-objects/pel.program.o" \
+    --program "$work/kv-entry" --python
+```
+
+For every valid range, `compact` returns the number of bytes moved.
+Each byte in the prefix equals the corresponding source byte on entry.
+The suffix is unchanged, including when the count is zero. The caller
+must supply a valid offset and count. The proof leaves the choice of
+those bounds and the next socket read open.
 
 ## Check the command reader
 
@@ -244,3 +285,9 @@ assumes execution starts at the selected instructions with a readable
 slice and at least four bytes left at the given position. How the
 caller reaches this point, checks the command length and arity, and
 sends the reply remains open.
+
+## Export a snapshot
+
+Use [kv_dump](../kv_dump/README.md) to read an existing snapshot offline
+and write one binary-safe RESP2 `SET` request per key. It shares the
+server's snapshot reader and RESP encoder.

@@ -1,3 +1,4 @@
+import argparse
 from contextlib import ExitStack, closing, contextmanager
 import functools
 import json
@@ -12,7 +13,7 @@ import tempfile
 import time
 
 from activity import Activity
-from obligations import destination, identity, publish
+from obligations import destination, identity, publish, publish_bytes
 from switches import ROOT
 
 SYSTEM = "macos" if sys.platform == "darwin" else "linux"
@@ -44,7 +45,7 @@ def loop_guidance(name, args, kind):
     else:
         search = "To search the existing executable with a reviewed declaration, use pel sites FILE.peli --loops --program PATH"
     return (f"To check a separate entry in a new build, try {check}. "
-            f"Use --keep-call {name} with pel build as well. {search}")
+            f"Use --keep-call {shlex.quote(name)} with pel build as well. {search}")
 
 
 def symbol_issue(error, name, unit=None, args=None):
@@ -60,13 +61,53 @@ def symbol_issue(error, name, unit=None, args=None):
         if unit and "loop" in unit and args is not None:
             return f"{error}. {loop_guidance(name, args, unit['loop'])}"
         return (f"{error}. Try pel check with --expressions to check matching instruction ranges. "
-                f"To keep an out-of-line call, pass --keep-call {name} to both build and check")
+                f"To keep an out-of-line call, pass --keep-call {shlex.quote(name)} to both build and check")
     return str(error)
 
 
+SCALAR_ARGUMENTS = {
+    "bool": "bool", "u8": "8", "u16": "16", "u32": "32", "usize": "64",
+    "i8": "i8", "i16": "i16", "i32": "i32", "i64": "i64",
+}
+
+
+def canonical_name(name):
+    base, bracket, suffix = name.partition("[")
+    if not bracket or not suffix.endswith("]"):
+        return name
+    values = [value.strip(" \t") for value in suffix[:-1].split(",")]
+    if "." not in base:
+        if base.isidentifier() and all(t in SCALAR_ARGUMENTS or t == "u64" for t in values):
+            raise argparse.ArgumentTypeError(
+                f"select {name!r} by its defining module and original name, as in 'module.name[types]'"
+            )
+        return name
+    return base + "[" + ",".join("usize" if ty == "u64" else ty for ty in values) + "]"
+
+
 def function_name(name):
-    parts = name.split(".")
-    return len(parts) <= 2 and all(p.isascii() and p.isidentifier() for p in parts)
+    stem, bracket, arguments = name.partition("[")
+    parts = stem.split(".")
+    if len(parts) > 2 or not all(p.isascii() and p.isidentifier() for p in parts):
+        return False
+    if not bracket:
+        return True
+    return (len(parts) == 2 and arguments.endswith("]")
+            and all(word in SCALAR_ARGUMENTS for word in arguments[:-1].split(",")))
+
+
+def local_label(name, source):
+    if not name.startswith("pel_local.") or "." not in source or not function_name(source):
+        return None
+    base, *parts = name.removeprefix("pel_local.").split(".")
+    if not base.isascii() or not base.isidentifier():
+        return None
+    if "[" not in source:
+        return None if parts else f"pel_local_{base}"
+    types = source.partition("[")[2][:-1].split(",")
+    if parts != [SCALAR_ARGUMENTS[t] for t in types]:
+        return None
+    return f"pel_instance_{len(base)}_{base}_{'_'.join(parts)}"
 
 
 def checked_symbols(args):
@@ -91,7 +132,10 @@ def validate_options(args):
         raise Usage("a program with fn main() starts at main")
     common = {"work", "command", "file", "function", "link", "without_search", "keep_call"}
     allowed = {"build": {"system", "out", "obligations", "host", "objects", "watch"}, "run": {"args", "host"}, "check": {"types", "json"}}
-    if args.command == "check" and (args.component is not None or symbols):
+    keeping = getattr(args, "keep_proved", False)
+    if keeping:
+        allowed["check"] = {"keep_proved", "exact_result", "json", "python", "host", "out", "seconds"}
+    elif args.command == "check" and (args.component is not None or symbols):
         allowed["check"] = {"component", "json", "python", "watch", "host", "out", "seconds"}
         if symbols:
             allowed["check"].update(("exact_result", "requests"))
@@ -108,8 +152,13 @@ def validate_options(args):
     for key, value in vars(args).items():
         if key in common or key in allowed[args.command]:
             continue
-        if value or key in ("seconds", "find", "jobs") and value is not None:
+        explicit = key in ("seconds", "find", "jobs") and value is not None
+        if keeping:
+            explicit = key != "without" and type(value) in (int, str)
+        if value or explicit:
             flag = "--" if key == "args" else "--" + key.replace("_", "-")
+            if keeping:
+                raise Usage(f"cannot combine --keep-proved with {flag}")
             raise Usage(f"{flag} is unavailable for a program with fn main()")
 
 
@@ -131,15 +180,16 @@ def inventory(listing):
         kind, name, *extra = row.split("\t")
         if kind == "call":
             calls.append((name, extra[0]))
-        elif (kind == "parallel" and len(extra) == 2 and name in units
+        elif (kind in ("parallel", "parallel_io") and len(extra) == 2 and name in units
               and units[name]["kind"] == "body" and "parallel" not in units[name]):
             units[name]["parallel"] = extra
+            if kind == "parallel_io":
+                units[name]["parallel_io"] = True
         elif kind == "compose" and len(extra) == 3:
             compositions.append((name, *extra))
         elif (kind == "local" and name in units and units[name]["kind"] == "body"
-              and name.startswith("pel_local.") and "symbol" not in units[name] and len(extra) == 2
-              and function_name(extra[0]) and "." in extra[0] and extra[0] not in locals_seen
-              and extra[1] == name.replace(".", "_", 1) and extra[1].isascii() and extra[1].isidentifier()):
+              and "symbol" not in units[name] and len(extra) == 2 and extra[0] not in locals_seen
+              and extra[1] == local_label(name, extra[0])):
             locals_seen.add(extra[0])
             units[name].update(function=extra[0], symbol=extra[1])
         elif (kind == "entry" and name in units and units[name]["kind"] == "body"
@@ -229,11 +279,17 @@ def link(folder, output, *files):
 
 
 def output_paths(paths, originals, root, folder):
-    protect(paths, originals, root, (folder / "inputs").iterdir())
+    inputs = folder / "inputs"
+    roots = ()
+    if (inputs / "pel.paths").is_file():
+        entries = (folder / "module-roots").read_bytes().split(b"\0")
+        roots = tuple(Path(os.fsdecode(p)) for p in entries if p)
+    protect(paths, originals, root, inputs.iterdir(), roots)
 
 
-def protect(paths, originals, root, inputs):
+def protect(paths, originals, root, inputs, roots=()):
     modules = {p.name.casefold() for p in inputs}
+    modules.add("pel.paths")
     for name in tuple(modules):
         if name.endswith((".pel", ".peli")):
             stem = name.partition(".")[0]
@@ -246,7 +302,7 @@ def protect(paths, originals, root, inputs):
         if path.exists() and any(path.samefile(p) for p in [*originals, *outputs] if p.exists()):
             raise Usage(f"{path} is an input or another output")
         if path.name.casefold() in modules and any(
-            path.parent.samefile(parent) for parent in (root.parent, ROOT / "lib") if parent.exists()
+            path.parent.samefile(parent) for parent in (root.parent, *roots, ROOT / "lib") if parent.exists()
         ):
             raise Usage(f"{path} would replace or shadow a module")
         outputs.add(place)
@@ -335,19 +391,22 @@ def links(folder, pairs):
     return options, external, objects
 
 
-def request(process, op):
+def request(process, op, payload=None):
     process.stdin.write(op)
+    if payload is not None:
+        process.stdin.write(len(payload).to_bytes(8, "little"))
+        process.stdin.write(payload)
     process.stdin.flush()
     header = process.stdout.readline().split()
     allowed = {b"!": (b"same", b"dirty"), b"@": (b"paths",), b"%": (b"inputs",),
-               b"?": (b"units", b"built", b"error", b"same")}[op]
+               b"+": (b"proposal",), b"?": (b"units", b"built", b"error", b"same")}[op]
     if len(header) != 2 or header[0] not in allowed or not header[1].isdigit():
         raise Usage("the compiler stopped watching the program")
     kind, size = header[0], int(header[1])
     data = process.stdout.read(size)
     if len(data) != size:
         raise Usage("incomplete reply from the compiler")
-    return kind, data if op in (b"@", b"%") else data.decode()
+    return kind, data if op in (b"@", b"%", b"+") else data.decode()
 
 
 def poll(process):
@@ -445,6 +504,9 @@ class Generation:
     def object(self):
         return (self.folder / "unit.o").read_bytes()
 
+    def proposal(self, text):
+        return request(self.process, b"+", text.encode())[1] or None
+
     def selected(self, name):
         if "." in name:
             return next((unit for unit in self.exports.values() if unit.get("function") == name), {})
@@ -515,6 +577,8 @@ def generations(args, out=None, *, proposal=None, combined=False):
         names = (proposal,) if proposal else checked_symbols(args)
         for name in names:
             command.extend(["--claim-result" if args.exact_result else "--claim", name])
+        for pair in getattr(args, "specialize", ()):
+            command.extend(["--specialize", pair])
         for files in links:
             command.extend(files)
         if combined:
@@ -651,6 +715,44 @@ def hosts(folder, sources):
     return records, files
 
 
+def static_linux(args, source):
+    import program
+
+    fields = {"command", "work", "system", "file", "out", "static_linux"}
+    for key, value in vars(args).items():
+        if key not in fields and value:
+            flag = "--" + key.replace("_", "-")
+            raise Usage(f"build --static-linux takes a program and -o, omit {flag}")
+    if not main_source(source):
+        raise Usage("--static-linux needs a program with fn main()")
+    out = args.out or Path(args.file.stem)
+    model = args.static_linux
+    if model.suffix != ".pel" or model.name.casefold() == "system.pel":
+        raise Usage("choose a new .pel file for the Linux event model, distinct from system.pel")
+    if any(p.exists() or p.is_symlink() for p in (out, model)):
+        raise Usage("choose new paths for the Linux executable and its event model")
+    try:
+        output, target = destination(out), destination(model)
+        if output == target:
+            raise Usage("choose distinct paths for the executable and the event model")
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir=output.parent) as build:
+            folder = Path(tmp)
+            subprocess.run([compiler(), "static-linux", args.file, ROOT / "lib", folder], input=source, check=True)
+            output_paths([out, model], [args.file], args.file, folder)
+            size = int((folder / "size").read_text())
+            route = folder / "events.pel"
+            binary = Path(build) / "program"
+            program.build(route, "start", "linux", binary, {"room": size})
+            publish_bytes(output, target, binary, route.read_bytes())
+    except ValueError as e:
+        raise Usage(str(e)) from None
+    check = shlex.join(["pel", "check", str(model), "start", "--process", "--prefixes", "--program", str(out)])
+    print(f"wrote {out} and {model}")
+    print("Review the generated event model. The translation from the application is open.")
+    print(f"Check the Linux entry and request prefixes with {check}")
+    return 0
+
+
 def application(args, source):
     validate_options(args)
     system = getattr(args, "system", SYSTEM)
@@ -709,7 +811,9 @@ def application(args, source):
                     "open": ["function_behavior", "memory_and_effects", "calls", "runtime", "linkage", "program_behavior"],
                 }
                 if any("parallel" in unit for unit in units.values()):
-                    report["open"].extend(["thread_lifetimes", "memory_visibility", "thread_runtime"])
+                    report["open"].extend(["thread_lifetimes", "memory_visibility", "thread_runtime", "thread_scheduling"])
+                if any(unit.get("parallel_io") for unit in units.values()):
+                    report["open"].extend(["concurrent_io", "host_thread_safety"])
                 with keep_objects(args.objects, objects):
                     publish(output, target_path, binary, report)
             print(f"wrote open machine obligations to {target_path}")

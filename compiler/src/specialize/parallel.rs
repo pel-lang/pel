@@ -105,11 +105,7 @@ impl Pairs {
                         "line {line}: parallel worker '{worker}' needs result type error"
                     ));
                 }
-                if task.effects == Effects::Io {
-                    return Err(format!(
-                        "line {line}: parallel worker '{worker}' has I/O effects"
-                    ));
-                }
+                f.effects = f.effects.max(task.effects);
                 if task.inputs.len() != count {
                     return Err(format!(
                         "line {line}: parallel worker '{worker}' expects {} arguments",
@@ -122,10 +118,12 @@ impl Pairs {
                         ty,
                         Type::Number(_)
                             | Type::Bool
+                            | Type::ScalarRef(..)
+                            | Type::Edit(_)
                             | Type::View(..)
                             | Type::Record(_, Mode::Shared | Mode::Unique)
                     ) {
-                        return Err(format!("line {line}: parallel workers take scalar arguments or borrow records and slices"));
+                        return Err(format!("line {line}: parallel workers take scalar values or borrow their arguments"));
                     }
                     let arg = format!("arg{}", f.inputs.len());
                     operands.push(Expr {

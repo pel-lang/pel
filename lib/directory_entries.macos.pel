@@ -1,0 +1,49 @@
+const O_DIRECTORY: u32 = 0x100000;
+const PATH_MAX: usize = 1024;
+const ENAMETOOLONG: usize = 63;
+const ATTR_CMN_NAME: u32 = 1;
+const ATTR_CMN_ERROR: u32 = 0x20000000;
+const ATTR_CMN_RETURNED_ATTRS: u32 = 0x80000000;
+
+struct Entry {
+    size: usize,
+    left: usize,
+    name: &[u8],
+}
+
+seal {
+    private unsafe extern "posix" fn getattrlistbulk(fd: u32, attrs: ptr &mut [u8], data: &mut [u8], options: usize) -> (u32, error) with io;
+
+    fn read_batch(fd: u32, data: &mut Buffer[u8]) -> (usize, error) with io {
+        if data.len() == 0 { fail 22; }
+        let mut attrs = local_array[u8](24);
+        attrs[0: le u16] = 5;
+        attrs[4: le u32] = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME;
+        return (getattrlistbulk(fd, attrs, data, 0)?, 0);
+    }
+}
+
+fn decode_entry(data: &[u8], count: usize) -> (Entry, error) {
+    if count == 0 || data.len() < 24 { fail 5; }
+    let size = data[0: le u32];
+    if size < 24 || size > data.len() { fail 5; }
+    let fields = data[4: le u32];
+    let mut reference = 24;
+    if (fields & ATTR_CMN_ERROR) != 0 {
+        if size < 28 { fail 5; }
+        let code = data[24: le u32];
+        if code != 0 { fail code; }
+        reference = 28;
+    }
+    if (fields & ATTR_CMN_NAME) == 0 || reference + 8 > size { fail 5; }
+    let offset = data[reference: le u32];
+    let length = data[reference + 4: le u32];
+    let start = reference + offset;
+    let end = start + length;
+    if offset < 8 || length < 2 || end > size || data[end - 1] != 0 { fail 5; }
+    let name = data[start..end - 1];
+    for i in 0..name.len() {
+        if name[i] == 0 || name[i] == 47 { fail 5; }
+    }
+    return (Entry { size: size, left: count - 1, name: name }, 0);
+}

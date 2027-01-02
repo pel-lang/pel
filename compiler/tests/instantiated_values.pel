@@ -1,0 +1,89 @@
+seal {
+    struct Peer[S] { slot: usize, generation: usize }
+
+    generative fn open[S](slot: usize) -> Peer[S] {
+        return Peer[S] { slot: slot, generation: 1 };
+    }
+
+    fn renew[S](peer: Peer[S]) -> Peer[S] {
+        return Peer[S] { slot: peer.slot, generation: peer.generation + 1 };
+    }
+
+    fn hash[S](peer: Peer[S]) -> usize {
+        return peer.slot * 31 + peer.generation;
+    }
+
+    fn position[S](peer: &Peer[S]) -> usize { return peer.slot; }
+
+    fn same[S](a: Peer[S], b: Peer[S]) -> bool {
+        return a.slot == b.slot && a.generation == b.generation;
+    }
+
+    private fn alternate[S](peer: Peer[S]) -> usize {
+        return peer.slot + peer.generation;
+    }
+
+    fn choose[S](other: bool) -> fn(Peer[S]) -> usize {
+        if other { return fn alternate[S]; }
+        return fn hash[S];
+    }
+}
+
+struct Index[T] { key: fn(T) -> usize, equal: fn(T, T) -> bool }
+struct Item[T] { value: T }
+struct Counter { count: usize }
+
+fn index[T](key: fn(T) -> usize, equal: fn(T, T) -> bool) -> Index[T] {
+    return Index[T] { key: key, equal: equal };
+}
+
+fn factory[S]() -> Index[Peer[S]] {
+    return index(fn hash[S], fn same[S]);
+}
+
+fn unwrap[T](value: Item[T]) -> T { return move(value.value); }
+fn replace[T](dst: &mut T, value: T) -> error { dst = move(value); return 0; }
+fn before[T](a: T, b: T) -> bool { return a < b; }
+fn inspect[T](x: T) -> usize { return x.count; }
+fn update[T](x: T) -> error { x.count = x.count + 1; return 0; }
+fn length[T](x: &T) -> usize { return x.len(); }
+fn identity[T](x: T) -> T { return move(x); }
+fn owns_storage[T]() -> bool { return needs_drop[T](); }
+
+fn main() -> error {
+    let a = brand A in open(2);
+    let b = brand B in open(7);
+    let first = index[Peer[A]](fn hash[A], fn same[A]);
+    let second = factory[B]();
+    let again = factory[A]();
+    if first.key(a) != 63 || second.key(b) != 218 || second.key(b) != hash[B](b) { return 1; }
+    if !first.equal(a, a) || !again.equal(a, a) || second.equal(b, renew[B](b)) { return 2; }
+    let key = choose[A](true);
+    if key(a) != 3 || choose[B](false)(b) != 218 { return 3; }
+    let mut item = Item[Peer[A]] { value: a };
+    let set = fn replace[Peer[A]];
+    set(item.value, renew[A](a))?;
+    let position_of = fn position[A];
+    if position_of(item.value) != 2 { return 4; }
+    let wrap = Item[Item[Peer[A]]] { value: item };
+    let load = fn unwrap[Peer[A]];
+    let outer = fn unwrap[Item[Peer[A]]];
+    if first.key(load(outer(wrap))) != 64 { return 5; }
+    let signed = fn before[i32];
+    let unsigned = fn before[u32];
+    if !signed(-1, 0) || unsigned(0xffffffff, 0) { return 6; }
+    let mut counter = Counter { count: 9 };
+    let read_count: fn(&Counter) -> usize = fn inspect[&Counter];
+    let increment: fn(&mut Counter) -> error = fn update[&mut Counter];
+    let keep = fn identity[fn(&Counter) -> usize];
+    let saved = keep(read_count);
+    increment(counter)?;
+    if saved(counter) != 10 { return 7; }
+    let size: fn(&[u8]) -> usize = fn length[Buffer[u8]];
+    if size("test") != 4 { return 8; }
+    let mut check = fn owns_storage[usize];
+    if check() { return 9; }
+    check = fn owns_storage[Buffer[u8]];
+    if !check() { return 10; }
+    return 0;
+}

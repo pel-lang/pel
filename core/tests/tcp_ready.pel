@@ -1,5 +1,7 @@
-use tcp: Peer, Server, serve_ipv4, server_port, peer_slot,
-    wait_ready, accept_ready, set_interest, receive_ready, send_ready, retire, WOULD_BLOCK;
+use tcp: Peer, Server, Stream, serve_ipv4, server_port, peer_slot,
+    wait_ready, wait_with, accept_ready, set_interest, receive_ready, send_ready, retire, WOULD_BLOCK,
+    local_pair, connect_ipv4, listen_ipv4, local_port, accept_stream, write_stream, shutdown_write,
+    shutdown_stream, read_stream;
 use io: write_all;
 
 const HERE: usize = 0x7f000001;
@@ -21,7 +23,7 @@ fn gate() -> error with io {
 
 fn next_peer[S](s: &mut Server[S]) -> (Peer[S], error) with io {
     let event = wait_ready(s)?;
-    if !event.listener { fail 1; }
+    if event.interrupted || !event.listener { fail 1; }
     return (accept_ready(s)?, 0);
 }
 
@@ -151,7 +153,7 @@ fn reject_stale[S](s: &mut Server[S], old: &Peer[S]) -> error with io {
 
 fn expect_write[S](s: &mut Server[S], peer: &Peer[S]) -> error with io {
     let event = wait_ready(s)?;
-    if event.listener || event.readable || !event.writable { return 1; }
+    if event.interrupted || event.listener || event.readable || !event.writable { return 1; }
     if peer_slot(peer) != peer_slot(event.peer) { return 1; }
     return 0;
 }
@@ -288,6 +290,156 @@ fn invalid() -> error with io {
     return 0;
 }
 
+fn octet(stream: &mut Stream, expected: u8) -> error with io {
+    let mut byte = local_array[u8](1);
+    if read_stream(stream, byte)? != 1 || byte[0] != expected { return 1; }
+    return 0;
+}
+
+fn ended(stream: &mut Stream) -> error with io {
+    let mut byte = local_array[u8](1);
+    if read_stream(stream, byte)? != 0 { return 1; }
+    return 0;
+}
+
+fn broken(stream: &mut Stream) -> error with io {
+    match try write_stream(stream, "late") {
+        ok { return 1; }
+        error(code) { if code != 32 { return code; } }
+    }
+    return 0;
+}
+
+fn exchange(first: &mut Stream, second: &mut Stream) -> error with io {
+    write_stream(first, "!\0")?;
+    shutdown_write(first)?;
+    octet(second, 33)?;
+    octet(second, 0)?;
+    ended(second)?;
+    write_stream(second, ".")?;
+    shutdown_write(second)?;
+    octet(first, 46)?;
+    ended(first)?;
+    broken(first)?;
+    return 0;
+}
+
+fn paired(abort: bool) -> error with io {
+    using pair = local_pair()?;
+    exchange(pair.first, pair.second)?;
+    if abort { fail 77; }
+    return 0;
+}
+
+fn cancel(sender: &mut Stream, receiver: &mut Stream) -> error with io {
+    write_stream(sender, "!?")?;
+    octet(receiver, 33)?;
+    shutdown_stream(receiver)?;
+    ended(sender)?;
+    broken(sender)?;
+    broken(receiver)?;
+    return 0;
+}
+
+fn stop_pairs() -> error with io {
+    using x = local_pair()?;
+    cancel(x.first, x.second)?;
+    using y = local_pair()?;
+    cancel(y.second, y.first)?;
+    using z = local_pair()?;
+    shutdown_write(z.first)?;
+    shutdown_stream(z.second)?;
+    ended(z.first)?;
+    broken(z.second)?;
+    using w = local_pair()?;
+    shutdown_write(w.first)?;
+    shutdown_stream(w.first)?;
+    ended(w.first)?;
+    broken(w.second)?;
+    return 0;
+}
+
+fn expect_interrupt[S](s: &mut Server[S], stream: &Stream) -> error with io {
+    let event = wait_with(s, stream)?;
+    if !event.interrupted || event.listener || event.readable || event.writable { return 1; }
+    reject_stale(s, event.peer)?;
+    return 0;
+}
+
+fn expect_writer[S](s: &mut Server[S], stream: &Stream, writer: &Peer[S]) -> error with io {
+    let event = wait_with(s, stream)?;
+    if event.interrupted || event.listener || event.readable || !event.writable { return 1; }
+    if peer_slot(event.peer) != peer_slot(writer) { return 1; }
+    return 0;
+}
+
+fn switch_streams() -> error with io {
+    using s = brand Group in serve_ipv4(HERE, 0, 4, 2)?;
+    using x = local_pair()?;
+    using y = local_pair()?;
+    let port = server_port(s)?;
+    using first = connect_ipv4(HERE, port)?;
+    write_stream(x.first, "x")?;
+    expect_interrupt(s, x.second)?;
+    let event = wait_with(s, y.second)?;
+    if event.interrupted || !event.listener { return 1; }
+    let a = accept_ready(s)?;
+    using second = connect_ipv4(HERE, port)?;
+    let b = next_peer(s)?;
+    set_interest(s, a, false, true)?;
+    set_interest(s, b, false, true)?;
+    expect_interrupt(s, x.second)?;
+    expect_writer(s, x.second, a)?;
+    set_interest(s, b, false, false)?;
+    expect_writer(s, y.second, a)?;
+    octet(x.second, 120)?;
+    write_stream(y.first, "yz")?;
+    expect_interrupt(s, y.second)?;
+    octet(y.second, 121)?;
+    expect_write(s, a)?;
+    expect_writer(s, x.second, a)?;
+    expect_interrupt(s, y.second)?;
+    octet(y.second, 122)?;
+    set_interest(s, a, false, false)?;
+    match try wait_ready(s) {
+        ok(unexpected) { return 1; }
+        error(code) { if code != 22 { return code; } }
+    }
+    shutdown_write(x.first)?;
+    expect_interrupt(s, x.second)?;
+    ended(x.second)?;
+    expect_interrupt(s, x.second)?;
+    return 0;
+}
+
+fn wake() -> error with io {
+    using s = brand Group in serve_ipv4(HERE, 0, 4, 1)?;
+    using listener = listen_ipv4(HERE, 0, 1)?;
+    signal(local_port(listener)?)?;
+    using stream = accept_stream(listener)?;
+    signal(server_port(s)?)?;
+    expect_interrupt(s, stream)?;
+    octet(stream, 120)?;
+    signal(1)?;
+    let connection = wait_with(s, stream)?;
+    if connection.interrupted || !connection.listener { return 1; }
+    let peer = accept_ready(s)?;
+    set_interest(s, peer, false, false)?;
+    signal(2)?;
+    expect_interrupt(s, stream)?;
+    octet(stream, 121)?;
+    signal(3)?;
+    expect_interrupt(s, stream)?;
+    ended(stream)?;
+    signal(4)?;
+    set_interest(s, peer, true, false)?;
+    let ready = wait_ready(s)?;
+    if ready.interrupted || ready.listener || !ready.readable { return 1; }
+    let mut byte = local_array[u8](1);
+    if receive_ready(s, peer, byte)? != 1 || send_ready(s, peer, byte)? != 1 { return 1; }
+    return 0;
+}
+
 fn main() -> error with io {
     let mut start = local_array[u8](3);
     let mut used = 0;
@@ -306,6 +458,25 @@ fn main() -> error with io {
     else if mode == 4 { saturated(count)?; }
     else if mode == 5 { duplex()?; }
     else if mode == 6 { invalid()?; }
+    else if mode == 7 {
+        for i in 0..count {
+            paired(false)?;
+            match try paired(true) {
+                ok { return 1; }
+                error(code) { if code != 77 { return code; } }
+            }
+        }
+    }
+    else if mode == 8 { switch_streams()?; }
+    else if mode == 9 { wake()?; }
+    else if mode == 10 {
+        for i in 0..count { stop_pairs()?; }
+        using listener = listen_ipv4(HERE, 0, 1)?;
+        using client = connect_ipv4(HERE, local_port(listener)?)?;
+        using peer = accept_stream(listener)?;
+        shutdown_stream(peer)?;
+        ended(client)?;
+    }
     else { return 1; }
     return 0;
 }

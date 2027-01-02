@@ -1,0 +1,54 @@
+use process: argument, argument_count;
+use io: write_all;
+use vector: items;
+use names: names, scan, sort, compare;
+use output: output, flush;
+use diff: report;
+
+const USAGE: &[u8] = "usage: dircmp [--all] [--fold] [--zero] [--] OLD NEW\n";
+
+fn usage() -> error with io {
+    write_all(2, USAGE)?;
+    return 22;
+}
+
+fn main() -> error with io {
+    let argc = argument_count();
+    let mut at = 0;
+    let mut all = false;
+    let mut fold = false;
+    let mut zero = false;
+    while at < argc {
+        let flag = argument(at)?;
+        if flag.len() == 0 || flag[0] != 45 { break; }
+        at = at + 1;
+        if compare(flag, "--") == 0 { break; }
+        if compare(flag, "--all") == 0 { all = true; }
+        else if compare(flag, "--fold") == 0 { fold = true; }
+        else if compare(flag, "--zero") == 0 { zero = true; }
+        else if argc == 1 && compare(flag, "--help") == 0 { return write_all(1, USAGE); }
+        else { return usage(); }
+    }
+    if argc - at != 2 { return usage(); }
+    let old = argument(at)?;
+    let new = argument(at + 1)?;
+    let mut list = names()?;
+    match try scan(list, old, false, fold) {
+        ok {}
+        error(code) {
+            write_all(2, "dircmp: cannot scan OLD directory\n")?;
+            return code;
+        }
+    }
+    match try scan(list, new, true, fold) {
+        ok {}
+        error(code) {
+            write_all(2, "dircmp: cannot scan NEW directory\n")?;
+            return code;
+        }
+    }
+    sort(list)?;
+    let mut out = output(zero)?;
+    report(out, items(list.bytes), items(list.entries), all)?;
+    return flush(out);
+}

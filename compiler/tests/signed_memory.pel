@@ -13,6 +13,16 @@ pub fn packed(data: &mut [u8], width: usize, at: usize, op: usize, value: i64) -
     return (access[i64](data, at, op, value)?, 0);
 }
 
+pub fn both_views(data: &[u16], i: usize) -> i64 {
+    let word = data[i];
+    let signed: i64 = word as i16;
+    return signed + (word as i64);
+}
+
+pub fn low_half(data: &[u8], at: usize) -> (i64, error) {
+    return (data[at: le u32] as i16, 0);
+}
+
 fn replace[T](data: &mut [T], i: usize, value: i64) -> (i64, error) {
     let mut saved = local_array[T](4);
     saved[i] = data[i];

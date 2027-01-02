@@ -17,7 +17,11 @@ pub(super) fn entries(
             continue;
         };
         let callee = &module.graphs[target];
-        if !live[target] || callee.input_checks.is_empty() || callee.contract.selected.is_some() {
+        if !live[target]
+            || callee.input_checks.is_empty()
+            || callee.contract.selected.is_some()
+            || (!callee.sig.public && callee.retained_entry().is_none())
+        {
             continue;
         }
         let worker = callee.body_symbol();

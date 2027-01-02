@@ -1,3 +1,4 @@
+use slice: equal;
 struct Row {
     start: usize,
     end: usize,
@@ -26,14 +27,6 @@ fn table() -> (Table, error) with alloc {
         rows: allocate[Row](0)?,
         count: 0,
     }, 0);
-}
-
-fn equal(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
-    for i in 0..a.len() {
-        if a[i] != b[i] { return false; }
-    }
-    return true;
 }
 
 fn link(slots: &mut [Slot], i: usize) -> error {

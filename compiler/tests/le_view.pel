@@ -1,5 +1,5 @@
 fn decode[T](data:&[u8])->(&[T],error) {
-    return (le_view[T](data)?,0);
+    return le_view[T](data);
 }
 
 pub fn observe(data:&[u8], start:usize, end:usize)->(usize,error) {

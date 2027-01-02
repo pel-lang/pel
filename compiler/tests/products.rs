@@ -105,11 +105,17 @@ fn type_layouts_avoid_crossing_fields() {
     );
     reject(
         "struct Foo {x:usize,y:usize} fn s()->Foo{return Foo{x:0};}",
-        "all fields",
+        "missing field 'Foo.y'",
     );
     reject(
         "struct Foo {x:usize} fn s()->Foo{return Foo{y:0};}",
-        "unknown field",
+        "unknown field 'Foo.y'",
+    );
+    reject(
+        "struct Row[T]{value:T, count:usize}
+         fn measure(row:Row[u8])->usize{return row.count;}
+         fn f()->usize{return measure(Row[u8]{count:1});}",
+        "missing field 'Row[u8].value'",
     );
     reject(
         "struct Foo {x:usize} pub fn s()->Foo{return Foo{x:1};}",

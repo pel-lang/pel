@@ -94,9 +94,10 @@ def limit_files():
 
 
 @contextmanager
-def running(tool, path, setup=None):
-    with subprocess.Popen([tool, path], cwd=path.parent, preexec_fn=setup,
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+def running(tool, path, setup=None, *, channel=subprocess.DEVNULL, idle_ms=None):
+    args = [tool, path] if idle_ms is None else [tool, path, str(idle_ms)]
+    with subprocess.Popen(args, cwd=path.parent, preexec_fn=setup,
+                          stdin=channel, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             if not select.select([child.stdout], [], [], 10)[0]:
                 raise AssertionError("No port announced within ten seconds")
@@ -306,6 +307,34 @@ class Kv(unittest.TestCase):
                                  OK + bulk(b"z") + bulk(b"y"))
                 self.assertEqual(contents(path), {b"a": b"z", b"b": b"y"})
 
+    def test_failure_after_one_complete_block(self):
+        def limited():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (65536 + 17, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
+
+        initial = snapshot([(b"k", b"old")])
+        too_much = request(b"SET", b"k", bytes(range(256)) * 512)
+        get = request(b"GET", b"k")
+        exact = b"x" * 65536
+        self.assertEqual(len(snapshot([(b"k", exact)])), 65536 + 17)
+        for tool in self.tools:
+            path = self.work / tool.name
+            path.write_bytes(initial)
+            with self.subTest(tool=tool.name), running(tool, path, limited) as port:
+                before = set(self.work.iterdir())
+                with connect(port) as peer:
+                    peer.sendall(too_much + get)
+                    first = FAILED + bulk(b"old")
+                    self.assertEqual(receive(peer, len(first)), first)
+                    self.assertEqual(path.read_bytes(), initial)
+                    self.assertEqual(set(self.work.iterdir()), before)
+                    peer.sendall(request(b"SET", b"k", exact) + get)
+                    peer.shutdown(socket.SHUT_WR)
+                    self.assertEqual(receive(peer), OK + bulk(exact))
+                self.assertEqual(contents(path), {b"k": exact})
+            with running(tool, path) as port:
+                self.assertEqual(exchange(port, get), bulk(exact))
+
     def test_unaligned_snapshot_entries(self):
         pairs = [(b"", b""), (b"x", b"ab"), (bytes(range(256)) * 4, bytes(range(256)) * 512),
                  (b"last", b"\xff\0")]
@@ -334,10 +363,12 @@ class Kv(unittest.TestCase):
         for tool in self.tools:
             path = self.work / tool.name
             with self.subTest(tool=tool.name):
-                for args in ([], [path, path]):
+                for args in ([], [path, path], [path, ""], [path, "0"], [path, "-1"], [path, "1s"],
+                             [path, "4294967296"], [path, "18446744073709551616"], [path, "1", "2"]):
                     result = subprocess.run([tool, *args], capture_output=True, timeout=5)
                     self.assertEqual((result.returncode, result.stdout, result.stderr),
-                                     (1, b"", b"usage: kv SNAPSHOT\n"))
+                                     (1, b"", b"usage: kv SNAPSHOT [IDLE_MS]\n"))
+                    self.assertFalse(path.exists())
                 result = subprocess.run([tool, self.work / "missing" / "store"], capture_output=True, timeout=5)
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (1, b"", b"kv: I/O or resource error 2\n"))
@@ -358,14 +389,19 @@ class Linked(unittest.TestCase):
         limit - start >= 2 && length > limit - start - 2 ==> result == 0,
         limit - start >= 2 && length <= limit - start - 2 ==> result == start + length + 2;
 """
-        self.check_helper("bulk_end", declaration, "start + length + 2", "start + length + 1")
+        self.check_helper("bulk_end", declaration, ("start + length + 2", "start + length + 1"))
 
     def test_entry_end(self):
         declaration = (PROJECT / "entry_end.peli").read_text()
-        self.check_helper("entry_end", declaration, "result.0 == pos + 8", "result.0 == pos + 7",
-                          exact=True)
+        self.check_helper("entry_end", declaration, ("result.0 == pos + 8", "result.0 == pos + 7"),
+                          ("result.1 == 1002", "result.1 == 0"), exact=True)
 
-    def check_helper(self, name, declaration, correct, wrong, *, exact=False):
+    def test_compact(self):
+        declaration = (PROJECT / "compact.peli").read_text()
+        self.check_helper("compact", declaration, ("old(bytes[start + j])", "old(bytes[j])"),
+                          ("old(bytes[j])", "0"), exact=True)
+
+    def check_helper(self, name, declaration, *changes, exact=False):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         work = Path(directory.name)
@@ -381,8 +417,14 @@ class Linked(unittest.TestCase):
         path = work / "state"
         path.write_bytes(snapshot([(b"x", b""), (b"", b"\xff")]))
         with running(program, path) as port:
-            query = request(b"PING", b"\0\r\n") + request(b"GET", b"")
-            self.assertEqual(exchange(port, query), bulk(b"\0\r\n") + bulk(b"\xff"))
+            body = b"\0\r\n" * 63
+            query = request(b"PING", body)
+            with connect(port) as peer:
+                peer.sendall(request(b"PING") + query[:-8])
+                self.assertEqual(receive(peer, len(PONG)), PONG)
+                peer.sendall(query[-8:] + request(b"GET", b""))
+                peer.shutdown(socket.SHUT_WR)
+                self.assertEqual(receive(peer), bulk(body) + bulk(b"\xff"))
 
         def report(*args, status=0):
             result = subprocess.run([PEL, *args, "--json"], cwd=work, capture_output=True, timeout=180)
@@ -396,16 +438,23 @@ class Linked(unittest.TestCase):
         self.assertFalse(checked.get("inlined"))
         obj = objects / "pel.program.o"
         args = ["verify", proof, expected, "--object", obj, "--program", program]
-        verified = report(*args)
+        verified = report(*args, "--python")
         self.assertTrue(verified["accepted"])
         receipt = verified["receipt"]
+        self.assertTrue(receipt["Python"])
         self.assertEqual(receipt["Symbol"], name)
         self.assertEqual(receipt["Linked"], hashlib.sha256(program.read_bytes()).hexdigest())
         self.assertEqual(receipt["Interface"], hashlib.sha256(expected.read_bytes()).hexdigest())
         self.assertEqual(verified["object"]["sha256"], hashlib.sha256(obj.read_bytes()).hexdigest())
-        changes = [(correct, wrong)]
-        if exact:
-            changes.append(("result.1 == 1002", "result.1 == 0"))
+        image = bytearray(program.read_bytes())
+        at = verified["program"]["at"]
+        self.assertEqual(image[at:at + receipt["Bytes"]], (proof / "body.bin").read_bytes())
+        image[at] ^= 1
+        changed = work / "changed"
+        changed.write_bytes(image)
+        refused = report(*args[:-1], changed, status=1)
+        self.assertFalse(refused["accepted"])
+        self.assertNotIn("receipt", refused)
         for good, bad in changes:
             self.assertIn(good, declaration)
             expected.write_text(declaration.replace(good, bad))

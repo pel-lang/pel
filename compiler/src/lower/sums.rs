@@ -264,16 +264,9 @@ impl Build<'_, '_> {
     ) -> Result<()> {
         let mut expr = x.clone();
         let mut status = false;
-        if let Kind::Call(f, _, _, q) = &mut expr.kind {
-            if matches!(
-                f.as_str(),
-                "allocate" | "resize" | "read" | "write" | "le_view"
-            ) {
+        if let Kind::Call(f, spec, _, q) = &mut expr.kind {
+            if let Some(result) = self.fallible_result(f, spec) {
                 *q = true;
-                status = f == "resize";
-            } else if let Some(id) = self.instances.get(f) {
-                let result = self.instances.signature(id).result;
-                *q |= result.fails();
                 status = result == ResultType::Status;
             }
         }

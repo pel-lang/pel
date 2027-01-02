@@ -95,11 +95,12 @@ def select(program, caller, helper, bundle=None):
                 return interval
         else:
             try:
-                instructions(interval.image, interval.entry, interval.callee)
+                steps = instructions(interval.image, interval.entry, interval.callee)
             except ValueError:
                 pass
             else:
-                return interval
+                if steps[interval.entry].op == "Subsp":
+                    return interval
     return Route.select(program, caller, helper)
 
 

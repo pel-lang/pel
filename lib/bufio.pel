@@ -1,4 +1,4 @@
-use io: MAX_BYTES, TOO_LARGE;
+use io: MAX_BYTES, TOO_LARGE, NO_PROGRESS;
 
 seal {
     struct Input {
@@ -45,5 +45,90 @@ seal {
         if n > room { fail 5; }
         b.end = b.end + n;
         return (n, 0);
+    }
+}
+
+seal {
+    struct Output {
+        storage: Buffer[u8],
+        first: usize,
+        end: usize,
+    }
+
+    fn output(capacity: usize) -> (Output, error) with alloc {
+        if capacity == 0 { fail 22; }
+        if capacity > MAX_BYTES { fail TOO_LARGE; }
+        return (Output { storage: allocate[u8](capacity)?, first: 0, end: 0 }, 0);
+    }
+
+    fn pending(b: &Output) -> &[u8] {
+        return b.storage[b.first..b.end];
+    }
+
+    private fn drain[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
+        sink: &mut T, data: &[u8]
+    ) -> (usize, error) with io {
+        let mut sent = 0;
+        while sent < data.len() {
+            let rest = data[sent..];
+            match try writer(sink, rest) {
+                ok(n) {
+                    if n == 0 || n > rest.len() { return (sent, NO_PROGRESS); }
+                    sent = sent + n;
+                }
+                error(n, code) {
+                    if n > rest.len() { return (sent, NO_PROGRESS); }
+                    return (sent + n, code);
+                }
+            }
+        }
+        return (sent, 0);
+    }
+
+    fn flush[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
+        b: &mut Output, sink: &mut T
+    ) -> error with io {
+        let mut status = 0;
+        match try drain[T, fn writer](sink, pending(b)) {
+            ok(n) { b.first = b.end; }
+            error(done, code) {
+                b.first = b.first + done;
+                status = code;
+            }
+        }
+        if b.first == b.end {
+            b.first = 0;
+            b.end = 0;
+        }
+        return status;
+    }
+
+    fn write_buffered[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
+        b: &mut Output, sink: &mut T, data: &[u8]
+    ) -> (usize, error) with io {
+        let mut accepted = 0;
+        while accepted < data.len() {
+            let mut count = data.len() - accepted;
+            if b.end == 0 && count > b.storage.len() {
+                match try drain[T, fn writer](sink, data[accepted..]) {
+                    ok(n) { return (data.len(), 0); }
+                    error(done, code) { return (accepted + done, code); }
+                }
+            }
+            let room = b.storage.len() - b.end;
+            if count > room { count = room; }
+            for i in 0..count {
+                b.storage[b.end + i] = data[accepted + i];
+            }
+            b.end = b.end + count;
+            accepted = accepted + count;
+            if accepted < data.len() {
+                match try flush[T, fn writer](b, sink) {
+                    ok {}
+                    error(code) { return (accepted, code); }
+                }
+            }
+        }
+        return (accepted, 0);
     }
 }

@@ -475,7 +475,12 @@ fn count(key: u8, data: &[u8]) -> usize
         dest = self.work / "ranges"
         chosen = self.pel("sites", self.claim, "--expressions", "--out", dest)
         mapping, = chosen["proposals"]
-        self.assertEqual(mapping["symbol"], "pel_local_make_index")
+        program = self.program.read_bytes()
+        helper = "pel_local_make_index"
+        owner = helper if helper in component.retained_names(program) else "pel_local_main"
+        self.assertEqual(mapping["symbol"], owner)
+        start, body = component.extract(program, owner, True)
+        self.assertLessEqual(mapping["offset"] + mapping["bytes"], len(body))
         site = dest / "0.json"
         self.assertEqual(json.loads(site.read_bytes()), mapping)
         at = ("--site", site)
@@ -483,7 +488,10 @@ fn count(key: u8, data: &[u8]) -> usize
         self.assertEqual(report["entry_status"], "assumed")
         self.assertEqual(report["program_status"], "open")
         receipt = report["component"]["receipt"]
-        self.assertEqual(receipt["Linked"], pin(self.program.read_bytes()))
+        self.assertEqual(receipt["Linked"], pin(program))
+        self.assertEqual(receipt["Symbol"], owner)
+        self.assertEqual(receipt["Image"], pin(body))
+        self.assertEqual(report["component"]["program"]["at"], start)
         verify = ("verify", self.package, self.claim, *at)
         self.assertEqual(self.pel(*verify, "--python")["receipt"], receipt)
         outputs = mapping["output"]
@@ -498,6 +506,17 @@ fn count(key: u8, data: &[u8]) -> usize
             report = self.pel("check", self.claim, *at, "--out", failed, status=1)
             self.assertFalse(report["component"]["accepted"])
             self.assertFalse(failed.exists())
+
+    def test_vector_loop_in_a_retained_helper(self):
+        source = ROOT / "examples/location"
+        self.program.unlink()
+        subprocess.run([ROOT / "bin/pel", "build", source, "--keep-call", "main.make_index", "-o", self.program],
+                       cwd=self.work, check=True, timeout=120)
+        claim = source / "reference/count.peli"
+        chosen = self.pel("sites", claim, "--expressions", "--out", self.work / "retained")
+        mapping, = chosen["proposals"]
+        self.assertEqual(mapping["symbol"], "pel_local_make_index")
+        self.assertEqual(mapping["program"], pin(self.program.read_bytes()))
 
     def test_one_statement_covers_every_selected_copy(self):
         self.claim.write_text(BITS)
@@ -739,6 +758,58 @@ fn count(key: u8, data: &[u8]) -> usize
         self.assertIn("untrusted contract.peli near line 6", refused["reason"])
         self.claim.write_text(saved)
         self.assertEqual(self.pel(*verify, "--python")["receipt"], receipt)
+
+    def test_inlined_search_delivers_its_result(self):
+        project = ROOT / "examples/location"
+        claim = project / "after.peli"
+        self.program.unlink()
+        subprocess.run([ROOT / "bin/pel", "build", project, "-o", self.program],
+                       cwd=self.work, check=True, timeout=90)
+        original = self.program.read_bytes()
+        proposed = self.work / "search"
+        self.pel("sites", project, "after", "--handoff", "--out", proposed)
+        self.assertEqual((proposed / "guide.peli").read_bytes(), claim.read_bytes())
+        guide = proposed / "guide.pel"
+        produce = ("check", claim, "--site", proposed / "0.json", "--guide", guide, "--out", self.package)
+        checked = self.pel(*produce)
+        self.assertTrue(checked["component"]["accepted"])
+
+        selected = self.work / "selected"
+        choice, = self.pel("sites", claim, "--loops", "--handoff", "--out", selected)["proposals"]
+        self.assertEqual(choice["program"], pin(original))
+        self.assertEqual(choice["symbol"], "pel_local_resolve")
+        handoff = choice["handoff"]
+        self.assertLess(handoff["offset"], choice["offset"])
+        site = selected / "0.json"
+        verify = ("verify", self.package, claim, "--site", site)
+        report = self.pel(*verify, "--python")
+        self.assertTrue(report["accepted"] and report["python"])
+        for row in checked, report:
+            self.assertEqual(row["site"], choice)
+            self.assertEqual(row["entry_status"], "assumed")
+            self.assertEqual(row["program_status"], "open")
+        receipt = report["receipt"]
+        self.assertEqual(receipt, checked["component"]["receipt"])
+        self.assertEqual(receipt["Predicate"], "delivered_site")
+        self.assertEqual(receipt["Linked"], pin(original))
+        start = report["program"]["at"]
+        self.assertEqual(receipt["Image"], pin(original[start:start + receipt["Bytes"]]))
+        self.assertEqual(self.program.read_bytes(), original)
+
+        changed = bytearray(original)
+        move = start + handoff["offset"]
+        self.assertEqual(changed[move] & 31, handoff["register"])
+        changed[move] ^= 1
+        self.program.write_bytes(changed)
+        site.write_text(json.dumps(choice | dict(program=pin(changed))))
+        refused = self.pel(*verify, status=1)
+        self.assertFalse(refused["accepted"])
+        self.assertIn("submitted image", refused["reason"])
+        failed = self.work / "failed"
+        wrong = self.pel("check", claim, "--site", site, "--guide", guide, "--out", failed, "--verbose", status=1)
+        self.assertFalse(wrong["component"]["accepted"])
+        self.assertIn("result_move_decoded", wrong["component"]["reason"])
+        self.assertFalse(failed.exists())
 
     def test_local_ordered_scan_uses_the_same_entry_as_define(self):
         project = self.work / "line starts"

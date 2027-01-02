@@ -1,0 +1,52 @@
+use byte_map: visit;
+use digits: format_uint;
+use io: write_all;
+use process: argument_count, argument;
+use resp: MAX_FRAME, text, bulk;
+use snapshot: Store, read_snapshot, INVALID_SNAPSHOT;
+
+fn emit(out: &mut Buffer[u8], key: &[u8], values: &[Buffer[u8]]) -> error with io {
+    let mut end = text(out, "*3\r\n")?;
+    end = end + bulk(out[end..], "SET")?;
+    end = end + bulk(out[end..], key)?;
+    end = end + bulk(out[end..], values[0])?;
+    return write_all(1, out[..end]);
+}
+
+fn dump(store: &Store) -> error with io {
+    let mut out = allocate[u8](MAX_FRAME)?;
+    return visit[Buffer[u8], Buffer[u8], fn emit](store.entries, out);
+}
+
+fn report(message: &[u8], code: usize) -> error with io {
+    let mut digits = local_array[u8](20);
+    let n = format_uint(digits, code, 10)?;
+    write_all(2, message)?;
+    write_all(2, " (error ")?;
+    write_all(2, digits[..n])?;
+    write_all(2, ")\n")?;
+    return code;
+}
+
+fn main() -> error with io {
+    if argument_count() != 1 {
+        write_all(2, "usage: kv_dump SNAPSHOT\n")?;
+        return 22;
+    }
+    let path = argument(0)?;
+    match try read_snapshot(path) {
+        ok(store) {
+            match try dump(store) {
+                ok { return 0; }
+                error(code) { return report("kv_dump: cannot write RESP stream", code); }
+            }
+        }
+        error(code) {
+            if code == INVALID_SNAPSHOT {
+                write_all(2, "kv_dump: invalid snapshot\n")?;
+                return code;
+            }
+            return report("kv_dump: cannot read snapshot", code);
+        }
+    }
+}

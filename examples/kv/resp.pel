@@ -27,6 +27,13 @@ struct Request {
     end: usize,
 }
 
+pub fn compact(bytes: &mut [u8], start: usize, count: usize) -> usize
+    requires start <= bytes.len(), count <= bytes.len() - start
+{
+    for i in 0..count { bytes[i] = bytes[start + i]; }
+    return count;
+}
+
 fn number(data: &[u8], pos: usize, marker: u8) -> (Number, error) {
     let pending = Number { value: 0, next: 0 };
     if pos == data.len() { return (pending, 0); }

@@ -1,10 +1,18 @@
 use super::*;
 use crate::layout::accepts;
 
+#[derive(Default)]
+struct CallInputs {
+    inputs: Vec<Actual>,
+    loans: Vec<(Slot, Mode)>,
+    captures: Vec<crate::regions::Capture>,
+}
+
 impl Build<'_, '_> {
     pub(super) fn groups(&mut self, base: &str, layout: &Layout, writable: bool) -> Result<()> {
         for (path, ty) in &layout.groups {
-            self.bind(&format!("{base}{path}"), *ty, writable, None)?;
+            let editable = writable && !matches!(ty, Type::Record(_, Mode::Shared));
+            self.bind(&format!("{base}{path}"), *ty, editable, None)?;
         }
         Ok(())
     }
@@ -12,7 +20,7 @@ impl Build<'_, '_> {
     fn by_value_type(&self, ty: Type) -> Type {
         match ty {
             Type::Record(id, Mode::Shared | Mode::Unique)
-                if self.memory.plain_record(id)
+                if self.memory.copyable_record(id)
                     || crate::parse::callable::is_function(&self.records[id]) =>
             {
                 Type::Record(id, Mode::Owned)
@@ -42,84 +50,160 @@ impl Build<'_, '_> {
             )));
         }
         self.need(sig.effects)?;
-        let mut inputs = Vec::new();
-        let mut loans = Vec::new();
-        let mut captures = Vec::new();
+        let mut call = CallInputs::default();
         for (x, layout) in args.iter().zip(&sig.parameters) {
-            match layout.ty {
-                Type::Buffer(_) => {
-                    let tmp = self.temporary();
-                    self.declaration(&tmp, false, Some(layout.ty), x)?;
-                    inputs.push(Actual::Transfer(self.slot(&tmp)?));
-                }
-                Type::Edit(u) => {
-                    let (p, unit) = self.buffer(x)?;
-                    if u != unit {
-                        return Err(self.error("wrong buffer element type"));
-                    }
-                    inputs.push(Actual::Edit(p));
-                    loans.push((p, Mode::Unique));
-                }
-                Type::Record(_, access) => {
-                    if (layout.leaves.iter().any(|v| v.ty.owned())
-                        || (access == Mode::Owned && self.instances.affine(layout.ty)))
-                        && x.path().is_some()
-                    {
-                        return Err(
-                            self.error("use move to transfer ownership of a named argument")
-                        );
-                    }
-                    let root = self.aggregate_place(x, layout.ty)?;
-                    if access != Mode::Owned {
-                        loans.push((root, access));
-                        if access == Mode::Shared {
-                            captures.extend(self.capture(root)?);
-                        }
-                    }
-                    let record = &self.graph.places[root];
-                    let actual = if access == Mode::Owned {
-                        self.by_value_type(record.ty)
-                    } else {
-                        record.ty
-                    };
-                    if !accepts(layout.ty, actual) {
-                        return Err(self.error(format!(
-                            "record type or access mode mismatch: expected {}, found {}",
-                            self.describe(layout.ty),
-                            self.describe(record.ty)
-                        )));
-                    }
-                    if access == Mode::Unique && !record.mutable {
-                        return Err(self.error("record is not editable"));
-                    }
-                    let base = record.name.clone();
-                    for leaf in &layout.leaves {
-                        let p = self.slot(&format!("{base}{}", leaf.path))?;
-                        let item = &self.graph.places[p];
-                        if leaf.ty.owned() {
-                            inputs.push(Actual::Transfer(p));
-                        } else if leaf.address {
-                            let exact = item.ty == leaf.ty
-                                || matches!((item.ty,leaf.ty),(Type::Buffer(x),Type::Edit(y)) if x==y);
-                            if !item.mutable || !exact {
-                                return Err(self.error(format!("cannot edit '{}'", item.name)));
-                            }
-                            inputs.push(Actual::Edit(p));
-                        } else {
-                            let value = self.load(p);
-                            inputs.push(Actual::Value(self.fit(value, leaf.ty)?));
-                        }
-                    }
-                }
-                ty => {
-                    let v = self.eval(x)?;
-                    inputs.push(Actual::Value(self.fit(v, ty)?));
-                }
+            self.argument(x, layout, &mut call)?;
+        }
+        self.loans_ready(&call.loans)?;
+        self.rights.call = call.captures;
+        Ok(call.inputs)
+    }
+
+    fn grouped_argument(
+        &mut self,
+        x: &Expr,
+        layout: &Layout,
+        id: usize,
+        mode: Mode,
+        call: &mut CallInputs,
+    ) -> Result<()> {
+        let record = &self.records[id];
+        let Kind::Record(ty, fields) = &x.kind else {
+            let root = self.place(x)?;
+            let place = &self.graph.places[root];
+            if !accepts(layout.ty, place.ty) {
+                return Err(self.error(self.mismatch(layout.ty, place.ty)));
+            }
+            if mode == Mode::Unique && !place.mutable {
+                return Err(self.error("record is not editable"));
+            }
+            let base = place.name.clone();
+            for ((field, _), part) in record.fields.iter().zip(layout.arguments()) {
+                let value = Expr {
+                    line: x.line,
+                    kind: Kind::Name(format!("{base}.{field}")),
+                };
+                self.argument(&value, part, call)?;
+            }
+            return Ok(());
+        };
+        self.inspect(*ty)?;
+        if *ty != Type::Record(id, Mode::Owned) {
+            return Err(self.error(self.mismatch(layout.ty, *ty)));
+        }
+        let mut named = BTreeMap::new();
+        for (name, value) in fields {
+            if named.insert(name, value).is_some() {
+                return Err(self.error(format!("repeated loan for '{}.{name}'", record.label())));
             }
         }
-        self.loans_ready(&loans)?;
-        self.rights.call = captures;
-        Ok(inputs)
+        for ((name, _), part) in record.fields.iter().zip(layout.arguments()) {
+            let Some(value) = named.remove(name) else {
+                return Err(self.error(format!("missing loan for '{}.{name}'", record.label())));
+            };
+            if value.path().is_none() {
+                return Err(self.error(format!(
+                    "a call loan needs a named binding or field for '{}.{name}'",
+                    record.label()
+                )));
+            }
+            self.argument(value, part, call)
+                .map_err(|why| format!("{why} for '{}.{name}'", record.label()))?;
+        }
+        if let Some(extra) = named.keys().next() {
+            return Err(self.error(format!("unknown field '{}.{extra}'", record.label())));
+        }
+        Ok(())
+    }
+
+    fn argument(&mut self, x: &Expr, layout: &Layout, call: &mut CallInputs) -> Result<()> {
+        if let Type::Record(id, mode) = layout.ty {
+            if self.records[id].groups_loans() {
+                return self.grouped_argument(x, layout, id, mode, call);
+            }
+        }
+        let CallInputs {
+            inputs,
+            loans,
+            captures,
+        } = call;
+        match layout.ty {
+            Type::Buffer(_) => {
+                let tmp = self.temporary();
+                self.declaration(&tmp, false, Some(layout.ty), x)?;
+                inputs.push(Actual::Transfer(self.slot(&tmp)?));
+            }
+            Type::ScalarRef(u, Mode::Unique) => {
+                let p = self.scalar_place(x, u)?;
+                inputs.push(Actual::Edit(p));
+                loans.push((p, Mode::Unique));
+            }
+            Type::ScalarRef(u, Mode::Shared) => {
+                let v = self.eval(x)?;
+                inputs.push(Actual::Value(self.fit(v, u.value_type())?));
+            }
+            Type::Edit(u) => {
+                let (p, unit) = self.buffer(x)?;
+                if u != unit {
+                    return Err(self.error(self.mismatch(layout.ty, self.graph.places[p].ty)));
+                }
+                inputs.push(Actual::Edit(p));
+                loans.push((p, Mode::Unique));
+            }
+            Type::Record(_, access) => {
+                if (layout.leaves.iter().any(|v| v.ty.owned())
+                    || (access == Mode::Owned && self.instances.affine(layout.ty)))
+                    && x.path().is_some()
+                {
+                    return Err(self.error("use move to transfer ownership of a named argument"));
+                }
+                let root = self.aggregate_place(x, layout.ty)?;
+                if access != Mode::Owned {
+                    loans.push((root, access));
+                    if access == Mode::Shared {
+                        captures.extend(self.capture(root)?);
+                    }
+                }
+                let record = &self.graph.places[root];
+                let actual = if access == Mode::Owned {
+                    self.by_value_type(record.ty)
+                } else {
+                    record.ty
+                };
+                if !accepts(layout.ty, actual) {
+                    return Err(self.error(format!(
+                        "record type or access mode mismatch: {}",
+                        self.mismatch(layout.ty, record.ty)
+                    )));
+                }
+                if access == Mode::Unique && !record.mutable {
+                    return Err(self.error("record is not editable"));
+                }
+                let base = record.name.clone();
+                for leaf in &layout.leaves {
+                    let p = self.slot(&format!("{base}{}", leaf.path))?;
+                    let item = &self.graph.places[p];
+                    if leaf.ty.owned() {
+                        inputs.push(Actual::Transfer(p));
+                    } else if leaf.address {
+                        let exact = item.ty == leaf.ty
+                            || matches!((item.ty,leaf.ty),(Type::Buffer(x),Type::Edit(y)) if x==y);
+                        if !item.mutable || !exact {
+                            return Err(self.error(format!("cannot edit '{}'", item.name)));
+                        }
+                        inputs.push(Actual::Edit(p));
+                    } else {
+                        let value = self.load(p);
+                        inputs.push(Actual::Value(self.fit(value, leaf.ty)?));
+                    }
+                }
+            }
+            ty => {
+                let v = self.eval(x)?;
+                inputs.push(Actual::Value(self.fit(v, ty)?));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn project_call(
@@ -158,8 +242,19 @@ impl Build<'_, '_> {
         };
         self.inspect(ty)?;
         let record = &self.records[id];
-        if record.fields.len() != fields.len() {
-            return Err(self.error(format!("expected all fields of '{}'", record.name)));
+        if record.groups_loans() {
+            return Err(self.error(format!(
+                "'{}' can only group loans at a call",
+                record.label()
+            )));
+        }
+        if fields.len() < record.fields.len() {
+            let (field, _) = record
+                .fields
+                .iter()
+                .find(|(name, _)| !fields.iter().any(|(key, _)| key == name))
+                .unwrap();
+            return Err(self.error(format!("missing field '{}.{field}'", record.label())));
         }
         let start = self.graph.places.len();
         let tmp = format!("$building{start}");
@@ -167,10 +262,10 @@ impl Build<'_, '_> {
         let mut used = BTreeSet::new();
         for (field, x) in fields {
             let Some((_, field_ty)) = record.fields.iter().find(|(k, _)| k == field) else {
-                return Err(self.error(format!("unknown field '{field}'")));
+                return Err(self.error(format!("unknown field '{}.{field}'", record.label())));
             };
             if !used.insert(field) {
-                return Err(self.error(format!("repeated field '{field}'")));
+                return Err(self.error(format!("repeated field '{}.{field}'", record.label())));
             }
             self.declaration(&format!("{tmp}.{field}"), writable, Some(*field_ty), x)?;
         }
@@ -221,8 +316,8 @@ impl Build<'_, '_> {
         let check = |ty| {
             if let Some(expected) = annotation.filter(|t| *t != ty) {
                 Err(format!(
-                    "line {line}: incompatible record or returned value type: expected {}, found {}",
-                    self.describe(expected), self.describe(ty)
+                    "line {line}: incompatible record or returned value type: {}",
+                    self.mismatch(expected, ty)
                 ))
             } else {
                 Ok(())
@@ -286,6 +381,59 @@ impl Build<'_, '_> {
         Ok(true)
     }
 
+    pub(super) fn take_place(
+        &mut self,
+        item: &Expr,
+        name: &str,
+        mutable: bool,
+        annotation: Option<Type>,
+    ) -> Result<()> {
+        let src = self.place(item)?;
+        let target = &self.graph.places[src];
+        if !target.mutable {
+            return Err(self.error("take requires a mutable place"));
+        }
+        let ty = match target.ty {
+            t if t.scalar() => {
+                let value = self.load(src);
+                let zero = self.raw(Op::Constant(0), t, None);
+                self.push(Op::Bind(src, zero), None, None);
+                return self.bind_value(name, mutable, annotation, value);
+            }
+            Type::Record(id, Mode::Owned | Mode::Unique) => {
+                if self.records[id].affine {
+                    return Err(self.error("cannot take an affine record"));
+                }
+                self.memory.row(id).map_err(|e| self.error(e))?;
+                Type::Record(id, Mode::Owned)
+            }
+            Type::Buffer(u) | Type::Edit(u) => Type::Buffer(u),
+            _ => return Err(self.error("cannot take a borrowed view")),
+        };
+        if annotation.is_some_and(|t| t != ty) {
+            return Err(self.error("different type for taken value"));
+        }
+        let layout = Layout::of(ty, self.records)?;
+        if layout.leaves.iter().any(|l| l.ty.owned()) {
+            self.need(Effects::Alloc)?;
+        }
+        let base = target.name.clone();
+        self.groups(name, &layout, mutable)?;
+        for leaf in &layout.leaves {
+            let from = self.slot(&format!("{base}{}", leaf.path))?;
+            let to = self.bind(&format!("{name}{}", leaf.path), leaf.ty, mutable, None)?;
+            if leaf.ty.owned() {
+                self.push(Op::Take(from, to), None, None);
+            } else {
+                let value = self.load(from);
+                self.push(Op::Bind(to, value), None, None);
+                let zero = self.raw(Op::Constant(0), leaf.ty, None);
+                self.push(Op::Bind(from, zero), None, None);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn assign(&mut self, dest: Slot, x: &Expr) -> Result<()> {
         let target = &self.graph.places[dest];
         if !target.mutable {
@@ -332,21 +480,10 @@ impl Build<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn publish(&mut self, args: &[Expr]) -> Result<()> {
-        let x = match (self.graph.sig.result, args) {
-            (ResultType::Value(_), [x]) => x,
-            (
-                ResultType::Fallible(_),
-                [x, Expr {
-                    kind: Kind::Number(0, Unit::WORD, _),
-                    ..
-                }],
-            ) => x,
-            _ => return Err(self.error("return a complete value on success or use fail")),
-        };
+    pub(super) fn publish(&mut self, value: &Expr) -> Result<()> {
         let layout = self.graph.sig.output.clone().unwrap();
         let name = self.temporary();
-        self.declaration(&name, false, Some(layout.ty), x)?;
+        self.declaration(&name, false, Some(layout.ty), value)?;
         let mut payload = Vec::new();
         for leaf in &layout.leaves {
             let p = self.slot(&format!("{name}{}", leaf.path))?;

@@ -9,7 +9,10 @@ fn loads(image: &Object, name: &str) -> usize {
         .0
         .iter()
         .map(|bytes| u32::from_le_bytes(*bytes))
-        .filter(|word| word & 0x3e40_0000 == 0x3840_0000)
+        .filter(|word| {
+            word & 0x3e40_0000 == 0x3840_0000
+                || matches!(word & 0xfec0_0000, 0x3880_0000 | 0x7880_0000 | 0xb880_0000)
+        })
         .count()
 }
 
@@ -106,6 +109,59 @@ int main(void) {
 }
 "#,
         );
+    }
+}
+
+#[test]
+fn a_checked_prefix_needs_a_positive_step_for_a_safe_index() {
+    let module = build(
+        r#"
+        pub fn previous(data:&[u8], end:usize, step:usize)->usize {
+            if end > data.len() { return 300; }
+            if step == 0 { return 301; }
+            if step > end { return 302; }
+            return data[end.wrapping_sub(step)];
+        }
+
+        pub fn from_end(data:&[u8], step:usize)->usize {
+            if step > data.len() { return 300; }
+            return data[data.len().wrapping_sub(step)];
+        }
+        "#,
+    )
+    .unwrap();
+    for linux in [false, true] {
+        let options = arm64::Options {
+            ranges: true,
+            linux,
+            ..Default::default()
+        };
+        let plain = arm64::compile_without_search(&module, &options).unwrap();
+        let selected = arm64::compile(&module, &options).unwrap();
+        support::function(&plain, "previous", true, &[]);
+        support::function(&selected, "previous", false, &[]);
+        for image in [plain, selected] {
+            support::function(&image, "from_end", true, &[]);
+            if linux == cfg!(target_os = "linux") {
+                support::run(
+                    &image,
+                    r#"
+W previous(const uint8_t *, W, W, W), from_end(const uint8_t *, W, W);
+int main(void) {
+    uint8_t bytes[] = {3, 5, 255};
+    for (W end=0; end<=4; ++end) for (W step=0; step<=4; ++step) {
+        W want = end>3 ? 300 : step==0 ? 301 : step>end ? 302 : bytes[end-step];
+        if (previous(bytes,3,end,step) != want) return 1;
+    }
+    if (from_end(bytes,3,3) != 3 || from_end(bytes,3,UINT64_MAX) != 300) return 2;
+    signal(SIGTRAP, trapped);
+    from_end(bytes,3,0);
+    return 3;
+}
+"#,
+                );
+            }
+        }
     }
 }
 

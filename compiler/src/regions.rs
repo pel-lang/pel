@@ -71,7 +71,7 @@ fn owners(g: &Graph) -> Result<Obligations, String> {
                 }
                 Ok(())
             };
-            if let Op::New(p) | Op::Adopt(p) | Op::Move(_, p) = step.op {
+            if let Op::New(p) | Op::Adopt(p) | Op::Move(_, p) | Op::Take(_, p) = step.op {
                 if !g.places[p].ty.owned()
                     || g.cleanup.get(&p) != Some(&head)
                     || head.is_some_and(|q| q >= p)
@@ -89,9 +89,11 @@ fn owners(g: &Graph) -> Result<Obligations, String> {
                         return Err("owner initialized twice".into());
                     }
                 }
-                Op::Move(p, q) => {
+                Op::Move(p, q) | Op::Take(p, q) => {
                     valid(*p)?;
-                    live.remove(*p);
+                    if matches!(step.op, Op::Move(..)) {
+                        live.remove(*p);
+                    }
                     if !live.insert(*q) {
                         return Err("owner initialized twice".into());
                     }
@@ -201,7 +203,7 @@ fn previous(step: &Step, g: &Graph, set: &mut Set) {
             set.remove(&Live::Name(*p));
             temp(set, g.places[*p].address.unwrap().0);
         }
-        Op::Resize(p, _) | Op::Move(p, _) | Op::Install(p, _) => address(set, *p),
+        Op::Resize(p, _) | Op::Move(p, _) | Op::Take(p, _) | Op::Install(p, _) => address(set, *p),
         Op::Load(p) if g.places[*p].parent.is_some() => {
             set.insert(Live::Name(*p));
         }
@@ -285,7 +287,7 @@ fn effects(module: &Module, g: &Graph, step: &Step) -> Vec<Use> {
     use Live::{Name, Temp};
     let view = |v: Value, write: bool| Use(Temp(v), if write { Write } else { Read });
     match &step.op {
-        Op::Resize(p, _) | Op::Move(p, _) | Op::Drop(p) | Op::Release(p) => {
+        Op::Resize(p, _) | Op::Move(p, _) | Op::Take(p, _) | Op::Drop(p) | Op::Release(p) => {
             vec![Use(Name(*p), Relocate)]
         }
         Op::Install(dest, src) => vec![Use(Name(*dest), Relocate), Use(Name(*src), Relocate)],

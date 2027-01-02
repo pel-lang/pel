@@ -9,7 +9,9 @@ fn emit(image: &mut Object) -> Emit<'_> {
         jumps: vec![],
         frame: Frame {
             homes: (0..8).map(|i| Some(Home::Cpu(i))).collect(),
+            live_after_extend: Default::default(),
             saved: vec![],
+            deferred: 0,
             outgoing: 0,
             bytes: 0,
         },
@@ -30,9 +32,10 @@ fn only_the_unchanged_register_can_reuse_a_literal_in_the_same_block() {
     };
     assert_eq!(reloads(|_| {}), 0);
     assert_eq!(reloads(|e| e.maths(3, Alu::Mul, Var(1), Var(2))), 0);
-    assert_eq!(reloads(|e| e.memory(false, 8, 1, 3, 0)), 0);
-    assert_eq!(reloads(|e| e.memory(true, 4, 2, 3, 0)), 0);
-    assert_eq!(reloads(|e| e.memory(true, 1, 1, 3, 0)), 4);
+    assert_eq!(reloads(|e| e.memory(Transfer::Store, 8, 1, 3, 0)), 0);
+    assert_eq!(reloads(|e| e.memory(Transfer::Load, 4, 2, 3, 0)), 0);
+    assert_eq!(reloads(|e| e.memory(Transfer::Load, 1, 1, 3, 0)), 4);
+    assert_eq!(reloads(|e| e.memory(Transfer::Signed, 2, 1, 3, 0)), 4);
     assert_eq!(reloads(|e| e.mov(1, 0)), 4);
     assert_eq!(reloads(|e| e.number(1, N ^ (1 << 48))), 4);
     assert_eq!(reloads(|e| e.state.enter(true, 1, false)), 4);
@@ -160,13 +163,13 @@ fn memory_keeps_stores_and_tracks_both_load_destinations() {
         Index(Var(2), Var(3), 0),
         1,
         1,
-        true
+        Transfer::Load
     )));
     assert!(!needs_compare(|out| out.access(
         Offset(Var(2), 0),
         8,
         4,
-        true
+        Transfer::Load
     )));
     let mut image = Object::default();
     let mut out = emit(&mut image);
@@ -280,8 +283,8 @@ fn only_direct_stack_indices_can_use_sp() {
         let address = Index(base, Var(1), shift);
         out.expr(3, Expr::Pointer(address));
         if shift == 3 {
-            out.access(address, 8, 2, true);
-            out.access(address, 8, 4, false);
+            out.access(address, 8, 2, Transfer::Load);
+            out.access(address, 8, 4, Transfer::Store);
         }
         image
             .text
@@ -360,12 +363,74 @@ fn signed_register_operations_and_masked_shift_immediates() {
 }
 
 #[test]
+fn signed_load_replaces_only_a_matching_extension() {
+    let mut image = Object::default();
+    let mut out = emit(&mut image);
+    for (addr, width, word) in [
+        (Offset(Var(3), 7), 1, 0x39801c62u32),
+        (Index(Var(3), Var(4), 1), 2, 0x78a47862),
+        (Index(Var(3), Var(4), 0), 2, 0x78a46862),
+        (Offset(Var(3), 3), 4, 0xb8803062),
+    ] {
+        out.image.text.clear();
+        out.sequence(&[
+            Inst::Set(5, Expr::Load(addr, width)),
+            Inst::Set(2, Expr::Extend(Var(5), width)),
+        ]);
+        assert_eq!(out.image.text, word.to_le_bytes());
+    }
+    for (search, source, width) in [(true, 5, 1), (true, 6, 2), (false, 5, 2)] {
+        out.search = search;
+        out.image.text.clear();
+        out.sequence(&[
+            Inst::Set(5, Expr::Load(Offset(Var(3), 0), 2)),
+            Inst::Set(2, Expr::Extend(Var(source), width)),
+        ]);
+        assert_eq!(out.image.text.len(), 8);
+    }
+    assert!(needs_compare(|out| out.sequence(&[
+        Inst::Set(5, Expr::Load(Offset(Var(3), 0), 2)),
+        Inst::Set(1, Expr::Extend(Var(5), 2)),
+    ])));
+}
+
+#[test]
+fn a_successor_can_still_need_the_unsigned_word() {
+    let mut body = Body::new("read", true);
+    let base = body.argument();
+    let index = body.argument();
+    let raw = body.value(Expr::Load(Index(base, index, 1), 2));
+    let signed = body.value(Expr::Extend(raw, 2));
+    let next = body.block();
+    body.end(Exit::Jump(next));
+    body.at = next;
+    for (returns, expected) in [(vec![signed], 0x78a07800), (vec![signed, raw], 0x78607800)] {
+        body.end(Exit::Return(returns));
+        let mut image = Object::default();
+        encode(
+            &mut image,
+            body.clone(),
+            Some(&Default::default()),
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(memory_instructions(&image.text), 1);
+        assert!(image
+            .text
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|&word| u32::from_le_bytes(word) & 0xffe0fc00 == expected));
+    }
+}
+
+#[test]
 fn memory_cost_counts_actual_pairs_indexed_accesses_and_spills() {
     let mut image = Object::default();
     let mut output = emit(&mut image);
-    output.memory(true, 1, 0, 3, 0);
-    output.memory(false, 8, 2, 4, 3);
-    output.access(Index(Var(2), Var(3), 2), 4, 1, true);
+    output.memory(Transfer::Load, 1, 0, 3, 0);
+    output.memory(Transfer::Store, 8, 2, 4, 3);
+    output.access(Index(Var(2), Var(3), 2), 4, 1, Transfer::Load);
     output.spill(0, 16);
     output.sequence(&[
         Inst::Store(Offset(Var(0), 0), 8, Var(1)),

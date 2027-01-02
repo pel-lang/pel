@@ -1,0 +1,48 @@
+use vector: Vector, vector, append, items, capacity, reserve, truncate, clear;
+
+unsafe extern "C" fn observe(count:usize) with io;
+
+struct Packet { header:usize, bytes:Buffer[u8] }
+struct Entry { packet:Packet }
+struct Pair { left:usize, right:usize }
+
+fn refill(data:&mut Vector[Pair], n:usize) -> error with alloc {
+    for i in 0..n { append(data, Pair{left:i, right:n-i})?; }
+    return 0;
+}
+
+pub fn exercise(n:usize, keep:usize) -> error with io {
+    let mut data=vector[Pair]()?;
+    reserve(data,n)?;
+    let cap=capacity(data);
+    for pass in 0..8 {
+        clear(data);
+        if items(data).len()!=0 || capacity(data)!=cap { return 1; }
+        refill(data,n)?;
+        truncate(data,keep);
+        for j in 0..items(data).len() {
+            if items(data)[j].left!=j || items(data)[j].right!=n-j { return 2; }
+        }
+    }
+    let mut rows=vector[Entry]()?;
+    reserve(rows,n)?;
+    let allocated=capacity(rows);
+    for i in 0..n {
+        let bytes=allocate[u8](i+1)?;
+        let row=Packet{header:i,bytes:move(bytes)};
+        append(rows, Entry{packet:move(row)})?;
+    }
+    let mut count=n;
+    if keep<n { count=keep; }
+    truncate(rows,keep);
+    observe(count);
+    if items(rows).len()!=count { return 3; }
+    for i in 0..count {
+        if items(rows)[i].packet.header!=i || items(rows)[i].packet.bytes.len()!=i+1 {return 4;}
+    }
+    clear(rows);
+    observe(0);
+    clear(rows);
+    if capacity(rows)!=allocated || items(rows).len()!=0 {return 5;}
+    return 0;
+}

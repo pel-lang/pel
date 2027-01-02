@@ -1,6 +1,6 @@
 # Writing a program
 
-A Pel program starts in `fn main() -> error`. Put this in `main.pel`.
+A Pel program starts in `main`. Put this in `main.pel`.
 
 ```pel
 use io: read_all, write_all;
@@ -24,6 +24,21 @@ pel build . -o echo_input
 and an error status. The `?` propagates a nonzero status and gives you the buffer
 on success. `write_all` borrows its bytes. Pel releases the buffer on either exit.
 A zero result from `main` gives the process exit code 0. An error gives exit code 1.
+
+A function that has nothing to return can omit the arrow. Use `return;`
+to leave early or let the function run to the end.
+
+```pel
+fn mark(bytes: &mut [u8]) {
+    if bytes.len() == 0 { return; }
+    bytes[0] = 1;
+}
+```
+
+Call it with `mark(bytes);`. Its function type is `fn(&mut [u8])`.
+You can also write `-> ()` for the empty result. A hosted `fn main()`
+exits with code 0 on normal completion. To propagate errors with `?`,
+declare an error result as in the first example.
 
 ## What was checked
 
@@ -65,6 +80,29 @@ A successful source check leaves the machine obligations open, including the
 behavior of any supplied object. To list those obligations, run
 `pel check . --json` separately with the same `--link` arguments.
 
+### Static Linux filters
+
+`pel build examples/squeeze --static-linux events.pel -o squeeze` produces a
+Linux AArch64 executable and a model of its visible effects. Choose two new
+paths. This target works on both supported hosts without a Linux linker.
+
+Start `fn main() -> error with io` with one `local_array[u8](N)` in a mutable
+binding. Write a filter using `read`, `write`, byte accesses, unsigned
+arithmetic and loops. Each unbounded loop must issue a system call on
+every path back to the top. Counted loops can process bytes between calls.
+
+Modules can supply nonrecursive helpers with scalar arguments and at most
+one byte slice. Supported scalars are `usize`, `u8` and `bool`. Error paths
+must propagate directly. This target has no allocator, host objects, thread
+runtime or command line. Some operations, including calls that could trap,
+need the hosted target. A build with an unsupported operation stops before
+creating either file.
+
+[Check the filter](../examples/squeeze/README.md#check-the-linux-executable)
+against a model you have reviewed. The check starts at the ELF entry and
+covers successive requests and the exit request on return. It leaves eventual
+termination and the translation from application to model open.
+
 ## Files and names
 
 A directory argument selects its `main.pel`. An explicit filename works too.
@@ -73,11 +111,25 @@ use a definition from `lines.pel`, or `use lines: reverse_lines as reverse;`
 to rename it locally. The compiler selects the entry and its dependencies.
 A local file and a standard library module cannot share an imported name.
 
+To share code between programs, put a `pel.paths` file beside each entry.
+For example, both `pack/main.pel` and `query/main.pel` can import
+`use codec: decode;` from `shared/codec.pel` when `pack/pel.paths` and
+`query/pel.paths` each contain this line.
+
+```text
+../shared
+```
+
+List one relative directory per line. Pel ignores blank lines and trims
+surrounding whitespace. A directory name can include spaces. The same
+directories apply to all imports in the program. Each imported module
+must have a unique source, regardless of directory order.
+
 If an implementation differs across targets, supply `lines.macos.pel` and
 `lines.linux.pel`. The import stays the same. Pick either a shared module
 or a target file for each system. Pel rejects an ambiguous choice. A
 separately compiled implementation on either target uses the same
-`lines.peli` declaration. The [file library](../lib/file.pel) gets its
+`lines.peli` declaration beside the source file. The [file library](../lib/file.pel) gets its
 [macOS](../lib/file_flags.macos.pel) and [Linux](../lib/file_flags.linux.pel)
 flags this way.
 
@@ -155,9 +207,10 @@ still take effect. You cannot replace storage while a live view depends on
 it. Affine records and records containing views do not support
 whole-record replacement.
 
-You can copy a plain record out of a borrow. All its fields must be
-numbers, booleans or other plain records. A plain record has no sealed
-or affine parts. Editing the copy leaves the original alone.
+You can copy a record out of a borrow if it contains only numbers,
+booleans and other such records. Each record must be open or a sealed
+`zero struct`, and none can be affine. Copying a sealed key preserves its
+type and keeps its fields private. Editing the copy leaves the original alone.
 
 ```pel
 struct Range { first: usize, last: usize }
@@ -175,9 +228,10 @@ A parameter of type `Range` receives a copy. A parameter of type
 Calling `move` on a borrowed record is always an error.
 
 A generic function gets a concrete implementation for each type it uses. Supply
-the type when constructing an empty vector. Calls such as `append(bytes, 3)?`
-infer the width of the literal from the other argument. The compiler still
-checks that the value fits. See [generic operations](../compiler/README.md#function-parameters-at-compile-time)
+the type when constructing an empty vector. Given a `Vector[u8]`, both
+`append(bytes, 3)?` and `append(bytes, n + 1)?` use `u8` as the element type.
+Pel evaluates the argument at its usual width and checks that the result
+fits before calling `append`. See [generic operations](../compiler/README.md#function-parameters-at-compile-time)
 for passing implementations to a generic function.
 
 ### Choosing a function at run time
@@ -197,9 +251,70 @@ fn update(current: usize, reading: usize, accept: bool) -> usize {
 ```
 
 The same value can be passed to a generic function or stored in a record.
-Pass any state the function needs as an argument. See
+For a generic target, supply all type arguments when taking its value.
+For example, `fn first[u16]` selects the `u16` instance of
+`fn first[T](a: T, b: T) -> T`.
+
+Inside a `seal`, you can pass a private function from that block as a
+callback. The recipient can invoke the callback while its name stays
+private. Pass any state the function needs as an argument. See
 [function values](../compiler/README.md#function-values) for access,
 effects and storage.
+
+### Borrowing several values in a callback
+
+A callback can borrow a limit and update a counter. Group the two
+loans in a record at the call site.
+
+```pel
+use byte_map: ByteMap, visit;
+
+struct Scan { limit: &usize, matches: &mut usize }
+
+fn count(scan: &mut Scan, key: &[u8], value: &[usize]) -> error {
+    if value[0] >= scan.limit {
+        scan.matches = scan.matches + 1;
+    }
+    return 0;
+}
+
+fn collect(table: &ByteMap[usize], limit: usize) -> (usize, error) with io {
+    let mut hits = 0;
+    visit[usize, Scan, fn count](table, Scan { limit: limit, matches: hits })?;
+    return (hits, 0);
+}
+```
+
+The call borrows `hits` for writing. Each assignment in `count` updates
+the original variable. The limit stays read-only.
+
+Use a named variable or field for each member of a group. You can combine
+loans of numbers, booleans, records, buffers and slices. The usual
+overlap rules apply to the entire call. A function can pass a group
+on by reference. You cannot store it, nest it or return it. Returning
+a slice from one of the borrowed buffers keeps that buffer borrowed.
+
+### Editing a value in place
+
+```pel
+fn bump(n: &mut u16) -> error {
+    n = n + 1;
+    return 0;
+}
+
+fn update(bins: &mut [u16], index: usize) -> error {
+    return bump(bins[index]);
+}
+```
+
+Pass a mutable variable, a field or an element of the exact type.
+An encoded byte field such as `bytes[i: le u16]` needs a separate read
+and write. Assignments completed before an error remain visible.
+
+A generic `&mut T` works for integers, booleans, records and owned
+buffers. For `T = Buffer[u8]`, the callback receives `&mut Buffer[u8]`
+and can resize it. A shared `&T` in that case gives a read-only `&[u8]`.
+Use `&mut [u8]` when only the bytes need to change.
 
 ### Signed and unsigned integers
 
@@ -257,20 +372,67 @@ elements. `pop(v)?` transfers the last element to the caller.
 An empty vector gives status 34. A failed `append(v, move(x))` leaves the vector
 unchanged and releases the transferred value.
 
-[`Ring[T]`](../lib/ring.pel) keeps the most recent elements in a fixed
-allocation. Append a slice with `extend(r, data)?`. Borrow the oldest
-contiguous chunk with `front(r)`, then remove elements with
-`discard(r, n)?`. The [tail example](../examples/tail_bytes/) reads a
-stream of unknown length.
+Use `clear(v);` to reuse the allocation, or `truncate(v, n);` to keep the
+first `n` elements. Neither grows the vector. Both release any buffers in
+removed elements, from last to first, and leave `capacity(v)` unchanged.
+Both require `with alloc`. For elements without buffers, each operation
+only changes the length. Clearing a vector does not erase its old bytes.
+
+[`Ring[T]`](../lib/ring.pel) is a fixed-capacity double-ended queue.
+Use `push_back` and `pop_front` for first-in, first-out order.
+`push_front` puts an item first and `pop_back` takes the last item.
+All four can transfer ownership of buffers and records.
+
+A push into a full ring returns error 34 and drops the incoming value.
+The queued items stay in place. Check `length(r) < capacity(r)` before
+moving a value if you need to keep it when the queue is full. A pop
+from an empty ring also returns error 34.
+
+Save this as `jobs.pel` and run `pel run jobs.pel`. The retry goes
+first on stdout, followed by the regular job. The last job goes to
+stderr for later handling.
+
+```pel
+use io: write_all;
+use ring: ring, length, push_back, push_front, pop_front, pop_back;
+
+fn job(name: &[u8]) -> (Buffer[u8], error) with alloc {
+    let mut data = allocate[u8](name.len())?;
+    for i in 0..name.len() { data[i] = name[i]; }
+    return (move(data), 0);
+}
+
+fn main() -> error with io {
+    let mut jobs = ring[Buffer[u8]](3)?;
+    let regular = job("regular\n")?;
+    push_back(jobs, move(regular))?;
+    push_front(jobs, job("retry\n")?)?;
+    push_back(jobs, job("later\n")?)?;
+    let deferred = pop_back(jobs)?;
+    while length(jobs) != 0 {
+        let next = pop_front(jobs)?;
+        write_all(1, next)?;
+    }
+    return write_all(2, deferred);
+}
+```
+
+For a sliding window of copyable elements, `extend(r, data)?` keeps the
+most recent elements and overwrites older ones as needed. Borrow the
+oldest contiguous chunk with `front(r)`, then advance past it with
+`discard(r, n)?`. Discarding only advances the queue. An owned value
+in a discarded slot remains there until the slot is reused or the ring
+is dropped. The [tail example](../examples/tail_bytes/) reads a stream
+of unknown length.
 
 [`ByteMap[T]`](../lib/byte_map.pel) owns a copy of each byte key and the value you
 give it. Keys can be empty or contain zero bytes. `get` and `get_mut` return a
 slice of length one for a hit or zero for a miss.
 `visit` lends each key and one-element value slice to a callback with
 mutable state, in unspecified order. The first error stops the visit.
-The [snapshot writer](../examples/kv/snapshot.pel) uses
-`visit[Buffer[u8], File, fn save_entry](table, file)?` to write all the
-entries without copying their contents.
+The [snapshot writer](../examples/kv/snapshot.pel) passes a file and
+an output buffer together. The [exporter](../examples/kv_dump/README.md)
+uses the same visitor with just a reusable frame buffer.
 
 ```pel
 use byte_map: byte_map, insert, get_mut, remove;
@@ -325,6 +487,13 @@ A buffer or vector can own other buffers. For example,
 Use `resize(rows[i], width)?;` to grow one. Taking a row with
 `let row = take(rows[i]);` transfers its storage and leaves an empty row.
 A live view into that row prevents the transfer.
+
+The same operation works on a mutable variable or field. For example,
+`let batch = take(queue.pending);` gives you the old buffer. The queue can
+start collecting another batch immediately. Taking a record resets all its
+fields together. Integers become zero, booleans become false, and buffers
+become empty. A sealed type or enum must declare a zero state. A value
+bound by `using` stays in its scope for cleanup.
 
 An error can be handled locally. For example, with `pop` imported, this function
 uses a default for an empty vector and propagates any other error.
@@ -387,6 +556,109 @@ printf 'one\ntwo\n' | pel run examples/reverse_lines
 pel run examples/cat -- README.md
 ```
 
+### Stable keys for owned values
+
+Use [a pool](../lib/pool.pel) for graph nodes or jobs that need a stable
+identity while the collection grows. A `Key[G]` can be copied into another
+node or saved for a later request. A successful lookup gives a temporary
+slice containing one element. An absent or stale key gives an empty slice.
+
+```pel
+use pool: Key, pool, missing, insert, get, get_pair_mut, remove, contains;
+
+struct Job[G] {
+    next: Key[G],
+    cost: usize,
+}
+
+fn main() -> error with alloc {
+    let mut jobs = brand Build in pool[Job[Build]]()?;
+    let parse = insert(jobs, Job[Build] { next: missing[Build](), cost: 5 })?;
+    let check = insert(jobs, Job[Build] { next: missing[Build](), cost: 3 })?;
+
+    let mut pair = get_pair_mut(jobs, parse, check)?;
+    pair.first[0].next = check;
+    pair.second[0].cost = pair.second[0].cost + pair.first[0].cost;
+
+    let next = get(jobs, parse)[0].next;
+    let finished = remove(jobs, next)?;
+    if finished.cost != 8 || contains(jobs, check) { return 1; }
+    return 0;
+}
+```
+
+`brand Build` introduces a fresh local type for this pool. The type of
+`jobs` is `Pool[Build, Job[Build]]`. A key from a different pool fails to
+type-check. A copied key still refers to the same job. Removing it
+invalidates every copy. Slot reuse advances the generation and a slot at
+its last generation is permanently retired on removal. A zero-initialized
+key is equivalent to `missing[Build]()`. Use `same(a, b)` to compare keys
+and `contains(jobs, a)` to check whether one is live.
+
+* `get_mut(jobs, key)` lends the element for editing. The two views from
+  `get_pair_mut(jobs, a, b)?` are disjoint and preserve argument order.
+  A missing key gives status 2. Passing the same live key twice gives 22.
+  Finish using the views before changing the pool.
+* `remove(jobs, key)?` returns the stored value. `release(jobs, key)?`
+  drops it. Both return status 2 for an absent key.
+* `transfer(source, target, key)?` moves a live value between two pools
+  of the same element type and returns a key for the target. It returns
+  status 2 for a stale key. It reserves space before removing the original,
+  so failed growth leaves the source value and key usable. It does not
+  rewrite any keys stored inside the value.
+* `length(jobs)` counts live elements. `capacity(jobs)` counts how many
+  can be live without growing. `reserve(jobs, n)?` requests room for a
+  total of at least `n` live elements. Failed growth preserves existing
+  values, keys and usable capacity. A failed `insert` consumes the supplied
+  value. Use `move` for a named owned value.
+* `visit[Build, Job[Build], State, fn observe](jobs, state)?` calls
+  `observe` with mutable state, a key and a one-element shared slice for
+  each live slot. Order is unspecified. The first callback error stops the
+  visit. It scans every slot ever issued, including vacant ones.
+
+The element type must support zero-initialized buffer storage. Lookup
+and removal use constant-time slot operations. Insertion has amortized
+constant cost. Dropping owned contents can take additional work. Pool
+storage stays allocated until the pool is dropped.
+
+The [job scheduler](../examples/schedule/README.md) stores its graph in a
+pool. It keeps completed tickets across edits and rejects a completion
+if its job was removed and recreated. It uses `equal(a, b)` and `less(a, b)`
+from [slice](../lib/slice.pel) to compare command names and break ties.
+Both functions compare elements in order. A proper prefix sorts first.
+The element type must support the corresponding comparison.
+
+### Rescheduling work by key
+
+Use a [priority queue](../lib/priority.pel) when each job has one
+priority and you need to change it without leaving an old entry behind.
+The smallest `usize` comes first. Jobs with equal priorities keep their
+original insertion order.
+
+```pel
+use priority: priority_queue, set_priority, discard, pop_first;
+
+fn hash(id: usize) -> usize { return id; }
+fn equal(a: usize, b: usize) -> bool { return a == b; }
+
+fn main() -> error with alloc {
+    let mut jobs = priority_queue[usize](fn hash, fn equal)?;
+    set_priority(jobs, 7, 90)?;
+    set_priority(jobs, 3, 60)?;
+    set_priority(jobs, 1, 40)?;
+    set_priority(jobs, 7, 60)?;
+    discard(jobs, 1)?;
+    if pop_first(jobs)? != 7 { return 1; }
+    return 0;
+}
+```
+
+Keys follow the [hash map rules](collections.md#keys-and-values).
+`set_priority` inserts or updates a job. `discard` removes it if present.
+Adding it again gives it a new place in the order. Check `length(jobs)`
+before reading `first_key(jobs)?` or `first_priority(jobs)?`. Both
+lookups and `pop_first` return error 2 on an empty queue.
+
 ## Running two workers
 
 Use `parallel` for independent pieces of work. Both workers can read the
@@ -418,22 +690,32 @@ Use `match try parallel(...)` to inspect the status. Writes made before
 an error are visible after both workers finish.
 
 The workers can be different functions. Each returns `error` and can
-accept numbers, booleans and borrowed records or slices. A worker can
-allocate, resize owned buffers and call other Pel functions. It cannot
-perform I/O or call external code. Pass borrowed slices directly.
-A record containing a borrowed slice cannot be a worker argument.
+accept numbers, booleans and loans, including groups formed at the
+call site. A worker can allocate, resize a borrowed buffer and call
+other Pel functions. Both workers can read a record that owns buffers.
+Pass slices directly or in a group of loans. A stored record containing
+a slice cannot be a worker argument.
 
 [Relief](../examples/relief/README.md) uses two workers to find peaks
 and basins in the same elevation grid. Each worker keeps its own
 scratch space and writes its own ranking. The caller merges the two
 rankings once both workers finish.
 
-The native runtime starts the first worker on another thread and runs
-the second on the calling thread. If creation fails, both run locally.
-Use this for substantial tasks. Thread creation costs time and stack
-space. The program report leaves thread lifetimes, memory visibility
-and the runtime open. A sequential proof of a helper covers only that
-helper under its stated entry conditions.
+The application runtime starts the first worker on another thread and
+runs the second on the calling thread. A pair without I/O can run
+locally if thread creation fails.
+
+If either worker declares `with io`, the caller also needs `with io`.
+The workers can wait for each other. If thread creation fails, neither
+starts and `parallel` returns the system error. Once started, each
+worker must arrange for its peer to finish even on an error. Returning
+an error does not cancel a blocked call in the other worker.
+
+Use only host functions that allow concurrent calls with the resources
+you pass. A loan protects Pel storage. Two file handles can still name
+the same file. The program report leaves scheduling, host thread safety,
+memory visibility and I/O ordering open. A sequential proof of a helper
+covers only that helper under its stated entry conditions.
 
 ## Arguments and files
 
@@ -509,7 +791,14 @@ and error. A cleanup error can leave it behind, even after the complete file
 has appeared at the destination. The directory itself is never synced.
 There is no crash durability guarantee.
 
-To replace a snapshot, pass the same kind of writer to `publish_replace`.
+For a writer that needs a record, use `create_with` or `replace_with`.
+Choose the writer's second parameter as the type argument. For example,
+`replace_with[&Table, fn save](path, table)?;` lets `save` borrow a table
+directly. Use `&mut Table` to update it. Changes to the table persist even
+if publication later fails. The [snapshot writer](../examples/kv/snapshot.pel)
+borrows a candidate map and installs it only after a successful rename.
+
+To replace a snapshot from a slice, pass a slice writer to `publish_replace`.
 It syncs and closes a new file in the same directory before renaming it
 over the destination. Readers with the old file open can finish reading
 it. Replacement can change permissions. The operation does not sync
@@ -524,7 +813,45 @@ that measure records and compare keys.
 An OS error can occur after a partial read or write. Propagating the error
 does not undo earlier effects.
 
-## TCP streams and buffered input
+### Reading directory names
+
+The [directories module](../lib/directories.pel) reads one directory in
+the order supplied by the host. Save this as `main.pel` and run
+`pel run . -- .` to write each name followed by a zero byte.
+
+```pel
+use directories: open_directory, read_directory;
+use io: write_all;
+use process: argument;
+
+fn main() -> error with io {
+    let path = argument(0)?;
+    using dir = open_directory(path)?;
+    while true {
+        let name = read_directory(dir)?;
+        if name.len() == 0 { break; }
+        write_all(1, name)?;
+        write_all(1, "\0")?;
+    }
+    return 0;
+}
+```
+
+[dircmp](../examples/dircmp/README.md) compares two sets of names and
+reports collisions under ASCII case folding.
+
+Each name borrows bytes from the reader's 16 KiB buffer. Finish using
+it or copy it before the next read. Names exclude `.` and `..` but include
+hidden files, subdirectories and symbolic links. Pel does no decoding,
+sorting or recursion. Changes during a scan can affect which names appear.
+
+An empty slice means end of directory and stays empty until you reopen.
+Open and read failures use the error channel. Paths must be nonempty
+and contain no zero bytes. Scope exit closes the handle even on early
+return. On Linux the module requires [`getdents64`](https://man7.org/linux/man-pages/man2/getdents.2.html)
+(glibc 2.30 or later).
+
+## TCP streams and buffered I/O
 
 A TCP read can end in the middle of a request or include the start of
 the next one. Keep incomplete input until you have a full request. On a
@@ -539,20 +866,89 @@ closes on scope exit. `write_stream` sends the whole slice on success.
 An error can leave a sent prefix. After `shutdown_write(peer)?` you
 can still read the reply.
 
+For two workers in one process, create a connected pair of streams.
+Each endpoint can send and receive. Both stay open until the pair
+leaves scope.
+
+```pel
+using pair = local_pair()?;
+parallel(produce(pair.first), consume(pair.second))?;
+```
+
+Agree on who sends first, how much can be outstanding, and how to end
+the exchange. If a reader stops early, `shutdown_write` only ends its
+outgoing data. A sender may still be blocked. Drain the remaining bytes
+or use `shutdown_stream` to stop both directions. Expect pending I/O
+to finish with a short transfer, end of input or an error. The scope
+still closes both handles.
+
 Create a [bounded input buffer](../lib/bufio.pel) with
-`let mut pending = input(capacity)?`. Use
-`fill[Stream, fn read_stream](pending, peer)?` to append bytes, or
-`fill[File, fn read_file](pending, file)?` for a file. The buffer
+`let mut inbox = input(capacity)?`. Use
+`fill[Stream, fn read_stream](inbox, peer)?` to append bytes, or
+`fill[File, fn read_file](inbox, file)?` for a file. The buffer
 allocates twice its positive capacity once, so the unread bytes stay
 contiguous. Filling a full buffer returns error 28. A zero count
 means the reader returned no new bytes. The remaining bytes are still
 available. Consuming more than the unread length returns error 34.
 
+### Buffered output and retries
+
+Use [`output(n)?`](../lib/bufio.pel) to batch small writes. It allocates
+`n` bytes once and requires a positive capacity. `write_buffered` can send
+large slices directly when the buffer is empty. Success accepts the whole
+slice. On `error(done, code)`, the first `done` bytes of this slice have
+already been sent or queued. Retry only the rest with the same buffer and
+sink. `pending(out)` borrows the queued bytes. Finish using this view
+before writing or flushing.
+
+For example, keep the row and byte offset across retries. If the final
+flush fails, the next call goes straight to the flush.
+
+```pel
+use bufio: Output, output, write_buffered, flush;
+
+struct Batch { out: Output, row: usize, offset: usize }
+
+fn resume[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
+    batch: &mut Batch, sink: &mut T, rows: &[Buffer[u8]]
+) -> error with io {
+    while batch.row < rows.len() {
+        let rest = rows[batch.row][batch.offset..];
+        match try write_buffered[T, fn writer](batch.out, sink, rest) {
+            ok(n) {
+                batch.row = batch.row + 1;
+                batch.offset = 0;
+            }
+            error(done, code) {
+                batch.offset = batch.offset + done;
+                return code;
+            }
+        }
+    }
+    return flush[T, fn writer](batch.out, sink);
+}
+```
+
+Start with `let mut batch = Batch { out: output(4096)?, row: 0, offset: 0 };`.
+For a file, import `File` and `write_some` from [file](../lib/file.pel) and
+call `resume[File, fn write_some](batch, file, rows)`. After a recoverable
+error, wait until the sink is ready and repeat the call with the same rows.
+`write_some` makes one write of up to 64 KiB for a nonempty slice. Flush
+before closing or calling `sync_file`. Dropping the buffer discards any
+pending bytes.
+
+A custom writer must report exactly how many bytes it accepted, even on
+error. After a short success the buffer sends the suffix. A successful
+zero count or a count larger than the slice gives error 5. Only earlier
+valid counts advance the buffer in that case. If the writer overreported,
+check what actually reached the sink before retrying.
+
 ### Serving several clients
 
-The [key-value server](../examples/kv/main.pel) uses one thread and an
-event loop. Each client has its own input, reply and position in the
-reply. A slow reader leaves the loop free to serve another client.
+The [key-value server](../examples/kv/main.pel) uses an event loop and
+a worker for snapshot publication. Each client has its own input, reply
+and position in the reply. A slow reader leaves the loop free to serve
+another client.
 
 ```pel
 using server = brand App in serve_ipv4(0x7f000001, 0, 16, 64)?;
@@ -576,13 +972,60 @@ Leaving the scope closes the listener and all remaining peers.
   `match try` and wait for another event. Use
   `set_interest(server, event.peer, reading, writing)?` to choose the
   events to wait for. Setting both flags to false pauses the peer.
-  Waiting with all slots occupied and paused returns error 22.
+  With all slots occupied and paused, `wait_ready` returns error 22.
 - Call `retire(server, event.peer)?` to close a connection. A retired
   handle returns error 9 on use, even when a later connection has taken
   the same slot.
 
-Only the sockets are nonblocking. Disk operations and long computations
-can still delay every client. See the [server limits](../examples/kv/README.md#concurrent-clients).
+Use `wait_with(server, stream)?` to watch one additional stream, even
+when all peers are paused. Check `event.interrupted` first. It means
+the stream has input, reached the end of input or encountered an error.
+No bytes have been consumed. Otherwise handle the usual listener and
+peer events. The [snapshot server](../examples/kv/README.md#concurrent-clients)
+uses this to resume the event loop when another worker finishes I/O.
+
+### Waiting until a deadline
+
+`monotonic_ns()?` in [time](../lib/time.pel) reads the host monotonic
+clock in nanoseconds. Use differences for elapsed time. The starting
+point and behavior during system sleep depend on the host. A reading
+is local to this system and boot.
+
+`deadline_ms(250)?` gives an absolute deadline 250 milliseconds from
+now. It returns error 75 on overflow. Pass the same deadline across
+retries to keep a single time budget.
+
+```pel
+use tcp: serve_ipv4, wait_until, accept_ready, retire;
+use time: deadline_ms;
+
+fn main() -> error with io {
+    using server = brand App in serve_ipv4(0x7f000001, 0, 8, 1)?;
+    let stop = deadline_ms(250)?;
+    let next = wait_until(server, stop)?;
+    match next {
+        expired { return 0; }
+        event(ready) {
+            let peer = accept_ready(server)?;
+            return retire(server, peer);
+        }
+    }
+}
+```
+
+`wait_until` checks the deadline before delivering a ready event.
+It can wait with all peers paused. `wait_with_until(server, stream, stop)?`
+also watches a stream. Check `ready.interrupted` just as for `wait_with`.
+The host can wake the process late. The wait uses
+`remaining_ms(now, stop)` to round a positive interval up to whole
+milliseconds. That function returns zero for an elapsed interval.
+[The contract](../lib/contracts/remaining_ms.peli) covers this arithmetic.
+The clock and polling calls remain open.
+
+Use `fn peer_hash[App]` and `fn peer_equal[App]` with a
+`PriorityQueue[Peer[App]]` to keep one timer per connection. A new
+connection in a reused slot has a distinct key. See the
+[snapshot server](../examples/kv/README.md#concurrent-clients).
 
 ## What a contract permits
 
@@ -814,6 +1257,40 @@ compiler reorders the cases or combines adjacent values into a range.
 Review the equation and locations. The proof assumes the specified
 inputs at entry to the range. The rest of the function remains open.
 
+When an inlined call fixes some inputs, the record itself may disappear.
+Suppose `valid(row)` tests `row.begin < row.end && row.end <= row.capacity`
+and one caller always supplies 0 and 3 for the outer bounds. To check
+that case, name the fixed fields in the declaration.
+
+```sh
+pel build . -o app
+pel define . main.valid --specialize row.begin=0 --specialize row.capacity=3 > small.peli
+pel check . main.valid --expressions --specialize row.begin=0 --specialize row.capacity=3 --program app --out slice
+pel sites small.peli --expressions --program app --out choices
+```
+
+The equation still describes all three fields. Its application in
+`small.peli` supplies two constants and a scalar input for `row.end`.
+Review those values and the selected input register. If the first range
+matches your intended decision, verify it independently.
+
+```sh
+pel verify slice small.peli --program app --site choices/0.json --python
+```
+
+Use `--specialize` with pure, loop-free predicates on unsigned integers
+or their record fields. Use decimal values in the field's range. Leave
+at least one input free. Pel declines predicates with written clauses.
+Specialization affects only the proposed statement. The default proof
+assumes entry at the selected instructions. With `--from-entry`, Pel
+tries to establish the remaining scalar inputs from the containing
+function's entry. Both forms leave the caller's choice of constants open.
+
+To keep an enclosing call in a separate build, pass `--keep-call main.emit`
+to both `build` and `check` if the caller is `emit` in `main.pel`.
+The caller may perform I/O. Retaining it lets you inspect a decision
+inside it even when Pel cannot derive a result for the caller itself.
+
 To start at the entry to the containing function, use
 `pel check . main.valid --expressions --from-entry --out proof`.
 For a single decision, Pel can trace register moves, stack saves and
@@ -831,6 +1308,10 @@ Setup may write to that frame. The proof follows the machine code
 through setup to the first decision exit. It leaves calls into the
 function and execution after the decision open.
 
+A guard can also run before any stack allocation. In that case the
+mapping specifies `"frame": 0`. Only register moves may precede the
+guard. The proof covers no subsequent stack allocation.
+
 A recipient can use `pel sites valid.peli --expressions --from-entry
 --program app --out choices` to inspect possible mappings. Supply the
 chosen mapping explicitly when checking the received proof.
@@ -841,6 +1322,36 @@ pel verify proof valid.peli --program app --site choices/0.json --from-entry --p
 
 The verifier requires the caller inputs and frame in the chosen site.
 A local range proof cannot satisfy this request.
+
+The compiler can inline a predicate applied to a byte from a slice.
+When the containing function starts with a length check and a byte read,
+`--from-entry` can recover a mapping like this one.
+
+```json
+{
+  "inputs": [{"read": "u8", "base": 0, "length": 1, "index": 2}],
+  "frame": 16, "check": 12, "outside": 20
+}
+```
+
+The slice starts at the address in x0, has length x1 and is indexed by x2.
+The comparison is 12 bytes from function entry. When x2 is below x1 the
+claim requires readable bytes separate from the stack frame and the
+predicate's input conditions. It connects the byte at x0 + x2 in the
+original memory to the predicate and its first exit. When x2 is a word
+at least as large as x1, control reaches byte 20 without requiring access
+to the slice. Both paths require the specified stack space. The proof
+ends at the selected destination. It leaves the later return value,
+writes and calls open.
+
+The `read` field can also select an unsigned little-endian `u16`,
+`u32` or `u64` element for a word-sized predicate. The index and
+length count elements. For example, a `u32` read with these registers
+takes four bytes at `x0 + 4 * x2`. On a hit the whole `4 * x1` byte
+span must be readable, fit below the word limit and stay separate
+from the writable stack frame. On a miss no array access is needed.
+The producer recognizes the indexed load. The recipient checks that
+the linked instructions satisfy the claim for the selected width.
 
 An instruction range takes up to twelve input words in x0 through
 x15 or x19 through x28. These registers describe the machine state at
@@ -1196,6 +1707,31 @@ the loop leaves the first comparison and the path into the loop open.
 Branches may target an instruction inside the range or its end. Discovery and proof support a
 subset of loops. A missing match leaves the claim open.
 
+### Following a loop result
+
+The [line index example](../examples/location/README.md#follow-the-search-result)
+checks where the answer goes in the same optimized executable. Add
+`--handoff` to `pel sites` when proposing a guide or searching with
+`--loops`. Use the resulting site file with `pel check` and `pel verify`.
+
+Read the offsets in bytes from the start of the containing symbol.
+At `offset + bytes`, the loop exits by branching back to
+`handoff.offset`. The move there copies the result from the register
+in `output` to `handoff.register`. If the move is the last selected
+instruction, execution resumes four bytes later with memory unchanged.
+
+If the proposal also includes `handoff.stack`, the proof takes one more
+step. A store writes the same result to eight bytes at the stack pointer
+plus that byte offset. All other bytes are unchanged. This requires
+a 16-byte aligned stack pointer and a writable slot separate from the
+input slices. The loop's own `stack 0` declaration still applies up to
+the branch. The caller must provide the slot.
+
+Select one loop with explicit input registers and one result. Discovery
+can miss other ways to use the result. A proposal alone proves nothing.
+The [replay guide](replay.md#check-an-inlined-loop) explains how to check
+the selected path separately.
+
 ### Checking a caller and its helper
 
 [The ELF reader](../examples/phnum) uses one function to choose a byte
@@ -1214,6 +1750,17 @@ linked frame. You can read the proposal with `pel define` or inspect
 pending obligations with `pel goals`. Pass `--contract FILE.peli` to
 `pel check` to select your own declaration.
 
+For a loop-free predicate, a helper can return different unsigned
+values on different branches. Pel follows each return into the rest of
+the caller and keeps the guards on short-circuit expressions. Review
+the resulting cases before using the proposal as a specification.
+
+A predicate can read an immutable slice of unsigned integers. Pel
+keeps the slice in the proposed specification. It must be able to
+establish each read's bounds on the path that executes it. Checking
+the length after indexing is too late. A proposal can succeed even
+when the producer cannot finish a proof for the linked instructions.
+
 For local functions, pass both source names, such as `main.storage
 --through main.blocks`. If either body disappears during optimization,
 pass `--keep-call main.storage --keep-call main.blocks` on build,
@@ -1229,6 +1776,16 @@ byte offset is known. This includes 16-, 32- and 64-bit fields in either
 byte order. For example, a helper can inspect a file signature and tell
 the caller how to interpret the next four bytes.
 
+A guard can return before allocating a frame. For a record predicate
+with a conditional call, the proof follows both exits. It can read a
+fixed field before the call and another after restoring the stack.
+Those reads require the record to be separate from the frame. Once
+the caller releases the frame, it can no longer rely on its contents.
+The producer can follow a pair of 64-bit field reads. It checks a
+helper’s bounds on the paths that reach the call. For unsigned
+subtraction it needs an ordering that prevents underflow. For division
+it needs a positive divisor. A reachable trap leaves the claim open.
+
 A word caller can also check that an argument fits a narrower unsigned
 integer before the call. For the helper's low-bit extraction the prover
 must show that the input fits on the path reaching that instruction.
@@ -1236,10 +1793,13 @@ The proof starts at the caller. It gives no guarantee for independent
 calls to the helper with arbitrary register contents.
 
 For a single word or boolean result the producer can follow a call
-across other functions in the executable. It handles a fixed stack
-frame, one return in the caller and an inner computation without stack
-changes. It can use fields of a record passed by address. The proof
-covers the saves and restores as well as the call. A missed proof
+across other functions in the executable. It handles one fixed stack
+frame and a helper without stack changes. A caller can return early
+after checking the length of a slice. On paths that read a field,
+the length test must establish that the field lies within the slice.
+The whole declared slice must be readable and separate from the stack
+frame even when the length check fails. The proof covers the saves
+and restores on each path. A missed proof
 leaves the code runnable. Other entries and copies remain open.
 
 See [independent replay](replay.md#check-a-linked-interval) for the machine
@@ -1319,10 +1879,11 @@ The helper requires `start <= length`. Its result is the smaller of
 `length` and the mathematical sum of `start` and `width`. The proof
 covers arithmetic on the selected path. The caller still owes the bound.
 
-Local checks support `usize`, `error` and `(usize, error)` results with
-`usize` or integer slice parameters. Choose a non-generic helper the
-program uses. The entry function `main` is outside this interface.
-If it was inlined, rebuild and check with `--keep-call` to retain it.
+Choose a helper the program calls. The entry function `main` is outside
+this interface. The supported inputs and results depend on the claim.
+For [generic helpers](#checking-a-generic-function), include the type
+arguments. If the helper was inlined, rebuild and check with
+`--keep-call` to retain it.
 This can change performance. The source name and the local machine
 symbol can differ. Use the reported `symbol` in the recipient declaration.
 
@@ -1405,8 +1966,8 @@ narrow parameter type in its declaration.
 Use `pel check` with the same arguments to check the function. The
 caller still has to meet the register bounds and supply readable memory
 for records passed by address. Pel can infer these tests over unsigned
-integer fields, including nested records. It leaves mutable and sealed
-records out of this inference.
+integer fields, including nested records. This Boolean projection needs
+read-only records with a visible layout.
 
 A pure function can also return an unsealed record of unsigned numbers.
 For example, `fn locate(n: usize) -> Cell` might return
@@ -1428,6 +1989,37 @@ fields, and requires padding bytes to keep their old values. The caller
 must supply disjoint destinations of the declared sizes. This projection
 handles straight-line and branching computations with up to eight
 argument words including output addresses.
+
+For a private function that updates an unsigned scalar or an unsealed
+record, the declaration can describe the final contents of the borrowed
+storage on each return path. An `&mut usize` travels as the address of
+one word. A shared scalar travels as its value. The caller must provide
+the declared storage and keep writable regions disjoint from other
+arguments.
+
+The record counter updates four fields. Inspect its declaration before
+checking the executable.
+
+```sh
+work=$(mktemp -d)
+pel build examples/records --keep-call main.record --objects "$work/obj" -o "$work/records"
+pel define examples/records main.record --keep-call main.record --exact-result > "$work/update.peli"
+cat "$work/update.peli"
+pel check examples/records main.record --keep-call main.record --exact-result --out "$work/update"
+pel verify "$work/update" "$work/update.peli" --program "$work/records" --object "$work/obj/pel.program.o" --python
+```
+
+Here `old(stats[0])` is the count on entry and `stats[0]` is the count
+on return. If the total count overflows, the function returns error 75
+and all four fields keep their old values. If the count of long records
+overflows, the total has already increased. The declaration describes
+that partial update too.
+
+Pel can follow branches and calls through unsigned fields, scalar
+parameters and read-only input slices. The written preconditions apply
+at entry. Written postconditions still apply alongside the inferred
+equations. Loops over mutable records, resizing storage and changes
+behind an opaque type remain outside this inference.
 
 A declaration can be available even after inlining. Check the object
 report from `pel define` for a missing symbol. To preserve a call,
@@ -1455,12 +2047,19 @@ an offset. Its proof excludes a newline only from that offset up to the
 result. If the offset is already past the end, the result is the length
 of the block.
 
-The [file index](../examples/indexed_file/main.pel) compares two byte
-slices. Pel can describe the result for every pair of lengths.
+### Checking a generic function
+
+The [file index](../examples/indexed_file/main.pel) and
+[the scheduler](../examples/schedule/main.pel) use the same
+[generic comparison](../lib/slice.pel). To select one compiled instance,
+use its defining module and its concrete type arguments, even if the
+caller imported it under a different name. Quote the brackets in a shell.
 
 ```sh
-pel define examples/indexed_file main.equal --exact-result --keep-call main.equal
-pel check examples/indexed_file main.equal --exact-result --keep-call main.equal
+work=$(mktemp -d)
+name='slice.equal[u8]'
+pel define examples/indexed_file "$name" --exact-result --keep-call "$name"
+pel check examples/indexed_file "$name" --exact-result --keep-call "$name" --out "$work/proof"
 ```
 
 Unequal lengths give `false`. Otherwise `agrees(a, b, n)` requires the
@@ -1468,6 +2067,40 @@ first `n` bytes to match. The empty prefix always matches. The compiler
 can compare 64 bytes at once and finish the scan one byte at a time.
 The proof tracks the prefix across both loops. You do not need to add a
 loop invariant to the program.
+
+Read [the expected declaration](../lib/contracts/slice_equal_u8.peli).
+Check the index proof against a separate build of the scheduler.
+If you copied the examples out of an installation, keep `kit` set to
+the installation directory. In a checkout the command looks for
+the declaration in the current directory when `kit` is unset.
+
+```sh
+pel build examples/schedule --keep-call "$name" --objects "$work/objects" -o "$work/schedule"
+pel verify "$work/proof" "${kit:-.}/lib/contracts/slice_equal_u8.peli" \
+    --object "$work/objects/pel.program.o" --program "$work/schedule" --python
+```
+
+The function can move. Each reader checks the selected instructions
+against the declaration and locates them in the new executable.
+A different implementation needs its own proof. The claim covers the
+retained function. Inlined copies, callers and both programs remain open.
+
+Supply every type argument in order, as in `tools.shorter[u8,usize]`.
+The selector accepts integer and boolean arguments and reports `u64`
+as `usize`. It selects only instances the program uses. A type list
+does not select functions with compile-time operation arguments.
+The usual restrictions on the machine interface and automatic proof
+still apply.
+
+With `use slice: position;`, `position(data, needle)` returns the index of
+the first match, or the slice length if no element matches. Both
+arguments must agree on the element type. If you have a word and have
+checked it fits in a byte, write `position[u8](data, needle)` to choose
+the byte instance explicitly. The declaration for `slice.position[u8]` takes a word for `needle`
+and requires it to be at most 255. The word instance has no such
+bound. The caller must meet the selected declaration's preconditions.
+
+### Comparing and counting bytes
 
 The comparison may use `==`, `!=`, `<`, `<=`, `>` or `>=`. It must
 hold at every position. This is a pointwise test. A loop that rejects
@@ -1624,6 +2257,21 @@ propagates the error as `(0, 42)`. A direct return also works when both
 functions return only `error`. Scope cleanup still runs on the way out.
 See [the ELF reader](../examples/phnum/main.pel) for a call that returns
 while a file is open.
+
+You can also return a fallible buffer, view or record directly. The
+result types must match exactly. For example, this function passes on
+the new buffer or the allocation error.
+
+```pel
+fn storage[T](length: usize) -> (Buffer[T], error) with alloc {
+    return allocate[T](length);
+}
+```
+
+The same rule applies to `resize`, `read`, `write` and `le_view`.
+A buffer, view or record reaches the caller only after the call and
+all cleanup succeed. A returned view still borrows its source.
+A call that acquires a resource with `finally` needs a `using` binding.
 
 A read-only function can call other small, loop-free functions. Pel
 follows the body of each helper with the arguments at that call. If a
@@ -1791,8 +2439,8 @@ match the last successful check, `receipt_reused` marks a repeated result.
 These decisions last only for the session. A new recipient checks the
 submitted proof against its own declaration.
 
-To save the results together, omit `--watch`. Every selected claim must
-succeed for the command to write the directory. The proofs share one
+To save the results together, omit `--watch`. By default, every selected
+claim must succeed before Pel writes the directory. The proofs share one
 object and executable. To verify both claims, supply a separate local
 declaration for each function.
 
@@ -1823,6 +2471,27 @@ declarations and ignores any `contract.peli` shipped with a proof.
 For one claim, pass its directory directly, for example
 `"$work/proofs/symbols/advance"`, followed by your local declaration
 and the same options.
+
+To keep finished proofs while you work on another claim, pass
+`--keep-proved` with at least two names and a fresh directory.
+
+```sh
+pel check examples/tail_bytes advance parse_uint contiguous --keep-proved --out "$work/partial"
+```
+
+This exits 1 because `parse_uint` lacks a postcondition. Both finished
+proofs refer to the same build. Use the declarations above to check them.
+
+```sh
+pel verify "$work/partial" "$work/advance.peli" "$work/contiguous.peli" \
+    --object "$work/partial/component.o" --program "$work/partial/program" --python
+```
+
+With `--json`, `accepted` covers the full selection and `bundle.symbols`
+lists the saved names. If one claim succeeds, its proof sits directly
+in the output directory. If none succeeds, `bundle` is null and Pel
+writes no directory. Pel saves proofs after checking the whole request.
+An interruption can still lose work.
 
 The default verifier shares its checked foundations across the selected
 proofs for this invocation. With `--python`, a second checker independently
@@ -1965,7 +2634,7 @@ zero-based position of the first such argument in `variadic_from`.
 
 The return convention depends on the declaration.
 
-- `"C"` returns the bits of a `u32` or `usize`.
+- `"C"` returns the bits of a `u32` or `usize`. Omit the result for C `void`.
 - `"posix"` expects a return value of −1 at the declared width on failure.
   A pair such as `(usize, error)` gives the value on success. A result of
   `error` alone discards a 32-bit success value. On failure Pel reads
@@ -1994,8 +2663,8 @@ Pass `--host adapter.c` to `pel build` or `pel run`. The driver snapshots
 the C source and supplies a generated `pel_host.h`. For this declaration,
 the C signature is `pel_result pel_host_send(const uint8_t *, uint64_t)`.
 The two fields of `pel_result` are `uint64_t value` and `uint64_t error`.
-A word or a status alone uses `uint64_t`. A mutable slice uses `uint8_t *`
-followed by its length. A zero-length slice may have a null pointer.
+A word or a status alone uses `uint64_t`. A declaration with no result uses
+`void`. A mutable slice uses `uint8_t *` followed by its length. A zero-length slice may have a null pointer.
 
 Host code must respect the slice bounds and access mode and must not retain
 borrowed pointers. Use only adapters and objects you trust. The compiler checks

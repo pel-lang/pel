@@ -1649,7 +1649,7 @@ impl Walk<'_> {
                 let need = Item::Need(block.line, crate::model::Reason::Access, whole.into());
                 block.items.push(need);
             }
-            if first && !known.contains(&small) {
+            if (first || block.left == Some(memory)) && !known.contains(&small) {
                 block.items.push(Item::Typed(x, small));
             }
         }

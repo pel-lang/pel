@@ -1,0 +1,4 @@
+fn remaining_ms(now: usize, deadline: usize) -> usize
+    stack 0
+    ensures now >= deadline ==> result == 0,
+        now < deadline ==> result == (deadline - now - 1) / 1000000 + 1;

@@ -1,0 +1,31 @@
+const O_DIRECTORY: u32 = 0x4000;
+const PATH_MAX: usize = 4096;
+const ENAMETOOLONG: usize = 36;
+
+struct Entry {
+    size: usize,
+    left: usize,
+    name: &[u8],
+}
+
+seal {
+    private unsafe extern "posix" fn getdents64(fd: u32, data: &mut [u8]) -> (usize, error) with io;
+
+    fn read_batch(fd: u32, data: &mut Buffer[u8]) -> (usize, error) with io {
+        if data.len() == 0 { fail 22; }
+        return (getdents64(fd, data)?, 0);
+    }
+}
+
+fn decode_entry(data: &[u8], bytes: usize) -> (Entry, error) {
+    if bytes < 21 || bytes > data.len() { fail 5; }
+    let size = data[16: le u16];
+    if size < 21 || size > bytes { fail 5; }
+    let mut end = 19;
+    while end < size && data[end] != 0 {
+        if data[end] == 47 { fail 5; }
+        end = end + 1;
+    }
+    if end == 19 || end == size { fail 5; }
+    return (Entry { size: size, left: bytes - size, name: data[19..end] }, 0);
+}

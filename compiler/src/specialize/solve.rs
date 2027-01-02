@@ -131,10 +131,14 @@ impl Equations<'_> {
                 _ => {
                     if let Some(i) = origin {
                         let first = self.variables[i].binding.as_ref().unwrap().1;
-                        return Err(format!(
+                        let mut reason = format!(
                             "conflicting types for {} from {first} and {site}",
                             self.hint(i)
-                        ));
+                        );
+                        if let (Some(a), Some(b)) = (x.scalar_name(), y.scalar_name()) {
+                            reason.push_str(&format!(" ({a} and {b})"));
+                        }
+                        return Err(reason);
                     }
                 }
             }
@@ -145,7 +149,14 @@ impl Equations<'_> {
     fn input(&mut self, formal: &Ty, actual: &Ty, site: Site) -> Result<()> {
         match formal {
             Ty::Layer(Shell::Borrow(_), t) => match actual.value() {
-                value @ (Ty::Record(..) | Ty::Param(_)) => self.equal(t, value, site),
+                value @ (Ty::Number(_)
+                | Ty::Bool
+                | Ty::Record(..)
+                | Ty::Param(_)
+                | Ty::Layer(Shell::Buffer, _)) => self.equal(t, value, site),
+                Ty::Layer(Shell::Edit, u) => {
+                    self.equal(t, &Ty::Layer(Shell::Buffer, u.clone()), site)
+                }
                 _ => Ok(()),
             },
             Ty::Layer(_, t) => match actual.element() {
@@ -277,16 +288,28 @@ impl Declarations {
                 .parameters
                 .extend((given..header.arity).map(|i| eq.fresh(id, i)));
             let signature = callee.signature(self);
+            let mut direct = Vec::new();
             for (i, (formal, actual)) in signature.inputs.iter().zip(inputs).enumerate() {
                 if let Some(ty) = actual {
                     if let (Ty::Hole(_), Kind::Number(_, unit, NumberSource::Literal)) =
                         (formal, &call.operands[i].kind)
                     {
                         literals.push((formal.clone(), Site::Input(i), *unit));
+                    } else if matches!(formal, Ty::Hole(_)) {
+                        direct.push((formal, ty, Site::Input(i)));
                     } else {
                         eq.input(formal, ty, Site::Input(i))?;
                     }
                 }
+            }
+            direct.retain(|(formal, actual, _)| {
+                !matches!(
+                    (eq.root(formal).0, actual.value()),
+                    (Ty::Number(_), Ty::Number(_))
+                )
+            });
+            for (formal, ty, site) in direct {
+                eq.input(formal, ty, site)?;
             }
             if eq.variables.iter().all(|slot| slot.binding.is_some()) {
                 eq.finish(&mut callee)?;

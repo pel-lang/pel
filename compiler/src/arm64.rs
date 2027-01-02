@@ -20,9 +20,11 @@ mod region;
 mod runtime;
 mod select;
 mod simplify;
+mod slices;
 mod ssa;
 mod synthesis;
 mod thread;
+mod trials;
 
 pub use crate::calling::Abi;
 use crate::{
@@ -66,7 +68,12 @@ fn literal(bytes: &crate::tree::Bytes) -> (usize, &[u8]) {
 
 fn entry(target: &Graph, host: bool) -> Body {
     let mut b = Body::new(if host { "pel_entry" } else { "main" }, true);
-    let status = b.invoke(target.symbol(), vec![]);
+    let status = if target.sig.result == ResultType::Void {
+        b.call(target.symbol(), vec![], &[]);
+        Num(0)
+    } else {
+        b.invoke(target.symbol(), vec![])
+    };
     let value = if host {
         status
     } else {
@@ -126,7 +133,8 @@ pub fn program(
 ) -> Result<Emitted, String> {
     let plan = Encoding::new(module, options)?;
     attempt(options.ranges && !without_search, |search| {
-        plan.group(module, options, 0..module.graphs.len(), search, generate)?
+        let range = 0..module.graphs.len();
+        plan.group(module, options, range, search, None, generate)?
             .encode(options.linux, 0)
     })
 }
@@ -136,8 +144,9 @@ pub fn compile(module: &Module, options: &Options<'_>) -> Result<Object, String>
 }
 
 pub fn compile_without_search(module: &Module, options: &Options<'_>) -> Result<Object, String> {
+    let range = 0..module.graphs.len();
     Ok(Encoding::new(module, options)?
-        .group(module, options, 0..module.graphs.len(), false, generate)?
+        .group(module, options, range, false, None, generate)?
         .image)
 }
 
@@ -153,14 +162,13 @@ fn generate(image: &mut Object, mut body: Body, pipeline: Pipeline) -> Result<()
     if let Pipeline::Retain(plan) = pipeline {
         return encode::retain(image, body, plan);
     }
-    if pipeline != Pipeline::Native {
-        ssa::run(&mut body, pipeline == Pipeline::Search);
-    }
     if pipeline == Pipeline::Search {
-        encode::search(image, body)
-    } else {
-        encode::function(image, body)
+        return encode::search(image, body);
     }
+    if pipeline == Pipeline::Ordinary {
+        ssa::run(&mut body, false);
+    }
+    encode::function(image, body)
 }
 
 pub(crate) struct Encoding {
@@ -178,8 +186,13 @@ impl Encoding {
                 .entry(name)
                 .ok_or_else(|| format!("unknown entry '{name}'"))?;
             let g = &module.graphs[id];
-            if !g.sig.inputs.is_empty() || g.sig.result != ResultType::Status {
-                return Err("program entry must have no parameters and return error".into());
+            if !g.sig.inputs.is_empty()
+                || !matches!(g.sig.result, ResultType::Void | ResultType::Status)
+            {
+                return Err(
+                    "program entry must have no parameters and return error or have no result"
+                        .into(),
+                );
             }
             Some(id)
         } else {
@@ -191,7 +204,7 @@ impl Encoding {
                 || !module.graphs.iter().any(|g| {
                     g.symbol() == name
                         && g.interface.is_none()
-                        && (g.sig.public || g.retained_entry().is_some())
+                        && (g.sig.public || g.local_label().is_some())
                 })
             {
                 return Err(format!(
@@ -239,7 +252,7 @@ impl Encoding {
     ) -> Result<T, String> {
         attempt(options.ranges, |search| {
             output(
-                self.group(module, options, range.clone(), search, generate)?
+                self.group(module, options, range.clone(), search, None, generate)?
                     .image,
             )
         })
@@ -251,6 +264,7 @@ impl Encoding {
         options: &Options<'_>,
         range: std::ops::Range<usize>,
         search: bool,
+        history: Option<&mut trials::History>,
         mut emit: impl FnMut(&mut Object, Body, Pipeline) -> Result<(), String>,
     ) -> Result<Assembly, String> {
         let mut image = Object::default();
@@ -324,11 +338,12 @@ impl Encoding {
         let mut bodies = Vec::with_capacity(range.len());
         for i in selected {
             let g = &module.graphs[i];
-            if let Some([left, right]) = g.workers.filter(|_| options.abi != Abi::Fields) {
+            let io = g.parallel_io();
+            if let Some([left, right]) = g.workers.filter(|_| io || options.abi != Abi::Fields) {
                 let first = parallel::worker(&module.graphs[left], &self.params[left]);
                 let second = parallel::worker(&module.graphs[right], &self.params[right]);
                 retained.extend([g.symbol(), first.name, second.name]);
-                bodies.push(parallel::join(g.symbol(), first, second));
+                bodies.push(parallel::join(g.symbol(), first, second, io));
                 starts.push(parallel::start(g.symbol(), first));
                 continue;
             }
@@ -422,12 +437,18 @@ impl Encoding {
         } else {
             Pipeline::Ordinary
         };
-        let project = (search && !shared && options.entry == Some("main")).then_some(&mut image);
-        for body in inline::run(
+        let project = search && !shared && options.entry == Some("main");
+        let mut trials = trials::Trials::new(&image, history.filter(|_| project));
+        let shapes = if project && !options.assume_inputs {
+            slices::collect(module, &self.params, options.hooks, |i| choices.body(i))
+        } else {
+            BTreeMap::new()
+        };
+        for mut body in inline::run(
             bodies,
             shared,
             root,
-            project,
+            project.then_some((&mut image, &mut trials)),
             |name| {
                 retained.contains(name)
                     || filters.contains_key(name)
@@ -437,6 +458,11 @@ impl Encoding {
             specialize,
         )? {
             let strategy = filters.get(body.name.as_str()).copied().unwrap_or(pipeline);
+            if let (Pipeline::Search, Some(shape)) = (strategy, shapes.get(body.name.as_str())) {
+                if !options.keep_calls.contains(&body.name) {
+                    shape.apply(&mut image, &mut body, &mut trials);
+                }
+            }
             let start = image.relocations.len();
             emit(&mut image, body, strategy)?;
             fusion.emitted(&image, start);

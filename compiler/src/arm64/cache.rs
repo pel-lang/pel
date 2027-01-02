@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub struct Cache {
     fragments: BTreeMap<String, Fragment>,
+    trials: super::trials::History,
 }
 
 pub struct Emitted {
@@ -96,6 +97,7 @@ impl Cache {
             options,
             0..module.graphs.len(),
             search,
+            Some(&mut self.trials),
             |image, body, pipeline| {
                 let saved = self
                     .fragments

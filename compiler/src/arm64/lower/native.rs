@@ -14,6 +14,10 @@ impl Writer<'_, '_> {
                 .sum(),
             _ => 8,
         };
+        if interface.abi == ForeignAbi::C && value.is_none() {
+            b.call_with(&interface.name, args, &[], registers);
+            return;
+        }
         let output = b.reg();
         b.call_with(&interface.name, args, &[output], registers);
         let raw = Var(output);

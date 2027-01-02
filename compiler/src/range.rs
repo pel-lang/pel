@@ -281,7 +281,7 @@ impl State {
                 self.original.remove(p);
                 self.places.insert(*p, Form::lit(0));
             }
-            Op::Move(p, q) => {
+            Op::Move(p, q) | Op::Take(p, q) => {
                 if let Some(arg) = self.original.remove(p) {
                     self.original.insert(*q, arg);
                 }
