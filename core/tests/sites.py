@@ -475,7 +475,12 @@ fn count(key: u8, data: &[u8]) -> usize
         dest = self.work / "ranges"
         chosen = self.pel("sites", self.claim, "--expressions", "--out", dest)
         mapping, = chosen["proposals"]
-        self.assertEqual(mapping["symbol"], "pel_local_make_index")
+        program = self.program.read_bytes()
+        helper = "pel_local_make_index"
+        owner = helper if helper in component.retained_names(program) else "pel_local_main"
+        self.assertEqual(mapping["symbol"], owner)
+        start, body = component.extract(program, owner, True)
+        self.assertLessEqual(mapping["offset"] + mapping["bytes"], len(body))
         site = dest / "0.json"
         self.assertEqual(json.loads(site.read_bytes()), mapping)
         at = ("--site", site)
@@ -483,7 +488,10 @@ fn count(key: u8, data: &[u8]) -> usize
         self.assertEqual(report["entry_status"], "assumed")
         self.assertEqual(report["program_status"], "open")
         receipt = report["component"]["receipt"]
-        self.assertEqual(receipt["Linked"], pin(self.program.read_bytes()))
+        self.assertEqual(receipt["Linked"], pin(program))
+        self.assertEqual(receipt["Symbol"], owner)
+        self.assertEqual(receipt["Image"], pin(body))
+        self.assertEqual(report["component"]["program"]["at"], start)
         verify = ("verify", self.package, self.claim, *at)
         self.assertEqual(self.pel(*verify, "--python")["receipt"], receipt)
         outputs = mapping["output"]
@@ -498,6 +506,17 @@ fn count(key: u8, data: &[u8]) -> usize
             report = self.pel("check", self.claim, *at, "--out", failed, status=1)
             self.assertFalse(report["component"]["accepted"])
             self.assertFalse(failed.exists())
+
+    def test_vector_loop_in_a_retained_helper(self):
+        source = ROOT / "examples/location"
+        self.program.unlink()
+        subprocess.run([ROOT / "bin/pel", "build", source, "--keep-call", "main.make_index", "-o", self.program],
+                       cwd=self.work, check=True, timeout=120)
+        claim = source / "reference/count.peli"
+        chosen = self.pel("sites", claim, "--expressions", "--out", self.work / "retained")
+        mapping, = chosen["proposals"]
+        self.assertEqual(mapping["symbol"], "pel_local_make_index")
+        self.assertEqual(mapping["program"], pin(self.program.read_bytes()))
 
     def test_one_statement_covers_every_selected_copy(self):
         self.claim.write_text(BITS)
