@@ -1,5 +1,8 @@
 use io: MAX_BYTES, TOO_LARGE, NO_PROGRESS;
 
+type Read[T] = fn(&mut T, &mut [u8]) -> (usize, error) with io;
+type Write[T] = fn(&mut T, &[u8]) -> (usize, error) with io;
+
 seal {
     struct Input {
         storage: Buffer[u8],
@@ -27,9 +30,9 @@ seal {
         return 0;
     }
 
-    fn fill[T, reader: fn(&mut T, &mut [u8]) -> (usize, error) with io](
+    fn fill[T, reader: Read[T]](
         b: &mut Input, source: &mut T
-    ) -> (usize, error) with io {
+    ) -> (usize, error) with reader {
         let capacity = b.storage.len() / 2;
         let unread = b.end - b.first;
         if unread == capacity { fail 28; }
@@ -65,9 +68,9 @@ seal {
         return b.storage[b.first..b.end];
     }
 
-    private fn drain[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
+    private fn drain[T, writer: Write[T]](
         sink: &mut T, data: &[u8]
-    ) -> (usize, error) with io {
+    ) -> (usize, error) with writer {
         let mut sent = 0;
         while sent < data.len() {
             let rest = data[sent..];
@@ -85,11 +88,11 @@ seal {
         return (sent, 0);
     }
 
-    fn flush[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
+    fn flush[T, writer: Write[T]](
         b: &mut Output, sink: &mut T
-    ) -> error with io {
+    ) -> error with writer {
         let mut status = 0;
-        match try drain[T, fn writer](sink, pending(b)) {
+        match try drain[fn writer](sink, pending(b)) {
             ok(n) { b.first = b.end; }
             error(done, code) {
                 b.first = b.first + done;
@@ -103,14 +106,14 @@ seal {
         return status;
     }
 
-    fn write_buffered[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
+    fn write_buffered[T, writer: Write[T]](
         b: &mut Output, sink: &mut T, data: &[u8]
-    ) -> (usize, error) with io {
+    ) -> (usize, error) with writer {
         let mut accepted = 0;
         while accepted < data.len() {
             let mut count = data.len() - accepted;
             if b.end == 0 && count > b.storage.len() {
-                match try drain[T, fn writer](sink, data[accepted..]) {
+                match try drain[fn writer](sink, data[accepted..]) {
                     ok(n) { return (data.len(), 0); }
                     error(done, code) { return (accepted + done, code); }
                 }
@@ -123,7 +126,7 @@ seal {
             b.end = b.end + count;
             accepted = accepted + count;
             if accepted < data.len() {
-                match try flush[T, fn writer](b, sink) {
+                match try flush[fn writer](b, sink) {
                     ok {}
                     error(code) { return (accepted, code); }
                 }

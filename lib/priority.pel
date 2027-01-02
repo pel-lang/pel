@@ -14,7 +14,7 @@ seal {
     }
 
     fn priority_queue[K](hash: fn(K) -> usize, equal: fn(K, K) -> bool) -> (PriorityQueue[K], error) with alloc {
-        return (PriorityQueue[K] {
+        return (PriorityQueue {
             heap: allocate[Item[K]](0)?,
             positions: hash_map[K, usize](hash, equal)?,
             order: 0,
@@ -41,8 +41,8 @@ seal {
     }
 
     private fn place[K](q: &mut PriorityQueue[K], at: usize, item: Item[K]) -> error {
-        let mut slot = get_mut(q.positions, item.key);
-        slot[0] = at;
+        let some(mut slot) = get_mut(q.positions, item.key) else { return 34; };
+        slot = at;
         q.heap[at] = item;
         return 0;
     }
@@ -73,13 +73,14 @@ seal {
     }
 
     fn set_priority[K](q: &mut PriorityQueue[K], key: K, priority: usize) -> error with alloc {
-        let hit = get(q.positions, key);
-        if hit.len() != 0 {
-            let at = hit[0];
-            let mut item = q.heap[at];
-            if item.priority == priority { return 0; }
-            item.priority = priority;
-            return repair(q, at, item);
+        match get(q.positions, key) {
+            some(at) {
+                let mut item = q.heap[at];
+                if item.priority == priority { return 0; }
+                item.priority = priority;
+                return repair(q, at, item);
+            }
+            none {}
         }
         let at = length(q);
         let order = q.order + 1;

@@ -14,6 +14,7 @@ extern W nested_try(W);
 extern W iterations(W);
 extern W checked(W,W);
 extern W fallback(uint8_t *,W,W);
+extern Pair retry(void);
 
 static size_t cases;
 
@@ -45,6 +46,37 @@ static void growth(void) {
     answer = recover(UINT64_MAX);
     require(!answer.value && answer.code == 12 && failed_unchanged == 7 && !moved);
     require(releases == 1 && release_order[0] == 7);
+    done();
+}
+
+static void retries(void) {
+    for (W limit=1; limit<=38; limit++) {
+        for (W interrupt=0; interrupt<=1; interrupt++) {
+            reset(0);
+            write_size=limit;
+            io_mode=interrupt ? 4 : 0;
+            Pair result=retry();
+            int partial=interrupt && limit<37;
+            require(result.value==(partial ? limit : 0) && result.code==(partial ? EPIPE : 0));
+            require(writes==(36/limit)+1+partial && written==37);
+            for (W i=0; i<37; i++) require(to[i]==i);
+            require(attempts==2 && releases==2);
+            require(release_order[0]==(partial ? 7 : 37));
+            require(release_order[1]==(partial ? 37 : 7));
+            done();
+        }
+    }
+    for (W i=1; i<=2; i++) {
+        reset(i);
+        Pair result=retry();
+        require(!result.value && result.code==12 && releases==i-1 && !writes);
+        done();
+    }
+    reset(0);
+    io_mode=5;
+    Pair stalled=retry();
+    require(!stalled.value && stalled.code==5 && writes==2 && !written);
+    require(releases==2 && release_order[0]==7 && release_order[1]==37);
     done();
 }
 
@@ -114,6 +146,7 @@ int main(void) {
         }
     }
     growth();
+    retries();
     pairs();
     matrix(rows);
     matrix(nested_rows);

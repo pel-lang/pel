@@ -1,4 +1,6 @@
-# Hash maps with typed keys
+# Collections
+
+## Hash maps with typed keys
 
 Use [`HashMap[K, V]`](../lib/hash_map.pel) for keys such as vertex IDs,
 grid coordinates or pairs of endpoints. Pass two Pel functions to
@@ -24,15 +26,14 @@ fn same(a: Cell, b: Cell) -> bool {
 }
 
 fn record(counts: &mut HashMap[Cell, usize], cell: Cell) -> error with alloc {
-    let mut hit = get_mut(counts, cell);
-    if hit.len() != 0 {
-        hit[0] = hit[0] + 1;
-        return 0;
-    }
-    return insert(counts, cell, 1);
+    let some(mut count) = get_mut(counts, cell) else {
+        return insert(counts, cell, 1);
+    };
+    count = count + 1;
+    return 0;
 }
 
-fn main() -> error with io {
+fn main() -> error with alloc {
     let mut counts = hash_map[Cell, usize](fn digest, fn same)?;
     let cell = Cell { row: 6, col: 3 };
     record(counts, cell)?;
@@ -62,19 +63,139 @@ keys can share a hash. Spread keys across the low bits for short searches.
 | Call | Result |
 | --- | --- |
 | `length(map)` | Number of live entries. |
-| `get(map, key)` | Shared slice of one value on a hit, empty on a miss. |
-| `get_mut(map, key)` | Exclusive slice with the same length rule. |
+| `get(map, key)` | `Option[&V]`, with `some(value)` on a hit and `none` on a miss. |
+| `get_mut(map, key)` | `Option[&mut V]` for editing the stored value. |
+| `get_or_insert_with[fn make](map, key, state)` | Lend the value, creating it only on a miss. Returns `Result[&mut V, usize]`. |
+| `get_or_try_insert[fn make, fn storage](map, key, state)` | Keep the initializer’s error type. Returns `Result[&mut V, E]`. |
 | `insert(map, key, value)?` | Add a key or replace its value, keeping the first equal key. |
 | `remove(map, key)?` | Transfer the value to the caller. A miss gives error 2. |
-| `visit[K, V, S, fn each](map, state)?` | Call `each` once per entry in unspecified order, stopping at the first error. |
+| `visit[fn each](map, state)?` | Call `each` once per entry in unspecified order, stopping at the first error. |
+
+Use `get_or_insert_with` when constructing a value takes work. On a miss,
+`make(state, key, count)` receives mutable state, the requested key and
+the number of live entries. It returns [`Result[V, usize]`](../lib/result.pel).
+For example, an initializer can enforce a quota before allocating a buffer.
+On a hit, the map skips the initializer. A failure leaves the entries
+unchanged. Retrying can repeat effects such as writes made by `make`
+before the failure.
+
+Both maps also accept typed errors. Choose `get_or_try_insert` to keep a
+reason from the initializer and to say how a storage failure enters the
+same error type. For instance, a full table can still update an existing key.
+
+```pel
+use byte_map as map;
+use result: Result, Status;
+
+enum Problem { full, storage(usize) }
+
+fn initial(limit: &mut usize, _: &[u8], count: usize) -> Result[usize, Problem] {
+    if count >= limit { fail Problem::full; }
+    return Result::ok(0);
+}
+
+fn storage(code: usize) -> Problem { return Problem::storage(code); }
+
+fn count(table: &mut map::ByteMap[usize], key: &[u8], limit: usize) -> Status[Problem] with alloc {
+    let mut ceiling = limit;
+    let mut n = map::get_or_try_insert[fn initial, fn storage](table, key, ceiling)?;
+    n = n + 1;
+    return Status::ok;
+}
+
+fn main() -> error with alloc {
+    let mut table = map::byte_map[usize]()?;
+    for i in 0..2 {
+        match count(table, "cat", 1) {
+            ok {}
+            error(_) { return 1; }
+        }
+    }
+    match count(table, "dog", 1) {
+        ok { return 2; }
+        error(reason) {
+            match reason {
+                full {}
+                storage(code) { return code; }
+            }
+        }
+    }
+    if map::remove(table, "cat")? != 2 { return 3; }
+    return 0;
+}
+```
+
+The initializer runs once on a miss. If it fails, the map passes its
+error through unchanged. If storing the new entry fails, the map releases
+the candidate and calls the second function with the status code.
+That function may allocate. `ByteMap` passes the key as `&[u8]` and copies
+it when installing the entry.
 
 Use `move(value)` to insert a named owner. A failed allocation leaves
 the entries unchanged and releases the incoming owner. Finish using a
-lookup slice before inserting or removing. The visitor takes
-`(&mut S, K, &[V])` and returns `error` with at most the `io` effect.
-It receives a copy of the key and a one-element view of the value.
+borrowed value before inserting or removing. The visitor takes
+`(&mut S, K, &V)` and returns `error` with at most the `io` effect.
+It receives a copy of the key and a shared loan of the value.
+The visit has the selected callback's effect. A caller that only
+counts entries through a pure callback can omit the `with` clause.
 
 The table doubles before an insertion would fill more than three
 quarters of its slots. It probes consecutive slots, wrapping at the
 end. Removal shifts entries whose search would cross the new gap.
 Deletion frees slots for reuse and retains the table's capacity.
+
+## Editing a sequence
+
+Use [`Sequence[T]`](../lib/sequence.pel) when edits often land in the
+middle of a list. Positions start at zero. Moving a range changes the
+order of the elements without copying or reallocating their contents.
+
+```pel
+use sequence: sequence, insert, move_range, get, remove, partition_point;
+
+fn before(limit: &usize, value: &usize) -> bool {
+    return value < limit;
+}
+
+fn main() -> error with alloc {
+    let mut s = sequence[usize]()?;
+    insert(s, 0, 30)?;
+    insert(s, 1, 10)?;
+    insert(s, 2, 20)?;
+    move_range(s, 1, 3, 0)?;
+    let limit = 20;
+    let i = partition_point[fn before](s, limit);
+    let some(item) = get(s, i) else { return 1; };
+    if i != 1 || item != 20 { return 1; }
+    if remove(s, i)? != 20 { return 2; }
+    return 0;
+}
+```
+
+`move_range(s, start, end, dest)` takes the elements in `[start, end)`
+and inserts them at `dest` in the remaining sequence. Here it takes
+`[10, 20]` out of `[30, 10, 20]` and inserts them before `30`.
+
+- `insert(s, i, value)` inserts before position `i`. Use `length(s)` to
+  append. Inserting an owned value consumes it even on error.
+  `remove(s, i)` returns ownership of the removed element.
+- `get(s, i)` and `get_mut(s, i)` lend the element in `some` or return
+  `none` for an absent position. End the loan before changing the order.
+- `reserve(s, n)` makes room for a total of `n` elements.
+  `capacity(s)` counts how many fit without growing. A failed reserve
+  preserves the elements and usable capacity. Removal retains capacity.
+- `partition_point[fn before](s, context)` finds the first position
+  where the predicate is false, or `length(s)` if all match. All true
+  results must precede all false ones. The predicate receives the
+  borrowed context and a shared loan of the element.
+- `visit[fn each](s, start, end, state)` visits `[start, end)`
+  in order. The callback takes `&mut S` and `&T`. The visit has
+  the callback's effect and stops at the first error. Invalid ranges,
+  destinations and insert or remove positions return status 34 before
+  any edit or callback.
+
+The sequence uses an AVL tree with subtree sizes. Lookup, insertion,
+removal, a range move and a partition search take logarithmic time.
+Visiting a range also costs one callback per element. Growing storage
+can take linear time. A position can refer to a different item after an
+edit. To keep a stable identity, store keys from a [pool](programming.md#stable-keys-for-owned-values).

@@ -124,6 +124,87 @@ int main(void) {
 }
 
 #[test]
+fn discards_run_once_release_temporaries_and_leave_no_binding() {
+    let source = "
+        fn tick(n:&mut usize, _:usize, _:bool)->usize {n=n+1;return n;}
+        fn ignore(_:Buffer[u8],_:Buffer[u8]) with alloc {}
+        pub fn run()->(usize,error) with alloc {
+            let mut n=0;
+            let _=allocate[u8](3)?;
+            let _=allocate[u8](7)?;
+            for _ in 0..3 {
+                for _ in 0..2 {
+                    let _:usize=tick(n,0,true);
+                    let _=tick(n,0,false);
+                }
+            }
+            ignore(allocate[u8](1)?,allocate[u8](2)?);
+            return (n,0);
+        }";
+    let module = build(source).unwrap();
+    let options = arm64::Options {
+        hooks: true,
+        ranges: true,
+        linux: cfg!(target_os = "linux"),
+        ..Default::default()
+    };
+    let driver = concat!(
+        include_str!("host.h"),
+        r#"
+typedef struct { W n, code; } Result;
+extern Result run(void);
+
+int main(void) {
+    for (size_t i = 0; i <= 4; i++) {
+        reset(i);
+        Result r = run();
+        if (i) {
+            require(!r.n && r.code == ENOMEM && releases + 1 == i);
+        } else {
+            require(r.n == 12 && !r.code && attempts == 4 && releases == 4);
+            require(high == 7 && release_order[0] == 3 && release_order[1] == 7);
+        }
+        clean();
+    }
+    return 0;
+}
+"#
+    );
+    for compile in [arm64::compile, arm64::compile_without_search] {
+        support::run(&compile(&module, &options).unwrap(), driver);
+    }
+    for source in [
+        "fn f()->usize{let _=2;return _;}",
+        "fn f(_:usize)->usize{return _;}",
+        "fn f(){for _ in 0..3 {let i=_;}}",
+    ] {
+        let reason = build(source).expect_err(source);
+        assert!(reason.contains("discards a value"), "{reason}");
+    }
+    for source in [
+        "fn f(_:usize)->usize{return unused0;}",
+        "fn send()->error{return 4;} fn f(){let _=send();}",
+        "fn take_it(data:Buffer[u8]) -> usize with alloc {let _=move(data);return data.len();}",
+        "fn f(){let _=allocate[u8](3)?;}",
+    ] {
+        assert!(build(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn anonymous_parameters_leave_named_contract_arguments_alone() {
+    let source = "pub fn keep(_:usize, unused0:usize, _:usize)->usize
+        ensures result==unused0 {return unused0;}";
+    let module = build(source).unwrap();
+    let page = contracts::page(&module.graphs[module.find("keep").unwrap()], 0).unwrap();
+    assert!(
+        page.contains("unused0_") && page.contains("unused2"),
+        "{page}"
+    );
+    pel_compiler::implement("impl keep {return unused0;}", &[], &[&page], false).unwrap();
+}
+
+#[test]
 fn hosted_entry_adapter_and_c_calls_need_no_return_register() {
     let module = build(
         r#"

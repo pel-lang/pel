@@ -135,6 +135,7 @@ pub(super) struct Header {
     pub generative: bool,
     pub signature: Signature,
     pub operations: Vec<(String, Signature)>,
+    pub effect_parameters: Vec<usize>,
 }
 
 impl Header {
@@ -169,6 +170,12 @@ impl Header {
             generative: f.generative,
             signature,
             operations,
+            effect_parameters: f
+                .operations
+                .iter()
+                .enumerate()
+                .filter_map(|(i, op)| op.propagates.then_some(i))
+                .collect(),
         }
     }
 
@@ -302,6 +309,7 @@ pub(super) enum Symbol {
 pub(super) struct Selection {
     pub symbol: Symbol,
     pub parameters: Vec<Ty>,
+    pub operations: Vec<Selection>,
 }
 
 impl Selection {
@@ -311,22 +319,5 @@ impl Selection {
             Symbol::Slot { .. } => signature.clone(),
             Symbol::Function(id) => signature.instance(Item::Function(id), &self.parameters),
         }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Invocation {
-    pub callee: Selection,
-    pub operations: Vec<Selection>,
-}
-
-impl Invocation {
-    pub fn targets(&self) -> impl Iterator<Item = usize> + '_ {
-        std::iter::once(&self.callee)
-            .chain(&self.operations)
-            .filter_map(|s| match s.symbol {
-                Symbol::Function(id) => Some(id),
-                Symbol::Slot { .. } => None,
-            })
     }
 }

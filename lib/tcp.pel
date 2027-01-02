@@ -292,7 +292,7 @@ seal {
         let rows = allocate[u8](8 * (capacity + 1))?;
         let watched = allocate[Peer[S]](capacity + 1)?;
         let fd = nonblocking(bound_socket(address, port, backlog)?)?;
-        return (Server[S] {
+        return (Server {
             listener: fd, clients: move(clients), rows: move(rows), watched: move(watched),
             active: 0, issued: 0, next: 0, count: 0,
         }, 0);
@@ -332,7 +332,7 @@ seal {
                         server.clients[i].generation = generation;
                         server.issued = generation;
                         server.active = server.active + 1;
-                        return (Peer[S] { slot: i, generation: generation }, 0);
+                        return (Peer { slot: i, generation: generation }, 0);
                     }
                     error(code) {
                         if code == ECONNABORTED { fail WOULD_BLOCK; }
@@ -430,20 +430,20 @@ seal {
             if (events & POLLNVAL) != 0 { fail 9; }
             if peer.generation == 0 {
                 if peer.slot > server.clients.len() {
-                    return (Wait[S]::event(Ready[S] { interrupted: true, listener: false, peer: peer, readable: false, writable: false }), 0);
+                    return (Wait::event(Ready[S] { interrupted: true, listener: false, peer: peer, readable: false, writable: false }), 0);
                 }
                 if server.active == server.clients.len() { continue; }
-                return (Wait[S]::event(Ready[S] { interrupted: false, listener: true, peer: peer, readable: true, writable: false }), 0);
+                return (Wait::event(Ready[S] { interrupted: false, listener: true, peer: peer, readable: true, writable: false }), 0);
             }
             let flags = server.clients[peer.slot].interest;
             let ended = (events & (POLLERR | POLLHUP)) != 0;
             let reading = (flags & POLLIN) != 0 && (ended || (events & POLLIN) != 0);
             let writing = (flags & POLLOUT) != 0 && (ended || (events & POLLOUT) != 0);
             if reading || writing {
-                return (Wait[S]::event(Ready[S] { interrupted: false, listener: false, peer: peer, readable: reading, writable: writing }), 0);
+                return (Wait::event(Ready[S] { interrupted: false, listener: false, peer: peer, readable: reading, writable: writing }), 0);
             }
         }
-        return (Wait[S]::expired, 0);
+        return (Wait::expired, 0);
     }
 
     private fn wait_events[S](server: &mut Server[S], watching: bool, stream: u32) -> (Ready[S], error) with io {
@@ -466,7 +466,7 @@ seal {
                     ok(now) {
                         if now >= deadline {
                             server.next = server.count;
-                            return (Wait[S]::expired, 0);
+                            return (Wait::expired, 0);
                         }
                     }
                     error(code) {
@@ -476,13 +476,13 @@ seal {
                 }
                 let next = pending(server)?;
                 match next {
-                    event(e) { return (Wait[S]::event(e), 0); }
+                    event(e) { return (Wait::event(e), 0); }
                     expired {}
                 }
             }
             let count = prepare(server, watching, stream)?;
             let mut delay = remaining_ms(monotonic_ns()?, deadline);
-            if delay == 0 { return (Wait[S]::expired, 0); }
+            if delay == 0 { return (Wait::expired, 0); }
             if delay > 2147483647 { delay = 2147483647; }
             poll_once(server, count, delay)?;
         }

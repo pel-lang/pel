@@ -133,6 +133,38 @@ pub enum Type {
 }
 
 impl Type {
+    pub(crate) fn part(self) -> Option<Unit> {
+        match self {
+            Type::Number(u)
+            | Type::ScalarRef(u, _)
+            | Type::Buffer(u)
+            | Type::View(u, _)
+            | Type::Edit(u) => Some(u),
+            Type::Bool => Some(Unit::BOOL),
+            Type::Record(id, _) => Some(Unit::row(id)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn borrow(self, mode: Mode) -> Result<Self, String> {
+        Ok(match self {
+            Self::Record(row, Mode::Owned) => Self::Record(row, mode),
+            Self::Number(Unit {
+                atom: Atom::Param(id),
+                layers: 0,
+            }) => Self::Borrow(id, mode),
+            Self::Number(u) => Self::ScalarRef(u, mode),
+            Self::Bool => Self::ScalarRef(Unit::BOOL, mode),
+            Self::Buffer(u) if mode == Mode::Unique => Self::Edit(u),
+            Self::Buffer(u) if mode == Mode::Shared => Self::View(u, false),
+            _ => {
+                return Err(
+                    "a borrowed type parameter must select a record, a buffer or a scalar".into(),
+                )
+            }
+        })
+    }
+
     pub(crate) fn spelling(self, records: &[Record]) -> String {
         let element = |u: Unit| {
             let mut text = match u.base_record() {
@@ -162,6 +194,17 @@ impl Type {
             Self::View(u, false) => format!("&[{}]", element(u)),
             Self::View(u, true) => format!("&mut [{}]", element(u)),
             _ => format!("{self:?}"),
+        }
+    }
+
+    pub(crate) fn field_storage(self) -> Result<Type, String> {
+        match self {
+            Type::ScalarRef(u, m) => Ok(Type::View(u, m == Mode::Unique)),
+            Type::Record(i, m) if m != Mode::Owned => {
+                Ok(Type::View(Unit::row(i), m == Mode::Unique))
+            }
+            Type::Edit(u) => Ok(Type::View(u.buffer()?, true)),
+            _ => Ok(self),
         }
     }
 
@@ -319,7 +362,7 @@ impl Expr {
 #[derive(Clone, Debug)]
 pub struct Selection {
     pub name: String,
-    pub types: Vec<Type>,
+    pub arguments: Arguments,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -433,8 +476,19 @@ pub struct Arm {
 }
 
 #[derive(Clone, Debug)]
+pub struct LetElse {
+    pub case: String,
+    pub name: String,
+    pub mutable: bool,
+    pub borrow: bool,
+    pub init: Expr,
+    pub fallback: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug)]
 pub enum Action {
     Match(Subject, Expr, Vec<Arm>),
+    LetElse(LetElse),
     Let {
         name: String,
         mutable: bool,
@@ -472,7 +526,6 @@ pub struct Application {
 pub struct Program {
     pub(crate) constants: std::sync::Arc<crate::values::Scope>,
     pub(crate) lift_targets: std::collections::BTreeMap<usize, usize>,
-    pub(crate) callback_inputs: std::collections::BTreeMap<usize, usize>,
     pub uses: Vec<Application>,
     pub records: Vec<Record>,
     pub functions: Vec<Function>,
@@ -511,15 +564,12 @@ impl Record {
     pub(crate) fn label(&self) -> &str {
         self.spelling.as_deref().unwrap_or(&self.name)
     }
-
-    pub(crate) fn groups_loans(&self) -> bool {
-        self.fields.iter().any(|(_, ty)| ty.requires_place())
-    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Operation {
     pub scoped: bool,
+    pub propagates: bool,
     pub name: String,
     pub inputs: Vec<Type>,
     pub result: ResultType,

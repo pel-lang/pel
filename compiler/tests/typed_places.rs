@@ -156,7 +156,7 @@ fn mutable_arguments_require_the_exact_live_place() {
             "different borrowed element type",
         ),
         ("fn f(x:&u16)->error {return set(x);}", "editable place"),
-        ("fn f(x:&mut u16)->&mut u16{return x;}", "return storage"),
+        ("fn f(x:&mut u16)->&mut u16{return x;}", "indexed element"),
         ("pub fn f(x:&mut usize)->usize{return x;}", "public ABI"),
         (
             "fn f(x:&mut u16)->error with alloc{return parallel(set(x),set(x));}",

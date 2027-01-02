@@ -1,6 +1,6 @@
 use crate::ir::*;
 use crate::tree::Type;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -17,8 +17,8 @@ type Returned<'a> = BTreeMap<Slot, Source<'a>>;
 
 #[derive(PartialEq)]
 struct Fact {
-    formal: Option<usize>,
-    requires: std::collections::BTreeSet<Project>,
+    formals: BTreeSet<usize>,
+    requires: BTreeSet<Project>,
 }
 
 #[derive(Default)]
@@ -30,12 +30,14 @@ fn measure(
     g: &Graph,
     output: usize,
     returned: &Returned<'_>,
-    mut ask: impl FnMut(Project) -> Result<Option<usize>>,
+    mut ask: impl FnMut(Project) -> Result<BTreeSet<usize>>,
 ) -> Result<Fact> {
-    let mut requires = std::collections::BTreeSet::new();
-    let mut previous = None;
+    let mut requires = BTreeSet::new();
+    let mut formals = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    let ty = g.sig.output.as_ref().unwrap().leaves[output].ty;
     let mut published = false;
-    'returns: for s in g.blocks.iter().flat_map(|b| &b.steps) {
+    for s in g.blocks.iter().flat_map(|b| &b.steps) {
         let Op::Publish(fields) = &s.op else {
             continue;
         };
@@ -43,56 +45,55 @@ fn measure(
         let Payload::Value(v) = fields[output] else {
             unreachable!()
         };
-        let p = g.regs[v].from.ok_or("missing return provenance")?;
-        let mut root = g.root(p);
-        while let Some(&source) = returned.get(&root) {
-            let Source::Call(callee, index, args) = source else {
-                continue 'returns;
-            };
-            let child = Project(callee, index);
-            requires.insert(child);
-            let Some(formal) = ask(child)? else {
-                continue 'returns;
-            };
-            root = g.root(actual(g, args[formal])?);
-        }
-        if g.data == StaticData::Local(root) {
-            continue;
-        }
-        if root >= g.sig.inputs.len() || g.sig.inputs[root].owned() {
-            return Err(format!(
-                "line {}: returned view escapes local storage '{}'",
-                s.line, g.places[root].name
-            ));
-        }
-        if previous.replace(root).is_some_and(|old| old != root) {
-            return Err(format!(
-                "line {}: borrowed result has different origins across returns",
-                s.line
-            ));
+        let mut pending = vec![g.regs[v].from.ok_or("missing return provenance")?];
+        while let Some(p) = pending.pop() {
+            let root = g.root(p);
+            if !visited.insert(root) || g.data == StaticData::Local(root) {
+                continue;
+            }
+            if let Some(&source) = returned.get(&root) {
+                if let Source::Call(callee, index, args) = source {
+                    let child = Project(callee, index);
+                    requires.insert(child);
+                    for formal in ask(child)? {
+                        pending.push(actual(g, args[formal])?);
+                    }
+                }
+                continue;
+            }
+            if root >= g.sig.inputs.len() || g.sig.inputs[root].owned() {
+                return Err(format!(
+                    "line {}: returned view escapes local storage '{}'",
+                    s.line, g.places[root].name
+                ));
+            }
+            formals.insert(root);
+            if formals.len() > 1 && matches!(ty, Type::View(_, true)) {
+                return Err(format!(
+                    "line {}: mutable result has different origins across returns",
+                    s.line
+                ));
+            }
         }
     }
     if !published {
         return Err(format!("missing success path for '{}'", g.symbol()));
     }
 
-    Ok(Fact {
-        formal: previous,
-        requires,
-    })
+    Ok(Fact { formals, requires })
 }
 
-struct Origin<'a> {
+struct Analysis<'a> {
     module: &'a Module,
     returned: &'a [Returned<'a>],
     solved: Summary,
     stack: Vec<Project>,
 }
 
-impl Origin<'_> {
-    fn source(&mut self, node: Project) -> Result<Option<usize>> {
+impl Analysis<'_> {
+    fn sources(&mut self, node: Project) -> Result<BTreeSet<usize>> {
         if let Some(solution) = self.solved.facts.get(&node) {
-            return Ok(solution.formal);
+            return Ok(solution.formals.clone());
         }
         let Project(id, output) = node;
         let graph = &self.module.graphs[id];
@@ -104,9 +105,9 @@ impl Origin<'_> {
         }
         self.stack.push(node);
         let calls = &self.returned[id];
-        let fact = measure(graph, output, calls, |child| self.source(child))?;
+        let fact = measure(graph, output, calls, |child| self.sources(child))?;
         self.stack.pop();
-        let answer = fact.formal;
+        let answer = fact.formals.clone();
         self.solved.facts.insert(node, fact);
         Ok(answer)
     }
@@ -154,15 +155,27 @@ fn loans(g: &Graph) -> impl Iterator<Item = usize> + '_ {
 
 struct Link {
     slot: Slot,
-    parent: Slot,
-    via: Option<Value>,
+    origins: Vec<Origin>,
 }
 
 impl Link {
     fn install(self, g: &mut Graph) {
-        let to = &mut g.places[self.slot];
-        to.parent = Some(self.parent);
-        to.reborrow = self.via;
+        if let [origin] = self.origins.as_slice() {
+            let to = &mut g.places[self.slot];
+            to.parent = Some(origin.parent);
+            to.reborrow = origin.via;
+        } else {
+            let mut choices = BTreeSet::new();
+            for origin in self.origins {
+                if let Some(parents) = g.alternatives.get(&g.root(origin.parent)) {
+                    choices.extend(parents.iter().copied());
+                } else {
+                    choices.insert(origin);
+                }
+            }
+            g.alternatives
+                .insert(self.slot, choices.into_iter().collect());
+        }
     }
 }
 
@@ -173,28 +186,26 @@ impl Summary {
             let Source::Call(callee, index, args) = source else {
                 continue;
             };
-            let Some(formal) = self
+            let fact = self
                 .facts
                 .get(&Project(callee, index))
-                .ok_or("unknown result source")?
-                .formal
-            else {
+                .ok_or("unknown result source")?;
+            if fact.formals.is_empty() {
                 continue;
-            };
-            let parent = actual(g, args[formal])?;
-            if parent >= p {
-                return Err("borrow ordering cycle".into());
             }
-            let via = if let Actual::Value(v) = args[formal] {
-                Some(v)
-            } else {
-                None
-            };
-            links.push(Link {
-                slot: p,
-                parent,
-                via,
-            });
+            let mut origins = Vec::new();
+            for &formal in &fact.formals {
+                let parent = actual(g, args[formal])?;
+                if parent >= p {
+                    return Err("borrow ordering cycle".into());
+                }
+                let via = match args[formal] {
+                    Actual::Value(v) => Some(v),
+                    _ => None,
+                };
+                origins.push(Origin { parent, via });
+            }
+            links.push(Link { slot: p, origins });
         }
         Ok(links)
     }
@@ -205,7 +216,7 @@ impl Summary {
             let candidate = measure(g, i, &returned, |child| {
                 self.facts
                     .get(&child)
-                    .map(|f| f.formal)
+                    .map(|f| f.formals.clone())
                     .ok_or_else(|| "new result dependency".into())
             })?;
             if self.facts.get(&Project(id, i)) != Some(&candidate) {
@@ -226,7 +237,7 @@ pub(crate) fn analyze(module: &mut Module) -> Result<Summary> {
         .iter()
         .map(|g| calls(module, g))
         .collect::<Result<Vec<_>>>()?;
-    let mut origin = Origin {
+    let mut origin = Analysis {
         module,
         returned: &returned,
         solved: Summary::default(),
@@ -234,7 +245,7 @@ pub(crate) fn analyze(module: &mut Module) -> Result<Summary> {
     };
     for (id, g) in module.graphs.iter().enumerate() {
         for i in loans(g) {
-            origin.source(Project(id, i))?;
+            origin.sources(Project(id, i))?;
         }
     }
     let summary = origin.solved;

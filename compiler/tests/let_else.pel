@@ -1,0 +1,87 @@
+use slice: position, equal;
+use vector: vector, append, items, pop;
+use digits: parse_uint;
+
+enum Field[T] { end, found(&[T]), incomplete }
+
+fn through[T](src: &[T], at: &mut usize, stop: T) -> Field[T] {
+    if at == src.len() { return Field[T]::end; }
+    let rest = src[at..];
+    let n = position(rest, stop);
+    if n == rest.len() { return Field[T]::incomplete; }
+    at = at + n + 1;
+    return Field[T]::found(rest[..n]);
+}
+
+pub fn total(src: &[u8], key: &[u8]) -> (usize, error) {
+    let mut cursor = 0;
+    let mut sum = 0;
+    while true {
+        let found(line) = through(src, cursor, 10) else {
+            if cursor == src.len() { break; }
+            fail 34;
+        };
+        let mut start = 0;
+        let found(name) = through(line, start, 61) else { continue; };
+        if equal(name, key) {
+            sum = sum + parse_uint(line[start..], 10)?;
+        }
+    }
+    return (sum, 0);
+}
+
+zero enum Task { empty, queued(Buffer[u8]), cancelled(Buffer[u8]) }
+
+pub fn drain(sizes: &[u8]) -> (usize, error) with alloc {
+    let mut jobs = vector[Task]()?;
+    for i in 0..sizes.len() {
+        let mut bytes = allocate[u8](sizes[i] + 1)?;
+        bytes[0] = sizes[i];
+        if sizes[i] == 0 {
+            append(jobs, Task::cancelled(move(bytes)))?;
+        } else {
+            append(jobs, Task::queued(move(bytes)))?;
+        }
+    }
+    let mut expected = 0;
+    for i in 0..sizes.len() {
+        let queued(view) = &items(jobs)[i] else { continue; };
+        expected = expected + view[0];
+    }
+    let mut count = 0;
+    while items(jobs).len() > 0 {
+        let queued(mut bytes) = pop(jobs)? else { continue; };
+        resize(bytes, 1)?;
+        count = count + bytes[0];
+    }
+    if count != expected { fail 1; }
+    return (count, 0);
+}
+
+affine struct Ticket { status: usize }
+
+fn close(ticket: &mut Ticket) -> error {
+    return ticket.status;
+}
+
+fn open(status: usize) -> (Ticket, error) finally close {
+    return (Ticket { status: status }, 0);
+}
+
+fn recover(task: Task, status: usize) -> (Buffer[u8], error) with alloc {
+    let queued(bytes) = task else {
+        using ticket = open(status)?;
+        return (allocate[u8](13)?, 0);
+    };
+    return (move(bytes), 0);
+}
+
+pub fn retry(cancelled: bool, status: usize) -> (usize, error) with alloc {
+    let bytes = allocate[u8](7)?;
+    if cancelled {
+        let value = recover(Task::cancelled(move(bytes)), status)?;
+        return (value.len(), 0);
+    }
+    let value = recover(Task::queued(move(bytes)), status)?;
+    return (value.len(), 0);
+}

@@ -1,4 +1,8 @@
 pub(crate) mod callable;
+mod paths;
+mod signature;
+pub(crate) use paths::qualifier;
+use paths::Path;
 
 use crate::lex::{tokens, Token};
 use crate::tree::*;
@@ -11,22 +15,31 @@ type Checked<T> = Result<T, String>;
 struct Parser<'a> {
     ts: Vec<Token<'a>>,
     i: usize,
-    parameters: Vec<String>,
+    parameters: Vec<(String, Type)>,
+    signatures: signature::Signatures<'a>,
     operations: Vec<String>,
     uses: Vec<Application>,
     depth: usize,
     records: Vec<(String, bool)>,
     seal: Option<usize>,
     function_id: usize,
+    output: Option<Type>,
     identities: Vec<Record>,
     values: callable::Values,
     brands: Vec<(String, usize)>,
-    references: Option<Vec<(Token<'a>, Role, bool)>>,
+    references: Option<Vec<(Path<'a>, Use)>>,
     bindings: BTreeSet<String>,
     locals: Vec<String>,
     constants: Arc<values::Scope>,
     constant_ends: BTreeMap<usize, usize>,
     receiver: bool,
+}
+
+fn is_name(text: &str) -> bool {
+    text.as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && !crate::lex::keyword(text)
 }
 
 pub fn parse(text: &str) -> Checked<Program> {
@@ -71,7 +84,7 @@ pub(crate) fn implementing(text: &str, declarations_in: &[&str]) -> Checked<Prog
         records.push((name.to_string(), row[2].text == "["));
     }
     let mut parser = Parser::new(ts, records);
-    parser.prepare_values()?;
+    parser.prepare_scope()?;
     let program = declarations(&mut parser, &mut claims)?;
     if let Some(name) = claims.keys().next() {
         return Err(format!("missing implementation for '{name}'"));
@@ -82,7 +95,7 @@ pub(crate) fn implementing(text: &str, declarations_in: &[&str]) -> Checked<Prog
 pub fn complete_file(text: &str) -> Checked<()> {
     let mut depth = 0;
     let mut started = false;
-    let mut constant = false;
+    let mut needs_semicolon = false;
     for token in tokens(text)? {
         if token.text.is_empty() {
             break;
@@ -95,6 +108,7 @@ pub fn complete_file(text: &str) -> Checked<()> {
                     | "impl"
                     | "extern"
                     | "unsafe"
+                    | "type"
                     | "struct"
                     | "enum"
                     | "zero"
@@ -109,11 +123,11 @@ pub fn complete_file(text: &str) -> Checked<()> {
             ));
         }
         if !started {
-            constant = matches!(token.text, "const" | "extern" | "unsafe");
+            needs_semicolon = matches!(token.text, "const" | "extern" | "unsafe" | "type");
         }
         started = true;
         match token.text {
-            ";" if depth == 0 && constant => started = false,
+            ";" if depth == 0 && needs_semicolon => started = false,
             "{" => depth += 1,
             "}" if depth > 0 => {
                 depth -= 1;
@@ -132,16 +146,35 @@ pub fn complete_file(text: &str) -> Checked<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Role {
     Record,
+    Signature,
     Function,
     Constant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Use {
+    Item(Role),
+    Operation,
+    Shorthand,
+}
+
+impl Use {
+    pub(crate) fn role(self) -> Option<Role> {
+        match self {
+            Self::Item(role) => Some(role),
+            Self::Shorthand => Some(Role::Constant),
+            Self::Operation => None,
+        }
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct Reference {
     pub at: usize,
+    pub label: usize,
+    pub end: usize,
     pub name: String,
-    pub role: Role,
-    pub local: bool,
+    pub usage: Use,
 }
 
 pub(crate) fn references(
@@ -163,12 +196,7 @@ pub(crate) fn references(
         .references
         .unwrap()
         .into_iter()
-        .map(|(token, role, local)| Reference {
-            local,
-            name: token.text.to_owned(),
-            role,
-            at: token.text.as_ptr() as usize - text.as_ptr() as usize,
-        })
+        .map(|(path, usage)| path.site(text, usage))
         .collect::<Vec<_>>();
     refs.sort_unstable_by_key(|r| r.at);
     Ok((refs, parser.bindings))
@@ -181,14 +209,18 @@ fn declarations(
     let mut program = Program {
         constants: parser.constants.clone(),
         lift_targets: BTreeMap::new(),
-        callback_inputs: BTreeMap::new(),
         uses: Vec::new(),
         records: vec![],
         functions: vec![],
     };
     let mut seals = 0;
     while !parser.at("") {
-        if parser.at("const") {
+        if parser.at("type") {
+            if parser.seal.is_some() {
+                return Err(parser.error("named signatures require module scope"));
+            }
+            parser.signature_declaration(None)?;
+        } else if parser.at("const") {
             if parser.seal.is_some() {
                 return Err(parser.error("constants require module scope"));
             }
@@ -252,6 +284,14 @@ fn declarations(
     }
     if parser.seal.is_some() {
         return Err(parser.error("unterminated seal"));
+    }
+    for f in &program.functions {
+        if parser.signatures.starts.contains_key(f.name.as_str()) {
+            return Err(format!(
+                "line {}: conflicting signature name '{}'",
+                f.line, f.name
+            ));
+        }
     }
     parser.complete_values(&mut program)?;
     program.records.append(&mut parser.identities);
@@ -327,11 +367,13 @@ impl<'a> Parser<'a> {
             records,
             i: 0,
             parameters: Vec::new(),
+            signatures: signature::Signatures::default(),
             operations: Vec::new(),
             uses: Vec::new(),
             depth: 0,
             seal: None,
             function_id: 0,
+            output: None,
             identities: Vec::new(),
             values: callable::Values::default(),
             brands: Vec::new(),
@@ -369,15 +411,30 @@ impl<'a> Parser<'a> {
         }
     }
     fn name(&mut self) -> Checked<String> {
-        let id = self.here().text;
-        if id
-            .as_bytes()
-            .first()
-            .is_some_and(|v| v.is_ascii_alphabetic() || *v == b'_')
-            && !crate::lex::keyword(id)
-        {
+        Ok(self.identifier()?.text.to_owned())
+    }
+    fn pattern(&mut self) -> Checked<String> {
+        if self.eat("_") {
+            Ok("_".into())
+        } else {
+            self.name()
+        }
+    }
+    fn scoped_name(&mut self) -> Checked<String> {
+        if self.eat("_") {
+            Ok(format!("$ignored{}", self.locals.len()))
+        } else {
+            self.name()
+        }
+    }
+    fn identifier(&mut self) -> Checked<Token<'a>> {
+        let token = self.here();
+        if token.text == "_" {
+            return Err(self.error("'_' discards a value and cannot be used as a name"));
+        }
+        if is_name(token.text) {
             self.i += 1;
-            Ok(id.into())
+            Ok(token)
         } else {
             Err(self.error("expected a name"))
         }
@@ -386,27 +443,45 @@ impl<'a> Parser<'a> {
         name.as_bytes()[0].is_ascii_uppercase()
             && name != "Buffer"
             && !self.records.iter().any(|(n, _)| n == name)
-            && !self.parameters.iter().any(|n| n == name)
+            && !self.signatures.starts.contains_key(name)
+            && !self.parameters.iter().any(|(n, _)| n == name)
             && !self.brands.iter().any(|(n, _)| n == name)
     }
 
-    fn result(&mut self) -> Checked<(ResultType, Effects)> {
+    fn result(&mut self, operations: &mut [Operation]) -> Checked<(ResultType, Effects)> {
         let result = if !self.receiver && !self.at("->") {
             ResultType::Void
         } else {
             self.expect("->")?;
             self.explicit_result()?
         };
-        let effects = if self.eat("with") {
-            if self.eat("alloc") {
-                Effects::Alloc
-            } else {
-                self.expect("io")?;
-                Effects::Io
+        let mut effects = Effects::Pure;
+        if self.eat("with") {
+            loop {
+                let token = self.here();
+                if self.eat("alloc") {
+                    effects = effects.max(Effects::Alloc);
+                } else if self.eat("io") {
+                    effects = Effects::Io;
+                } else if let Some(op) = operations.iter_mut().find(|op| op.name == token.text) {
+                    self.reference(token);
+                    op.propagates = true;
+                    self.i += 1;
+                } else if operations.is_empty() {
+                    return Err(self.error("expected a fixed effect 'alloc' or 'io'"));
+                } else {
+                    return Err(
+                        self.error("expected 'alloc', 'io' or a static operation parameter")
+                    );
+                }
+                if !self.eat("+") {
+                    break;
+                }
+                if operations.is_empty() {
+                    return Err(self.error("expected a single fixed effect"));
+                }
             }
-        } else {
-            Effects::Pure
-        };
+        }
         Ok((result, effects))
     }
 
@@ -415,7 +490,7 @@ impl<'a> Parser<'a> {
             if !self.receiver && self.eat(")") {
                 return Ok(ResultType::Void);
             }
-            let callable = self.at("fn");
+            let callable = self.at_signature() || self.open_type();
             let ty = self.ty()?;
             if callable && self.eat(")") {
                 ResultType::Value(ty)
@@ -432,18 +507,39 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn reference(&mut self, token: Token<'a>) {
+    fn reference(&mut self, site: impl Into<Path<'a>>) {
         if let Some(refs) = &mut self.references {
-            let local = self.operations.iter().any(|name| name == token.text);
-            refs.push((token, Role::Function, local));
+            let path = site.into();
+            let local =
+                path.module.is_none() && self.operations.iter().any(|name| name == path.name.text);
+            refs.push((
+                path,
+                if local {
+                    Use::Operation
+                } else {
+                    Use::Item(Role::Function)
+                },
+            ));
         }
     }
 
-    fn prepare_values(&mut self) -> Checked<()> {
+    fn prepare_scope(&mut self) -> Checked<()> {
         let mut definitions = Vec::new();
         let mut depth = 0usize;
         while !self.at("") {
             match self.here().text {
+                "type"
+                    if depth == 0
+                        && (self.i == 0 || matches!(self.ts[self.i - 1].text, ";" | "}")) =>
+                {
+                    let name = self.ts[self.i + 1].text;
+                    if matches!(name, "" | "T") || !self.distinct_type(name) {
+                        return Err(
+                            self.error(format!("invalid or repeated signature name '{name}'"))
+                        );
+                    }
+                    self.signatures.starts.insert(name, self.i);
+                }
                 "const" if depth == 0 => {
                     let start = self.i;
                     let definition = self.constant()?;
@@ -491,16 +587,19 @@ impl<'a> Parser<'a> {
     }
 
     fn local(&mut self, name: &str) {
+        if name == "_" {
+            return;
+        }
         if self.references.is_some() {
             self.bindings.insert(name.into());
         }
         self.locals.push(name.into());
     }
 
-    fn value(&mut self, token: Token<'a>, name: String) -> Kind {
-        if !matches!(token.text, "result" | "error") && !self.locals.contains(&name) {
+    fn value(&mut self, path: Path<'a>, name: String, usage: Use) -> Kind {
+        if !matches!(name.as_str(), "result" | "error") && !self.locals.contains(&name) {
             if let Some(refs) = &mut self.references {
-                refs.push((token, Role::Constant, false));
+                refs.push((path, usage));
             }
             if let Some(value) = self.constants.get(&name) {
                 return value.kind();
@@ -520,19 +619,24 @@ impl<'a> Parser<'a> {
             let token = self.here();
             let name = self.name()?;
             if function && self.eat(":") {
+                if matches!(name.as_str(), "alloc" | "io") {
+                    return Err(self.error(format!(
+                        "'{name}' names an effect and cannot name an operation parameter"
+                    )));
+                }
                 if crate::specialize::reserved(&name)
                     || self.operations.contains(&name)
-                    || self.parameters.contains(&name)
+                    || self.parameters.iter().any(|(n, _)| n == &name)
                 {
                     return Err(self.error("expected a distinct operation parameter"));
                 }
                 self.operations.push(name.clone());
                 self.reference(token);
                 let scoped = self.eat("scoped");
-                self.expect("fn")?;
-                let (inputs, result, effects) = self.operation_type()?;
+                let (inputs, result, effects) = self.signature()?;
                 ops.push(Operation {
                     scoped,
+                    propagates: false,
                     name,
                     inputs,
                     result,
@@ -542,7 +646,8 @@ impl<'a> Parser<'a> {
                 if !ops.is_empty() || !self.distinct_type(&name) {
                     return Err(self.error("expected a distinct type parameter before operations"));
                 }
-                self.parameters.push(name);
+                let ty = Type::Number(Unit::param(self.parameters.len()));
+                self.parameters.push((name, ty));
             }
             if !self.eat(",") {
                 break;
@@ -550,14 +655,6 @@ impl<'a> Parser<'a> {
         }
         self.expect("]")?;
         Ok(ops)
-    }
-
-    fn record_arguments(&mut self) -> Checked<Vec<Type>> {
-        let args = self.arguments()?;
-        if args.iter().any(|ty| ty.requires_place()) {
-            return Err(self.error("record generic arguments require values or slices"));
-        }
-        Ok(args)
     }
 
     fn arguments(&mut self) -> Checked<Vec<Type>> {
@@ -600,19 +697,23 @@ impl<'a> Parser<'a> {
     }
 
     fn selection(&mut self) -> Checked<Selection> {
-        let token = self.here();
-        let name = self.name()?;
-        self.reference(token);
-        let types = if self.at("[") {
-            self.arguments()?
+        let path = self.path()?;
+        let name = path.spelling();
+        self.reference(path);
+        let arguments = if self.at("[") {
+            self.supplied()?
         } else {
-            vec![]
+            Arguments::default()
         };
-        Ok(Selection { name, types })
+        Ok(Selection { name, arguments })
     }
 
     fn supplied(&mut self) -> Checked<Arguments> {
         self.expect("[")?;
+        self.depth += 1;
+        if self.depth > 96 {
+            return Err(self.error("generic arguments too deep"));
+        }
         let mut args = Arguments::default();
         loop {
             if self.at("fn") && self.ts[self.i + 1].text != "(" {
@@ -629,19 +730,19 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect("]")?;
+        self.depth -= 1;
         Ok(args)
     }
 
     fn open_type(&self) -> bool {
         self.references.is_some()
-            && self
-                .here()
+            && self.ts[self.member()]
                 .text
                 .as_bytes()
                 .first()
                 .is_some_and(u8::is_ascii_uppercase)
             && !self.at("Buffer")
-            && !self.parameters.iter().any(|s| self.at(s))
+            && !self.parameters.iter().any(|(s, _)| self.at(s))
             && !self.brands.iter().any(|(s, _)| self.at(s))
     }
 
@@ -653,21 +754,15 @@ impl<'a> Parser<'a> {
             return false;
         }
         let mut depth = 0;
-        for (offset, t) in self.ts[self.i + 1..].iter().enumerate() {
+        let start = self.member();
+        for (offset, t) in self.ts[start + 1..].iter().enumerate() {
             match t.text {
                 "[" => depth += 1,
                 "]" if depth > 0 => depth -= 1,
-                ":" if depth == 0 => {
-                    return self
-                        .ts
-                        .get(self.i + 2 + offset)
-                        .is_some_and(|t| t.text == ":")
-                }
+                "::" if depth == 0 => return true,
                 "{" if depth == 0 => {
-                    return self
-                        .ts
-                        .get(self.i + 3 + offset)
-                        .is_some_and(|t| t.text == ":")
+                    return matches!(&self.ts[start + 2 + offset..], [field, next, ..]
+                        if is_name(field.text) && matches!(next.text, ":" | "," | "}"))
                 }
                 _ if depth == 0 => break,
                 _ => {}
@@ -675,15 +770,14 @@ impl<'a> Parser<'a> {
         }
         false
     }
-    fn unresolved_record(&mut self) -> Checked<usize> {
-        let token = self.here();
+    fn unresolved_type(&mut self, role: Role) -> Checked<usize> {
+        let path = self.path()?;
         self.references
             .as_mut()
             .unwrap()
-            .push((token, Role::Record, false));
-        self.i += 1;
+            .push((path, Use::Item(role)));
         let arguments = if self.at("[") {
-            self.record_arguments()?
+            self.arguments()?
         } else {
             Vec::new()
         };
@@ -696,7 +790,7 @@ impl<'a> Parser<'a> {
     }
     fn application(&mut self, id: usize) -> Checked<usize> {
         let arguments = if self.records[id].1 {
-            self.record_arguments()?
+            self.arguments()?
         } else {
             Vec::new()
         };
@@ -725,19 +819,28 @@ impl<'a> Parser<'a> {
         Some(u)
     }
 
+    fn at_signature(&self) -> bool {
+        self.at("fn") || self.signatures.starts.contains_key(self.here().text)
+    }
+
+    fn parameter(&mut self) -> Option<Type> {
+        let (_, ty) = self.parameters.iter().find(|(name, _)| self.at(name))?;
+        self.i += 1;
+        Some(*ty)
+    }
+
     fn unit(&mut self) -> Checked<Unit> {
-        if self.eat("fn") {
+        if self.at_signature() {
             self.function_type()?.element()
         } else if let Some(unit) = self.primitive() {
             Ok(unit)
-        } else if let Some(i) = self.parameters.iter().position(|name| self.at(name)) {
-            self.i += 1;
-            Ok(Unit::param(i))
+        } else if let Some(ty) = self.parameter() {
+            ty.element()
         } else if let Some((_, id)) = self.brands.iter().find(|(name, _)| self.at(name)) {
             self.i += 1;
             Ok(Unit::row(*id))
         } else if self.open_type() {
-            Ok(Unit::row(self.unresolved_record()?))
+            Ok(Unit::row(self.unresolved_type(Role::Record)?))
         } else if let Some(id) = self.records.iter().position(|(name, _)| self.at(name)) {
             self.i += 1;
             Ok(Unit::row(self.application(id)?))
@@ -811,9 +914,6 @@ impl<'a> Parser<'a> {
                     return Err(self.error("a zero enum needs a first variant without a payload"));
                 }
                 let ty = self.ty()?;
-                if ty.requires_place() {
-                    return Err(self.error("an enum can hold a slice, a value or storage"));
-                }
                 self.expect(")")?;
                 fields.push((["$", &alternative].concat(), ty));
                 Some(fields.len() - 1)
@@ -846,13 +946,12 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn record_type(&mut self, mode: Mode) -> Checked<Type> {
-        if let Some(index) = self.parameters.iter().position(|s| self.at(s)) {
-            self.i += 1;
-            return Ok(Type::Borrow(index, mode));
+    fn record_type(&mut self, mode: Mode, expected: Option<Type>) -> Checked<Type> {
+        if let Some(ty) = self.parameter() {
+            return ty.borrow(mode);
         }
         if self.open_type() {
-            return Ok(Type::Record(self.unresolved_record()?, mode));
+            return Ok(Type::Record(self.unresolved_type(Role::Record)?, mode));
         }
         let name = self.name()?;
         let id = self
@@ -860,12 +959,22 @@ impl<'a> Parser<'a> {
             .iter()
             .position(|(n, _)| *n == name)
             .ok_or_else(|| self.error(format!("unknown record '{name}'")))?;
+        if self.records[id].1 && !self.at("[") {
+            if let Some(Type::Record(handle, Mode::Owned)) = expected {
+                if self.uses.get(handle).is_some_and(|app| app.record == id) {
+                    return Ok(Type::Record(handle, Mode::Owned));
+                }
+            }
+            return Err(self.error(format!("specify type arguments for '{name}'")));
+        }
         Ok(Type::Record(self.application(id)?, mode))
     }
 
     fn ty(&mut self) -> Checked<Type> {
-        if self.eat("fn") {
+        if self.at_signature() {
             self.function_type()
+        } else if let Some(ty) = self.parameter() {
+            Ok(ty)
         } else if self.eat("&") {
             let edit = self.eat("mut");
             if edit && self.eat("Buffer") {
@@ -876,7 +985,7 @@ impl<'a> Parser<'a> {
                 if let Some(unit) = self.primitive() {
                     return Ok(Type::ScalarRef(unit, mode));
                 }
-                return self.record_type(mode);
+                return self.record_type(mode, None);
             }
             Ok(Type::View(self.bracket()?, edit))
         } else if self.eat("Buffer") {
@@ -884,7 +993,7 @@ impl<'a> Parser<'a> {
         } else if self.eat("bool") {
             Ok(Type::Bool)
         } else if self.records.iter().any(|(n, _)| self.at(n)) {
-            self.record_type(Mode::Owned)
+            self.record_type(Mode::Owned, None)
         } else {
             Ok(Type::Number(self.unit()?))
         }
@@ -904,6 +1013,7 @@ impl<'a> Parser<'a> {
         }
         f.line = line;
         f.seal = self.seal;
+        self.output = f.result.value();
         f.body = self.block()?;
         self.locals.clear();
         Ok(f)
@@ -924,6 +1034,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let first = self.i;
         let mut f = self.header(false, host)?;
         if let Specification::Host { abi, args, .. } = f.specification {
             self.expect(";")?;
@@ -950,7 +1061,22 @@ impl<'a> Parser<'a> {
                 self.native_signature(&f, abi, args)?;
             }
         } else {
+            self.output = f.result.value();
             f.body = self.block()?;
+        }
+        if f.inputs.iter().any(|(name, _)| name == "_") {
+            let used = self.ts[first..self.i]
+                .iter()
+                .map(|t| t.text)
+                .collect::<BTreeSet<_>>();
+            for (i, (name, _)) in f.inputs.iter_mut().enumerate() {
+                if name == "_" {
+                    *name = format!("unused{i}");
+                    while used.contains(name.as_str()) {
+                        name.push('_');
+                    }
+                }
+            }
         }
         self.locals.clear();
         Ok(f)
@@ -1010,7 +1136,7 @@ impl<'a> Parser<'a> {
         self.expect("fn")?;
         let name = self.name()?;
         self.locals.clear();
-        let operations = self.binders(true)?;
+        let mut operations = self.binders(true)?;
         self.expect("(")?;
         let mut inputs = Vec::new();
         let mut args = ForeignArgs::default();
@@ -1026,7 +1152,11 @@ impl<'a> Parser<'a> {
                 }
                 args.variadic = Some(inputs.len() as u8);
             }
-            let name = self.name()?;
+            let name = if interface {
+                self.name()?
+            } else {
+                self.pattern()?
+            };
             self.expect(":")?;
             self.local(&name);
             let pointer = self.eat("ptr");
@@ -1050,7 +1180,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(")")?;
-        let (result, effects) = self.result()?;
+        let (result, effects) = self.result(&mut operations)?;
         let cleanup = if !interface && self.eat("finally") {
             Some(self.selection()?)
         } else {
@@ -1133,16 +1263,66 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
-    fn initializer(&mut self, name: &str) -> Checked<(Expr, bool)> {
+    fn initializer(&mut self, name: &str, annotation: Option<Type>) -> Checked<(Expr, bool)> {
         self.expect("=")?;
         let introduces = self.eat("brand");
         let init = if introduces {
             self.branded()?
         } else {
-            self.expr(0)?
+            self.expression(0, annotation)?
         };
         self.local(name);
         Ok((init, introduces))
+    }
+
+    fn let_statement(&mut self) -> Checked<Action> {
+        let line = self.here().line;
+        let mutable = self.eat("mut");
+        let name = self.pattern()?;
+        if name != "_" && self.eat("(") {
+            if mutable {
+                return Err(self.error("put 'mut' before the payload name"));
+            }
+            let case = name;
+            let mutable = self.eat("mut");
+            let name = self.pattern()?;
+            self.expect(")")?;
+            self.expect("=")?;
+            let borrow = self.eat("&");
+            let init = self.expr(0)?;
+            self.expect("else")?;
+            let fallback = self.block()?;
+            if name != "_" {
+                self.local(&name);
+            }
+            return Ok(Action::LetElse(LetElse {
+                case,
+                name,
+                mutable,
+                borrow,
+                init,
+                fallback,
+            }));
+        }
+        let annotation = if self.eat(":") {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        let (init, introduces) = self.initializer(&name, annotation)?;
+        let discard = name == "_";
+        let kind = Action::Let {
+            name,
+            mutable,
+            annotation,
+            init,
+            introduces,
+        };
+        if discard {
+            Ok(Action::Block(vec![Stmt { line, kind }]))
+        } else {
+            Ok(kind)
+        }
     }
 
     fn branded(&mut self) -> Checked<Expr> {
@@ -1215,14 +1395,14 @@ impl<'a> Parser<'a> {
                 let mut partial = None;
                 let binding = if self.eat("(") {
                     let mutable = self.eat("mut");
-                    let mut field = (self.name()?, mutable);
+                    let mut field = (self.pattern()?, mutable);
                     if self.eat(",") {
                         if style != Subject::Attempt || name != "error" {
                             return Err(self.error("only a match try error arm can bind a pair"));
                         }
                         partial = Some(field);
                         let mutable = self.eat("mut");
-                        field = (self.name()?, mutable);
+                        field = (self.pattern()?, mutable);
                     }
                     self.expect(")")?;
                     Some(field)
@@ -1249,7 +1429,7 @@ impl<'a> Parser<'a> {
         } else if self.eat("while") {
             Action::While(self.expr(0)?, self.block()?)
         } else if self.eat("for") {
-            let id = self.name()?;
+            let id = self.scoped_name()?;
             self.expect("in")?;
             let lo = self.expr(0)?;
             self.expect("..")?;
@@ -1264,7 +1444,7 @@ impl<'a> Parser<'a> {
                 let result = if self.at(";") {
                     vec![]
                 } else if self.eat("(") {
-                    let first = self.expr(0)?;
+                    let first = self.expression(0, self.output)?;
                     if self.eat(",") {
                         let mut parts = vec![first, self.expr(0)?];
                         while self.eat(",") {
@@ -1277,31 +1457,17 @@ impl<'a> Parser<'a> {
                         vec![self.continuation(first, 0)?]
                     }
                 } else {
-                    vec![self.expr(0)?]
+                    vec![self.expression(0, self.output)?]
                 };
                 Action::Return(result)
             } else if self.eat("fail") {
                 Action::Fail(self.expr(0)?)
             } else if self.eat("using") {
-                let name = self.name()?;
-                let (init, introduces) = self.initializer(&name)?;
+                let name = self.scoped_name()?;
+                let (init, introduces) = self.initializer(&name, None)?;
                 Action::Using(name, init, introduces)
             } else if self.eat("let") {
-                let writable = self.eat("mut");
-                let name = self.name()?;
-                let ty = if self.eat(":") {
-                    Some(self.ty()?)
-                } else {
-                    None
-                };
-                let (init, introduces) = self.initializer(&name)?;
-                Action::Let {
-                    name,
-                    mutable: writable,
-                    annotation: ty,
-                    init,
-                    introduces,
-                }
+                self.let_statement()?
             } else if self.eat("break") {
                 Action::Break
             } else if self.eat("continue") {
@@ -1344,13 +1510,16 @@ impl<'a> Parser<'a> {
         })
     }
     fn expr(&mut self, floor: u8) -> Checked<Expr> {
+        self.expression(floor, None)
+    }
+    fn expression(&mut self, floor: u8, expected: Option<Type>) -> Checked<Expr> {
         self.depth += 1;
         if self.depth > 96 {
             return Err(self.error("expression too deep"));
         }
         let Token { line, text } = self.here();
         let kind = if self.eat("(") {
-            let node = self.expr(0)?;
+            let node = self.expression(0, expected)?;
             self.expect(")")?;
             node.kind
         } else if text.starts_with('"') {
@@ -1361,9 +1530,8 @@ impl<'a> Parser<'a> {
             self.i += 1;
             Kind::Bytes(bytes)
         } else if self.literal() {
-            let ty = self.record_type(Mode::Owned)?;
-            if self.eat(":") {
-                self.expect(":")?;
+            let ty = self.record_type(Mode::Owned, expected)?;
+            if self.eat("::") {
                 let case = self.name()?;
                 let value = if self.eat("(") {
                     let value = self.expr(0)?;
@@ -1377,9 +1545,18 @@ impl<'a> Parser<'a> {
                 self.expect("{")?;
                 let mut fields = Vec::new();
                 while !self.at("}") {
-                    let key = self.name()?;
-                    self.expect(":")?;
-                    fields.push((key, self.expr(0)?));
+                    let token = self.identifier()?;
+                    let value = if self.eat(":") {
+                        self.expr(0)?
+                    } else if self.at(",") || self.at("}") {
+                        Expr {
+                            line: token.line,
+                            kind: self.value(token.into(), token.text.to_owned(), Use::Shorthand),
+                        }
+                    } else {
+                        return Err(self.error("expected ':', ',' or '}' after a field name"));
+                    };
+                    fields.push((token.text.to_owned(), value));
                     if !self.eat(",") {
                         break;
                     }
@@ -1426,8 +1603,10 @@ impl<'a> Parser<'a> {
             self.i += 1;
             Kind::Number(n, Unit::WORD, NumberSource::Literal)
         } else {
-            let id = self.name()?;
-            let local = self.locals.contains(&id);
+            let direct = self.at("::");
+            let path = self.path()?;
+            let id = path.spelling();
+            let local = !direct && self.locals.contains(&id);
             let arg = if local {
                 Arguments::default()
             } else {
@@ -1435,7 +1614,7 @@ impl<'a> Parser<'a> {
             };
             if !local && self.eat("(") {
                 if !matches!(
-                    text,
+                    id.as_str(),
                     "old"
                         | "take"
                         | "move"
@@ -1449,11 +1628,13 @@ impl<'a> Parser<'a> {
                         | "read"
                         | "write"
                 ) {
-                    self.reference(Token { line, text });
+                    self.reference(path);
                 }
                 self.apply(id, arg, Vec::new())?
+            } else if direct {
+                return Err(self.error("expected a direct call"));
             } else {
-                self.value(Token { line, text }, id)
+                self.value(path, id, Use::Item(Role::Constant))
             }
         };
         let left = self.continuation(Expr { line, kind }, floor)?;

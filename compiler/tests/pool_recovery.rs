@@ -6,6 +6,7 @@ use pel_compiler::{arm64, workspace::Workspace};
 fn pool_growth_and_transfers_survive_allocation_failure() {
     let mut project = Workspace::default();
     for (name, source) in [
+        ("option", include_str!("../../lib/option.pel")),
         ("pool", include_str!("../../lib/pool.pel")),
         ("client", include_str!("pool_recovery.pel")),
     ] {

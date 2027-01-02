@@ -183,12 +183,19 @@ fn returning_a_literal_or_a_loan_preserves_the_loan_constraint() {
     }"#,
         "escapes local",
     );
-    reject(
-        r#"fn bad(x:&[u8],y:&[u8])->&[u8]{
+    let choices = r#"fn select(x:&[u8],y:&[u8])->&[u8]{
         if x.len()==0{return "empty";} if y.len()==0{return x;}return y;
-    }"#,
-        "different origins",
-    );
+    }"#;
+    build(choices).unwrap();
+    for source in ["x", "y"] {
+        reject(
+            &format!(
+                "{choices} fn use_it(x:&mut[u8],y:&mut[u8])->usize{{
+                let v=select(x,y);{source}[0]=0;return v.len();}}"
+            ),
+            "conflicts",
+        );
+    }
     build(include_str!("literals.pel")).unwrap();
 }
 

@@ -202,6 +202,12 @@ pub struct Place {
     pub home: Option<(Slot, usize)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Origin {
+    pub parent: Slot,
+    pub via: Option<Value>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Actual {
     Value(Value),
@@ -368,6 +374,7 @@ pub struct Graph {
     pub file_line: usize,
     pub body: (Label, usize),
     pub places: Vec<Place>,
+    pub(crate) alternatives: std::collections::BTreeMap<Slot, Vec<Origin>>,
     pub regs: Vec<Register>,
     pub blocks: Vec<Block>,
     pub cleanup: std::collections::BTreeMap<Slot, Option<Slot>>,
@@ -436,6 +443,21 @@ impl Graph {
             p = parent;
         }
         p
+    }
+
+    pub fn roots(&self, p: Slot) -> impl Iterator<Item = Slot> + '_ {
+        let root = self.root(p);
+        let choices = self.alternatives.get(&root);
+        choices.is_none().then_some(root).into_iter().chain(
+            choices
+                .into_iter()
+                .flatten()
+                .map(|origin| self.root(origin.parent)),
+        )
+    }
+
+    pub(crate) fn may_alias(&self, a: Slot, b: Slot) -> bool {
+        self.roots(a).any(|x| self.roots(b).any(|y| x == y))
     }
 
     pub fn symbol(&self) -> &str {
@@ -563,6 +585,9 @@ impl Graph {
         .unwrap();
         for (i, p) in self.places.iter().enumerate() {
             writeln!(out, "  p{i} {} {:?} parent {:?}", p.name, p.ty, p.parent).unwrap();
+            if let Some(origins) = self.alternatives.get(&i) {
+                writeln!(out, "    alternatives {origins:?}").unwrap();
+            }
         }
         for (p, parent) in &self.cleanup {
             writeln!(out, "  leave {p} Release({p}) -> {parent:?}").unwrap();

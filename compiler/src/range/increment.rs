@@ -162,6 +162,13 @@ pub(super) fn escapes(
     failure: impl Fn(Label, Value) -> bool,
 ) -> bool {
     let value = |v| values.contains(&v);
+    if g.alternatives
+        .values()
+        .flatten()
+        .any(|edge| slot(edge.parent) || edge.via.is_some_and(value))
+    {
+        return true;
+    }
     if g.places.iter().any(|p| {
         p.parent.is_some_and(slot)
             || p.reborrow.is_some_and(value)

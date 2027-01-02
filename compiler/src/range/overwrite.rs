@@ -45,6 +45,12 @@ pub(super) fn select(
         .collect()
 }
 
+fn simple_load(g: &Graph, q: Slot) -> bool {
+    g.places[q].address.is_none()
+        && g.places[q].reborrow.is_none()
+        && !g.alternatives.contains_key(&q)
+}
+
 fn covers(g: &Graph, it: Iteration, before: &[Step], p: Slot, n: Value) -> bool {
     let [bounds @ .., bind] = g.blocks[it.enter].steps.as_slice() else {
         return false;
@@ -53,7 +59,7 @@ fn covers(g: &Graph, it: Iteration, before: &[Step], p: Slot, n: Value) -> bool 
         s.error.is_none()
             && match s.op {
                 Op::Constant(_) | Op::Len(_) => true,
-                Op::Load(q) => g.places[q].address.is_none() && g.places[q].reborrow.is_none(),
+                Op::Load(q) => simple_load(g, q),
                 _ => false,
             }
     };
@@ -93,7 +99,7 @@ fn body(g: &Graph, it: Iteration, p: Slot, unit: Unit, safe: &BTreeSet<Value>) -
             }
             match s.op {
                 Op::Constant(_) | Op::Len(_) | Op::Fits(_) | Op::Binary(..) | Op::Not(_) => {}
-                Op::Load(q) if g.places[q].address.is_none() && g.places[q].reborrow.is_none() => {
+                Op::Load(q) if simple_load(g, q) => {
                     loads.insert(s.value?, q);
                 }
                 Op::Locate(v, i, access) => {
@@ -108,7 +114,7 @@ fn body(g: &Graph, it: Iteration, p: Slot, unit: Unit, safe: &BTreeSet<Value>) -
                         }
                         target = Some(s.value?);
                     } else {
-                        if g.root(q) == p {
+                        if g.may_alias(q, p) {
                             return None;
                         }
                         sources.insert(s.value?);

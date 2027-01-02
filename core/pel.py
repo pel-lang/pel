@@ -349,6 +349,91 @@ def call_result(args, report):
     return 0 if result["accepted"] else 1
 
 
+def coverage_results(args, state, names, directory, expected, progress):
+    from author import coverage
+
+    with contextlib.ExitStack() as stack:
+        session = None
+
+        def direct(proof, name, text, data, symbol):
+            nonlocal session
+            if session is None:
+                checker = ROOT / "hol/check.py" if args.python else None
+                session = stack.enter_context(Session(BIN, ROOT / "prover/theories", checker, group=args.python))
+            finish = prepare_component(session, proof, name, text, data, symbol, state.proposal)
+            return finish(state.executable, state.program())
+
+        check = coverage.Coverage(BIN, state, args.python, SITE_LIMIT, direct)
+        return check.collect(names, directory, expected, progress, args.verbose)
+
+
+def coverage_check(args):
+    linked_options(args, "--coverage", {"coverage", "function", "keep_call", "without_search", "link", "host", "expect"})
+    args.function = [*args.function, *(name for name in args.expect if name not in args.function)]
+    args.exact_result = True
+    names = application.checked_symbols(args)
+    if args.file.is_dir():
+        args.file = args.file / "main.pel"
+    if not names or not all(map(application.function_name, names)):
+        raise Told("--coverage needs named functions in a program with fn main()")
+    if args.file.suffix != ".pel" or not application.main_source(read(args.file)):
+        raise Told("--coverage needs a program with fn main()")
+    if args.out and (args.out.exists() or args.out.is_symlink()):
+        raise Told(f"choose a new directory for the proof: {args.out}")
+    ready()
+    try:
+        with linked_directory(args) as (word, directory):
+            expected = {name: read(path) for name, path in args.expect.items()}
+            program = read(args.program) if args.program else None
+            with contextlib.closing(application.generations(args)) as builds:
+                state = next(builds)
+                if isinstance(state, str):
+                    raise Rejected(state)
+                if program is not None and program != state.executable:
+                    raise Rejected("different executable in --program. Use the same source and build options")
+                result = coverage_results(args, state, names, directory, expected, word.start_of)
+                if not state.current():
+                    raise Rejected("inputs changed during the coverage check")
+            if any(read(path) != expected[name] for name, path in args.expect.items()):
+                raise Rejected("a selected declaration changed during the coverage check")
+            if program is not None and read(args.program) != program:
+                raise Rejected("program changed during the coverage check")
+    except (Rejected, Unsaid) as error:
+        result = dict(scope="application-coverage", accepted=False, program_status="open", reason=str(error))
+    if args.json:
+        print(json.dumps(result, indent=2))
+    elif "reason" in result:
+        print(result["reason"], file=sys.stderr)
+    else:
+        for index, row in enumerate(result["functions"]):
+            name = row["function"]
+            if row["function_status"] == "proved":
+                through = f" through {row['helper']}" if "helper" in row else ""
+                print(f"{name} checked from entry to return{through} under the {row['contract']} contract")
+            else:
+                print(f"{name} open, {row['reason']}")
+            if part := row.get("observation"):
+                for mapping in part["sites"] if "sites" in part else [part["site"]]:
+                    for at in mapping.get("offsets", [mapping.get("offset")]):
+                        print(f"  {mapping['symbol']} bytes [{at}, {at + mapping['bytes']})")
+                    if part["entry_status"] == "proved":
+                        print(f"  checked from caller entry given {entry_conditions(mapping['entry'])}")
+                    else:
+                        print("  assumes entry at the indicated instructions")
+            if "path" in row:
+                if args.out:
+                    print(f"  review {args.out / row['path'] / 'contract.peli'} against expected-{index}.peli")
+                else:
+                    print(row["declaration"].rstrip())
+        if args.out and any("path" in row for row in result["functions"]):
+            print("Review each mapping and supply your expected declaration before replay.")
+            print(shlex.join(["cd", str(args.out)]))
+            for command in result["replay"]:
+                print(shlex.join(command))
+        print("The program remains open.")
+    return 0 if result["accepted"] else 1
+
+
 def check_call(args, report):
     from author import retained
     import offer
@@ -896,9 +981,15 @@ def expression_selection(args, state, report):
 
 def entry_conditions(entry):
     def describe(n):
-        if isinstance(n, dict):
-            return f"byte at x{n['base']} + x{n['index']} when x{n['index']} < x{n['length']}"
-        return f"x{n}"
+        if not isinstance(n, dict):
+            return f"x{n}"
+        from author.entered import ElementAt
+        read = ElementAt.parse(n)
+        base, length, index = read.regs
+        scale = "" if read.width == 1 else f" * {read.width}"
+        kind = n["read"] if read.width == 1 else f"little-endian {n['read']}"
+        return (f"{kind} at x{base} + x{index}{scale} when x{index} < x{length} "
+                f"(requires x{length}{scale} bytes of ordinary readable memory at x{base})")
 
     inputs = ", ".join(map(describe, entry["inputs"]))
     guards = "".join(f", {reg} = {value}" for reg, value in entry.get("equals", {}).items())
@@ -2842,6 +2933,8 @@ def parser(argv=()):
     p.add_argument("--pages", type=application.canonical_name, metavar="HELPER", help="check allocation and release sites in a helper built with --locate")
     p.add_argument("--program", type=Path, metavar="FILE", help="select an executable for a linked claim or --process")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
+    p.add_argument("--expect", nargs=2, metavar=("NAME", "FILE.peli"), action=cli.Expectation, default={},
+                   help="with --coverage, check a function against this declaration, repeat for several functions")
     p.add_argument("--keep-proved", action="store_true", help="with --out and multiple program functions, save the proved subset even when the check fails")
     p.add_argument("--types", action="store_true", help="check a program with fn main() for type and ownership errors only")
     p.add_argument("--component", metavar="MODULE", help="build the program and prove just the linked function declared by MODULE.peli")
@@ -2851,6 +2944,7 @@ def parser(argv=()):
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="select the combined contract for --chain or prove this additional contract so a recipient needs no source")
     mode = p.add_mutually_exclusive_group()
     specialization_option(p)
+    mode.add_argument("--coverage", action="store_true", help="check results on one build and report inlined instruction ranges separately")
     mode.add_argument("--expressions", action="store_true", help="check instruction ranges that match one program function's result, assuming entry at each range")
     mode.add_argument("--exact-result", action="store_true", help="derive result, status and arithmetic conditions for a function in a program with fn main()")
     mode.add_argument("--definition", action="store_true", help="prove the ordinary machine code against the definition from the source")
@@ -2923,6 +3017,10 @@ def execute(args):
             return sites(args)
         if args.command in ("define", "goals"):
             return inspect_source(args)
+        if args.command == "check" and args.coverage:
+            return coverage_check(args)
+        if args.command == "check" and args.expect:
+            raise Told("--expect requires --coverage")
         if args.command == "check" and args.keep_proved:
             if args.file.is_dir():
                 args.file = args.file / "main.pel"

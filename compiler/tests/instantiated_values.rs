@@ -156,11 +156,8 @@ fn references_in_parameter_types_do_not_become_stored_or_returned_loans() {
             "let f:fn(A)->usize=fn inspect[&A];",
             "different function signatures",
         ),
-        ("let f=fn identity[&A];", "cannot return a borrowed record"),
-        (
-            "let f=fn store[&A];",
-            "record generic arguments require values or slices",
-        ),
+        ("let f=fn identity[&A];", "indexed element"),
+        ("let f=fn store[&A];", "indexed element"),
         ("let f=fn edit[&mut A];f(a,a)?;", "conflicting arguments"),
     ] {
         refusal(
@@ -188,11 +185,20 @@ fn returned_origins_remain_distinct_across_branded_dispatchers() {
     for share in [false, true] {
         compile(source, &[], share).unwrap();
     }
+    let shared = source
+        .replace("right[B]", "right[A]")
+        .replace("g(second", "g(first");
+    for share in [false, true] {
+        compile(&shared, &[], share).unwrap();
+    }
     refusal(
-        &source
-            .replace("right[B]", "right[A]")
-            .replace("g(second", "g(first"),
-        "different origins",
+        &shared
+            .replace("b:&[u8])->usize", "b:&mut[u8])->usize")
+            .replace(
+                "return f(first,a,b).len()",
+                "let v=f(first,a,b);b[0]=0;return v.len()",
+            ),
+        "conflicts",
     );
 }
 

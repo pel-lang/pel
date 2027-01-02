@@ -1,0 +1,137 @@
+struct Record { key: usize, bytes: Buffer[u8] }
+enum Slot[T] { none, some(T) }
+enum Outcome[T] { ok(T), error(usize) }
+struct Holder[T] { value: T }
+
+fn at[T](a: &mut [T], i: usize) -> (&mut T, error) {
+    return (a[i], 0);
+}
+
+fn head[T](a: &mut [T]) -> (&mut T, error) {
+    return at(a, 0);
+}
+
+fn first[T](a: &[T]) -> &T { return a[0]; }
+
+fn either[T](a: &[T], b: &[T], left: bool) -> &T {
+    if left { return first(a); }
+    return first(b);
+}
+
+fn next(n: &mut usize) -> usize {
+    let before = n;
+    n = n + 1;
+    return before;
+}
+
+fn choose[T](a: &mut [T]) -> Slot[&mut T] {
+    if a.len() == 0 { return Slot::none; }
+    return Slot::some(a[0]);
+}
+
+fn required[T](a: &mut [T]) -> (&mut T, error) {
+    let some(mut item) = choose(a) else { fail 2; };
+    return (item, 0);
+}
+
+fn wrap[T](a: &mut [T]) -> (Holder[&mut T], error) {
+    return (Holder { value: head(a)? }, 0);
+}
+
+fn borrow[T](a: &mut [T]) -> Outcome[&mut T] {
+    match try at(a, 0) {
+        ok(mut x) { return Outcome::ok(x); }
+        error(code) { fail code; }
+    }
+}
+
+fn mark(a: &mut [Record], n: usize) -> Outcome[usize] {
+    borrow(a)?.key = n;
+    return Outcome::ok(n);
+}
+
+type Edit[T] = fn(&mut [T], usize) -> (&mut T, error);
+
+fn via[T](get: Edit[T], a: &mut [T]) -> (&mut T, error) {
+    return get(a, 0);
+}
+
+fn pick_first[T, pick: fn(&[T]) -> &T](a: &[T]) -> &T {
+    return pick(a);
+}
+
+fn set_key(r: &mut Record, n: usize) -> error {
+    r.key = n;
+    return 0;
+}
+
+fn add(n: &mut usize) -> error {
+    n = n + 1;
+    return 0;
+}
+
+fn main() -> error with alloc {
+    let mut a = allocate[Record](2)?;
+    let mut i = 0;
+    let mut row = at(a, next(i))?;
+    row.key = 17;
+    resize(row.bytes, 2)?;
+    row.bytes[1] = 4;
+    if i != 1 || a[0].key != 17 || first(a).bytes[1] != 4 { return 1; }
+    let mut more = required(a)?;
+    more.key = more.key + 1;
+    match borrow(a) {
+        ok(mut item) { item.key = item.key + 2; }
+        error(code) { return code; }
+    }
+    let mut holder = wrap(a)?;
+    holder.value.key = holder.value.key + 4;
+    if a[0].key != 24 { return 2; }
+    match try at(a, 18446744073709551615) {
+        ok(_) { return 3; }
+        error(code) { if code != 34 { return 4; } }
+    }
+    let mut ns = allocate[usize](1)?;
+    let mut n = head(ns)?;
+    n = 5;
+    if first(ns) + 1 != 6 { return 5; }
+    let mut selected: &mut usize = ns[0];
+    selected = 9;
+    let shared: &usize = head(ns)?;
+    if shared != 9 { return 17; }
+    let snapshot: usize = first(ns);
+    let mut again = via(fn at[usize], ns)?;
+    again = 13;
+    if pick_first[fn first](ns) != 13 || snapshot != 9 { return 10; }
+    let mut other = allocate[usize](1)?;
+    other[0] = 19;
+    if either(ns, other, false) != 19 { return 6; }
+    let mut bs = allocate[Buffer[u8]](1)?;
+    let mut buf = head(bs)?;
+    resize(buf, 3)?;
+    buf[0] = 77;
+    if bs[0][0] != 77 { return 7; }
+    set_key(head(a)?, 41)?;
+    add(at(a, next(i))?.key)?;
+    if i != 2 || a[0].key != 41 || a[1].key != 1 { return 11; }
+    head(a)?.key = 42;
+    add(head(ns)?)?;
+    head(other)? = 21;
+    if a[0].key != 42 || ns[0] != 14 || other[0] != 21 { return 12; }
+    resize(head(bs)?, 4)?;
+    if bs[0].len() != 4 || bs[0][0] != 77 { return 13; }
+    match mark(a, 16) {
+        ok(marked) { if marked != 16 || a[0].key != marked { return 14; } }
+        error(code) { return code; }
+    }
+    resize(ns, 0)?;
+    match try add(head(ns)?) {
+        ok { return 15; }
+        error(code) { if code != 34 { return 16; } }
+    }
+    match try required(ns) {
+        ok(_) { return 8; }
+        error(code) { if code != 2 { return 9; } }
+    }
+    return 0;
+}

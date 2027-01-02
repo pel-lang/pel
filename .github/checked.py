@@ -25,6 +25,21 @@ def matches(commit, tree, parents):
             and [p["sha"] for p in data["parents"]] == parents)
 
 
+def linear_review(commits, base, head, tree):
+    if not commits or commits[-1]["commit"]["tree"]["sha"] != tree:
+        return False
+    parent = base
+    seen = {base}
+    for commit in commits:
+        sha = commit["sha"]
+        if (not re.fullmatch("[0-9a-f]{40}", sha) or sha in seen
+                or [p["sha"] for p in commit["parents"]] != [parent]):
+            return False
+        seen.add(sha)
+        parent = sha
+    return parent == head
+
+
 def prior_check():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     repo = os.environ["GITHUB_REPOSITORY"]
@@ -56,7 +71,12 @@ def prior_check():
     if (pr["state"] != "closed" or pr["merge_commit_sha"] != sha or pr["base"]["ref"] != "main"
             or pr["base"]["sha"] != base or not local(pr["base"]["repo"]) or not local(pr["head"]["repo"])
             or head == sha
-            or not re.fullmatch("[0-9a-f]{40}", head) or not matches(head, tree, [base])):
+            or not re.fullmatch("[0-9a-f]{40}", head)):
+        return None
+
+    number = int(pr["number"])
+    commits = api(f"pulls/{number}/commits?per_page=100")
+    if not linear_review(commits, base, head, tree):
         return None
 
     workflow = int(push["workflow_id"])
@@ -69,7 +89,6 @@ def prior_check():
             or run["head_commit"]["tree_id"] != tree):
         return None
 
-    number = int(pr["number"])
     recorded = re.fullmatch(f"PR {number} on {base} at ([0-9a-f]{{40}})", run["display_title"])
     if not recorded or not matches(recorded[1], tree, [base, head]):
         return None

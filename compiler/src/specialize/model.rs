@@ -1,13 +1,13 @@
 use super::solve::Context;
 use super::syntax::{Binding, Call, Visit};
-use super::types::{Declarations, Invocation, Shell, Signature, Ty, WORD};
+use super::types::{Declarations, Selection, Shell, Signature, Ty, WORD};
 use super::*;
 use std::collections::VecDeque;
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Use {
     Annotation(Ty),
-    Call(Invocation, Signature),
+    Call(Selection, Signature),
     Builtin(String, Option<Ty>),
 }
 
@@ -31,6 +31,17 @@ pub(super) struct Model {
     pub bodies: Vec<Option<Plan>>,
 }
 
+impl Selection {
+    fn enqueue(&self, queue: &mut VecDeque<usize>) {
+        if let Symbol::Function(id) = self.symbol {
+            queue.push_back(id);
+            for op in &self.operations {
+                op.enqueue(queue);
+            }
+        }
+    }
+}
+
 impl Model {
     pub fn new(source: &Program) -> Result<Self> {
         let declarations = Declarations::collect(source)?;
@@ -52,7 +63,7 @@ impl Model {
             }
             for site in &plan.0 {
                 if let Use::Call(call, _) = &site.usage {
-                    queue.extend(call.targets());
+                    call.enqueue(&mut queue);
                 }
             }
             bodies[id] = Some(plan);
@@ -181,8 +192,12 @@ impl Elaborate<'_> {
         let name = call.name.as_str();
         let spec = &call.arguments;
         if let Some(selected) = self.decl.resolve(self.owner, self.apps, call, inputs)? {
-            let signature = selected.callee.signature(self.decl);
-            let output = signature.result.clone();
+            let signature = selected.signature(self.decl);
+            let mut output = signature.result.clone();
+            if call.propagate && !signature.fallible {
+                output = output
+                    .and_then(|ty| self.member(Value::new(ty), "ok", true, false).map(|v| v.ty));
+            }
             return Ok((Use::Call(selected, signature), output));
         }
         match call.context {
@@ -375,8 +390,8 @@ mod tests {
             });
         let (call, signature) = calls.next().unwrap();
         assert!(calls.next().is_none());
-        assert_eq!(call.callee.symbol, Symbol::Function(ids["duplicate"]));
-        assert_eq!(call.callee.parameters, [x.clone(), WORD]);
+        assert_eq!(call.symbol, Symbol::Function(ids["duplicate"]));
+        assert_eq!(call.parameters, [x.clone(), WORD]);
         assert_eq!(call.operations.len(), 1);
         assert_eq!(call.operations[0].symbol, Symbol::Function(ids["counted"]));
         assert_eq!(call.operations[0].parameters, std::slice::from_ref(&x));

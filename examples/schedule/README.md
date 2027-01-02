@@ -59,11 +59,19 @@ failure ends the session.
 [The graph](graph.pel) stores jobs in a [pool](../../lib/pool.pel).
 Edges and tickets hold keys. Removing a job invalidates its keys even
 if a new job uses the same name or storage slot. The scheduler retains
-the history of every ticket until exit.
+the history of every ticket until exit. A pool lookup returns `some(job)`
+for a live key and `none` once the job is removed. A retired ticket still
+reports its original cost. Trying to finish it returns the `stale` error.
 
-[The planner](plan.pel) visits unfinished jobs from the last consumers
-back to their prerequisites. For each edge it keeps the greater of the
-current rank and the downstream rank plus the job's cost.
+Adding an edge borrows both jobs with `get_pair_mut` and reserves
+space in both adjacency lists before appending to either one.
+
+[The planner](plan.pel) visits each live job by shared reference and
+collects the keys of unfinished jobs. It works back from the last
+consumers to their prerequisites. Before borrowing a prerequisite for
+editing, it copies the key and rank it needs from the consumer. For each
+edge it keeps the greater of the current rank and the downstream rank
+plus the job's cost.
 
 ## Check the rank update
 

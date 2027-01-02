@@ -1,0 +1,45 @@
+use byte_map: ByteMap, byte_map, insert as put, visit as entries;
+use hash_map: HashMap, hash_map, insert as set, visit as pairs;
+use sequence: Sequence, sequence, insert, length, visit;
+
+fn hash(key: usize) -> usize { return key; }
+fn equal(a: usize, b: usize) -> bool { return a == b; }
+
+fn count(total: &mut usize, key: &[u8], value: &usize) -> error {
+    total = total + value;
+    return 0;
+}
+
+fn copy(rows: &mut Sequence[usize], key: usize, value: &usize) -> error with alloc {
+    return insert(rows, length(rows), key * value);
+}
+
+fn collect(map: &HashMap[usize, usize]) -> (Sequence[usize], error) with alloc {
+    let mut rows = sequence[usize]()?;
+    pairs[fn copy](map, rows)?;
+    return (move(rows), 0);
+}
+
+fn add(total: &mut usize, value: &usize) -> error {
+    total = total + value;
+    return 0;
+}
+
+fn sum(map: &ByteMap[usize], rows: &Sequence[usize]) -> (usize, error) {
+    let mut total = 0;
+    entries[fn count](map, total)?;
+    visit[fn add](rows, 0, length(rows), total)?;
+    return (total, 0);
+}
+
+fn main() -> error with alloc {
+    let mut map = byte_map[usize]()?;
+    put(map, "a", 7)?;
+    put(map, "b", 5)?;
+    let mut counts = hash_map[usize, usize](fn hash, fn equal)?;
+    set(counts, 2, 10)?;
+    set(counts, 3, 4)?;
+    let rows = collect(counts)?;
+    if sum(map, rows)? != 44 { return 1; }
+    return 0;
+}

@@ -136,6 +136,29 @@ fn a_new_result_origin_rechecks_the_caller() {
 }
 
 #[test]
+fn changes_to_a_returned_set_reach_indirect_callers() {
+    let mut p = Project::new(
+        "fn pick(a:&[u8],b:&[u8],c:&[u8],flag:bool)->&[u8]{
+             if flag{return a;}return b[..];
+         }
+         fn wrap(x:&[u8],y:&[u8],z:&[u8],flag:bool)->&[u8]{return pick(x,y,z,flag);}
+         pub fn start(x:&mut[u8],y:&mut[u8],z:&mut[u8],flag:bool)->usize{
+             let v=wrap(x,y,z,flag);z[0]=1;return v.len();
+         }",
+    );
+    p.replace("b[..]", "b[0..]");
+    assert!(!p.confirm().unwrap().rebuilt);
+    p.replace("b[0..]", "c[0..]");
+    assert!(p.confirm().unwrap_err().contains("conflicts"));
+    p.replace("z[0]=1", "y[0]=1");
+    assert!(p.confirm().unwrap().rebuilt);
+    p.replace("c[0..]", "a[0..]");
+    assert!(p.confirm().unwrap().rebuilt);
+    p.replace("a[0..]", "b[0..]");
+    assert!(p.confirm().unwrap_err().contains("conflicts"));
+}
+
+#[test]
 fn cycles_of_borrowed_results_cannot_be_admitted_by_an_old_solution() {
     let mut p = Project::new(
         "

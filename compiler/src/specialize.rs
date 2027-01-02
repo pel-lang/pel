@@ -62,19 +62,6 @@ type Parameter = (Item, usize);
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Instance(Item, Vec<Type>, Vec<usize>);
 
-fn part(argument: Type) -> Option<Unit> {
-    match argument {
-        Type::Number(u)
-        | Type::ScalarRef(u, _)
-        | Type::Buffer(u)
-        | Type::View(u, _)
-        | Type::Edit(u) => Some(u),
-        Type::Bool => Some(Unit::BOOL),
-        Type::Record(id, _) => Some(Unit::row(id)),
-        _ => None,
-    }
-}
-
 #[derive(Default)]
 struct Relations(BTreeMap<Parameter, BTreeSet<(Parameter, bool)>>);
 
@@ -98,6 +85,18 @@ impl Relations {
             }
         }
         true
+    }
+
+    fn forward(&mut self, to: Parameter, argument: &types::Selection, wrapped: bool) -> bool {
+        match argument.symbol {
+            Symbol::Slot { owner, index } => {
+                self.connect((Item::Function(owner), index), to, wrapped)
+            }
+            Symbol::Function(_) => argument
+                .operations
+                .iter()
+                .all(|op| self.forward(to, op, true)),
+        }
     }
 
     fn record(&mut self, to: Item, args: &[Ty]) -> bool {
@@ -129,7 +128,8 @@ struct Family<'a> {
     rows: Vec<Row>,
     names: Vec<String>,
     captured: Vec<BTreeSet<usize>>,
-    edges: Relations,
+    type_edges: Relations,
+    operation_edges: Relations,
     jobs: Vec<Instance>,
     lifts: Vec<(usize, usize)>,
     pairs: parallel::Pairs,
@@ -159,25 +159,14 @@ impl Family<'_> {
                 parameters.len()
             ));
         }
-        if !self.edges.record(item, parameters) {
+        if !self.type_edges.record(item, parameters) {
             return Err(format!(
                 "type arguments grow on a recursive path through '{name}'"
             ));
         }
         let arguments = parameters
             .iter()
-            .enumerate()
-            .map(|(i, ty)| {
-                let ty = self.materialize(caller, ty, false)?;
-                if let (Item::Record(id), true) = (item, ty.requires_place()) {
-                    match self.source.callback_inputs.get(&id) {
-                        Some(&inputs) if i < inputs => {}
-                        Some(_) => return Err("a function value cannot return a borrowed record, scalar reference or buffer reference".into()),
-                        None => return Err("record generic arguments require values or slices".into()),
-                    }
-                }
-                Ok(ty)
-            })
+            .map(|ty| self.materialize(caller, ty, false))
             .collect::<Result<Vec<_>>>()?;
         let key = Instance(item, arguments, operations);
         if let Some(&i) = self.issued.get(&key) {
@@ -200,7 +189,7 @@ impl Family<'_> {
                 Type::View(_, false) => symbol.push_str("view."),
                 _ => {}
             }
-            if let Some(unit) = part(ty) {
+            if let Some(unit) = ty.part() {
                 for _ in 0..unit.layers {
                     symbol.push_str("buf.");
                 }
@@ -268,22 +257,12 @@ impl Family<'_> {
                     Shell::Buffer => Type::Buffer(element.element()?),
                     Shell::View(m) => Type::View(element.element()?, *m),
                     Shell::Edit => Type::Edit(element.element()?),
-                    Shell::Borrow(m) => match element {
-                        Type::Record(row, Mode::Owned) => Type::Record(row, *m),
-                        Type::Number(u) => Type::ScalarRef(u, *m),
-                        Type::Bool => Type::ScalarRef(Unit::BOOL, *m),
-                        Type::Buffer(u) if *m == Mode::Unique => Type::Edit(u),
-                        Type::Buffer(u) if *m == Mode::Shared => Type::View(u, false),
-                        _ => return Err(
-                            "a borrowed type parameter must select a record, a buffer or a scalar"
-                                .into(),
-                        ),
-                    },
+                    Shell::Borrow(m) => element.borrow(*m)?,
                 }
             }
         };
         if runtime {
-            if let Some(id) = part(ty).and_then(Unit::base_record) {
+            if let Some(id) = ty.part().and_then(Unit::base_record) {
                 if matches!(self.rows[id].origin, Representation::Brand { .. }) {
                     return Err("a brand has no runtime representation".into());
                 }
@@ -292,23 +271,26 @@ impl Family<'_> {
         Ok(ty)
     }
 
-    fn select(
-        &mut self,
-        caller: &Instance,
-        selection: &types::Selection,
-        operations: Vec<usize>,
-    ) -> Result<usize> {
+    fn select(&mut self, caller: &Instance, selection: &types::Selection) -> Result<usize> {
         match selection.symbol {
             Symbol::Slot { owner, index } if caller.0 == Item::Function(owner) => {
                 Ok(caller.2[index])
             }
             Symbol::Slot { .. } => Err("out-of-scope operation".into()),
-            Symbol::Function(id) => self.request(
-                caller,
-                Item::Function(id),
-                &selection.parameters,
-                operations,
-            ),
+            Symbol::Function(id) => {
+                let item = Item::Function(id);
+                let mut operations = Vec::with_capacity(selection.operations.len());
+                for (index, op) in selection.operations.iter().enumerate() {
+                    if !self.operation_edges.forward((item, index), op, false) {
+                        let name = &self.model.declarations.functions[id].name;
+                        return Err(format!(
+                            "operation arguments grow on a recursive path through '{name}'"
+                        ));
+                    }
+                    operations.push(self.select(caller, op)?);
+                }
+                self.request(caller, item, &selection.parameters, operations)
+            }
         }
     }
 
@@ -321,12 +303,7 @@ impl Family<'_> {
                     .transpose()?,
             )),
             Use::Call(call, _) => {
-                let operations = call
-                    .operations
-                    .iter()
-                    .map(|op| self.select(caller, op, vec![]))
-                    .collect::<Result<_>>()?;
-                let target = self.select(caller, &call.callee, operations)?;
+                let target = self.select(caller, call)?;
                 Ok(Binding::Symbol(self.names[target].clone()))
             }
         }
@@ -383,9 +360,16 @@ impl Family<'_> {
                 if !job.1.is_empty() && job.2.is_empty() && job.1.iter().all(|ty| ty.scalar()) {
                     out.specializations.insert(target, job.1.clone());
                 }
+                let effects = self.model.declarations.functions[id]
+                    .effect_parameters
+                    .iter()
+                    .fold(f.effects, |effects, &index| {
+                        effects.max(out.functions[job.2[index]].effects)
+                    });
                 let render = Render {
                     target,
                     name: self.names[target].clone(),
+                    effects,
                     steps,
                 };
                 render.apply(&mut f, &mut self.pairs)?;
@@ -457,7 +441,8 @@ fn instantiate(
         rows: Vec::new(),
         names: Vec::new(),
         captured: Vec::new(),
-        edges: Relations::default(),
+        type_edges: Relations::default(),
+        operation_edges: Relations::default(),
         jobs: Vec::new(),
         lifts: Vec::new(),
         pairs: parallel::Pairs::default(),

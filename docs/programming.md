@@ -106,10 +106,23 @@ termination and the translation from application to model open.
 ## Files and names
 
 A directory argument selects its `main.pel`. An explicit filename works too.
-Put local modules beside the entry file. Write `use lines: reverse_lines;` to
-use a definition from `lines.pel`, or `use lines: reverse_lines as reverse;`
-to rename it locally. The compiler selects the entry and its dependencies.
-A local file and a standard library module cannot share an imported name.
+Put local modules beside the entry file. Choose the names you need with
+`use lines: reverse_lines;` or give one a local name with
+`use lines: reverse_lines as reverse;`.
+
+If two modules use the same name, you can name the modules instead.
+The [KV server](../examples/kv/main.pel) uses `use ring as fifo;` and
+`use priority as timers;`. It calls `fifo::length(clients.changes)` and
+`timers::length(clients.timers)`. Each call identifies its own collection.
+
+`use tcp as net;` brings in just the name `net`. Use it for types such as
+`net::Peer[S]`, constants such as `net::WOULD_BLOCK` and callbacks such as
+`fn net::peer_hash[App]`. A module alias starts with a lowercase letter
+or an underscore. `use tcp;` makes the names available both directly and
+through `tcp::`. A list such as `use tcp: Stream;` imports only what it lists.
+
+The compiler selects the entry and its dependencies. A local file and a
+standard library module cannot share an imported name.
 
 To share code between programs, put a `pel.paths` file beside each entry.
 For example, both `pack/main.pel` and `query/main.pel` can import
@@ -185,6 +198,17 @@ fn positions(data: &[u8], marker: u8) -> (Vector[usize], error) with alloc {
 - `"text"` is a byte slice with static lifetime. Use `\n`, `\0` or `\xFF` to
   include specific bytes. There is no implicit terminator.
 
+Use `_` for a value you will not read. For example,
+`let _ = remove(map, key)?;` ignores the removed entry and propagates a
+failure. The expression runs once. An owner discarded with `let _` is
+released at the end of the statement. A resource bound by `using _` stays
+open until its scope ends.
+
+You can use `_` more than once, including in parameters, patterns and
+loops such as `for _ in 0..3`. A callback can write
+`fn key(_: &[u8], row: Row) -> usize` when it needs only the row. A
+parameter still receives its argument, with the usual type and ownership checks.
+
 A record of numbers and booleans can be copied, assigned and returned by
 value. The same rule applies to nested records with those fields.
 
@@ -199,6 +223,12 @@ fn ordered(span: Span) -> Span {
     return result_span;
 }
 ```
+
+If a field and a value have the same name, write it once. For example,
+`Span { start, end }` means `Span { start: start, end: end }`. Pel evaluates
+the fields in the order you write them. You can mix the two forms, as in
+`Span { start, end: start + width }`. Moving an owner still takes an
+explicit `move`, as in `Page { number, data: move(data) }`.
 
 For an owned buffer or a record containing buffers, use a fresh value or
 `move(source)` to replace a mutable destination. The replacement must be
@@ -271,16 +301,16 @@ use byte_map: ByteMap, visit;
 
 struct Scan { limit: &usize, matches: &mut usize }
 
-fn count(scan: &mut Scan, key: &[u8], value: &[usize]) -> error {
-    if value[0] >= scan.limit {
+fn count(scan: &mut Scan, key: &[u8], value: &usize) -> error {
+    if value >= scan.limit {
         scan.matches = scan.matches + 1;
     }
     return 0;
 }
 
-fn collect(table: &ByteMap[usize], limit: usize) -> (usize, error) with io {
+fn collect(table: &ByteMap[usize], limit: usize) -> (usize, error) {
     let mut hits = 0;
-    visit[usize, Scan, fn count](table, Scan { limit: limit, matches: hits })?;
+    visit[fn count](table, Scan { limit: limit, matches: hits })?;
     return (hits, 0);
 }
 ```
@@ -288,11 +318,20 @@ fn collect(table: &ByteMap[usize], limit: usize) -> (usize, error) with io {
 The call borrows `hits` for writing. Each assignment in `count` updates
 the original variable. The limit stays read-only.
 
-Use a named variable or field for each member of a group. You can combine
-loans of numbers, booleans, records, buffers and slices. The usual
-overlap rules apply to the entire call. A function can pass a group
-on by reference. You cannot store it, nest it or return it. Returning
-a slice from one of the borrowed buffers keeps that buffer borrowed.
+The map's `visit` declares `with each`, where `each` names its
+[static operation](../compiler/README.md#function-parameters-at-compile-time).
+Selecting `count` requires no allocation or I/O. Selecting a callback
+that writes to a file requires `with io` on the caller.
+
+A group passed directly to a call can borrow local variables, fields or
+indexed elements. The usual overlap rules apply throughout the call.
+A returned slice keeps its source buffer borrowed.
+
+To keep a loan in a record, borrow an element of a slice or buffer.
+For example, `struct Mark[T] { index: usize, value: &mut T }` can hold
+a position alongside the corresponding element. A function can return
+such a record when the caller owns the storage. A local variable like
+`hits` above can only be lent for the call.
 
 ### Editing a value in place
 
@@ -305,11 +344,34 @@ fn bump(n: &mut u16) -> error {
 fn update(bins: &mut [u16], index: usize) -> error {
     return bump(bins[index]);
 }
+
+fn last[T](values: &mut [T]) -> (&mut T, error) {
+    if values.len() == 0 { fail 2; }
+    return (values[values.len() - 1], 0);
+}
+
+fn bump_last(bins: &mut [u16]) -> error {
+    return bump(last(bins)?);
+}
 ```
 
 Pass a mutable variable, a field or an element of the exact type.
 An encoded byte field such as `bytes[i: le u16]` needs a separate read
 and write. Assignments completed before an error remain visible.
+
+Here `last` lends one element to its caller. On an empty slice, `?` returns
+the error before `bump` runs. On success, `bump` changes the original
+element. You can also bind the result with `let mut value = last(bins)?;`
+and assign to `value`. Use `&T` for read access.
+
+An explicit type distinguishes an element loan from a copy. For example,
+`let mut x: &mut u16 = bins[0];` lets you change `bins[0]` through `x`.
+With `let mut x = bins[0];`, changes to `x` affect only the copy.
+
+Return an indexed element of caller-owned storage or an existing loan of
+one. You cannot return a loan of a local buffer or a variable lent only
+for a call. The [scheduler](../examples/schedule/graph.pel) uses this
+pattern to check a job key once and give the caller access to the job.
 
 A generic `&mut T` works for integers, booleans, records and owned
 buffers. For `T = Buffer[u8]`, the callback receives `&mut Buffer[u8]`
@@ -426,10 +488,17 @@ is dropped. The [tail example](../examples/tail_bytes/) reads a stream
 of unknown length.
 
 [`ByteMap[T]`](../lib/byte_map.pel) owns a copy of each byte key and the value you
-give it. Keys can be empty or contain zero bytes. `get` and `get_mut` return a
-slice of length one for a hit or zero for a miss.
-`visit` lends each key and one-element value slice to a callback with
-mutable state, in unspecified order. The first error stops the visit.
+give it. Keys can be empty or contain zero bytes.
+
+`get(map, key)` returns [`Option[&T]`](../lib/option.pel). A missing key gives `none`. An
+existing key gives `some(value)`, even if that value is an empty buffer.
+Use `get_mut` for an exclusive loan. A write through `some(mut value)`
+changes the stored element. Finish using it before changing the map.
+The same type works for a hash map, a pool and a sequence. Import
+`use option: Option;` to name it in a signature.
+
+`visit` lends each key and value to a callback with mutable state, in
+unspecified order. The first error stops the visit.
 The [snapshot writer](../examples/kv/snapshot.pel) passes a file and
 an output buffer together. The [exporter](../examples/kv_dump/README.md)
 uses the same visitor with just a reusable frame buffer.
@@ -440,8 +509,8 @@ use byte_map: byte_map, insert, get_mut, remove;
 fn count() -> (usize, error) with alloc {
     let mut counts = byte_map[usize]()?;
     insert(counts, "red", 1)?;
-    let mut hit = get_mut(counts, "red");
-    if hit.len() > 0 { hit[0] = hit[0] + 1; }
+    let some(mut count) = get_mut(counts, "red") else { fail 2; };
+    count = count + 1;
     return (remove(counts, "red")?, 0);
 }
 ```
@@ -454,6 +523,10 @@ Its deterministic hash can give linear lookup time for adversarial inputs.
 For keys such as grid coordinates, use [`HashMap[K, V]`](collections.md).
 Supply hash and equality functions once when you create the map.
 Values can own buffers and other collections.
+
+Use a [sequence](collections.md#editing-a-sequence) to insert, remove or
+move a range of elements by position. It can hold owned values and visit
+a range in order.
 
 [Stable sorting](../lib/ordering.pel) takes a context slice, a mutable slice of
 copyable values and a strict ordering function. A call such as
@@ -494,6 +567,26 @@ start collecting another batch immediately. Taking a record resets all its
 fields together. Integers become zero, booleans become false, and buffers
 become empty. A sealed type or enum must declare a zero state. A value
 bound by `using` stays in its scope for cleanup.
+
+Use `let` with `else` when only one enum case lets the function continue.
+Here both `end` and `invalid` return zero.
+
+```pel
+enum Record { end, row(&[u8]), invalid }
+
+fn width(record: Record) -> usize {
+    let row(bytes) = record else { return 0; };
+    return bytes.len();
+}
+```
+
+Pel evaluates the expression once. The payload name is available from
+the next statement to the end of the block. Every path through `else`
+must leave, for example with `return`, `fail`, `break` or `continue`.
+Keep the semicolon after the closing brace. Use an exhaustive `match`
+when other cases need their own payloads. See
+[ownership and borrowing](../compiler/README.md#typed-alternatives-and-local-recovery)
+for the rules on moving a payload.
 
 An error can be handled locally. For example, with `pop` imported, this function
 uses a default for an empty vector and propagates any other error.
@@ -547,6 +640,61 @@ returning `(u8, error)`, `(u16, error)` or `(u32, error)`. Passing a
 `(0, 34)` before the call. Selecting a narrow or boolean pair itself
 with `pel define --exact-result` remains unsupported.
 
+### Passing on a typed error
+
+When a retry needs the original buffer, put it in the error along with the
+progress count. This example uses `copy_into` from above. A successful
+`fill` reports whether the input filled the destination exactly.
+
+```pel
+use result: Result;
+
+struct Pending { copied: usize, code: usize, bytes: Buffer[u8] }
+
+fn store(bytes: Buffer[u8], out: &mut [u8]) -> Result[usize,Pending] with alloc {
+    match try copy_into(bytes, out) {
+        ok(n) { return Result::ok(n); }
+        error(done, code) {
+            fail Pending { copied: done, code: code, bytes: move(bytes) };
+        }
+    }
+}
+
+fn fill(bytes: Buffer[u8], out: &mut [u8]) -> Result[bool,Pending] with alloc {
+    let n = store(move(bytes), out)?;
+    return Result::ok(n == out.len());
+}
+```
+
+`Result::ok` takes its type arguments from the function's declared return
+type. The `?` takes the value from `ok`. On `error` it immediately returns the
+same payload in the caller's error variant. Use `match fill(move(bytes), out)`
+with arms `ok(full)` and `error(pending)` to handle it locally. The error arm
+owns the buffer and can resume from `pending.bytes[pending.copied..]`.
+
+For a write with no success value, import `Status` with `use result: Status;`.
+If `persist` returns `Status[Pending]`, write `persist(move(bytes))?;` as a
+statement. Execution continues on `ok`. To report success from `persist`,
+write `return Status::ok;`.
+
+[`Result[T, E]` and `Status[E]`](../lib/result.pel) are ordinary enums.
+Both return types must expose exactly two variants in either order,
+`error(E)` and either `ok` or `ok(T)`. The success types can differ or be
+absent. The error types must match exactly, including the identity of a
+named type. Payloads can carry loans. In these functions `fail x` constructs
+the error variant. Even a numeric payload of zero stays an error.
+
+In a function returning `Result[T, usize]` or `Status[usize]`, you can also
+use `?` on a call returning `(T, error)` or `error`. For example,
+`let buf = allocate[u8](size)?;` returns a typed error if allocation fails.
+The call and its arguments run once. A nonzero status becomes the error
+payload. Use `match try` to keep a partial count or to convert the code to
+another type. A [scoped resource](#arguments-and-files) follows the same
+rule for opening and closing errors.
+
+In the other direction, use `match` to translate the error yourself.
+A typed error can carry zero, which a numeric status would count as success.
+
 The [line filter](../examples/reverse_lines/main.pel) uses a vector, a borrowed
 byte slice and a [separate module](../examples/reverse_lines/lines.pel).
 Run these commands from the repository root.
@@ -560,8 +708,8 @@ pel run examples/cat -- README.md
 
 Use [a pool](../lib/pool.pel) for graph nodes or jobs that need a stable
 identity while the collection grows. A `Key[G]` can be copied into another
-node or saved for a later request. A successful lookup gives a temporary
-slice containing one element. An absent or stale key gives an empty slice.
+node or saved for a later request. A successful lookup lends the job in
+`some(job)`. An absent or stale key gives `none`.
 
 ```pel
 use pool: Key, pool, missing, insert, get, get_pair_mut, remove, contains;
@@ -577,10 +725,11 @@ fn main() -> error with alloc {
     let check = insert(jobs, Job[Build] { next: missing[Build](), cost: 3 })?;
 
     let mut pair = get_pair_mut(jobs, parse, check)?;
-    pair.first[0].next = check;
-    pair.second[0].cost = pair.second[0].cost + pair.first[0].cost;
+    pair.first.next = check;
+    pair.second.cost = pair.second.cost + pair.first.cost;
 
-    let next = get(jobs, parse)[0].next;
+    let some(job) = get(jobs, parse) else { return 2; };
+    let next = job.next;
     let finished = remove(jobs, next)?;
     if finished.cost != 8 || contains(jobs, check) { return 1; }
     return 0;
@@ -595,10 +744,11 @@ its last generation is permanently retired on removal. A zero-initialized
 key is equivalent to `missing[Build]()`. Use `same(a, b)` to compare keys
 and `contains(jobs, a)` to check whether one is live.
 
-* `get_mut(jobs, key)` lends the element for editing. The two views from
-  `get_pair_mut(jobs, a, b)?` are disjoint and preserve argument order.
+* `get_mut(jobs, key)` lends the element for editing. The call
+  `get_pair_mut(jobs, a, b)?` returns `Pair[&mut Job[Build]]` here.
+  Its two fields lend distinct jobs in argument order.
   A missing key gives status 2. Passing the same live key twice gives 22.
-  Finish using the views before changing the pool.
+  Finish using both jobs before changing the pool.
 * `remove(jobs, key)?` returns the stored value. `release(jobs, key)?`
   drops it. Both return status 2 for an absent key.
 * `transfer(source, target, key)?` moves a live value between two pools
@@ -611,8 +761,8 @@ and `contains(jobs, a)` to check whether one is live.
   total of at least `n` live elements. Failed growth preserves existing
   values, keys and usable capacity. A failed `insert` consumes the supplied
   value. Use `move` for a named owned value.
-* `visit[Build, Job[Build], State, fn observe](jobs, state)?` calls
-  `observe` with mutable state, a key and a one-element shared slice for
+* `visit[fn observe](jobs, state)?` calls
+  `observe` with mutable state, a key and a shared loan of the job for
   each live slot. Order is unspecified. The first callback error stops the
   visit. It scans every slot ever issued, including vacant ones.
 
@@ -741,6 +891,21 @@ A successful `using` registers a finalizer. The binding stays in its scope.
 Leaving the scope closes the file, including on a propagated error. Finalizers
 run in reverse order and the first error wins. A trap or process termination
 can interrupt cleanup. See [scoped resources](../compiler/providers.md).
+
+You can return the bytes in a `Result` and close the file in the same
+function. If reading succeeds but closing fails, Pel releases the buffer
+and returns the closing error. If reading fails, its error wins. A typed
+`error(0)` also wins over a later closing error.
+
+```pel
+use file: open_file, contents;
+use result: Result;
+
+fn load(path: &[u8]) -> Result[Buffer[u8], usize] with io {
+    using input = open_file(path)?;
+    return Result::ok(contents(input)?);
+}
+```
 
 | Module | Operations |
 | --- | --- |
@@ -884,8 +1049,8 @@ still closes both handles.
 
 Create a [bounded input buffer](../lib/bufio.pel) with
 `let mut inbox = input(capacity)?`. Use
-`fill[Stream, fn read_stream](inbox, peer)?` to append bytes, or
-`fill[File, fn read_file](inbox, file)?` for a file. The buffer
+`fill[fn read_stream](inbox, peer)?` to append bytes, or
+`fill[fn read_file](inbox, file)?` for a file. The buffer
 allocates twice its positive capacity once, so the unread bytes stay
 contiguous. Filling a full buffer returns error 28. A zero count
 means the reader returned no new bytes. The remaining bytes are still
@@ -902,19 +1067,22 @@ sink. `pending(out)` borrows the queued bytes. Finish using this view
 before writing or flushing.
 
 For example, keep the row and byte offset across retries. If the final
-flush fails, the next call goes straight to the flush.
+flush fails, the next call goes straight to the flush. The
+[named signature](../compiler/README.md#naming-a-function-signature)
+`Write[T]` gives each helper the same writer interface. The reader and
+writer determine the effects of `fill`, `write_buffered` and `flush`.
 
 ```pel
-use bufio: Output, output, write_buffered, flush;
+use bufio: Output, Write, write_buffered, flush;
 
 struct Batch { out: Output, row: usize, offset: usize }
 
-fn resume[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
+fn resume[T, writer: Write[T]](
     batch: &mut Batch, sink: &mut T, rows: &[Buffer[u8]]
-) -> error with io {
+) -> error with writer {
     while batch.row < rows.len() {
         let rest = rows[batch.row][batch.offset..];
-        match try write_buffered[T, fn writer](batch.out, sink, rest) {
+        match try write_buffered[fn writer](batch.out, sink, rest) {
             ok(n) {
                 batch.row = batch.row + 1;
                 batch.offset = 0;
@@ -925,7 +1093,7 @@ fn resume[T, writer: fn(&mut T, &[u8]) -> (usize, error) with io](
             }
         }
     }
-    return flush[T, fn writer](batch.out, sink);
+    return flush[fn writer](batch.out, sink);
 }
 ```
 
@@ -2411,6 +2579,42 @@ An invalid request returns `id: null` and an error.
 Restart the process after updating the toolchain. To export a proof,
 use a separate check with `--out`. The request loop does not support
 `--host` C sources with dependencies outside the project.
+
+### Checking an optimized program
+
+Use `--coverage` to check several functions on the same executable.
+The ELF header reader calls `count_offset` before loading the field.
+Check the helper against its inferred result and the reader against
+[a declaration you can inspect](../examples/phnum/phnum.peli).
+
+```sh
+work=$(mktemp -d)
+pel build examples/phnum -o "$work/phnum"
+pel check examples/phnum count_offset --coverage \
+    --expect phnum examples/phnum/phnum.peli \
+    --program "$work/phnum" --out "$work/checks"
+pel verify "$work/checks/1/proof" examples/phnum/phnum.peli \
+    --program "$work/phnum" --through count_offset --python
+```
+
+`--program` requires the build to match the file byte for byte.
+Each `--expect NAME FILE.peli` selects a declaration for that function.
+The positional names come first. Additional names from `--expect` follow
+in order. The first result is numbered zero.
+
+Pel checks a surviving function directly or follows a call into a helper.
+When a function has been inlined, Pel may find matching instructions in
+a caller. A range check assumes execution starts there with the stated
+inputs unless the report also gives a checked path from the caller's
+entry. The original function stays open in either case.
+
+An open function gives exit status 1. With `--out`, completed proofs
+remain available. Review their contracts and any register mappings,
+then supply your own expected declarations for replay. The printed
+commands use names like `expected-0.peli` for those files.
+`coverage.json` records the results. The verifier reads the proof,
+your declaration and the selected bytes independently of that report.
+The rest of the program remains open.
 
 ### Several functions in one build
 

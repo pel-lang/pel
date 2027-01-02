@@ -70,6 +70,22 @@ fn delimiter(c: usize) -> bool stack 0 ensures result == accepts(c);
         entry = {"inputs": [read], "frame": 0, "check": 4, "outside": 32}
         self.decision(setup + DECISION, TAG, 16, entry, {"inputs": [read | {"base": 3}]})
 
+    def test_indexed_read_conditions_use_element_width(self):
+        with tempfile.TemporaryDirectory() as work:
+            contract, program = Path(work) / "decision.peli", Path(work) / "program"
+            contract.write_text(TAG)
+            for width, load in ((1, 0x38646861), (2, 0x78647861), (4, 0xB8647861), (8, 0xF8647861)):
+                with self.subTest(width=width):
+                    words = [0xAA0503E3, 0xEB01009F, 0x540000C2, load] + DECISION
+                    program.write_bytes(elf([("parse", pack(f"<{len(words)}I", *words))]))
+                    text = subprocess.check_output(
+                        [PEL, "sites", contract, "--program", program, "--from-entry", "--expressions"],
+                        text=True, timeout=60)
+                    scale = "" if width == 1 else f" * {width}"
+                    kind = "u8" if width == 1 else f"little-endian u{width * 8}"
+                    self.assertIn(f"{kind} at x5 + x4{scale} when x4 < x1", text)
+                    self.assertIn(f"x1{scale} bytes of ordinary readable memory at x5", text)
+
     def test_argument_guard_at_entry(self):
         entry = {"inputs": [1], "frame": 0, "equals": {"x2": 5}}
         guard = [0xF100145F, 0x540000A1]

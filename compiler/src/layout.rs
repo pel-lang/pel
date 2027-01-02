@@ -5,6 +5,7 @@ pub struct Leaf {
     pub path: String,
     pub ty: Type,
     pub address: bool,
+    pub(crate) element: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,43 +17,56 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn of(ty: Type, records: &[Record]) -> Result<Self, String> {
-        if let Type::Record(id, mode) = ty {
-            let record = &records[id];
-            if record.groups_loans() {
-                let mut result = Layout {
-                    ty,
-                    groups: vec![(String::new(), ty)],
-                    leaves: Vec::new(),
-                    loans: Vec::new(),
-                };
-                for (name, field) in &record.fields {
-                    let part = match (mode, *field) {
-                        (Mode::Shared, Type::Record(row, _)) => Type::Record(row, Mode::Shared),
-                        (Mode::Shared, Type::ScalarRef(u, _)) => Type::ScalarRef(u, Mode::Shared),
-                        (Mode::Shared, Type::Edit(u) | Type::View(u, _)) => Type::View(u, false),
-                        _ => *field,
-                    };
-                    let loan = Self::single(part, records)?;
-                    if result.leaves.len() + loan.leaves.len() > 65535 {
-                        return Err("record layout too large".into());
-                    }
-                    result.groups.extend(
-                        loan.groups
-                            .iter()
-                            .map(|(path, ty)| (format!(".{name}{path}"), *ty)),
-                    );
-                    result.leaves.extend(loan.leaves.iter().map(|leaf| Leaf {
-                        path: format!(".{name}{}", leaf.path),
-                        ty: leaf.ty,
-                        address: leaf.address,
-                    }));
-                    result.loans.push(loan);
-                }
-                return Ok(result);
-            }
+    pub(crate) fn parameter(ty: Type, records: &[Record]) -> Result<Self, String> {
+        let Type::Record(id, mode @ (Mode::Shared | Mode::Unique)) = ty else {
+            return Self::of(ty, records);
+        };
+        let record = &records[id];
+        if record.affine
+            || !record.cases.is_empty()
+            || !record.fields.iter().any(|(_, t)| t.requires_place())
+            || !record
+                .fields
+                .iter()
+                .all(|(_, t)| t.requires_place() || matches!(t, Type::View(..)))
+        {
+            return Self::of(ty, records);
         }
-        Self::single(ty, records)
+        let mut result = Layout {
+            ty,
+            groups: vec![(String::new(), ty)],
+            leaves: Vec::new(),
+            loans: Vec::new(),
+        };
+        for (name, field) in &record.fields {
+            let part = match (mode, *field) {
+                (Mode::Shared, Type::Record(row, _)) => Type::Record(row, Mode::Shared),
+                (Mode::Shared, Type::ScalarRef(u, _)) => Type::ScalarRef(u, Mode::Shared),
+                (Mode::Shared, Type::Edit(u) | Type::View(u, _)) => Type::View(u, false),
+                _ => *field,
+            };
+            let loan = Self::of(part, records)?;
+            if result.leaves.len() + loan.leaves.len() > 65535 {
+                return Err("record layout too large".into());
+            }
+            result.groups.extend(
+                loan.groups
+                    .iter()
+                    .map(|(path, ty)| (format!(".{name}{path}"), *ty)),
+            );
+            result.leaves.extend(loan.leaves.iter().map(|leaf| Leaf {
+                path: format!(".{name}{}", leaf.path),
+                ty: leaf.ty,
+                address: leaf.address,
+                element: leaf.element,
+            }));
+            result.loans.push(loan);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn grouped(&self) -> bool {
+        !self.loans.is_empty()
     }
 
     pub(crate) fn arguments(&self) -> &[Layout] {
@@ -63,14 +77,21 @@ impl Layout {
         }
     }
 
-    fn single(ty: Type, records: &[Record]) -> Result<Self, String> {
+    pub fn of(ty: Type, records: &[Record]) -> Result<Self, String> {
         let mut result = Layout {
             ty,
             groups: vec![],
             leaves: vec![],
             loans: Vec::new(),
         };
-        result.place(String::new(), ty, Mode::Owned, records, &mut Vec::new())?;
+        result.place(
+            String::new(),
+            ty,
+            Mode::Owned,
+            false,
+            records,
+            &mut Vec::new(),
+        )?;
         Ok(result)
     }
 
@@ -79,6 +100,7 @@ impl Layout {
         path: String,
         ty: Type,
         outer: Mode,
+        element: bool,
         types: &[Record],
         active: &mut Vec<usize>,
     ) -> Result<(), String> {
@@ -90,14 +112,18 @@ impl Layout {
             if active.len() >= 96 {
                 return Err("layout nesting too deep".into());
             }
-            if r.groups_loans() {
-                return Err(format!("cannot nest the call loans of '{}'", r.label()));
-            }
             let mode = if outer == Mode::Owned { m } else { outer };
             self.groups.push((path.clone(), Type::Record(id, mode)));
             active.push(id);
             for (name, field) in &r.fields {
-                self.place(format!("{path}.{name}"), *field, mode, types, active)?;
+                self.place(
+                    format!("{path}.{name}"),
+                    field.field_storage()?,
+                    mode,
+                    r.cases.is_empty() && field.requires_place(),
+                    types,
+                    active,
+                )?;
             }
             active.pop();
             return Ok(());
@@ -117,7 +143,12 @@ impl Layout {
                 matches!(ty, Type::Edit(_)) || outer == Mode::Unique && ty.scalar(),
             ),
         };
-        self.leaves.push(Leaf { path, ty, address });
+        self.leaves.push(Leaf {
+            path,
+            ty,
+            address,
+            element,
+        });
         Ok(())
     }
 
@@ -134,7 +165,11 @@ pub(crate) fn classify(records: &[Record]) -> Result<Vec<bool>, String> {
             layout
                 .groups
                 .iter()
-                .any(|(_, ty)| matches!(ty,Type::Record(i,_) if records[*i].affine)),
+                .any(|(_, ty)| matches!(ty,Type::Record(i,_) if records[*i].affine))
+                || layout
+                    .leaves
+                    .iter()
+                    .any(|l| l.element && matches!(l.ty, Type::View(_, true))),
         );
     }
     Ok(affine)

@@ -5,7 +5,10 @@ use pel_compiler::{arm64, workspace::Workspace};
 fn exercise(entry: &str, driver: &str) {
     let mut project = Workspace::default();
     for (name, source) in [
+        ("option", include_str!("../../lib/option.pel")),
+        ("result", include_str!("../../lib/result.pel")),
         ("hash_map", include_str!("../../lib/hash_map.pel")),
+        ("byte_map", include_str!("../../lib/byte_map.pel")),
         ("ordering", include_str!("../../lib/ordering.pel")),
         ("client", include_str!("allocation_recovery.pel")),
     ] {
@@ -35,9 +38,7 @@ fn exercise(entry: &str, driver: &str) {
 
 #[test]
 fn owned_map_entries_survive_allocation_failure_and_retry() {
-    exercise(
-        "populate",
-        r#"
+    let driver = r#"
 typedef struct { W retried, error; } Result;
 Result populate(W);
 
@@ -62,6 +63,44 @@ int main(void) {
         require(!r.error && r.retried == expected[i]);
         require(attempts > count && releases + 1 == attempts);
         clean();
+    }
+    return 0;
+}
+"#;
+    for entry in ["populate", "ensure_entries"] {
+        exercise(entry, &driver.replace("populate", entry));
+    }
+}
+
+#[test]
+fn map_clients_distinguish_rejection_from_storage_failure() {
+    exercise(
+        "check_entries",
+        r#"
+typedef struct { W cause, status; } Answer;
+Answer check_entries(W, W);
+
+int main(void) {
+    for (W strings = 0; strings < 2; ++strings) {
+        const W n = 25;
+        reset(0);
+        Answer r = check_entries(n, strings);
+        require(!r.status && r.cause == 3);
+        clean();
+        size_t count = attempts;
+        size_t entries = 0;
+        size_t causes[256];
+        for (size_t i = 0; i < count; ++i) {
+            causes[i] = sizes[i] == 1 ? 1 : 2;
+            entries += causes[i] == 1;
+        }
+        require(entries == n + 1 && count > entries + 2);
+        for (size_t i = 0; i < count; ++i) {
+            reset(i + 1);
+            r = check_entries(n, strings);
+            require(!r.status && r.cause == causes[i] && attempts == i + 1);
+            clean();
+        }
     }
     return 0;
 }

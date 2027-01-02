@@ -19,6 +19,7 @@ pub(super) struct Call<'a> {
     pub operands: &'a mut Vec<Expr>,
     pub line: usize,
     pub context: Context,
+    pub propagate: bool,
 }
 
 pub(super) trait Visit {
@@ -54,7 +55,7 @@ pub(super) trait Visit {
         };
         let mut base = Self::Value::default();
         match &mut x.kind {
-            Kind::Call(name, arguments, children, _) => {
+            Kind::Call(name, arguments, children, propagate) => {
                 let site = self.reserve();
                 let inputs = children
                     .iter_mut()
@@ -67,6 +68,7 @@ pub(super) trait Visit {
                         arguments,
                         operands: children,
                         context,
+                        propagate: *propagate,
                         line,
                     },
                     inputs,
@@ -139,6 +141,22 @@ pub(super) trait Visit {
         let depth = self.depth();
         for stmt in body {
             match &mut stmt.kind {
+                Action::LetElse(binding) => {
+                    let subject = self.expression(&mut binding.init, Context::Body)?;
+                    self.block(&mut binding.fallback)?;
+                    if binding.name != "_" {
+                        let kind = if binding.borrow {
+                            Subject::Borrow
+                        } else {
+                            Subject::Value
+                        };
+                        self.bind(
+                            &binding.name,
+                            Binding::Arm(kind, &binding.case, binding.mutable),
+                            subject,
+                        );
+                    }
+                }
                 Action::Let {
                     name,
                     annotation,
@@ -224,23 +242,19 @@ pub(super) trait Visit {
 
     fn function(&mut self, f: &mut Function) -> Result<()> {
         if let Some(cleanup) = &mut f.cleanup {
-            let mut arguments = Arguments {
-                types: std::mem::take(&mut cleanup.types),
-                operations: vec![],
-            };
             let site = self.reserve();
             self.call(
                 site,
                 Call {
                     name: &mut cleanup.name,
-                    arguments: &mut arguments,
+                    arguments: &mut cleanup.arguments,
                     operands: &mut Vec::new(),
                     context: Context::Cleanup,
+                    propagate: false,
                     line: f.line,
                 },
                 vec![],
             )?;
-            cleanup.types = arguments.types;
         }
         for op in &mut f.operations {
             for ty in &mut op.inputs {

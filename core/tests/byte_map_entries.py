@@ -13,14 +13,13 @@ use file: File, create_file, write_file;
 use io: read_all, write_all;
 use process: argument, argument_count;
 
-fn save(file: &mut File, key: &[u8], value: &[Buffer[u8]]) -> error with io {
-    if value.len() != 1 { return 22; }
+fn save(file: &mut File, key: &[u8], value: &[u8]) -> error with io {
     let mut sizes = local_array[u8](8);
     sizes[0: le u32] = key.len();
-    sizes[4: le u32] = value[0].len();
+    sizes[4: le u32] = value.len();
     write_file(file, sizes)?;
     write_file(file, key)?;
-    write_file(file, value[0])?;
+    write_file(file, value)?;
     return 0;
 }
 
@@ -62,8 +61,8 @@ struct State {
     limit: usize,
 }
 
-fn collect(state: &mut State, key: &[u8], value: &[usize]) -> error with alloc {
-    if value.len() != 1 || key.len() != 1 || key[0] != value[0] { return 22; }
+fn collect(state: &mut State, key: &[u8], value: &usize) -> error with alloc {
+    if key.len() != 1 || key[0] != value { return 22; }
     append(state.seen, key[0])?;
     if items(state.seen).len() == state.limit { return 73; }
     return 0;
@@ -96,12 +95,12 @@ fn main() -> error with io {
         key[0] = i;
         insert(map, key, i)?;
     }
-    let last = get(map, key);
+    let some(last) = get(map, key) else { return 1; };
     attempt(map, 1)?;
     attempt(map, 17)?;
     attempt(map, 79)?;
     attempt(map, 80)?;
-    if last.len() != 1 || last[0] != 78 { return 1; }
+    if last != 78 { return 1; }
     return 0;
 }
 """
@@ -207,7 +206,7 @@ class ByteMapEntries(unittest.TestCase):
     def test_read_only_entries_and_disjoint_state(self):
         base = """use byte_map: ByteMap, byte_map, visit, insert;
 
-fn update(state: &mut ByteMap[Buffer[u8]], key: &[u8], value: &[Buffer[u8]]) -> error with alloc {
+fn update(state: &mut ByteMap[Buffer[u8]], key: &[u8], value: &[u8]) -> error with alloc {
     insert(state, key, allocate[u8](0)?)?;
     return 0;
 }
@@ -224,10 +223,13 @@ fn main() -> error with io {
             ("", "", None),
             ("map, other", "map, map", b"conflicting arguments"),
             ("key: &[u8]", "key: &mut [u8]", b"incompatible input types"),
-            ("value: &[Buffer", "value: &mut [Buffer", b"incompatible input types"),
+            ("value: &[u8]", "value: &mut [u8]", b"incompatible input types"),
+            ("value: &[u8]", "value: &[Buffer[u8]]", b"incompatible input types"),
+            ("value: &[u8]", "value: Buffer[u8]", b"incompatible input types"),
             ("insert(state", "key[0] = 0; insert(state", b"write through shared slice"),
-            ("insert(state", "value[0][0] = 0; insert(state", b"write through shared slice"),
+            ("insert(state", "value[0] = 0; insert(state", b"write through shared slice"),
             ("insert(state", "let old = take(value[0]); insert(state", b"write through shared slice"),
+            ("insert(state", "let old = take(value); insert(state", b"take requires a mutable place"),
         ]:
             source.write_text(base.replace(before, after))
             result = subprocess.run([PEL, "check", "--types", source], cwd=self.root, capture_output=True, timeout=30)

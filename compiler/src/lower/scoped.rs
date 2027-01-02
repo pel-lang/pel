@@ -1,8 +1,14 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FailureExit {
+    Direct,
+    Typed,
+}
+
 pub(super) struct Guard {
     mark: usize,
-    failure: BTreeMap<Option<Slot>, Label>,
+    failure: BTreeMap<(FailureExit, Option<Slot>), Label>,
     line: usize,
     finalizer: usize,
     args: Vec<Expr>,
@@ -18,6 +24,7 @@ pub(super) enum Exit {
 fn scoped(body: &[Stmt]) -> bool {
     body.iter().any(|s| match &s.kind {
         Action::Using(..) => true,
+        Action::LetElse(binding) => scoped(&binding.fallback),
         Action::Match(_, _, arms) => arms.iter().any(|arm| scoped(&arm.body)),
         Action::Block(b) | Action::While(_, b) | Action::For(_, _, _, b) => scoped(b),
         Action::Branch(_, a, b) => scoped(a) || scoped(b),
@@ -44,6 +51,9 @@ impl Build<'_, '_> {
     }
 
     pub(super) fn acquire(&mut self, name: &str, x: &Expr) -> Result<()> {
+        if self.returns_record() {
+            self.cleanup_ok_tag()?;
+        }
         let Kind::Call(f, _, args, true) = &x.kind else {
             return Err(self.error("using needs a fallible scoped call"));
         };
@@ -96,31 +106,31 @@ impl Build<'_, '_> {
         Ok(status)
     }
 
-    fn enter_cleanup(&mut self, index: usize, head: Option<Slot>) -> bool {
-        if let Some(&target) = self.guards[index].failure.get(&head) {
+    fn enter_cleanup(&mut self, index: usize, exit: FailureExit, head: Option<Slot>) -> bool {
+        if let Some(&target) = self.guards[index].failure.get(&(exit, head)) {
             self.close(End::Jump(target));
             return false;
         }
         let target = self.block();
-        self.guards[index].failure.insert(head, target);
+        self.guards[index].failure.insert((exit, head), target);
         self.close(End::Jump(target));
         self.at = Some(target);
         true
     }
 
-    fn unwind_to(&mut self, index: usize) -> bool {
+    fn unwind_to(&mut self, index: usize, exit: FailureExit) -> bool {
         let mark = self.guards[index].mark;
         let boundary = self.names[..mark].last().and_then(|&p| self.heads[p]);
         let mut head = self.head();
-        if !self.enter_cleanup(index, head) {
+        if !self.enter_cleanup(index, exit, head) {
             return false;
         }
         while head != boundary {
             let slot = head.expect("the guard must be in scope");
             self.push(Op::Release(slot), None, None);
             head = self.graph.cleanup[&slot];
-            if (head == boundary || self.guards[index].failure.contains_key(&head))
-                && !self.enter_cleanup(index, head)
+            if (head == boundary || self.guards[index].failure.contains_key(&(exit, head)))
+                && !self.enter_cleanup(index, exit, head)
             {
                 return false;
             }
@@ -129,23 +139,47 @@ impl Build<'_, '_> {
         true
     }
 
-    pub(super) fn failure(&mut self, code: Value, count: usize) -> Result<()> {
-        if count == 0 {
+    fn complete_result(&mut self, payload: Vec<Payload>) {
+        self.push(Op::Publish(payload), None, None);
+        self.close(End::Return(None, None));
+    }
+
+    fn complete_failure(&mut self, exit: FailureExit, code: Value) -> Result<()> {
+        if exit == FailureExit::Typed {
+            let mark = self.names.len();
+            let fields = self.cleanup_error(code)?;
+            self.complete_result(fields);
+            self.names.truncate(mark);
+        } else {
             self.close(End::Fail(code));
-            return Ok(());
+        }
+        Ok(())
+    }
+
+    pub(super) fn failure(&mut self, code: Value) -> Result<()> {
+        self.unwind(code, self.guards.len(), FailureExit::Direct)
+    }
+
+    pub(super) fn lifted_failure(&mut self, code: Value) -> Result<()> {
+        self.unwind(code, self.guards.len(), FailureExit::Typed)
+    }
+
+    fn unwind(&mut self, code: Value, count: usize, exit: FailureExit) -> Result<()> {
+        if count == 0 {
+            return self.complete_failure(exit, code);
         }
         let slot = self.failure_code.unwrap();
         self.push(Op::Bind(slot, code), None, None);
         let saved = self.names.clone();
         for index in (0..count).rev() {
-            if !self.unwind_to(index) {
+            if !self.unwind_to(index, exit) {
                 self.names = saved;
                 return Ok(());
             }
             self.finalize(index)?;
         }
         let original = self.load(slot);
-        self.close(End::Fail(original));
+        self.complete_failure(exit, original)?;
         self.names = saved;
         Ok(())
     }
@@ -158,15 +192,30 @@ impl Build<'_, '_> {
             let status = self.finalize(index)?;
             let zero = self.num(0);
             let mut keep = self.raw(Op::Binary(Binary::Eq, status, zero), Type::Bool, None);
-            if let Exit::Return(_, Some(previous)) = exit {
-                let prior = self.raw(Op::Binary(Binary::Ne, previous, zero), Type::Bool, None);
-                keep = self.raw(Op::Binary(Binary::Bor, keep, prior), Type::Bool, None);
+            let prior = match &exit {
+                Exit::Return(_, Some(previous)) => Some((*previous, zero)),
+                Exit::Publish(fields) if self.returns_record() => {
+                    let Some(Payload::Value(tag)) = fields.first() else {
+                        return Err(self.error("missing result tag for cleanup"));
+                    };
+                    Some((*tag, self.num(self.cleanup_ok_tag()?)))
+                }
+                _ => None,
+            };
+            if let Some((value, ok)) = prior {
+                let failed = self.raw(Op::Binary(Binary::Ne, value, ok), Type::Bool, None);
+                keep = self.raw(Op::Binary(Binary::Bor, keep, failed), Type::Bool, None);
             }
             let good = self.block();
             let bad = self.block();
             self.close(End::Branch(keep, good, bad));
             self.at = Some(bad);
-            self.failure(status, index)?;
+            let failure = if self.returns_record() {
+                FailureExit::Typed
+            } else {
+                FailureExit::Direct
+            };
+            self.unwind(status, index, failure)?;
             self.at = Some(good);
         }
         match exit {
@@ -176,10 +225,7 @@ impl Build<'_, '_> {
                 self.close(End::Jump(target));
             }
             Exit::Return(value, status) => self.close(End::Return(value, status)),
-            Exit::Publish(payload) => {
-                self.push(Op::Publish(payload), None, None);
-                self.close(End::Return(None, None));
-            }
+            Exit::Publish(payload) => self.complete_result(payload),
         }
         if let Some(saved) = saved {
             self.names = saved;

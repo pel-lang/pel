@@ -1,0 +1,23 @@
+fn increment(x: usize) -> usize { return x + 1; }
+fn double(x: usize) -> usize { return x * 2; }
+
+fn pipe[T, first: fn(T) -> T, second: fn(T) -> T](x: T) -> T {
+    return second(first(x));
+}
+
+fn repeat[T, step: fn(T) -> T](x: T, count: usize) -> T {
+    if count == 0 { return x; }
+    return repeat[T, fn step](step(x), count - 1);
+}
+
+fn run[T, start: fn(T) -> T, finish: fn(T) -> T](x: T) -> T {
+    return repeat[T, fn pipe[T, fn start, fn finish]](x, 2);
+}
+
+fn main() -> error {
+    if run[usize, fn increment, fn double](3) != 18 { return 1; }
+    if run[usize, fn double, fn increment](3) != 15 { return 2; }
+    if repeat[fn pipe[fn increment, fn double]](3, 2) != 18 { return 3; }
+    if repeat[fn pipe[fn double, fn pipe[fn increment, fn double]]](3, 2) != 58 { return 4; }
+    return 0;
+}

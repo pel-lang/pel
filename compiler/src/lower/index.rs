@@ -63,6 +63,17 @@ impl Build<'_, '_> {
         } else {
             unit
         };
+        self.element(view, index, unit, *encoding, path).map(Some)
+    }
+
+    fn element(
+        &self,
+        view: Value,
+        index: Value,
+        unit: Unit,
+        encoding: Option<ByteField>,
+        path: Vec<&str>,
+    ) -> Result<Element> {
         let mut fields = Vec::new();
         let ty = match unit.value_type() {
             Type::Record(id, _) => {
@@ -85,13 +96,93 @@ impl Build<'_, '_> {
             }
             _ => return Err(self.error("only record elements have fields")),
         };
-        Ok(Some(Element {
-            encoding: *encoding,
+        Ok(Element {
+            encoding,
             view,
             index,
             ty,
             fields,
-        }))
+        })
+    }
+
+    pub(super) fn lend_element(
+        &mut self,
+        name: &str,
+        writable: bool,
+        stored: Type,
+        value: &Expr,
+    ) -> Result<()> {
+        let Type::View(expected, unique) = stored else {
+            return Err(self.error("expected a single element loan"));
+        };
+        let missing = "expected an indexed element or a loan of one element";
+        let Kind::Index(base, at, None) = &value.kind else {
+            let src = match &value.kind {
+                Kind::Call(f, _, args, q) => {
+                    let Projection::Value(p, ty) = self.call_projection(f, args, *q)? else {
+                        return Err(self.error(missing));
+                    };
+                    if !ty.requires_place() {
+                        return Err(self.error(missing));
+                    }
+                    p
+                }
+                _ if value.path().is_some() => {
+                    let p = self.place(value)?;
+                    let src = *self.elements.get(&p).ok_or_else(|| self.error(missing))?;
+                    if unique && !self.graph.places[p].mutable {
+                        return Err(self.error("an exclusive payload needs a mutable element"));
+                    }
+                    src
+                }
+                _ => return Err(self.error(missing)),
+            };
+            let span = self.load(src);
+            return self.bind_value(name, writable, Some(stored), span);
+        };
+        let (view, unit, edit) = self.slice(base)?;
+        if expected != unit {
+            return Err(self.error(self.mismatch(expected.value_type(), unit.value_type())));
+        }
+        if unique && !edit {
+            return Err(self.error("an exclusive payload needs a mutable element"));
+        }
+        let lo = self.word(at)?;
+        let hi = if let Kind::Number(n, _, _) = at.kind {
+            self.num(n.wrapping_add(1))
+        } else {
+            let one = self.num(1);
+            self.raw(
+                Op::Binary(Binary::Word(WordOp::WrapAdd), lo, one),
+                WORD,
+                None,
+            )
+        };
+        let span = self.checked(
+            Op::Part(view, lo, hi),
+            self.ty(view),
+            self.graph.regs[view].from,
+        )?;
+        self.bind_value(name, writable, Some(stored), span)
+    }
+
+    pub(super) fn element_payload(&mut self, src: Slot, name: &str, edit: bool) -> Result<()> {
+        let view = self.load(src);
+        let Type::View(unit, writable) = self.ty(view) else {
+            return Err(self.error("missing element loan"));
+        };
+        if edit && !writable {
+            return Err(self.error("a shared element needs an immutable binding"));
+        }
+        let zero = self.num(0);
+        let access = self.element(view, zero, unit, None, Vec::new())?;
+        let ty = match access.ty {
+            Type::Record(id, _) => Type::Record(id, if edit { Mode::Unique } else { Mode::Shared }),
+            other => other,
+        };
+        let item = self.element_place(name, access, ty, edit)?;
+        self.elements.insert(item, src);
+        Ok(())
     }
 
     fn field_place(&mut self, name: &str, cell: Value, offset: usize, ty: Type) -> Result<Slot> {
@@ -108,9 +199,31 @@ impl Build<'_, '_> {
         Ok(p)
     }
 
+    pub(super) fn borrowed_place(&mut self, x: &Expr, edit: bool) -> Result<Option<Slot>> {
+        if x.path().is_some() {
+            return self.place(x).map(Some);
+        }
+        match &x.kind {
+            Kind::Field(base, key) => {
+                let Some(p) = self.borrowed_place(base, edit)? else {
+                    return Ok(None);
+                };
+                let slot = self.member(p, key)?;
+                self.observe(slot);
+                Ok(Some(slot))
+            }
+            Kind::Call(f, _, _, q) if self.returns_element(f, *q) => {
+                let name = self.temporary();
+                self.declaration(&name, edit, None, x)?;
+                self.slot(&name).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn scalar_place(&mut self, x: &Expr, u: Unit) -> Result<Slot> {
-        let p = if x.path().is_some() {
-            self.place(x)?
+        let p = if let Some(p) = self.borrowed_place(x, true)? {
+            p
         } else {
             let access = self
                 .indexed(x)?
@@ -135,8 +248,8 @@ impl Build<'_, '_> {
     }
 
     pub(super) fn buffer_place(&mut self, x: &Expr) -> Result<Slot> {
-        if x.path().is_some() {
-            return self.place(x);
+        if let Some(p) = self.borrowed_place(x, true)? {
+            return Ok(p);
         }
         let access = self
             .indexed(x)?
@@ -248,6 +361,9 @@ impl Build<'_, '_> {
         };
         let tmp = self.temporary();
         if mode != Mode::Owned {
+            if let Some(p) = self.borrowed_place(x, mode == Mode::Unique)? {
+                return Ok(p);
+            }
             if let Some(access) = self.indexed(x)? {
                 if !access.matches(ty) {
                     return Err(self.error("different record element type"));

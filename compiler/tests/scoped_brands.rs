@@ -62,13 +62,19 @@ pub fn pair(left: &mut [usize], right: &mut [usize]) -> error {
 #[test]
 fn every_successful_acquisition_registers_one_matching_finalizer() {
     for share in [false, true] {
-        let module = compile(&format!("{PROVIDER}{RUN}{PAIR}"), &[], share).unwrap();
+        let discarded = "
+            pub fn ignored(left:&mut [usize], right:&mut [usize], mode:usize)->error {
+                using _ = brand X in acquire(left, 7, 0)?;
+                using _ = brand Y in acquire(right, 9, mode)?;
+                return 0;
+            }";
+        let module = compile(&format!("{PROVIDER}{RUN}{PAIR}{discarded}"), &[], share).unwrap();
         let count = module
             .graphs
             .iter()
             .filter(|g| g.symbol().starts_with("pel_local.finish."))
             .count();
-        assert_eq!(count, if share { 1 } else { 3 });
+        assert_eq!(count, if share { 1 } else { 5 });
         let options = arm64::Options {
             linux: cfg!(target_os = "linux"),
             ..Default::default()
@@ -80,6 +86,7 @@ fn every_successful_acquisition_registers_one_matching_finalizer() {
             r#"
 extern W run(W *, W, W);
 extern W pair(W *, W, W *, W);
+extern W ignored(W *, W, W *, W, W);
 int main(void) {
     const W errors[] = {0,11,22,0,44,55,33};
     for (W i = 0; i < 7; ++i) {
@@ -92,6 +99,9 @@ int main(void) {
     W left[2]={0}, right[2]={0};
     if (pair(left,2,right,2)) return 51;
     if (left[0]!=1 || left[1]!=11 || right[0]!=1 || right[1]!=12) return 52;
+    if (ignored(left,2,right,2,0) || left[0]!=2 || right[0]!=2) return 53;
+    if (ignored(left,2,right,2,1)!=11 || left[0]!=3 || right[0]!=2) return 54;
+    if (ignored(left,2,right,2,5)!=44 || left[0]!=4 || right[0]!=3) return 55;
     return 0;
 }
 "#,

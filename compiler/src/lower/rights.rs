@@ -145,6 +145,16 @@ impl Build<'_, '_> {
             self.right(p, Access::Move);
         }
     }
+    pub(super) fn check_product_loans(&mut self, base: &str, id: usize) -> Result<()> {
+        let point = self.here();
+        for (path, ty, _) in &self.memory.frames[id].fields {
+            if matches!(ty, Type::View(..)) {
+                let field = self.slot(&format!("{base}{path}"))?;
+                self.graph.captures.keep_live(point, field);
+            }
+        }
+        Ok(())
+    }
     fn here(&self) -> (Label, usize) {
         let block = self.at.unwrap();
         (block, self.graph.blocks[block].steps.len())

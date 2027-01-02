@@ -53,6 +53,32 @@ fn reader(body: &Body) -> Option<Body> {
     Some(local)
 }
 
+fn projection_copy(callee: &Body, op: &Inst) -> Option<Inst> {
+    let [Block {
+        ops,
+        end: Exit::Return(values),
+    }] = callee.blocks.as_slice()
+    else {
+        return None;
+    };
+    let Inst::Call(_, args, outputs, _, Some(_)) = op else {
+        return None;
+    };
+    let ([Var(input)], [Some(output)]) = (values.as_slice(), outputs.as_slice()) else {
+        return None;
+    };
+    if !ops.is_empty()
+        || callee.public
+        || callee.frame != 0
+        || callee.params.len() != args.len()
+        || callee.input_bits != [64; 8]
+    {
+        return None;
+    }
+    let i = callee.params.iter().position(|r| *r == Some(*input))?;
+    Some(Inst::Set(*output, Expr::Copy(args[i])))
+}
+
 fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body, specialize: bool) {
     let source = &mut caller.blocks[i];
     let tail = Block {
@@ -117,7 +143,7 @@ fn expand(caller: &mut Body, i: Label, at: usize, callee: &Body, specialize: boo
     }
 }
 
-fn compact(body: &mut Body) {
+pub(super) fn compact(body: &mut Body) {
     let mut live = body.order();
     if live.len() == body.blocks.len() {
         return;
@@ -161,7 +187,7 @@ fn arithmetic(body: &Body) -> Option<Body> {
     }
     let mut scalar = body.clone();
     super::ssa::run(&mut scalar, true);
-    super::encode::prepare(&mut scalar);
+    super::encode::prepare(&mut scalar, true);
     compact(&mut scalar);
     let entry = &scalar.blocks[0];
     (entry.ops.len() <= 12
@@ -239,10 +265,7 @@ fn project_fields(
             helpers.push(id);
         }
     }
-    super::simplify::run(&mut candidate);
-    super::allocate::discard_unused(&mut candidate);
-    compact(&mut candidate);
-    Some((super::promote::fields(candidate)?, helpers))
+    Some((records::fields(candidate)?, helpers))
 }
 
 pub(super) fn repeated(body: &Body, at: Label) -> bool {
@@ -329,7 +352,20 @@ pub fn run(
                 .and_then(|_| reader(b))
         })
         .collect::<Vec<_>>();
+    let mut search = project.map(|(image, trials)| {
+        let ids = bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !keep(&b.name))
+            .map(|(i, b)| (b.name.clone(), i))
+            .collect();
+        let uses = records::call_counts(&bodies, &ids);
+        (image, trials, ids, uses)
+    });
     for _ in 0..6 {
+        if let Some((image, trials, _, uses)) = &mut search {
+            records::promote_leaves(image, trials, &mut bodies, uses);
+        }
         let leaves = bodies
             .iter()
             .enumerate()
@@ -377,7 +413,15 @@ pub fn run(
                         })
                         .unwrap_or((public_reader.unwrap_or(original), size));
                     expanded.insert(callee.name.clone());
-                    expand(caller, block, at, callee, project.is_some());
+                    let copy = search
+                        .as_ref()
+                        .filter(|_| !caller.public && !keep(&caller.name))
+                        .and_then(|_| projection_copy(callee, &caller.blocks[block].ops[at]));
+                    if let Some(copy) = copy {
+                        caller.blocks[block].ops[at] = copy;
+                    } else {
+                        expand(caller, block, at, callee, search.is_some());
+                    }
                     budget[i] -= charge;
                     inlined[id] = public_reader.is_none();
                     changed = true;
@@ -391,13 +435,7 @@ pub fn run(
             break;
         }
     }
-    if let Some((image, trials)) = project {
-        let ids = bodies
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| !keep(&b.name))
-            .map(|(i, b)| (b.name.clone(), i))
-            .collect();
+    if let Some((image, trials, ids, _)) = search {
         for i in 0..bodies.len() {
             if let Some((candidate, helpers)) =
                 inline_loop_calls(&bodies[i], &bodies, &ids, budget[i])
@@ -468,4 +506,31 @@ pub fn run(
         .zip(inlined)
         .filter_map(|(body, drop)| (!drop).then_some(body))
         .collect())
+}
+
+#[test]
+fn only_an_empty_projection_can_replace_a_call_with_a_copy() {
+    let mut callee = Body::new("project", false);
+    callee.argument();
+    let second = callee.argument();
+    callee.end(Exit::Return(vec![second]));
+    let op = Inst::Call(
+        callee.name.clone(),
+        vec![Var(3), Var(4)],
+        vec![Some(5)],
+        2,
+        Some((0, 0)),
+    );
+    assert_eq!(
+        projection_copy(&callee, &op),
+        Some(Inst::Set(5, Expr::Copy(Var(4))))
+    );
+    callee.public = true;
+    assert_eq!(projection_copy(&callee, &op), None);
+    callee.public = false;
+    callee.end(Exit::Return(vec![second, Num(0)]));
+    assert_eq!(projection_copy(&callee, &op), None);
+    callee.end(Exit::Return(vec![second]));
+    callee.store(second, 0, 8, Num(1));
+    assert_eq!(projection_copy(&callee, &op), None);
 }

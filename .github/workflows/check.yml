@@ -41,6 +41,7 @@ jobs:
       - name: Build and test the compiler, the prover and the checker
         if: steps.prior.outputs.tested != 'true'
         run: |
+          python3 -ISB .github/test_checked.py
           . ./hol/rustpaths.sh
           cargo test --workspace --release --locked
           go test hol/check.go hol/check_test.go
@@ -89,6 +90,7 @@ jobs:
           core/tests/deadlines.py -v
           core/tests/partial.py -v
           core/tests/priority.py -v
+          core/tests/sequence.py -v
           core/tests/splice.py -v
           core/tests/host_calls.py
           core/tests/file_size.py
@@ -103,6 +105,8 @@ jobs:
           core/tests/deframe.py
           core/tests/tail_bytes.py
           core/tests/component_guards.py
+          core/tests/lineage.py -v
+          core/tests/coverage_report.py -v
           core/tests/expression_sites.py -v
           core/tests/lookup_sites.py -v
           core/tests/window_piece.py -v

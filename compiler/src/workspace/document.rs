@@ -10,7 +10,9 @@ pub(super) type Contracts = BTreeMap<String, Arc<str>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Import(BTreeMap<String, String>),
+    Namespace(String),
     Record,
+    Signature,
     Function,
     Constant,
     Seal,
@@ -50,6 +52,15 @@ pub(super) struct Item {
 }
 
 impl Item {
+    pub(super) fn qualifier(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Namespace(name) => Some(name),
+            Kind::Import(names) if names.is_empty() && crate::parse::qualifier(&self.name) => {
+                Some(&self.name)
+            }
+            _ => None,
+        }
+    }
     pub fn bind(self: &Arc<Self>, supplied: Option<&Contracts>) -> Result<Arc<Self>> {
         let mut contracts = Contracts::new();
         for member in &self.members {
@@ -89,12 +100,11 @@ impl Item {
                 let (sites, bindings) = crate::parse::references(&self.raw, &self.contracts)?;
                 let names = sites
                     .iter()
-                    .filter(|s| !s.local)
-                    .map(|s| (s.name.clone(), s.role))
+                    .filter_map(|s| s.usage.role().map(|role| (s.name.clone(), role)))
                     .collect();
                 let labels: BTreeSet<_> = sites
                     .iter()
-                    .map(|s| s.at)
+                    .map(|s| s.label)
                     .chain(self.members.iter().map(|d| d.label))
                     .collect();
                 let locals = tokens(&self.raw)?
@@ -209,6 +219,8 @@ impl<'a> Scan<'a> {
         let public = implementation || host || self.eat("pub");
         let role = if implementation || self.eat("fn") {
             Role::Function
+        } else if !seal && !public && self.eat("type") {
+            Role::Signature
         } else if !seal && !public && self.eat("const") {
             Role::Constant
         } else {
@@ -261,7 +273,7 @@ impl<'a> Scan<'a> {
             self.at += 1;
         }
         let header = self.offset(self.at);
-        let mut depth = if host {
+        let mut depth = if host || role == Role::Signature {
             if !self.eat(";") {
                 return Err(self.bad());
             }
@@ -312,15 +324,23 @@ fn split(text: &str) -> Result<(Vec<Arc<Item>>, usize)> {
                 return Err("imports must precede definitions".into());
             }
             let name = s.name()?;
-            let start = s.at;
-            while !matches!(s.word(), ";" | "") {
-                s.at += 1;
-            }
-            let imported = names(&s.ts[start..s.at])?;
+            let kind = if s.eat("as") {
+                let alias = s.name()?;
+                if !crate::parse::qualifier(&alias) {
+                    return Err(format!("invalid module alias '{alias}'"));
+                }
+                Kind::Namespace(alias)
+            } else {
+                let start = s.at;
+                while !matches!(s.word(), ";" | "") {
+                    s.at += 1;
+                }
+                Kind::Import(names(&s.ts[start..s.at])?)
+            };
             if !s.eat(";") {
                 return Err(s.bad());
             }
-            (Kind::Import(imported), name)
+            (kind, name)
         } else {
             seen = true;
             let kind = if s.eat("seal") {
@@ -338,6 +358,7 @@ fn split(text: &str) -> Result<(Vec<Arc<Item>>, usize)> {
                 let member = s.member(false)?;
                 let kind = match member.role {
                     Role::Record => Kind::Record,
+                    Role::Signature => Kind::Signature,
                     Role::Function => Kind::Function,
                     Role::Constant => Kind::Constant,
                 };
@@ -427,7 +448,7 @@ impl Document {
         let mut declarations = BTreeMap::new();
         let mut imports = 0;
         for (i, item) in items.iter().enumerate() {
-            if matches!(item.kind, Kind::Import(_)) {
+            if matches!(item.kind, Kind::Import(_) | Kind::Namespace(_)) {
                 imports += 1;
             }
             for m in &item.members {
@@ -572,7 +593,10 @@ impl Document {
                 if old == replacement {
                     return Ok(Change::default());
                 }
-                if matches!(item.kind, Kind::Record | Kind::Function | Kind::Constant) {
+                if matches!(
+                    item.kind,
+                    Kind::Record | Kind::Signature | Kind::Function | Kind::Constant
+                ) {
                     let mut raw = item.raw.to_string();
                     raw.replace_range(local, replacement);
                     if let Ok((mut parts, end)) = split(&raw) {

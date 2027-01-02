@@ -1,3 +1,6 @@
+use option: Option;
+use result: Result;
+
 seal {
     zero struct ByteEntry {
         key: Buffer[u8],
@@ -19,7 +22,7 @@ seal {
     }
 
     fn byte_map[T]() -> (ByteMap[T], error) with alloc {
-        return (ByteMap[T] {
+        return (ByteMap {
             buckets: allocate[usize](0)?,
             entries: allocate[ByteEntry](0)?,
             values: allocate[T](0)?,
@@ -58,30 +61,30 @@ seal {
             previous = current;
             current = map.entries[i].next;
         }
-        return ByteMatch { previous: previous, current: current };
+        return ByteMatch { previous, current };
     }
 
-    fn get[T](map: &ByteMap[T], key: &[u8]) -> &[T] {
+    fn get[T](map: &ByteMap[T], key: &[u8]) -> Option[&T] {
         let hit = find(map, key, key_hash(key));
-        if hit.current == 0 { return map.values[..0]; }
-        return map.values[hit.current - 1..hit.current];
+        if hit.current == 0 { return Option::none; }
+        return Option::some(map.values[hit.current - 1]);
     }
 
-    fn get_mut[T](map: &mut ByteMap[T], key: &[u8]) -> &mut [T] {
+    fn get_mut[T](map: &mut ByteMap[T], key: &[u8]) -> Option[&mut T] {
         let hit = find(map, key, key_hash(key));
-        if hit.current == 0 { return map.values[..0]; }
-        return map.values[hit.current - 1..hit.current];
+        if hit.current == 0 { return Option::none; }
+        return Option::some(map.values[hit.current - 1]);
     }
 
-    fn visit[T, S, each: fn(&mut S, &[u8], &[T]) -> error with io](
+    fn visit[T, S, each: fn(&mut S, &[u8], &T) -> error with io](
         map: &ByteMap[T], state: &mut S
-    ) -> error with io {
+    ) -> error with each {
         if map.count == 0 { return 0; }
         for bucket in 0..map.buckets.len() {
             let mut current = map.buckets[bucket];
             while current != 0 {
                 let i = current - 1;
-                each(state, map.entries[i].key, map.values[i..current])?;
+                each(state, map.entries[i].key, map.values[i])?;
                 current = map.entries[i].next;
             }
         }
@@ -106,13 +109,7 @@ seal {
         return 0;
     }
 
-    fn insert[T](map: &mut ByteMap[T], key: &[u8], value: T) -> error with alloc {
-        let hash = key_hash(key);
-        let hit = find(map, key, hash);
-        if hit.current != 0 {
-            map.values[hit.current - 1] = move(value);
-            return 0;
-        }
+    private fn install[T](map: &mut ByteMap[T], key: &[u8], hash: usize, value: T) -> (usize, error) with alloc {
         let mut copy = allocate[u8](key.len())?;
         for i in 0..key.len() { copy[i] = key[i]; }
         if map.count == map.buckets.len() { grow(map)?; }
@@ -126,7 +123,41 @@ seal {
         map.values[index] = move(value);
         link(map, index)?;
         map.count = map.count + 1;
+        return (index, 0);
+    }
+
+    fn insert[T](map: &mut ByteMap[T], key: &[u8], value: T) -> error with alloc {
+        let hash = key_hash(key);
+        let hit = find(map, key, hash);
+        if hit.current != 0 {
+            map.values[hit.current - 1] = move(value);
+            return 0;
+        }
+        let _ = install(map, key, hash, move(value))?;
         return 0;
+    }
+
+    private fn status(code: usize) -> usize { return code; }
+
+    fn get_or_insert_with[T, S, make: fn(&mut S, &[u8], usize) -> Result[T, usize] with io](
+        map: &mut ByteMap[T], key: &[u8], state: &mut S
+    ) -> Result[&mut T, usize] with alloc + make {
+        return get_or_try_insert[fn make, fn status](map, key, state);
+    }
+
+    fn get_or_try_insert[
+        T, S, E,
+        make: fn(&mut S, &[u8], usize) -> Result[T, E] with io,
+        storage: fn(usize) -> E with alloc
+    ](map: &mut ByteMap[T], key: &[u8], state: &mut S) -> Result[&mut T, E] with alloc + make {
+        let hash = key_hash(key);
+        let hit = find(map, key, hash);
+        if hit.current != 0 { return Result::ok(map.values[hit.current - 1]); }
+        let value = make(state, key, map.count)?;
+        match try install(map, key, hash, move(value)) {
+            ok(index) { return Result::ok(map.values[index]); }
+            error(code) { fail storage(code); }
+        }
     }
 
     fn remove[T](map: &mut ByteMap[T], key: &[u8]) -> (T, error) with alloc {

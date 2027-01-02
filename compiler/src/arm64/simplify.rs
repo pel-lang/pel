@@ -125,7 +125,20 @@ impl Defs {
         }
     }
 
-    fn fold(&self, op: Expr) -> Expr {
+    fn unit_interval(&self, end: Arg, order: Arg) -> Option<Expr> {
+        let Expr::Flag(Test(Cc::Hi, hi, len), status) = self.value(end)? else {
+            return None;
+        };
+        let Expr::Flag(Test(Cc::Hi, lo, last), other) = self.value(order)? else {
+            return None;
+        };
+        if hi != last || status != other || self.value(hi)? != Expr::Math(Alu::Add, lo, Num(1)) {
+            return None;
+        }
+        Some(Expr::Flag(Test(Cc::Hs, lo, len), status))
+    }
+
+    fn fold(&self, op: Expr, search: bool) -> Expr {
         use Alu::*;
         use Expr::*;
         match op {
@@ -150,6 +163,7 @@ impl Defs {
             Math(Xor, a, Num(1)) if matches!(self.value(a), Some(Flag(_, 1))) => {
                 Flag(Test(Cc::Eq, a, Num(0)), 1)
             }
+            Math(Or, end, order) if search => self.unit_interval(end, order).unwrap_or(op),
             Math(Sub | Xor, a, b) if a == b => Copy(Num(0)),
             Math(Sub, sum, x) => match self.value(sum) {
                 Some(Math(Add, a, b)) if a == x => Copy(b),
@@ -175,6 +189,10 @@ impl Defs {
 }
 
 pub fn run(body: &mut Body) {
+    optimize(body, false);
+}
+
+pub(super) fn optimize(body: &mut Body, search: bool) {
     for _ in 0..12 {
         let order = body.order();
         let mut defs = Defs::new(body, &order);
@@ -189,7 +207,7 @@ pub fn run(body: &mut Body) {
                 });
                 match op {
                     Inst::Set(r, expr) => {
-                        let new = defs.fold(*expr);
+                        let new = defs.fold(*expr, search);
                         changed |= new != *expr;
                         *expr = new;
                         if defs.values[*r].is_some() && defs.stable[*r] {
@@ -215,6 +233,28 @@ pub fn run(body: &mut Body) {
 }
 
 #[test]
+fn combining_bounds_needs_matching_endpoints_and_status() {
+    let mut body = Body::new("bounds", false);
+    let lo = body.argument();
+    let len = body.argument();
+    let other = body.argument();
+    let hi = body.math(Alu::Add, lo, Num(1));
+    let end = body.value(Expr::Flag(Test(Cc::Hi, hi, len), 34));
+    let order = body.value(Expr::Flag(Test(Cc::Hi, lo, hi), 34));
+    let wrong_low = body.value(Expr::Flag(Test(Cc::Hi, other, hi), 34));
+    let wrong_high = body.value(Expr::Flag(Test(Cc::Hi, lo, other), 34));
+    let wrong_status = body.value(Expr::Flag(Test(Cc::Hi, lo, hi), 75));
+    let defs = Defs::new(&body, &[0]);
+    assert_eq!(
+        defs.unit_interval(end, order),
+        Some(Expr::Flag(Test(Cc::Hs, lo, len), 34))
+    );
+    for flag in [wrong_low, wrong_high, wrong_status] {
+        assert_eq!(defs.unit_interval(end, flag), None);
+    }
+}
+
+#[test]
 fn signed_constant_folds_preserve_twos_complement_edges() {
     let defs = Defs::new(&Body::new("signed", false), &[]);
     let sign = 1u64 << 63;
@@ -235,7 +275,7 @@ fn signed_constant_folds_preserve_twos_complement_edges() {
                 (Alu::SHigh, high),
             ] {
                 assert_eq!(
-                    defs.fold(Expr::Math(op, Num(a), Num(b))),
+                    defs.fold(Expr::Math(op, Num(a), Num(b)), false),
                     Expr::Copy(Num(expected)),
                     "{op:?} {a} {b}"
                 );

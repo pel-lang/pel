@@ -1,3 +1,6 @@
+use option: Option;
+use result: Result;
+
 seal {
     zero struct Slot[K] {
         key: K,
@@ -19,8 +22,8 @@ seal {
     }
 
     fn hash_map[K, V](hash: fn(K) -> usize, equal: fn(K, K) -> bool) -> (HashMap[K, V], error) with alloc {
-        return (HashMap[K, V] {
-            hash: hash, equal: equal, slots: allocate[Slot[K]](0)?,
+        return (HashMap {
+            hash, equal, slots: allocate[Slot[K]](0)?,
             values: allocate[V](0)?, count: 0,
         }, 0);
     }
@@ -42,16 +45,16 @@ seal {
         return Probe { index: i, found: false };
     }
 
-    fn get[K, V](map: &HashMap[K, V], key: K) -> &[V] {
+    fn get[K, V](map: &HashMap[K, V], key: K) -> Option[&V] {
         let hit = probe(map, key, map.hash(key));
-        if !hit.found { return map.values[..0]; }
-        return map.values[hit.index..hit.index + 1];
+        if !hit.found { return Option::none; }
+        return Option::some(map.values[hit.index]);
     }
 
-    fn get_mut[K, V](map: &mut HashMap[K, V], key: K) -> &mut [V] {
+    fn get_mut[K, V](map: &mut HashMap[K, V], key: K) -> Option[&mut V] {
         let hit = probe(map, key, map.hash(key));
-        if !hit.found { return map.values[..0]; }
-        return map.values[hit.index..hit.index + 1];
+        if !hit.found { return Option::none; }
+        return Option::some(map.values[hit.index]);
     }
 
     private fn vacant[K](slots: &[Slot[K]], hash: usize) -> usize {
@@ -78,6 +81,21 @@ seal {
         return 0;
     }
 
+    private fn install[K, V](
+        map: &mut HashMap[K, V], key: K, hash: usize, index: usize, value: V
+    ) -> (usize, error) with alloc {
+        let mut i = index;
+        let n = map.slots.len();
+        if map.count == n - n / 4 {
+            grow(map)?;
+            i = vacant(map.slots, hash);
+        }
+        map.slots[i] = Slot[K] { key, hash, used: true };
+        map.values[i] = move(value);
+        map.count = map.count + 1;
+        return (i, 0);
+    }
+
     fn insert[K, V](map: &mut HashMap[K, V], key: K, value: V) -> error with alloc {
         let hash = map.hash(key);
         let hit = probe(map, key, hash);
@@ -85,16 +103,31 @@ seal {
             map.values[hit.index] = move(value);
             return 0;
         }
-        let mut i = hit.index;
-        let n = map.slots.len();
-        if map.count == n - n / 4 {
-            grow(map)?;
-            i = vacant(map.slots, hash);
-        }
-        map.slots[i] = Slot[K] { key: key, hash: hash, used: true };
-        map.values[i] = move(value);
-        map.count = map.count + 1;
+        let _ = install(map, key, hash, hit.index, move(value))?;
         return 0;
+    }
+
+    private fn status(code: usize) -> usize { return code; }
+
+    fn get_or_insert_with[K, V, S, make: fn(&mut S, K, usize) -> Result[V, usize] with io](
+        map: &mut HashMap[K, V], key: K, state: &mut S
+    ) -> Result[&mut V, usize] with alloc + make {
+        return get_or_try_insert[fn make, fn status](map, key, state);
+    }
+
+    fn get_or_try_insert[
+        K, V, S, E,
+        make: fn(&mut S, K, usize) -> Result[V, E] with io,
+        storage: fn(usize) -> E with alloc
+    ](map: &mut HashMap[K, V], key: K, state: &mut S) -> Result[&mut V, E] with alloc + make {
+        let hash = map.hash(key);
+        let hit = probe(map, key, hash);
+        if hit.found { return Result::ok(map.values[hit.index]); }
+        let value = make(state, key, map.count)?;
+        match try install(map, key, hash, hit.index, move(value)) {
+            ok(index) { return Result::ok(map.values[index]); }
+            error(code) { fail storage(code); }
+        }
     }
 
     fn remove[K, V](map: &mut HashMap[K, V], key: K) -> (V, error) with alloc {
@@ -119,12 +152,12 @@ seal {
         return (move(removed), 0);
     }
 
-    fn visit[K, V, S, each: fn(&mut S, K, &[V]) -> error with io](
+    fn visit[K, V, S, each: fn(&mut S, K, &V) -> error with io](
         map: &HashMap[K, V], state: &mut S
-    ) -> error with io {
+    ) -> error with each {
         for i in 0..map.slots.len() {
             if map.slots[i].used {
-                each(state, map.slots[i].key, map.values[i..i + 1])?;
+                each(state, map.slots[i].key, map.values[i])?;
             }
         }
         return 0;

@@ -1,0 +1,101 @@
+struct Pair[T] { first: T, second: T }
+struct Entry[K, V] { key: K, value: V, count: usize }
+struct Row { mark: usize, bytes: Buffer[u8] }
+
+type Select[T] = fn(&mut [T], usize, usize) -> (Pair[&mut T], error);
+
+fn select[T](items: &mut [T], i: usize, j: usize) -> (Pair[&mut T], error) {
+    if i == j { fail 22; }
+    if i < j {
+        return (Pair[&mut T] { first: items[..j][i], second: items[j..][0] }, 0);
+    }
+    return (Pair[&mut T] { first: items[i..][0], second: items[..i][j] }, 0);
+}
+
+fn indirect[T](get: Select[T], a: &mut [T], i: usize, j: usize) -> (Pair[&mut T], error) {
+    return (get(a, i, j)?, 0);
+}
+
+fn forward[T](p: Pair[T]) -> Pair[T] { return move(p); }
+
+fn sum(p: &Pair[&mut usize]) -> usize
+    ensures result == p.first + p.second
+{
+    return p.first + p.second;
+}
+
+fn update(p: &mut Pair[&mut usize]) -> error {
+    p.first = p.first + 2;
+    p.second = p.second + p.first;
+    return 0;
+}
+
+fn swap(a: &mut usize, b: &mut usize) -> error {
+    let t = a;
+    a = b;
+    b = t;
+    return 0;
+}
+
+fn advance(n: &mut usize) -> usize {
+    let old = n;
+    n = n + 1;
+    return old;
+}
+
+fn pick(a: &[usize], n: &mut usize, i: usize) -> (Pair[&usize], error) {
+    return (Pair[&usize] { first: a[advance(n)], second: a[i] }, 0);
+}
+
+fn bounds(a: &[usize], i: usize) -> error {
+    let mut n = 0;
+    match try pick(a, n, i) {
+        ok(_) { return 10; }
+        error(code) { if code != 34 || n != 1 { return 11; } }
+    }
+    return 0;
+}
+
+pub fn exercise() -> error with alloc {
+    let mut items = allocate[usize](4)?;
+    let result_pair = indirect(fn select[usize], items, 3, 1)?;
+    let mut held = forward(move(result_pair));
+    held.first = 7;
+    held.second = 2;
+    let old = held.first;
+    update(held)?;
+    if sum(held) != 20 || held.first != old + 2 { return 1; }
+    swap(held.first, held.second)?;
+    if items[1] != 9 || items[3] != 11 { return 2; }
+    match try select(items, 1, 1) {
+        ok(_) { return 3; }
+        error(code) { if code != 22 { return 4; } }
+    }
+    bounds(items, items.len())?;
+    bounds(items, 18446744073709551615)?;
+
+    let mut rows = allocate[Row](4)?;
+    let mut pair = indirect(fn select[Row], rows, 1, 2)?;
+    pair.first.bytes = allocate[u8](3)?;
+    pair.first.bytes[1] = 5;
+    let view = pair.first.bytes[..];
+    pair.first.mark = view[1] + 2;
+    resize(pair.second.bytes, view.len())?;
+    pair.second.bytes[2] = pair.first.mark;
+    let saved = take(pair.first);
+    if saved.bytes[1] != 5 || rows[1].bytes.len() != 0 || rows[2].bytes[2] != 7 { return 5; }
+
+    let mut buffers = allocate[Buffer[u8]](2)?;
+    let mut sides = Pair[&mut Buffer[u8]] { first: buffers[0], second: buffers[1] };
+    resize(sides.first, 1)?;
+    sides.first[0] = 13;
+    sides.second = allocate[u8](2)?;
+    sides.second[1] = sides.first[0] + 4;
+    if buffers[0][0] != 13 || buffers[1][1] != 17 { return 6; }
+
+    let mut entry = Entry[&usize, &mut Row] { key: items[1], value: rows[0], count: 3 };
+    entry.value.mark = entry.key + entry.count;
+    if rows[0].mark != 12 { return 7; }
+    resize(items, 1)?;
+    return 0;
+}

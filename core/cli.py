@@ -67,6 +67,20 @@ def call_option(p):
                    help="keep a direct call to a public name, module.name or module.name[types], repeat for more functions")
 
 
+class Expectation(argparse.Action):
+    def __call__(self, parser, args, values, option_string=None):
+        name, path = values
+        try:
+            name = application.canonical_name(name)
+        except argparse.ArgumentTypeError as error:
+            parser.error(str(error))
+        if not application.function_name(name) or name == "main" or Path(path).suffix != ".peli":
+            parser.error("--expect needs a function name and a .peli declaration")
+        if name in args.expect:
+            parser.error(f"choose one declaration for '{name}'")
+        args.expect = {**args.expect, name: Path(path)}
+
+
 class SiteList(argparse.Action):
     def __call__(self, parser, args, value, option_string=None):
         if args.site_list is not None:

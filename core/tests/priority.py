@@ -201,7 +201,9 @@ class Priority(unittest.TestCase):
                 obj = self.work / (mode + ".o")
                 tool = self.work / mode
                 self.run_tool(COMPILER, "object", "--hooks", "--select", "faults", "exercise",
-                              *flags, ROOT / "lib/hash_map.pel", ROOT / "lib/priority.pel", source, "-o", obj)
+                              *flags, ROOT / "lib/option.pel", ROOT / "lib/result.pel",
+                              ROOT / "lib/hash_map.pel",
+                              ROOT / "lib/priority.pel", source, "-o", obj)
                 self.run_tool("cc", "-I", ROOT / "compiler/tests", host, obj, "-o", tool)
                 self.assertIn(b"allocator faults", self.run_tool(tool))
 

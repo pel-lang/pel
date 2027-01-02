@@ -10,6 +10,7 @@ mod sums;
 use crate::tree::*;
 use scoped::{Exit, Guard};
 use std::collections::{BTreeMap, BTreeSet};
+use sums::Projection;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -245,6 +246,7 @@ fn emit(
         file_line: f.line,
         body: (0, 0),
         places: Vec::new(),
+        alternatives: BTreeMap::new(),
         regs: Vec::new(),
         blocks: Vec::new(),
         cleanup: BTreeMap::new(),
@@ -260,12 +262,15 @@ fn emit(
         memory,
         names: Vec::new(),
         rights: Default::default(),
+        argument_groups: BTreeSet::new(),
+        elements: Default::default(),
         heads: Vec::new(),
         loops: Vec::new(),
         guards: Vec::new(),
         staged: Vec::new(),
         failure_code: None,
         next_temporary: 0,
+        statement_start: 0,
         recover: None,
         at: Some(0),
         line: f.line,
@@ -286,6 +291,9 @@ fn emit(
             layout,
             matches!(layout.ty, Type::Record(_, Mode::Unique)),
         )?;
+        if layout.grouped() {
+            build.argument_groups.insert(build.slot(name)?);
+        }
         if instances.affine(layout.ty) {
             build.link_value(build.slot(name)?)?;
         }
@@ -356,12 +364,15 @@ struct Build<'a, 'b> {
     memory: &'b crate::storage::Memory,
     names: Vec<Slot>,
     rights: rights::Rights,
+    argument_groups: BTreeSet<Slot>,
+    elements: BTreeMap<Slot, Slot>,
     heads: Vec<Option<Slot>>,
     loops: Vec<Loop>,
     guards: Vec<Guard>,
     staged: Vec<Slot>,
     failure_code: Option<Slot>,
     next_temporary: usize,
+    statement_start: usize,
     recover: Option<sums::Handler>,
     at: Option<Label>,
     line: usize,
@@ -519,10 +530,34 @@ impl Build<'_, '_> {
             ),
         }
     }
-    fn member(&self, p: Slot, name: &str) -> Result<Slot> {
+    fn member(&mut self, p: Slot, name: &str) -> Result<Slot> {
+        self.inspect(self.graph.places[p].ty)?;
+        self.field_slot(p, name)
+    }
+    fn field_slot(&mut self, p: Slot, name: &str) -> Result<Slot> {
         let record = &self.graph.places[p];
-        self.inspect(record.ty)?;
-        self.slot(&format!("{}.{name}", record.name))
+        let field = self.slot(&format!("{}.{name}", record.name))?;
+        let slot = &self.graph.places[field];
+        let (Type::Record(id, _), Type::View(_, unique)) = (record.ty, slot.ty) else {
+            return Ok(field);
+        };
+        let shape = &self.records[id];
+        if self.argument_groups.contains(&p)
+            || !shape
+                .fields
+                .iter()
+                .any(|(key, ty)| key == name && ty.requires_place())
+        {
+            return Ok(field);
+        }
+        let edit = record.mutable && unique;
+        let temp = format!("{}.$element{}", slot.name, self.statement_start);
+        self.observe(field);
+        if let Some(root) = self.lookup_name(&temp) {
+            return Ok(root);
+        }
+        self.element_payload(field, &temp, edit)?;
+        self.slot(&temp)
     }
     fn operand(&mut self, x: &Expr) -> Result<Slot> {
         if x.path().is_some() {
@@ -556,10 +591,13 @@ impl Build<'_, '_> {
         self.observe(p);
         Ok(p)
     }
-    fn resolve_place(&self, x: &Expr) -> Result<Slot> {
+    fn resolve_place(&mut self, x: &Expr) -> Result<Slot> {
         match &x.kind {
             Kind::Name(name) => self.slot(name),
-            Kind::Field(base, name) => self.member(self.resolve_place(base)?, name),
+            Kind::Field(base, name) => {
+                let p = self.resolve_place(base)?;
+                self.member(p, name)
+            }
             _ => Err(self.error("expected a named binding or field")),
         }
     }
@@ -732,6 +770,20 @@ impl Build<'_, '_> {
         args: &[Expr],
         q: bool,
     ) -> Result<Option<Value>> {
+        if q && self.typed_status() && self.fallible_result(name, spec).is_some() {
+            return self.lift_status(|this| this.call(name, spec, args, q));
+        }
+        match self.call_projection(name, args, q)? {
+            Projection::Empty => return Ok(None),
+            Projection::Value(p, ty) if ty.requires_place() => {
+                return self.eval(&self.case_value(p, ty)).map(Some);
+            }
+            Projection::Value(_, Type::Record(..)) => {
+                return Err(self.error("expected a field or scalar value"));
+            }
+            Projection::Value(p, _) => return Ok(Some(self.load(p))),
+            Projection::Direct => {}
+        }
         if q && !self.can_propagate() {
             return Err(self.error("propagating an error needs a fallible result"));
         }
@@ -1003,7 +1055,10 @@ impl Build<'_, '_> {
         if let Type::Record(id, _) = self.graph.places[root].ty {
             for (i, (path, _, _)) in self.memory.frames[id].fields.iter().enumerate() {
                 let field = self.slot(&format!("{name}{path}"))?;
-                self.graph.places[field].home = Some((root, i));
+                let place = &mut self.graph.places[field];
+                if place.address.is_none() {
+                    place.home = Some((root, i));
+                }
             }
         }
         Ok(())
@@ -1022,6 +1077,23 @@ impl Build<'_, '_> {
         x: &Expr,
     ) -> Result<()> {
         self.binding_name(name)?;
+        if let Some(ty) = annotation.filter(|t| t.requires_place()) {
+            let storage = self.temporary();
+            self.lend_element(&storage, false, ty.field_storage()?, x)?;
+            return self.element_payload(self.slot(&storage)?, name, mutable);
+        }
+        if let Kind::Call(f, _, args, q) = &x.kind {
+            match self.call_projection(f, args, *q)? {
+                Projection::Empty => return Err(self.error("this call has no success value")),
+                Projection::Value(p, ty) if ty.requires_place() && annotation.is_none() => {
+                    return self.element_payload(p, name, mutable);
+                }
+                Projection::Value(p, ty) => {
+                    return self.initialize(name, mutable, annotation, &self.case_value(p, ty));
+                }
+                Projection::Direct => {}
+            }
+        }
         if let Some(access) = self.indexed(x)? {
             return self.read_element(&access, name, mutable, annotation, false);
         }
@@ -1043,6 +1115,9 @@ impl Build<'_, '_> {
             if let ("allocate", [t], [size], true) =
                 (f.as_str(), u.types.as_slice(), args.as_slice(), *q)
             {
+                if self.typed_status() {
+                    return self.lift_status(|this| this.initialize(name, mutable, annotation, x));
+                }
                 self.need(Effects::Alloc)?;
                 if !self.can_propagate() {
                     return Err(self.error("allocation needs a fallible result"));
@@ -1141,8 +1216,10 @@ impl Build<'_, '_> {
     }
 
     fn stmt(&mut self, action: &Action) -> Result<()> {
+        self.statement_start = self.graph.places.len();
         match action {
             Action::Match(kind, subject, arms) => self.matching(*kind, subject, arms)?,
+            Action::LetElse(binding) => self.let_else(binding)?,
             Action::Using(name, acquisition, _) => self.acquire(name, acquisition)?,
             Action::Let {
                 name,
@@ -1170,10 +1247,9 @@ impl Build<'_, '_> {
                 if let Some(access) = self.indexed(place)? {
                     return self.write_element(&access, x);
                 }
-                if !matches!(place.kind, Kind::Name(_) | Kind::Field(..)) {
-                    return Err(self.error("expected an assignable place"));
-                }
-                let p = self.place(place)?;
+                let p = self
+                    .borrowed_place(place, true)?
+                    .ok_or_else(|| self.error("expected an assignable place"))?;
                 self.assign(p, x)?;
             }
             Action::Do(x) => {
@@ -1185,6 +1261,9 @@ impl Build<'_, '_> {
                 }
             }
             Action::Fail(x) => {
+                if self.returns_record() {
+                    return self.typed_failure(x);
+                }
                 if !self.graph.sig.result.fails() {
                     return Err(self.error("fail needs a fallible result"));
                 }
@@ -1192,7 +1271,7 @@ impl Build<'_, '_> {
                 let zero = self.num(0);
                 let ok = self.raw(Op::Binary(Binary::Ne, code, zero), Type::Bool, None);
                 self.push(Op::Assert(ok), None, None);
-                self.failure(code, self.guards.len())?;
+                self.failure(code)?;
             }
             Action::Return(xs) => self.return_values(xs)?,
             Action::Block(body) => self.scope(body)?,

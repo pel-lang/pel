@@ -5,17 +5,17 @@ use process: argument_count, argument;
 use resp: MAX_FRAME, text, bulk;
 use snapshot: Store, read_snapshot, INVALID_SNAPSHOT;
 
-fn emit(out: &mut Buffer[u8], key: &[u8], values: &[Buffer[u8]]) -> error with io {
+fn emit(out: &mut Buffer[u8], key: &[u8], value: &[u8]) -> error with io {
     let mut end = text(out, "*3\r\n")?;
     end = end + bulk(out[end..], "SET")?;
     end = end + bulk(out[end..], key)?;
-    end = end + bulk(out[end..], values[0])?;
+    end = end + bulk(out[end..], value)?;
     return write_all(1, out[..end]);
 }
 
 fn dump(store: &Store) -> error with io {
     let mut out = allocate[u8](MAX_FRAME)?;
-    return visit[Buffer[u8], Buffer[u8], fn emit](store.entries, out);
+    return visit[fn emit](store.entries, out);
 }
 
 fn report(message: &[u8], code: usize) -> error with io {

@@ -277,7 +277,9 @@ impl SnapshotSession {
             }
         }
         let (a, b) = changed?;
-        if [a, b].iter().any(|d| d.record || d.constant || d.sealed)
+        if [a, b]
+            .iter()
+            .any(|d| d.record || d.signature || d.constant || d.sealed)
             || old[..a.interface_end] != new[..b.interface_end]
             || old[a.source.end..] != new[b.source.end..]
             || height(&old[a.source.clone()]) != height(&new[b.source.clone()])

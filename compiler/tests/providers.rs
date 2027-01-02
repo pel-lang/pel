@@ -286,6 +286,29 @@ fn shared_unwind_handles_owner_transfers_and_early_returns() {
 }
 
 #[test]
+fn repeated_typed_acquisitions_share_cleanup_for_the_same_exit() {
+    let provider = BASIC.split_once("pub fn run").unwrap().0;
+    for count in [4, 16, 48] {
+        let guards = "using _=debit(s,1)?; audit(s)?;".repeat(count);
+        let source = format!(
+            "{provider}
+            enum Status {{ error(usize), ok }}
+            fn audit(s:&State)->Status {{ if s.n>600 {{ fail 0; }} return Status::ok; }}
+            fn borrow_all(s:&mut State)->Status {{
+                {guards}
+                return Status::ok;
+            }}"
+        );
+        let graph = build(&source).unwrap();
+        let calls = graph.obligations().matches("to pel_local.refund").count();
+        assert!(
+            (count..=2 * count).contains(&calls),
+            "{count} acquisitions generated {calls} calls"
+        );
+    }
+}
+
+#[test]
 fn local_brands_cannot_reenter_through_static_arguments() {
     reject(
         &format!(

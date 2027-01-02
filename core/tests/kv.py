@@ -380,6 +380,19 @@ class Kv(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), data)
 
 
+class Publication(unittest.TestCase):
+    def test_short_writes_at_every_byte_and_lost_acknowledgement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = Path(__file__).with_name("kv_storage.pel")
+            (work / "main.pel").write_bytes(source.read_bytes())
+            for module in ("snapshot.pel", "resp.pel"):
+                (work / module).write_bytes((PROJECT / module).read_bytes())
+            for flags in ([], ["--without-search"]):
+                with self.subTest(flags=flags):
+                    subprocess.run([PEL, "run", work, *flags], check=True, timeout=90)
+
+
 class Linked(unittest.TestCase):
     def test_bulk_end(self):
         declaration = """fn bulk_end(start: usize, length: usize, limit: usize) -> usize

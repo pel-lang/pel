@@ -9,7 +9,7 @@ fn cell(addr: Address, width: usize, size: usize) -> Option<usize> {
     (width == 8 && at.is_multiple_of(8) && at.checked_add(width)? <= size).then_some(at / 8)
 }
 
-fn private(body: &mut Body) -> bool {
+pub(super) fn private_words(body: &mut Body) -> bool {
     let size = body.frame;
     let mut escapes = false;
     let mut check = |a: &mut Arg| escapes |= matches!(a, Stack(_));
@@ -35,7 +35,7 @@ pub fn after_expansion(body: &mut Body) {
 }
 
 pub fn run(body: &mut Body) {
-    if body.frame == 0 || !private(body) {
+    if body.frame == 0 || !private_words(body) {
         return;
     }
     let mut candidate = body.clone();
@@ -115,7 +115,14 @@ pub(super) fn partial(mut body: Body) -> Option<Body> {
         keep,
     );
     let live = super::allocate::discard_unused(&mut body);
-    live[0].range(first..).next().is_none().then_some(body)
+    if live[0].range(first..).next().is_some() {
+        return None;
+    }
+    if body.frame == 0 && body.blocks.len() >= 3 {
+        super::simplify::run(&mut body);
+        super::thread::run(&mut body);
+    }
+    Some(body)
 }
 
 fn value_widths(body: &Body) -> Vec<usize> {

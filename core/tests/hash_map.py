@@ -26,10 +26,12 @@ fn apply(graph: &mut HashMap[Edge, Weight], op: usize, key: Edge, value: u32) ->
     if op == 0 {
         insert(graph, key, Weight { value: value, changes: 1 })?;
     } else if op == 1 {
-        let mut hit = get_mut(graph, key);
-        if hit.len() != 0 {
-            hit[0].value = value;
-            hit[0].changes = hit[0].changes + 1;
+        match get_mut(graph, key) {
+            some(mut hit) {
+                hit.value = value;
+                hit.changes = hit.changes + 1;
+            }
+            none {}
         }
     } else if op == 2 {
         match try remove(graph, key) {
@@ -37,9 +39,8 @@ fn apply(graph: &mut HashMap[Edge, Weight], op: usize, key: Edge, value: u32) ->
             error(code) { if code != 2 { fail code; } }
         }
     }
-    let hit = get(graph, key);
-    if hit.len() != 0 { return (hit[0], 0); }
-    return (Weight { value: 0, changes: 0 }, 0);
+    let some(hit) = get(graph, key) else { return (Weight { value: 0, changes: 0 }, 0); };
+    return (hit, 0);
 }
 
 fn main() -> error with io {
@@ -69,8 +70,8 @@ fn equivalent(a: usize, b: usize) -> bool { return bucket(a) == bucket(b); }
 
 struct State { seen: usize, stop: usize }
 
-fn check(state: &mut State, key: usize, values: &[Buffer[u8]]) -> error {
-    if values.len() != 1 || values[0][0] != 124 + key { return 22; }
+fn check(state: &mut State, key: usize, value: &[u8]) -> error {
+    if value.len() != 1 || value[0] != 124 + key { return 22; }
     state.seen = state.seen + 1;
     if state.seen == state.stop { return 5; }
     return 0;
@@ -90,7 +91,8 @@ fn main() -> error with io {
         insert(groups, i, move(item))?;
     }
     if length(exact) != 0 || length(groups) != 4 { return 22; }
-    if get(groups, 17)[0][0] != 125 { return 22; }
+    let some(hit) = get(groups, 17) else { return 22; };
+    if hit.len() != 1 || hit[0] != 125 { return 22; }
     let mut state = State { seen: 0, stop: 2 };
     match try visit[usize, Buffer[u8], State, fn check](groups, state) {
         ok { return 22; }
@@ -99,6 +101,70 @@ fn main() -> error with io {
     state.stop = 0;
     visit[usize, Buffer[u8], State, fn check](groups, state)?;
     if state.seen != 6 { return 22; }
+    return 0;
+}
+"""
+
+LAZY = """
+use hash_map: hash_map, get_or_insert_with, length, insert, remove, get;
+use io: write_all;
+use result: Result;
+
+fn digest(key: usize) -> usize { return 7; }
+fn same(a: usize, b: usize) -> bool { return a == b; }
+
+fn start(block: &mut bool, key: usize, count: usize) -> Result[usize, usize] with io {
+    let mut data = local_array[u8](2);
+    data[0] = key;
+    data[1] = count;
+    match try write_all(1, data) {
+        ok {}
+        error(code) { fail code; }
+    }
+    if block { fail 0; }
+    return Result::ok(key + count);
+}
+
+fn main() -> error with io {
+    let mut map = hash_map[usize, usize](fn digest, fn same)?;
+    for i in 0..6 { insert(map, i, i + 10)?; }
+    let mut block = true;
+    match get_or_insert_with[fn start](map, 13, block) {
+        ok(_) { return 1; }
+        error(code) { if code != 0 { return 2; } }
+    }
+    if length(map) != 6 { return 3; }
+    match get(map, 13) { some(_) { return 4; } none {} }
+    block = false;
+    match get_or_insert_with[fn start](map, 13, block) {
+        ok(mut row) {
+            if row != 19 { return 5; }
+            row = row + 1;
+        }
+        error(_) { return 6; }
+    }
+    block = true;
+    match get_or_insert_with[fn start](map, 13, block) {
+        ok(mut row) {
+            if row != 20 { return 7; }
+            row = row + 1;
+        }
+        error(_) { return 8; }
+    }
+    insert(map, 2, 99)?;
+    if length(map) != 7 || remove(map, 2)? != 99 { return 9; }
+    let some(value) = get(map, 13) else { return 10; };
+    if value != 21 { return 11; }
+    block = false;
+    match get_or_insert_with[fn start](map, 2, block) {
+        ok(row) { if row != 8 { return 12; } }
+        error(_) { return 13; }
+    }
+    if length(map) != 7 { return 14; }
+    for i in 0..6 {
+        let some(item) = get(map, i) else { return 15; };
+        if i != 2 && item != i + 10 { return 16; }
+    }
     return 0;
 }
 """
@@ -161,10 +227,26 @@ class HashMap(unittest.TestCase):
         for output in self.both(OWNERS):
             self.assertEqual(output, b"")
 
+    def test_initializer_runs_once_per_miss_including_a_failed_attempt(self):
+        for output in self.both(LAZY):
+            self.assertEqual(output, bytes([13, 6, 13, 6, 2, 6]))
+        for before, after, message in [
+            ("fn main() -> error with io", "fn main() -> error with alloc", b"needs Io effects"),
+            ("if row != 19", "insert(map, 77, 8)?; if row != 19", b"conflicts with live view"),
+        ]:
+            with self.subTest(message=message):
+                self.assertEqual(LAZY.count(before), 1)
+                self.source.write_text(LAZY.replace(before, after))
+                check = subprocess.run([PEL, "check", self.source, "--types"], cwd=self.work,
+                                       capture_output=True, timeout=30)
+                self.assertEqual(check.returncode, 1)
+                self.assertIn(message, check.stderr)
+
     def test_loans_and_seal(self):
         cases = [
-            ("let view = get(m, 1); insert(m, 2, 3)?; return view[0];", b"live view"),
-            ("let mut view = get_mut(m, 1); let n = remove(m, 1)?; return view[0];", b"live view"),
+            ("let some(view) = get(m, 1) else { fail 2; }; insert(m, 2, 3)?; return view;", b"live view"),
+            ("let some(mut view) = get_mut(m, 1) else { fail 2; }; let n = remove(m, 1)?; return view;", b"live view"),
+            ("let held = get(m, 1); insert(m, 2, 3)?; let some(v) = held else { fail 2; }; return v;", b"live view"),
             ("m.hash = fn other; return 0;", b"sealed"),
         ]
         for body, message in cases:

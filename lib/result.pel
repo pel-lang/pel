@@ -1,0 +1,2 @@
+enum Result[T, E] { ok(T), error(E) }
+enum Status[E] { ok, error(E) }

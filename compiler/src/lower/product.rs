@@ -43,7 +43,7 @@ impl Build<'_, '_> {
         if sig.parameters.len() != args.len() {
             return Err(self.error(format!("wrong number of inputs to '{}'", sig.symbol)));
         }
-        if sig.result.fails() != q || q && !self.can_propagate() {
+        if sig.result.fails() != q {
             return Err(self.error(format!(
                 "check error propagation on call to '{}'",
                 sig.symbol
@@ -77,11 +77,11 @@ impl Build<'_, '_> {
             if mode == Mode::Unique && !place.mutable {
                 return Err(self.error("record is not editable"));
             }
-            let base = place.name.clone();
             for ((field, _), part) in record.fields.iter().zip(layout.arguments()) {
+                let slot = self.field_slot(root, field)?;
                 let value = Expr {
                     line: x.line,
-                    kind: Kind::Name(format!("{base}.{field}")),
+                    kind: Kind::Name(self.graph.places[slot].name.clone()),
                 };
                 self.argument(&value, part, call)?;
             }
@@ -91,26 +91,47 @@ impl Build<'_, '_> {
         if *ty != Type::Record(id, Mode::Owned) {
             return Err(self.error(self.mismatch(layout.ty, *ty)));
         }
-        let mut named = BTreeMap::new();
+        let positions: BTreeMap<_, _> = record
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| (name, i))
+            .collect();
+        let parts = layout.arguments();
+        let mut arguments = BTreeMap::new();
+        let mut unknown = None;
         for (name, value) in fields {
-            if named.insert(name, value).is_some() {
+            let Some(&i) = positions.get(name) else {
+                unknown = Some(name);
+                continue;
+            };
+            if arguments.contains_key(&i) {
                 return Err(self.error(format!("repeated loan for '{}.{name}'", record.label())));
             }
-        }
-        for ((name, _), part) in record.fields.iter().zip(layout.arguments()) {
-            let Some(value) = named.remove(name) else {
-                return Err(self.error(format!("missing loan for '{}.{name}'", record.label())));
-            };
-            if value.path().is_none() {
+            let mut base = value;
+            while let Kind::Field(parent, _) = &base.kind {
+                base = parent;
+            }
+            if !matches!(base.kind, Kind::Name(_) | Kind::Index(_, _, None))
+                && !matches!(&base.kind, Kind::Call(f, _, _, q) if self.returns_element(f, *q))
+            {
                 return Err(self.error(format!(
-                    "a call loan needs a named binding or field for '{}.{name}'",
+                    "a call loan needs a named binding, field or indexed element for '{}.{name}'",
                     record.label()
                 )));
             }
-            self.argument(value, part, call)
+            let start = call.inputs.len();
+            self.argument(value, &parts[i], call)
                 .map_err(|why| format!("{why} for '{}.{name}'", record.label()))?;
+            arguments.insert(i, call.inputs.split_off(start));
         }
-        if let Some(extra) = named.keys().next() {
+        for (i, (name, _)) in record.fields.iter().enumerate() {
+            let Some(inputs) = arguments.remove(&i) else {
+                return Err(self.error(format!("missing loan for '{}.{name}'", record.label())));
+            };
+            call.inputs.extend(inputs);
+        }
+        if let Some(extra) = unknown {
             return Err(self.error(format!("unknown field '{}.{extra}'", record.label())));
         }
         Ok(())
@@ -118,7 +139,7 @@ impl Build<'_, '_> {
 
     fn argument(&mut self, x: &Expr, layout: &Layout, call: &mut CallInputs) -> Result<()> {
         if let Type::Record(id, mode) = layout.ty {
-            if self.records[id].groups_loans() {
+            if layout.grouped() {
                 return self.grouped_argument(x, layout, id, mode, call);
             }
         }
@@ -216,6 +237,15 @@ impl Build<'_, '_> {
         scoped: bool,
     ) -> Result<()> {
         let sig = self.instances.signature(id);
+        if q && sig.result.fails() && self.typed_status() {
+            return self.lift_status(|this| this.project_call(id, name, writable, args, q, scoped));
+        }
+        if q && !self.can_propagate() {
+            return Err(self.error(format!(
+                "check error propagation on call to '{}'",
+                sig.symbol
+            )));
+        }
         let layout = sig.output.as_ref().unwrap();
         let mut inputs = self.actuals(id, args, q, scoped)?;
         self.groups(name, layout, writable)?;
@@ -242,12 +272,6 @@ impl Build<'_, '_> {
         };
         self.inspect(ty)?;
         let record = &self.records[id];
-        if record.groups_loans() {
-            return Err(self.error(format!(
-                "'{}' can only group loans at a call",
-                record.label()
-            )));
-        }
         if fields.len() < record.fields.len() {
             let (field, _) = record
                 .fields
@@ -267,8 +291,14 @@ impl Build<'_, '_> {
             if !used.insert(field) {
                 return Err(self.error(format!("repeated field '{}.{field}'", record.label())));
             }
-            self.declaration(&format!("{tmp}.{field}"), writable, Some(*field_ty), x)?;
+            let dest = format!("{tmp}.{field}");
+            if field_ty.requires_place() {
+                self.lend_element(&dest, writable, field_ty.field_storage()?, x)?;
+            } else {
+                self.declaration(&dest, writable, Some(*field_ty), x)?;
+            }
         }
+        self.check_product_loans(&tmp, id)?;
         for p in &mut self.graph.places[start..] {
             if let Some(suffix) = p.name.strip_prefix(&tmp) {
                 p.name = format!("{name}{suffix}");
@@ -305,6 +335,16 @@ impl Build<'_, '_> {
         Ok(())
     }
 
+    fn check_product_type(&self, annotation: Option<Type>, ty: Type) -> Result<()> {
+        if let Some(expected) = annotation.filter(|t| *t != ty) {
+            return Err(self.error(format!(
+                "incompatible record or returned value type: {}",
+                self.mismatch(expected, ty)
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn product_binding(
         &mut self,
         name: &str,
@@ -312,17 +352,6 @@ impl Build<'_, '_> {
         annotation: Option<Type>,
         x: &Expr,
     ) -> Result<bool> {
-        let line = self.line;
-        let check = |ty| {
-            if let Some(expected) = annotation.filter(|t| *t != ty) {
-                Err(format!(
-                    "line {line}: incompatible record or returned value type: {}",
-                    self.mismatch(expected, ty)
-                ))
-            } else {
-                Ok(())
-            }
-        };
         match &x.kind {
             Kind::Name(_) | Kind::Field(..) if x.path().is_some() => {
                 let src = self.resolve_place(x)?;
@@ -333,7 +362,7 @@ impl Build<'_, '_> {
                 if access != Mode::Owned {
                     return Err(self.error("cannot take ownership of a borrowed record"));
                 }
-                check(ty)?;
+                self.check_product_type(annotation, ty)?;
                 let fields = &self.memory.frames[id].fields;
                 if self.instances.affine(ty) || fields.iter().any(|(_, t, _)| !t.scalar()) {
                     return Err(
@@ -344,12 +373,12 @@ impl Build<'_, '_> {
                 self.transfer(name, writable, src, ty)?;
             }
             Kind::Variant(ty, case, value) => {
-                check(*ty)?;
+                self.check_product_type(annotation, *ty)?;
                 self.variant(name, writable, *ty, case, value.as_deref())?;
             }
             Kind::Record(ty, fields) => {
                 let ty = *ty;
-                check(ty)?;
+                self.check_product_type(annotation, ty)?;
                 self.construct(name, writable, ty, fields)?;
             }
             Kind::Call(f, _, args, false) if f == "move" && args.len() == 1 => {
@@ -361,7 +390,7 @@ impl Build<'_, '_> {
                 if matches!(ty, Type::Record(_, Mode::Shared | Mode::Unique)) {
                     return Err(self.error("cannot move a borrowed record"));
                 }
-                check(ty)?;
+                self.check_product_type(annotation, ty)?;
                 self.observe(from);
                 self.transfer(name, writable, from, ty)?;
             }
@@ -373,7 +402,7 @@ impl Build<'_, '_> {
                 let Some(layout) = &sig.output else {
                     return Ok(false);
                 };
-                check(layout.ty)?;
+                self.check_product_type(annotation, layout.ty)?;
                 self.project_call(id, name, writable, args, *q, false)?;
             }
             _ => return Ok(false),
@@ -480,10 +509,20 @@ impl Build<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn publish(&mut self, value: &Expr) -> Result<()> {
+    pub(super) fn result_payload(&mut self, value: &Expr) -> Result<Vec<Payload>> {
         let layout = self.graph.sig.output.clone().unwrap();
         let name = self.temporary();
-        self.declaration(&name, false, Some(layout.ty), value)?;
+        if self
+            .graph
+            .sig
+            .result
+            .value()
+            .is_some_and(Type::requires_place)
+        {
+            self.lend_element(&name, false, layout.ty, value)?;
+        } else {
+            self.declaration(&name, false, Some(layout.ty), value)?;
+        }
         let mut payload = Vec::new();
         for leaf in &layout.leaves {
             let p = self.slot(&format!("{name}{}", leaf.path))?;
@@ -493,6 +532,11 @@ impl Build<'_, '_> {
                 Payload::Value(self.load(p))
             });
         }
+        Ok(payload)
+    }
+
+    pub(super) fn publish(&mut self, value: &Expr) -> Result<()> {
+        let mut payload = self.result_payload(value)?;
         if !self.guards.is_empty() {
             let mut staged = 0;
             for field in &mut payload {

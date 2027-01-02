@@ -335,29 +335,33 @@ fn function_arguments_can_specialize_to_loans() {
 }
 
 #[test]
-fn nominal_loans_stay_out_of_stored_values_and_result_positions() {
+fn parameter_loans_do_not_supply_indexed_storage() {
     let head = "struct Row { index:usize } struct Box[T] { row:T }";
+    build(&format!(
+        "{head} fn f(x:Box[&Row])->usize {{return x.row.index;}}"
+    ))
+    .unwrap();
     for (body, why) in [
-        ("fn f(x:Box[&Row])->usize {return 0;}", "generic arguments"),
+        ("fn f(x:&[Box[&Row]])->usize {return 0;}", "stored records"),
         (
             "fn keep[T](x:T)->usize {let b=Box[T]{row:x};return 1;}
           fn f(x:&Row)->usize {return keep[&Row](x);}",
-            "generic arguments",
+            "indexed element",
         ),
         (
             "fn keep[T](x:T)->usize {let b=Box[T]{row:x};return 1;}
           fn f(x:&mut Buffer[u8])->usize {return keep[&mut Buffer[u8]](x);}",
-            "generic arguments",
+            "indexed element",
         ),
         (
             "fn keep[T](x:T)->T{return x;}
           fn f(x:&Row)->usize {let y=keep[&Row](x);return 0;}",
-            "return storage",
+            "indexed element",
         ),
         (
             "fn keep[T](x:T)->T{return x;}
           fn f(x:&mut Buffer[u8])->usize {let y=keep[&mut Buffer[u8]](x);return 0;}",
-            "return storage",
+            "indexed element",
         ),
     ] {
         reject(&format!("{head} {body}"), why);
