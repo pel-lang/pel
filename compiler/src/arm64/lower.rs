@@ -573,6 +573,11 @@ impl Writer<'_, '_> {
                     self.store(q, val);
                 }
             }
+            Op::Take(p, q) => {
+                let val = self.read(p);
+                self.store(q, val);
+                self.store(p, EMPTY);
+            }
             Op::Install(dst, src) => {
                 self.release(dst, Num(1));
                 let val = self.take(src);
@@ -794,6 +799,7 @@ impl Writer<'_, '_> {
 
     fn complete(&mut self, values: Words) {
         let result = match self.g.sig.physical_result() {
+            ResultType::Void => vec![],
             ResultType::Status => vec![values[1]],
             ResultType::Value(_) => vec![values[0]],
             ResultType::Fallible(_) => values.to_vec(),

@@ -1,0 +1,5 @@
+fn extend_path(best: usize, tail: usize, cost: usize) -> (usize, error)
+    stack 0
+    ensures tail.add_high(cost) != 0 ==> result.0 == 0 && result.1 == 75,
+        tail.add_high(cost) == 0 && tail + cost > best ==> result.0 == tail + cost && result.1 == 0,
+        tail.add_high(cost) == 0 && tail + cost <= best ==> result.0 == best && result.1 == 0;

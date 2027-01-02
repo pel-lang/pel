@@ -13218,6 +13218,48 @@ pub fn equal_fold(a: &[u8], b: &[u8]) -> bool
         with self.assertRaises(Rejected):
             self.session.receive(source, self.work / "search-16", image=image(255, 255))
 
+    def test_decoding_a_shared_vector_prefix_and_a_changed_branch(self):
+        source = b"""fn bound(keys: &[u64], x: usize) -> usize
+    requires forall i in 1..keys.len(): keys[i - 1] <= keys[i]
+    ensures result <= keys.len(), result < keys.len() ==> keys[result] >= x,
+        forall i in 0..result: keys[i] < x
+{
+    for i in 0..keys.len() {
+        if keys[i] >= x { return i; }
+    }
+    return keys.len();
+}
+"""
+        strict = source.replace(b">= x", b"> x").replace(b"< x", b"<= x")
+        code = "aa0203e3 aa0103e2 f100045f 54000589 d1000441 f100203f 540007c3 d1002046 d2800021 d1000424"
+        code += " 8b040c04 8b010c05 3dc00090 3dc000b4 3dc00491 3dc004b5 3dc00892 3dc008b6 3dc00c93 3dc00cb7"
+        code += " 6ef43610 6ef53631 6ef63652 6ef73673 4eb11e10 4eb31e52 4eb21e10 6e30aa10 0e013e04 b50004c4"
+        code += " 91002021 eb06003f 54000048 17ffffe8 eb02003f 54000182 d1000424 f100043f 54000103 f8647804"
+        code += " f8617805 eb05009f 54000068 91000421 17fffff6 d4200000 d4200000 b5000062 d2800000 d65f03c0"
+        code += " f9400001 eb03003f %s d2800001 aa0203e4 eb04003f 54000122 cb010082 d341fc42 8b020022"
+        code += " f8627805 eb0300bf %s %s 17fffff7 aa0103e0 d65f03c0 17ffffdf d2800021 17ffffdd"
+        lower = forms.image(code % ("54ffff82", "9a823084", "9a822421"))
+        upper = forms.image(code % ("54ffff88", "9a829084", "9a828421"))
+
+        def blocks(claim, image, out):
+            self.assertTrue(self.session.check(claim, image, output=out)["OK"])
+            self.assertTrue(self.session.receive(claim, out, image=image)["OK"])
+            text = (out / "candidate.thy").read_text()
+            return re.findall(r"theorem load_block\d+: .*?\nqed", text, re.S)
+
+        first = blocks(source, lower, self.work / "lower")
+        second = blocks(strict, upper, self.work / "upper")
+        self.assertNotEqual(first, second)
+        self.assertTrue(any("Wide" in block and block in second for block in first))
+        changed = bytearray(lower)
+        changed[12 * 4] ^= 1
+        with self.assertRaises(Rejected):
+            self.session.receive(source, self.work / "lower", image=bytes(changed))
+        with self.assertRaises(Rejected):
+            self.session.receive(source, self.work / "lower", image=upper)
+        with self.assertRaises(Rejected):
+            self.session.check(source, upper)
+
     def test_a_search_of_another_compiler(self):
         source = b"""lemma sorted(v: &[u32], i: usize, n: usize)
     requires forall k in 0..v.len(): k == 0 || v[k - 1] <= v[k]

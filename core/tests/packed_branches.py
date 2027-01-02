@@ -90,6 +90,43 @@ class PackedBranches(unittest.TestCase):
             self.assertFalse(report["proved"])
             self.assertIn("postcondition", report["reason"])
 
+    def test_earlier_packed_field_after_another_subtraction(self):
+        (self.root / "main.pel").write_text("""struct Ledger { left: u16, pool: u32 }
+
+fn debit(ledger: &mut Ledger, count: usize) -> (usize, error) {
+    if ledger.pool < count { return (0, 4); }
+    ledger.pool = ledger.pool - count;
+    if ledger.left < 5 { return (0, 7); }
+    ledger.left = ledger.left - 5;
+    return (ledger.left, 0);
+}
+
+fn main() -> error {
+    let mut a = Ledger { left: 7, pool: 29 };
+    if debit(a, 17)? != 2 || a.pool != 12 { return 1; }
+    return 0;
+}
+""")
+        self.invoke(PEL, "build", self.root, "--keep-call", "main.debit", "--objects", "objects", "-o", "program")
+        self.invoke(self.root / "program")
+        law = self.root / "debit.peli"
+        text = """fn pel_local_debit(buf: &mut [u8; 8], count: usize) -> (usize, error)
+    stack 0
+    requires count <= old(buf[4: le u32]), old(buf[0: le u16]) >= 5
+    ensures buf[4: le u32] == old(buf[4: le u32]) - count,
+        buf[0: le u16] == old(buf[0: le u16]) - 5,
+        result.0 == old(buf[0: le u16]) - 5 && result.1 == 0,
+        buf[2] == old(buf[2]), buf[3] == old(buf[3]);
+"""
+        check = (PEL, "check", law, "--object", "objects/pel.program.o", "--json")
+        law.write_text(text)
+        report, = json.loads(self.invoke(*check))
+        self.assertTrue(report["proved"])
+        law.write_text(text.replace(" - count", ""))
+        report, = json.loads(self.invoke(*check, status=1))
+        self.assertFalse(report["proved"])
+        self.assertIn("postcondition", report["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

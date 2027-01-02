@@ -63,8 +63,8 @@ def ended(sent, frame):
 
 
 def call_option(p):
-    p.add_argument("--keep-call", action="append", default=[], metavar="NAME",
-                   help="keep a direct call to a public name or module.name, repeat for more functions")
+    p.add_argument("--keep-call", type=application.canonical_name, action="append", default=[], metavar="NAME",
+                   help="keep a direct call to a public name, module.name or module.name[types], repeat for more functions")
 
 
 class SiteList(argparse.Action):
@@ -98,7 +98,7 @@ def command_parser(argv=()):
             ranges = made.add_mutually_exclusive_group()
             ranges.add_argument("--chain", nargs="+", metavar="NAME",
                                 help="supply CALLER and one or two linked helpers. With Pel source and --contract, name the source functions instead. One linked call needs --from-entry")
-            ranges.add_argument("--symbol", metavar="NAME",
+            ranges.add_argument("--symbol", type=application.canonical_name, metavar="NAME",
                                 help="check a table-based byte classifier from entry to return. Use its source name with a Pel program or its linked name with a .peli declaration")
             ranges.add_argument("--site", action="append", type=Path, metavar="FILE.json", help="check an instruction range and register mapping in --program, repeat for more ranges against the same declaration")
             ranges.add_argument("--site-list", action=SiteList, type=Path, metavar="FILE.json", help="check a JSON array of sites in order against the same declaration and --program")
@@ -121,7 +121,7 @@ def command_parser(argv=()):
 def program_options(command):
     p = command("build", standalone, "Build a program without requiring a proof.", ["pel build examples/cat -o cat", "pel build examples/packet -o packet --objects parts"])
     p.add_argument("file", type=Path)
-    p.add_argument("function", nargs="?")
+    p.add_argument("function", type=application.canonical_name, nargs="?")
     p.add_argument("-o", "--out", type=Path, help="the name of the executable")
     p.add_argument("--fixed-start", action="store_true", help="use the Linux stack argument decoder and up to three fixed byte rooms with --process")
     p.add_argument("--watch", action="store_true", help="rebuild after each edit, keeping the last successful executable")
@@ -138,7 +138,9 @@ def program_options(command):
     p.add_argument("--variant", type=Path, action="append", default=[], metavar="FILE", help="with --fastest: another file with a function of this name that keeps the same contract")
     p.add_argument("--library", action="store_true", help="build an object and C header for one function, including a private one if named")
     p.add_argument("--infer-stack", action="store_true", help="with --library, infer a missing stack bound and write a standalone .stack.pel file beside the new object")
-    p.add_argument("--system", choices=("linux", "macos"), default=application.SYSTEM)
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--system", choices=("linux", "macos"), default=application.SYSTEM)
+    target.add_argument("--static-linux", type=Path, metavar="MODEL.pel", help="build a fixed-buffer Linux executable from main and write its event model")
     p.add_argument("--room", action="append", default=[], metavar="NAME=BYTES", help="the size of a buffer that the program gets, 16 MiB or what its conditions ask for if not given")
     p.add_argument("--checks", action="store_const", const="checked", help="stop at a wrong index, an overflow or a broken condition and name the line")
     p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
@@ -148,7 +150,7 @@ def program_options(command):
 
     p = command("run", standalone, "Build a program and run it with optional arguments after --.", ["pel run examples/cat -- README.md"])
     p.add_argument("file", type=Path)
-    p.add_argument("function", nargs="?")
+    p.add_argument("function", type=application.canonical_name, nargs="?")
     p.add_argument("--room", action="append", default=[], metavar="NAME=BYTES")
     p.add_argument("--checks", action="store_const", const="checked", help="stop at a wrong index, an overflow or a broken condition and name the line")
     p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
@@ -171,6 +173,8 @@ def program(args, check_component=None):
         args.file = args.file / "main.pel"
         if application.checked_symbols(args):
             return check_component(args)
+    if args.command == "build" and args.static_linux is not None:
+        return application.static_linux(args, read(args.file))
     if args.command == "check" and args.component is not None:
         return check_component(args)
     if args.command == "build":

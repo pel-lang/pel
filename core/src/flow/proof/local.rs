@@ -447,16 +447,73 @@ fn physical(data: &Data, count: usize) -> Vec<usize> {
     data.order.clone()
 }
 
+const SCALAR: &str = "compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def]";
+const VECTOR: &str = "simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, wdecode_def, reg_def, sext_def, word_def]";
+
 fn decode(wide: bool) -> String {
-    let wide = match wide {
-        true => " | simp [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, wdecode_def, reg_def, sext_def, word_def]",
-        false => "",
-    };
-    format!("compute [understood_def, names18_def, names18_in_def, names18_at_def, decode_def, reg_def, sext_def, word_def]{wide}")
+    match wide {
+        true => format!("{SCALAR} | {VECTOR}"),
+        false => SCALAR.into(),
+    }
 }
 
 pub(super) fn decoding(wide: bool) -> String {
     format!("repeat {{ apply load_word {{ {} }} }}", decode(wide))
+}
+
+fn decode_blocks(parts: &[Part], data: &Data, wide: bool) -> Option<(String, String)> {
+    const WORDS: usize = 16;
+    let [part] = parts else { return None };
+    let ops = &part.code.flat;
+    if !wide
+        || ops.len() < 2 * WORDS
+        || data.name() != "body"
+        || super::super::adopt::window().is_some()
+        || super::super::adopt::through().is_some()
+    {
+        return None;
+    }
+    let image = data.image(parts);
+    if image.len() != 4 * ops.len() {
+        return None;
+    }
+    let words = ops.iter().map(|op| op.term()).collect::<Vec<_>>();
+    let vector = |op: &String| op.starts_with("Wide");
+    let runs = words.chunk_by(|a, b| vector(a) == vector(b));
+    let blocks = runs.flat_map(|run| run.chunks(WORDS)).collect::<Vec<_>>();
+    if 4 * blocks.len() > ops.len() {
+        return None;
+    }
+    let mut lemmas = String::new();
+    let mut steps = Vec::new();
+    let mut at = 0;
+    for block in blocks {
+        let bytes = &image[4 * at..4 * (at + block.len())];
+        let body = super::super::data::prefix(bytes, "rest");
+        let code = block.iter().rev().fold("code".to_string(), |rest, op| {
+            format!("Cons ({op}) ({rest})")
+        });
+        let prove = if vector(&block[0]) {
+            format!("repeat {{ apply load_word {{ {VECTOR} | {SCALAR} }} }}")
+        } else {
+            decoding(true)
+        };
+        writeln!(
+            lemmas,
+            r#"theorem load_block{at}: !rest code.
+  (!mem p. aligned p /\ loaded rest mem p ==> installed code (fetch mem) p) ==>
+  !mem p. aligned p /\ loaded ({body}) mem p ==> installed ({code}) (fetch mem) p
+proof
+  intro1; intro1; intro1
+  {prove}
+  assumption
+qed"#
+        )
+        .unwrap();
+        steps.push(format!("apply load_block{at}"));
+        at += block.len();
+    }
+    Some((lemmas, steps.join("\n  ")))
 }
 
 fn decode_group(
@@ -591,9 +648,10 @@ pub(super) fn image(
     let (lemma, read) = if positions.byte.is_some() {
         decode_group(positions, &data.image(parts), &parts[0].code, wide)
     } else {
-        let load = decoding(wide);
+        let (lemmas, load) =
+            decode_blocks(parts, data, wide).unwrap_or_else(|| (String::new(), decoding(wide)));
         (
-            String::new(),
+            lemmas,
             format!("unfold [{body}_def, {defs}]\n  {load}\n  intro; apply load_nil >> assumption"),
         )
     };

@@ -244,18 +244,48 @@ def _match(plan, tests, live, yes, slots):
         return inputs
 
 
+@lru_cache(maxsize=512)
+def _preimage(op, operand, domain):
+    def apply(x):
+        if op == "&":
+            return x & operand
+        if op == "|":
+            return x | operand
+        if op == "^":
+            return x ^ operand
+        if op == ">>":
+            return x >> operand
+        if op == "<<":
+            return (x << operand) % WORD
+        raise ValueError
+
+    parts = []
+    pending = [(0, WORD)]
+    for _ in range(2048):
+        if not pending:
+            return _union(parts)
+        start, stop = pending.pop()
+        first, last = apply(start), apply(stop - 1)
+        low, high = first & last, first | last
+        if any(lo <= low and high < hi for lo, hi in domain):
+            parts.append((start, stop))
+        elif any(lo <= high and low < hi for lo, hi in domain):
+            mid = (start + stop) // 2
+            pending.extend(((mid, stop), (start, mid)))
+    return None
+
+
 def _threshold(words, at):
     if at + 1 >= len(words):
         return None
-    base, scratch = 0, None
-    word = words[at]
-    if word & 0xBF800000 == 0x91000000:
-        source, scratch = word >> 5 & 31, word & 31
-        if source not in REGISTERS or scratch not in REGISTERS or at + 2 >= len(words):
+    transform = _operation(words[at], 64)
+    scratch = None
+    if transform is not None:
+        op, scratch, args = transform
+        if (op not in ("+", "-", "&", "|", "^", "<<", ">>")
+                or not isinstance(args[1], tuple) or at + 2 >= len(words)):
             return None
-        base = (word >> 10 & 4095) << (12 * (word >> 22 & 1))
-        if not word & (1 << 30):
-            base = -base
+        source, (_, operand) = args
         at += 1
     word = words[at]
     if word & 0xFF80001F != 0xF100001F:
@@ -268,8 +298,15 @@ def _threshold(words, at):
     cond = branch & 15
     if branch & 0xFF000010 != 0x54000000 or cond not in REVERSED:
         return None
-    return (reg if scratch is None else source, scratch, at + 2,
-            _branch(at + 1, branch), _taken(cond, delta, base))
+    taken = _taken(cond, delta)
+    if transform is not None:
+        if op in ("+", "-"):
+            taken = _taken(cond, delta, operand if op == "-" else -operand)
+        else:
+            taken = _preimage(op, operand, taken)
+            if taken is None:
+                return None
+    return reg if scratch is None else source, scratch, at + 2, _branch(at + 1, branch), taken
 
 
 def _site(start, end, inputs, no, yes, clobbers):
@@ -285,7 +322,7 @@ def _thresholds(words, domain):
     if not domain or not other:
         return
     for start, word in enumerate(words):
-        if word & 0xBF800000 not in (0x91000000, 0xB1000000):
+        if word & 0x9F800000 not in (0x91000000, 0x92000000, 0x93000000):
             continue
         first = _threshold(words, start)
         if first is None:

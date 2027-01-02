@@ -14,6 +14,22 @@ pub(super) use retain::encode as retain;
 const SP: u32 = 31;
 const ZERO: u32 = 31;
 
+#[derive(Clone, Copy)]
+enum Transfer {
+    Store = 0,
+    Load = 1,
+    Signed = 2,
+}
+
+impl Transfer {
+    fn effect(self) -> Effect {
+        match self {
+            Self::Store => Effect::Store,
+            Self::Load | Self::Signed => Effect::Register,
+        }
+    }
+}
+
 pub(super) fn arithmetic_immediate(arg: Arg) -> Option<u32> {
     match arg {
         Num(n) if n < 4096 => Some((n as u32) << 10),
@@ -157,37 +173,47 @@ impl Emit<'_> {
         }
     }
 
-    fn memory(&mut self, load: bool, width: usize, r: u32, base: u32, offset: usize) {
-        let fields = width.trailing_zeros() << 30 | u32::from(load) << 22 | r;
+    fn memory(&mut self, kind: Transfer, width: usize, r: u32, base: u32, offset: usize) {
+        let fields = width.trailing_zeros() << 30 | (kind as u32) << 22 | r;
         if offset.is_multiple_of(width) && offset / width < 4096 {
             self.put(
                 0x39000000 | fields | base << 5 | ((offset / width) as u32) << 10,
-                Effect::Memory,
+                kind.effect(),
             );
         } else if offset < 256 {
             self.put(
                 0x38000000 | fields | base << 5 | (offset as u32) << 12,
-                Effect::Memory,
+                kind.effect(),
             );
         } else {
             self.adjust(16, base, offset, false);
-            self.put(0x39000000 | fields | 16 << 5, Effect::Memory);
+            self.put(0x39000000 | fields | 16 << 5, kind.effect());
         }
     }
 
     fn spill(&mut self, r: u32, at: usize) {
-        self.memory(false, 8, r, SP, at);
+        self.memory(Transfer::Store, 8, r, SP, at);
     }
 
-    fn saves(&mut self, load: bool) {
-        let frame = self.frame.bytes;
+    fn saves(&mut self, load: bool, call: bool) {
+        let end = self.frame.saved.len();
+        let split = end - self.frame.deferred;
+        let extra = self.frame.deferred * 8;
+        let (start, end, frame) = if call {
+            (split, end, extra)
+        } else {
+            (0, split, self.frame.bytes - extra)
+        };
+        if frame == 0 {
+            return;
+        }
         if !load {
             self.adjust(SP, SP, frame, true);
         }
-        for pos in (0..self.frame.saved.len()).step_by(2) {
+        for pos in (start..end).step_by(2) {
             let a = self.frame.saved[pos];
             let b = self.frame.saved[pos + 1];
-            let mut offset = frame - (self.frame.saved.len() - pos) * 8;
+            let mut offset = frame - (end - pos) * 8;
             let mut base = SP;
             if offset > 504 {
                 self.adjust(16, SP, offset, false);
@@ -230,7 +256,7 @@ impl Emit<'_> {
     fn assign(&mut self, d: u32, s: Source) {
         match s {
             Source::Cpu(r) => self.mov(d, r),
-            Source::Stack(at) => self.memory(true, 8, d, SP, at),
+            Source::Stack(at) => self.memory(Transfer::Load, 8, d, SP, at),
             Source::Address(at) => self.adjust(d, SP, at, false),
             Source::Literal(n) => self.number(d, n),
         }
@@ -324,14 +350,14 @@ impl Emit<'_> {
         }
     }
 
-    fn access(&mut self, addr: Address, width: usize, r: u32, load: bool) {
+    fn access(&mut self, addr: Address, width: usize, r: u32, kind: Transfer) {
         match addr {
             Offset(Stack(index), step) => {
-                self.memory(load, width, r, SP, self.frame.outgoing + index + step)
+                self.memory(kind, width, r, SP, self.frame.outgoing + index + step)
             }
             Offset(base, step) => {
                 let a = self.read(base, 12);
-                self.memory(load, width, r, a, step);
+                self.memory(kind, width, r, a, step);
             }
             Index(base, index, shift) => {
                 let a = self.index_base(base, shift);
@@ -341,12 +367,12 @@ impl Emit<'_> {
                 self.put(
                     0x38206800
                         | width.trailing_zeros() << 30
-                        | u32::from(load) << 22
+                        | (kind as u32) << 22
                         | b << 16
                         | scaled << 12
                         | a << 5
                         | r,
-                    Effect::Memory,
+                    kind.effect(),
                 );
             }
         }
@@ -515,7 +541,7 @@ impl Emit<'_> {
                 }
                 self.put(0xdac01000 | x << 5 | d, Effect::Register);
             }
-            Expr::Load(addr, width) => self.access(addr, width, d, true),
+            Expr::Load(addr, width) => self.access(addr, width, d, Transfer::Load),
             Expr::Extend(a, width) => {
                 let r = self.read(a, 12);
                 let end = (width * 8 - 1) as u32;
@@ -571,6 +597,23 @@ impl Emit<'_> {
         Some(word | u32::from(load) << 22 | ((offset / width) as u32) << 15 | y << 10 | n << 5 | x)
     }
 
+    fn signed_load(&mut self, first: &Inst, second: &Inst) -> bool {
+        let Inst::Set(r, Expr::Load(addr, width @ (1 | 2 | 4))) = *first else {
+            return false;
+        };
+        let Inst::Set(s, Expr::Extend(Var(source), bytes)) = *second else {
+            return false;
+        };
+        if (r, width) != (source, bytes) || self.frame.live_after_extend.contains(&r) {
+            return false;
+        }
+        let Home::Cpu(d) = self.home(s) else {
+            return false;
+        };
+        self.access(addr, width, d, Transfer::Signed);
+        true
+    }
+
     fn reuse_flags(&mut self, first: &Inst, second: &Inst) -> bool {
         let Inst::Set(r, Expr::Math(Alu::Sub, a, b)) = *first else {
             return false;
@@ -601,10 +644,9 @@ impl Emit<'_> {
             if let Some(word) = tail.first().and_then(|next| self.adjacent(first, next)) {
                 self.put(word, Effect::Pair);
                 ops = &tail[1..];
-            } else if tail
-                .first()
-                .is_some_and(|next| self.reuse_flags(first, next))
-            {
+            } else if tail.first().is_some_and(|next| {
+                self.reuse_flags(first, next) || self.search && self.signed_load(first, next)
+            }) {
                 ops = &tail[1..];
             } else {
                 self.step(first);
@@ -628,12 +670,14 @@ impl Emit<'_> {
                 } else {
                     self.read(*value, 14)
                 };
-                self.access(*addr, *width, r, false);
+                self.access(*addr, *width, r, Transfer::Store);
             }
             Inst::Call(name, args, results, registers, _) => {
+                self.saves(false, true);
                 self.outputs(args, *registers);
                 self.relocated(0x94000000, name, Kind::Branch26);
                 self.inputs(results);
+                self.saves(true, true);
             }
         }
     }
@@ -675,7 +719,7 @@ impl Emit<'_> {
             }
             Exit::Return(ref args) => {
                 self.outputs(args, 8);
-                self.saves(true);
+                self.saves(true, false);
                 self.put(0xd65f03c0, Effect::Boundary);
                 return false;
             }
@@ -811,6 +855,16 @@ pub(super) fn reduces_frame(image: &mut Object, original: &Body, expanded: &Body
         (Some((bytes, frame)), Some((size, stack))) if stack < frame && size <= 2 * bytes)
 }
 
+pub(super) fn cheaper_call(
+    image: &mut Object,
+    caller: &Body,
+    callee: &Body,
+    proposal: &Body,
+) -> bool {
+    matches!((trial_layout(image, caller), trial_layout(image, callee), trial_layout(image, proposal)),
+        (Some((outer, x)), Some((inner, y)), Some((bytes, frame))) if bytes < outer + inner && frame <= x + y)
+}
+
 pub(super) fn cheaper_projection(image: &mut Object, original: &Body, projected: &Body) -> bool {
     matches!((trial_layout(image, original), trial_layout(image, projected)),
         (Some((bytes, frame)), Some((size, stack))) if size < bytes && stack <= frame)
@@ -822,7 +876,50 @@ fn prepare_search(body: &mut Body) -> checked::Branches {
     checked::sink(body)
 }
 
+fn replace_function(image: &mut Object, at: usize, refs: usize, trial: Object) {
+    image.functions.last_mut().unwrap().size = trial.text.len();
+    image.text.truncate(at);
+    image.text.extend_from_slice(&trial.text);
+    image.relocations.truncate(refs);
+    image
+        .relocations
+        .extend(trial.relocations.into_iter().map(|mut r| {
+            r.offset += at;
+            r
+        }));
+}
+
 pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
+    let alternative = if body.frame > 0 && body.registers <= 2048 && body.blocks.len() <= 384 {
+        super::promote::partial(body.clone())
+    } else {
+        None
+    };
+    let at = image.text.len();
+    let refs = image.relocations.len();
+    super::ssa::run(&mut body, true);
+    let stack = select(image, body)?;
+    let Some(mut candidate) = alternative else {
+        return Ok(());
+    };
+    let mut trial = Object {
+        constants: std::mem::take(&mut image.constants),
+        ..Default::default()
+    };
+    super::ssa::run(&mut candidate, true);
+    let proposed = select(&mut trial, candidate);
+    image.constants = std::mem::take(&mut trial.constants);
+    let current = &image.text[at..];
+    if proposed.is_ok_and(|size| size <= stack)
+        && trial.text.len() <= current.len()
+        && memory_instructions(&trial.text) < memory_instructions(current)
+    {
+        replace_function(image, at, refs, trial);
+    }
+    Ok(())
+}
+
+fn select(image: &mut Object, mut body: Body) -> Result<usize, String> {
     let checked = prepare_search(&mut body);
     let linear = super::region::rewrite(&body);
     let branches = super::partition::rewrite(linear.as_ref().unwrap_or(&body));
@@ -835,26 +932,40 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
         .or(linear.as_ref())
         .unwrap_or(&body);
     let (forwarded, removed) = super::region::forward(latest).unzip();
-    let bounded = super::bounds::rewrite(forwarded.as_ref().unwrap_or(latest));
+    let local = forwarded.as_ref().unwrap_or(latest);
+    let bounded = super::bounds::rewrite(local);
+    let (joined, mut omitted) = super::region::joined(local).unzip();
+    if let (Some(omitted), Some(removed)) = (&mut omitted, &removed) {
+        omitted.extend(removed);
+    }
+    let reduced = joined
+        .as_ref()
+        .and_then(super::bounds::rewrite)
+        .map(|b| super::region::rewrite(&b).unwrap_or(b));
     if linear.is_none()
         && addresses.is_none()
         && branches.is_none()
         && forwarded.is_none()
         && bounded.is_none()
+        && joined.is_none()
     {
-        return encode(image, body, Some(&checked), |_, _, _, _, _| {});
+        let mut stack = 0;
+        encode(image, body, Some(&checked), |_, _, _, _, n| stack = n)?;
+        return Ok(stack);
     }
     let at = image.text.len();
     let refs = image.relocations.len();
     let baseline = Cost::measure(image, body, &checked)?;
     let mut stack = baseline.stack;
     let mut reused = false;
-    for (candidate, same_blocks, omit, narrowed) in [
-        (linear, true, None, false),
-        (branches, false, None, false),
-        (addresses, same_blocks, None, false),
-        (forwarded, same_blocks, removed.as_ref(), false),
-        (bounded, false, removed.as_ref(), true),
+    for (candidate, same_blocks, omit, narrowed, extra) in [
+        (linear, true, None, false, false),
+        (branches, false, None, false, false),
+        (addresses, same_blocks, None, false, false),
+        (forwarded, same_blocks, removed.as_ref(), false, false),
+        (bounded, false, removed.as_ref(), true, false),
+        (joined, same_blocks, omitted.as_ref(), false, true),
+        (reduced, false, omitted.as_ref(), true, true),
     ] {
         let Some(proposal) = candidate else {
             continue;
@@ -864,13 +975,13 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
             ..Default::default()
         };
         let produced = Cost::measure(&mut trial, proposal, &checked);
-        image.constants = trial.constants;
+        image.constants = std::mem::take(&mut trial.constants);
         let Ok(cost) = produced else { continue };
         let current = &image.text[at..];
         if trial.text.len() > current.len() || !baseline.accepts(&cost, same_blocks, omit) {
             continue;
         }
-        if (narrowed || omit.is_none()) && trial.text.len() == current.len() {
+        if !extra && (narrowed || omit.is_none()) && trial.text.len() == current.len() {
             continue;
         }
         if narrowed || omit.is_some() {
@@ -878,25 +989,16 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
             let after = memory_instructions(&trial.text);
             if cost.stack > stack
                 || after > before
-                || (omit.is_some() && !reused && after == before)
+                || (omit.is_some() && (!reused || extra) && after == before)
             {
                 continue;
             }
         }
         reused |= omit.is_some();
         stack = cost.stack;
-        image.functions.last_mut().unwrap().size = trial.text.len();
-        image.text.truncate(at);
-        image.text.extend_from_slice(&trial.text);
-        image.relocations.truncate(refs);
-        image
-            .relocations
-            .extend(trial.relocations.into_iter().map(|mut r| {
-                r.offset += at;
-                r
-            }));
+        replace_function(image, at, refs, trial);
     }
-    Ok(())
+    Ok(stack)
 }
 
 fn encode(
@@ -933,7 +1035,7 @@ fn encode(
             output.put(0xd3400000 | end << 10 | r << 5 | r, Effect::Register);
         }
     }
-    output.saves(false);
+    output.saves(false, false);
     output.inputs(&body.params);
     let mut labels = vec![0; body.blocks.len()];
     let mut incoming = vec![0; body.blocks.len()];

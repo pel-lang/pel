@@ -1,0 +1,71 @@
+use pool: Key, Pool, pool, length, capacity, contains, get, insert, transfer, release;
+
+struct Item {
+    id: usize,
+    bytes: Buffer[u8],
+}
+
+fn add[B](p: &mut Pool[B, Item], id: usize) -> (Key[B], error) with alloc {
+    let mut bytes = allocate[u8](2)?;
+    bytes[0] = id;
+    bytes[1] = 255 - id;
+    return (insert(p, Item { id: id, bytes: move(bytes) })?, 0);
+}
+
+fn check[B](p: &Pool[B, Item], keys: &[Key[B]], begin: usize, end: usize) -> error {
+    if length(p) != end - begin { return 22; }
+    for i in 0..keys.len() {
+        let item = get(p, keys[i]);
+        if i < begin || i >= end {
+            if item.len() != 0 { return 22; }
+        } else {
+            if item.len() != 1 || item[0].id != i || item[0].bytes.len() != 2 { return 22; }
+            if item[0].bytes[0] != i || item[0].bytes[1] != 255 - i { return 22; }
+        }
+    }
+    return 0;
+}
+
+pub fn exercise(n: usize) -> (usize, error) with alloc {
+    let mut left = brand A in pool[Item]()?;
+    let mut right = brand B in pool[Item]()?;
+    let mut src = allocate[Key[A]](n)?;
+    let mut dst = allocate[Key[B]](n)?;
+    let mut retried = 0;
+    for i in 0..n {
+        let before = capacity(left);
+        match try add(left, i) {
+            ok(k) { src[i] = k; }
+            error(code) {
+                if code != 12 || retried != 0 || capacity(left) != before { fail 22; }
+                check(left, src, 0, i)?;
+                src[i] = add(left, i)?;
+                retried = 1;
+            }
+        }
+    }
+    check(left, src, 0, n)?;
+    for i in 0..n {
+        let before = capacity(right);
+        match try transfer(left, right, src[i]) {
+            ok(k) { dst[i] = k; }
+            error(code) {
+                if code != 12 || retried != 0 || capacity(right) != before { fail 22; }
+                check(left, src, i, n)?;
+                check(right, dst, 0, i)?;
+                dst[i] = transfer(left, right, src[i])?;
+                retried = 2;
+            }
+        }
+    }
+    check(left, src, n, n)?;
+    check(right, dst, 0, n)?;
+    for i in 0..n {
+        let k = transfer(right, left, dst[i])?;
+        if contains(right, dst[i]) || get(left, k)[0].id != i { fail 22; }
+        release(left, k)?;
+    }
+    check(left, src, 0, 0)?;
+    check(right, dst, 0, 0)?;
+    return (retried, 0);
+}

@@ -1,0 +1,27 @@
+use clock_id: MONOTONIC;
+
+const NS_PER_SECOND: usize = 1000000000;
+const NS_PER_MS: usize = 1000000;
+
+seal {
+    private unsafe extern "posix" fn clock_gettime(id: u32, value: ptr &mut [u8]) -> error with io;
+
+    fn monotonic_ns() -> (usize, error) with io {
+        let mut value = local_array[u8](16);
+        clock_gettime(MONOTONIC, value)?;
+        let seconds = value[0: le u64];
+        let nanos = value[8: le u64];
+        if nanos >= NS_PER_SECOND { fail 5; }
+        return (seconds * NS_PER_SECOND + nanos, 0);
+    }
+}
+
+fn deadline_ms(delay: usize) -> (usize, error) with io {
+    let now = monotonic_ns()?;
+    return (now + delay * NS_PER_MS, 0);
+}
+
+pub fn remaining_ms(now: usize, deadline: usize) -> usize {
+    if now >= deadline { return 0; }
+    return (deadline - now - 1) / NS_PER_MS + 1;
+}

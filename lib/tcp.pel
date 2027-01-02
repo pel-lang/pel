@@ -1,9 +1,13 @@
+use time: monotonic_ns, remaining_ms;
 use io: block_end, NO_PROGRESS;
-use tcp_flags: IPV4_HEADER, MSG_NOSIGNAL, O_NONBLOCK, EAGAIN, ECONNABORTED, poll_rows;
+use tcp_flags: IPV4_HEADER, MSG_NOSIGNAL, O_NONBLOCK, EAGAIN, ECONNABORTED,
+    ENOTCONN, SHUTDOWN_PAIR_WRITER, poll_rows;
 
+const AF_UNIX: u32 = 1;
 const AF_INET: u32 = 2;
 const SOCK_STREAM: u32 = 1;
 const SHUT_WR: u32 = 1;
+const SHUT_RDWR: u32 = 2;
 const F_SETFD: u32 = 2;
 const FD_CLOEXEC: u32 = 1;
 const IPV4_SIZE: usize = 16;
@@ -16,7 +20,15 @@ const POLLERR: u16 = 8;
 const POLLHUP: u16 = 16;
 const POLLNVAL: u16 = 32;
 
+affine struct StreamPair {
+    first: Stream,
+    second: Stream,
+}
+
+enum Wait[S] { expired, event(Ready[S]) }
+
 struct Ready[S] {
+    interrupted: bool,
     listener: bool,
     peer: Peer[S],
     readable: bool,
@@ -25,9 +37,10 @@ struct Ready[S] {
 
 seal {
     affine struct Listener { fd: u32 }
-    affine struct Stream { fd: u32 }
+    affine struct Stream { fd: u32, paired_fd: u32 }
 
     private unsafe extern "posix" fn socket(domain: u32, kind: u32, protocol: u32) -> (u32, error) with io;
+    private unsafe extern "posix" fn socketpair(domain: u32, kind: u32, protocol: u32, ends: ptr &mut [u8]) -> error with io;
     private unsafe extern "posix" fn fcntl(fd: u32, command: u32, ... flags: u32) -> error with io;
     private unsafe extern "posix" fn bind(fd: u32, address: ptr &[u8], length: u32) -> error with io;
     private unsafe extern "posix" fn listen(fd: u32, backlog: u32) -> error with io;
@@ -62,6 +75,34 @@ seal {
             ok { return (fd, 0); }
             error(code) { fail close_failed(fd, code); }
         }
+    }
+
+    private fn close_pair(pair: &mut StreamPair) -> error with io {
+        match try close_stream(pair.first) {
+            ok {}
+            error(code) { return close_failed(pair.second.fd, code); }
+        }
+        close_stream(pair.second)?;
+        return 0;
+    }
+
+    fn local_pair() -> (StreamPair, error) with io finally close_pair {
+        let mut ends = local_array[u8](8);
+        socketpair(AF_UNIX, SOCK_STREAM, 0, ends)?;
+        let first = ends[0: le u32];
+        let second = ends[4: le u32];
+        match try close_on_exec(first) {
+            ok(fd) {}
+            error(code) { fail close_failed(second, code); }
+        }
+        match try close_on_exec(second) {
+            ok(fd) {}
+            error(code) { fail close_failed(first, code); }
+        }
+        return (StreamPair {
+            first: Stream { fd: first, paired_fd: second },
+            second: Stream { fd: second, paired_fd: first },
+        }, 0);
     }
 
     private fn endpoint(out: &mut [u8], address: usize, port: usize) -> error {
@@ -119,7 +160,8 @@ seal {
     }
 
     fn accept_stream(listener: &mut Listener) -> (Stream, error) with io finally close_stream {
-        return (Stream { fd: accepted_socket(listener.fd)? }, 0);
+        let fd = accepted_socket(listener.fd)?;
+        return (Stream { fd: fd, paired_fd: fd }, 0);
     }
 
     fn connect_ipv4(address: usize, port: usize) -> (Stream, error) with io finally close_stream {
@@ -128,7 +170,7 @@ seal {
         endpoint(target, address, port)?;
         let fd = close_on_exec(socket(AF_INET, SOCK_STREAM, 0)?)?;
         match try connect(fd, target, target.len()) {
-            ok { return (Stream { fd: fd }, 0); }
+            ok { return (Stream { fd: fd, paired_fd: fd }, 0); }
             error(code) { fail close_failed(fd, code); }
         }
     }
@@ -171,6 +213,30 @@ seal {
 
     fn shutdown_write(stream: &mut Stream) -> error with io {
         shutdown(stream.fd, SHUT_WR)?;
+        return 0;
+    }
+
+    private fn stop_pair_writer(fd: u32) -> error with io {
+        match try shutdown(fd, SHUT_WR) {
+            ok {}
+            error(code) { if code != ENOTCONN { return code; } }
+        }
+        return 0;
+    }
+
+    fn shutdown_stream(stream: &mut Stream) -> error with io {
+        if !SHUTDOWN_PAIR_WRITER || stream.paired_fd == stream.fd {
+            shutdown(stream.fd, SHUT_RDWR)?;
+            return 0;
+        }
+        match try shutdown(stream.fd, SHUT_RDWR) {
+            ok {}
+            error(code) {
+                if code != ENOTCONN { return code; }
+                stop_pair_writer(stream.fd)?;
+            }
+        }
+        stop_pair_writer(stream.paired_fd)?;
         return 0;
     }
 
@@ -223,8 +289,8 @@ seal {
     generative fn serve_ipv4[S](address: usize, port: usize, backlog: usize, capacity: usize) -> (Server[S], error) with io finally close_server[S] {
         if capacity == 0 || capacity > MAX_PEERS { fail 22; }
         let clients = allocate[Client](capacity)?;
-        let rows = allocate[u8](8 * capacity)?;
-        let watched = allocate[Peer[S]](capacity)?;
+        let rows = allocate[u8](8 * (capacity + 1))?;
+        let watched = allocate[Peer[S]](capacity + 1)?;
         let fd = nonblocking(bound_socket(address, port, backlog)?)?;
         return (Server[S] {
             listener: fd, clients: move(clients), rows: move(rows), watched: move(watched),
@@ -238,6 +304,14 @@ seal {
 
     fn peer_slot[S](peer: &Peer[S]) -> usize {
         return peer.slot;
+    }
+
+    fn peer_hash[S](peer: Peer[S]) -> usize {
+        return peer.generation;
+    }
+
+    fn peer_equal[S](a: Peer[S], b: Peer[S]) -> bool {
+        return a.generation == b.generation && a.slot == b.slot;
     }
 
     private fn present[S](server: &Server[S], peer: &Peer[S]) -> bool {
@@ -311,10 +385,13 @@ seal {
         return 0;
     }
 
-    private fn refresh[S](server: &mut Server[S]) -> error with io {
+    private fn prepare[S](server: &mut Server[S], watching: bool, stream: u32) -> (usize, error) with io {
         server.next = 0;
         server.count = 0;
         let n = server.clients.len();
+        if watching {
+            watch(server, Peer[S] { slot: n + 1, generation: 0 }, stream, POLLIN)?;
+        }
         if server.active < n {
             let fd = server.listener;
             watch(server, Peer[S] { slot: n, generation: 0 }, fd, POLLIN)?;
@@ -329,22 +406,21 @@ seal {
         }
         let count = server.count;
         server.count = 0;
-        while true {
-            match try poll_rows(server.rows, count) {
-                ok(ready) {
-                    if ready != 0 {
-                        server.count = count;
-                        return 0;
-                    }
-                }
-                error(code) { if code != 4 { return code; } }
-            }
-        }
+        return (count, 0);
     }
 
-    fn wait_ready[S](server: &mut Server[S]) -> (Ready[S], error) with io {
-        while true {
-            if server.next == server.count { refresh(server)?; }
+    private fn poll_once[S](server: &mut Server[S], count: usize, timeout: u32) -> error with io {
+        match try poll_rows(server.rows, count, timeout) {
+            ok(ready) {
+                if ready != 0 { server.count = count; }
+            }
+            error(code) { if code != 4 { return code; } }
+        }
+        return 0;
+    }
+
+    private fn pending[S](server: &mut Server[S]) -> (Wait[S], error) with io {
+        while server.next < server.count {
             let index = server.next;
             server.next = index + 1;
             let events = server.rows[index * 8 + 6: le u16];
@@ -353,16 +429,78 @@ seal {
             if peer.generation != 0 && !present(server, peer) { continue; }
             if (events & POLLNVAL) != 0 { fail 9; }
             if peer.generation == 0 {
+                if peer.slot > server.clients.len() {
+                    return (Wait[S]::event(Ready[S] { interrupted: true, listener: false, peer: peer, readable: false, writable: false }), 0);
+                }
                 if server.active == server.clients.len() { continue; }
-                return (Ready[S] { listener: true, peer: peer, readable: true, writable: false }, 0);
+                return (Wait[S]::event(Ready[S] { interrupted: false, listener: true, peer: peer, readable: true, writable: false }), 0);
             }
             let flags = server.clients[peer.slot].interest;
             let ended = (events & (POLLERR | POLLHUP)) != 0;
             let reading = (flags & POLLIN) != 0 && (ended || (events & POLLIN) != 0);
             let writing = (flags & POLLOUT) != 0 && (ended || (events & POLLOUT) != 0);
             if reading || writing {
-                return (Ready[S] { listener: false, peer: peer, readable: reading, writable: writing }, 0);
+                return (Wait[S]::event(Ready[S] { interrupted: false, listener: false, peer: peer, readable: reading, writable: writing }), 0);
             }
         }
+        return (Wait[S]::expired, 0);
+    }
+
+    private fn wait_events[S](server: &mut Server[S], watching: bool, stream: u32) -> (Ready[S], error) with io {
+        while true {
+            let next = pending(server)?;
+            match next {
+                event(e) { return (e, 0); }
+                expired {
+                    let count = prepare(server, watching, stream)?;
+                    poll_once(server, count, 0xffffffff)?;
+                }
+            }
+        }
+    }
+
+    private fn timed_wait[S](server: &mut Server[S], watching: bool, stream: u32, deadline: usize) -> (Wait[S], error) with io {
+        while true {
+            if server.next < server.count {
+                match try monotonic_ns() {
+                    ok(now) {
+                        if now >= deadline {
+                            server.next = server.count;
+                            return (Wait[S]::expired, 0);
+                        }
+                    }
+                    error(code) {
+                        server.next = server.count;
+                        fail code;
+                    }
+                }
+                let next = pending(server)?;
+                match next {
+                    event(e) { return (Wait[S]::event(e), 0); }
+                    expired {}
+                }
+            }
+            let count = prepare(server, watching, stream)?;
+            let mut delay = remaining_ms(monotonic_ns()?, deadline);
+            if delay == 0 { return (Wait[S]::expired, 0); }
+            if delay > 2147483647 { delay = 2147483647; }
+            poll_once(server, count, delay)?;
+        }
+    }
+
+    fn wait_until[S](server: &mut Server[S], deadline: usize) -> (Wait[S], error) with io {
+        return timed_wait(server, false, 0, deadline);
+    }
+
+    fn wait_with_until[S](server: &mut Server[S], stream: &Stream, deadline: usize) -> (Wait[S], error) with io {
+        return timed_wait(server, true, stream.fd, deadline);
+    }
+
+    fn wait_ready[S](server: &mut Server[S]) -> (Ready[S], error) with io {
+        return (wait_events(server, false, 0)?, 0);
+    }
+
+    fn wait_with[S](server: &mut Server[S], stream: &Stream) -> (Ready[S], error) with io {
+        return (wait_events(server, true, stream.fd)?, 0);
     }
 }

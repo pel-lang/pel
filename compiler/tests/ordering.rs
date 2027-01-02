@@ -42,7 +42,7 @@ fn stable_sort_preserves_ties_and_survives_allocation_failure() {
         .graphs
         .iter()
         .map(|g| g.symbol())
-        .filter(|s| s.starts_with("pel_local.stable_sort."))
+        .filter(|s| s.starts_with("pel_local.local8_ordering_stable_sort."))
         .collect::<Vec<_>>();
     assert_eq!(sorts.len(), 2);
     for ranges in [false, true] {

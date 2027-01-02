@@ -108,8 +108,8 @@ impl Active {
                 .nth(1)
                 .is_some()
         {
-            crate::check(&parsed)?;
-            crate::collapse_brands(&mut parsed)
+            let (_, branded_values) = crate::check(&parsed)?;
+            crate::collapse_brands(&mut parsed, branded_values)
         } else {
             false
         };

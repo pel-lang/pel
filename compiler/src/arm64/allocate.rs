@@ -10,7 +10,9 @@ pub enum Home {
 #[derive(Debug)]
 pub struct Frame {
     pub homes: Vec<Option<Home>>,
+    pub live_after_extend: BTreeSet<Reg>,
     pub saved: Vec<u32>,
+    pub deferred: usize,
     pub outgoing: usize,
     pub bytes: usize,
 }
@@ -171,12 +173,41 @@ fn results(nodes: &mut [Node], values: &mut [Option<Reg>], live: &mut BTreeSet<R
     }
 }
 
+fn bypasses_call_without_stack(body: &mut Body, site: Label) -> bool {
+    let mut seen = vec![false; body.blocks.len()];
+    let mut pending = vec![0];
+    let mut found = false;
+    while let Some(i) = pending.pop() {
+        if i == site || seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        let b = &body.blocks[i];
+        found |= matches!(b.end, Exit::Return(_));
+        pending.extend(b.end.targets());
+    }
+    if !found {
+        return false;
+    }
+    let mut stack = false;
+    let mut observe = |a: &mut Arg| stack |= matches!(a, Stack(_));
+    for b in &mut body.blocks {
+        for op in &mut b.ops {
+            op.visit(&mut observe);
+        }
+        b.end.visit(&mut observe);
+    }
+    !stack
+}
+
 impl Frame {
     pub fn allocate(body: &mut Body, order: &[Label], search: bool) -> Self {
         let ins = liveness(body, order);
         let mut nodes: Vec<Node> = (0..body.registers).map(|_| Node::default()).collect();
         let mut outgoing = 0;
-        let mut calls = false;
+        let mut calls = 0;
+        let mut site = 0;
+        let mut live_after_extend = BTreeSet::new();
         for &i in order {
             let block = &mut body.blocks[i];
             let mut live = at_exit(block, &ins);
@@ -192,13 +223,19 @@ impl Frame {
                     Inst::Set(d, expr) => {
                         live.remove(d);
                         define(&mut nodes, *d, &live);
+                        if let Expr::Extend(Var(r), _) = *expr {
+                            if live.contains(&r) {
+                                live_after_extend.insert(r);
+                            }
+                        }
                         if let Expr::Copy(Var(r)) = *expr {
                             nodes[*d].copies.push(r);
                             nodes[r].copies.push(*d);
                         }
                     }
                     Inst::Call(_, args, out, regs, _) => {
-                        calls = true;
+                        calls += 1;
+                        site = i;
                         outgoing = outgoing.max((args.len() - *regs) * 8);
                         results(&mut nodes, out, &mut live);
                         for &r in &live {
@@ -226,10 +263,89 @@ impl Frame {
             "{} reads undefined registers {inputs:?}",
             body.name
         );
-        Self::assign(nodes, outgoing, body.frame, calls, search)
+        if search
+            && calls == 1
+            && site != 0
+            && outgoing == 0
+            && !body.public
+            && body.frame == 0
+            && body.params.len() <= 8
+            && !super::inline::repeated(body, site)
+            && bypasses_call_without_stack(body, site)
+        {
+            if let Some(mut frame) = Self::defer(&mut nodes) {
+                frame.live_after_extend = live_after_extend;
+                return frame;
+            }
+        }
+        Self::assign(
+            &nodes,
+            outgoing,
+            body.frame,
+            calls > 0,
+            search,
+            live_after_extend,
+        )
     }
 
-    fn assign(nodes: Vec<Node>, outgoing: usize, locals: usize, calls: bool, search: bool) -> Self {
+    fn defer(nodes: &mut [Node]) -> Option<Self> {
+        let mut across: Vec<_> = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| node.across.then_some(i))
+            .collect();
+        if across.len() > 10 {
+            return None;
+        }
+        across.sort_by_key(|&i| std::cmp::Reverse(nodes[i].neighbors.len()));
+        for keep in [0, 2] {
+            if keep > 0 && across.len() < 4 {
+                continue;
+            }
+            for &i in &across[keep..] {
+                nodes[i].across = false;
+            }
+            let mut frame = Self::assign(nodes, 0, 0, false, true, BTreeSet::new());
+            for &i in &across[keep..] {
+                nodes[i].across = true;
+            }
+            if frame.bytes > keep * 8
+                || frame
+                    .homes
+                    .iter()
+                    .any(|h| matches!(h, Some(Home::Spill(_))))
+            {
+                continue;
+            }
+            let mut volatile = BTreeSet::new();
+            for &i in &across {
+                let Home::Cpu(r) = frame.homes[i]? else {
+                    return None;
+                };
+                if r < 19 && !volatile.insert(r) {
+                    return None;
+                }
+            }
+            frame.deferred = volatile.len().next_multiple_of(2) + 2;
+            frame.saved.extend(volatile);
+            if frame.saved.len() % 2 != 0 {
+                frame.saved.push(31);
+            }
+            frame.saved.extend([29, 30]);
+            frame.bytes += frame.deferred * 8;
+            return Some(frame);
+        }
+        None
+    }
+
+    fn assign(
+        nodes: &[Node],
+        outgoing: usize,
+        locals: usize,
+        calls: bool,
+        search: bool,
+        live_after_extend: BTreeSet<Reg>,
+    ) -> Self {
         let mut regs = (0..nodes.len())
             .filter(|&r| nodes[r].weight != 0)
             .collect::<Vec<_>>();
@@ -284,10 +400,72 @@ impl Frame {
         let bytes = (size + saved.len() * 8).next_multiple_of(16);
         Self {
             homes,
+            live_after_extend,
             saved,
+            deferred: 0,
             outgoing,
             bytes,
         }
+    }
+}
+
+#[test]
+fn deferred_saves_need_one_optional_register_call() {
+    fn frame(kind: &str) -> Frame {
+        let mut b = Body::new("optional", kind == "entry");
+        let a = b.argument();
+        let z = b.argument();
+        let branch = b.block();
+        let skip = b.block();
+        let finish = b.block();
+        if kind == "incoming" {
+            for _ in 2..9 {
+                b.argument();
+            }
+        }
+        if kind == "storage" {
+            b.space(16);
+        }
+        b.end(Exit::If(Test(Cc::Ne, a, Num(0)), branch, skip));
+        b.at = skip;
+        if kind == "always" {
+            b.end(Exit::Jump(branch));
+        } else {
+            b.end(Exit::Return(vec![z]));
+        }
+        b.at = branch;
+        if kind == "twice" {
+            b.call("another", vec![], &[]);
+        }
+        let value = b.reg();
+        let args = match kind {
+            "outgoing" => vec![z; 9],
+            "address" => vec![Stack(0)],
+            _ => vec![a, z],
+        };
+        b.call("inspect", args, &[value]);
+        if kind == "loop" {
+            b.end(Exit::If(Test(Cc::Ne, Var(value), Num(0)), branch, finish));
+        } else {
+            b.end(Exit::Jump(finish));
+        }
+        b.at = finish;
+        let result = b.math(Alu::Add, z, Var(value));
+        b.end(Exit::Return(vec![result]));
+        let order = b.order();
+        Frame::allocate(&mut b, &order, kind != "ordinary")
+    }
+    let selected = frame("selected");
+    assert_eq!(selected.bytes, 32);
+    assert_eq!(selected.deferred, 4);
+    assert_eq!(&selected.saved[1..], &[31, 29, 30]);
+    assert_eq!(selected.homes[1], Some(Home::Cpu(selected.saved[0])));
+    assert_ne!(selected.homes[1], selected.homes[2]);
+    for kind in [
+        "entry", "storage", "incoming", "outgoing", "twice", "loop", "ordinary", "address",
+        "always",
+    ] {
+        assert_eq!(frame(kind).deferred, 0, "{kind}");
     }
 }
 

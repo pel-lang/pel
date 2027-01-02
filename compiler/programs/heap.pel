@@ -3,7 +3,7 @@ seal {
         limit: usize,
     }
 
-    struct Chunk[B,T] {
+    affine struct Chunk[B,T] {
         data: Buffer[T],
     }
 

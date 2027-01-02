@@ -99,6 +99,82 @@ fn check_runtime(image: &mut Object) {
 }
 
 #[test]
+fn io_workers_can_wait_for_each_other_and_never_fall_back_to_serial_execution() {
+    let text = include_str!("exchange.pel");
+    let module = build(text).unwrap();
+    let pair = module.graphs.iter().find(|g| g.parallel_io()).unwrap();
+    assert!(pair.require_plain_image().is_err());
+    assert!(module.graphs[module.entry("trade").unwrap()]
+        .require_plain_image()
+        .is_err());
+    assert!(build(&text.replace("send(b,", "send(a,")).is_err());
+    for abi in [arm64::Abi::Mixed, arm64::Abi::Indirect, arm64::Abi::Fields] {
+        let opt = arm64::Options {
+            abi,
+            linux: cfg!(target_os = "linux"),
+            ranges: true,
+            ..Default::default()
+        };
+        for make in [arm64::compile, arm64::compile_without_search] {
+            let mut image = make(&module, &opt).unwrap();
+            for r in &mut image.relocations {
+                r.name = match r.name.as_str() {
+                    "pthread_create" => "launch",
+                    "pthread_join" => "finish",
+                    _ => continue,
+                }
+                .into();
+            }
+            support::run(&image, include_str!("exchange.c"));
+        }
+    }
+}
+
+#[test]
+fn workers_can_share_a_record_with_owned_buffers() {
+    let program = r#"
+        struct Inner { data: Buffer[usize] }
+        struct Batch { first: Inner, second: Buffer[u8] }
+        fn read_batch(row: &Batch) -> error {
+            if row.first.data[1] != 3 || row.second[0] != 5 { return 13; }
+            return 0;
+        }
+        fn change(data: &mut [usize]) -> error { data[0] = 10; return 0; }
+        pub fn share() -> error with alloc {
+            let mut row = Batch {
+                first: Inner { data: allocate[usize](4)? },
+                second: allocate[u8](1)?,
+            };
+            row.first.data[1] = 3;
+            row.second[0] = 5;
+            return parallel(read_batch(row), read_batch(row));
+        }
+    "#;
+    let module = build(program).unwrap();
+    let invalid = program.replace(", read_batch(row)", ", change(row.first.data)");
+    let failure = build(&invalid).unwrap_err();
+    assert!(
+        failure.contains("conflicting") || failure.contains("overlap"),
+        "{failure}"
+    );
+    for abi in [arm64::Abi::Fields, arm64::Abi::Indirect, arm64::Abi::Mixed] {
+        let opt = arm64::Options {
+            abi,
+            linux: cfg!(target_os = "linux"),
+            ranges: true,
+            ..Default::default()
+        };
+        for make in [arm64::compile, arm64::compile_without_search] {
+            let image = make(&module, &opt).unwrap();
+            support::run(
+                &image,
+                "extern W share(void); int main(void) { return share() != 0; }",
+            );
+        }
+    }
+}
+
+#[test]
 fn both_borrows_cover_the_join() {
     let source = "struct Cell { n: usize }
         fn f(c: &mut Cell)->error {c.n = 4; return 0;}

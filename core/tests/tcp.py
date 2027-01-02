@@ -240,7 +240,7 @@ class Tcp(unittest.TestCase):
             ("let forged = Listener {fd: 1};", "is sealed"),
             (acquire + "let fd = s.fd;", "is sealed"),
             (acquire + "let stolen = move(s);", "cannot move a borrowed record"),
-            (acquire + 'write_stream(s, "data")?;', "expected Unique Stream"),
+            (acquire + 'write_stream(s, "data")?;', "expected &mut Stream"),
             ("let s = connect_ipv4(0x7f000001, 1)?;", "requires a using binding"),
         ]:
             with self.subTest(body=body):

@@ -38,9 +38,11 @@ Open `README.md` at the top of the extracted folder for a project with local mod
 
 ## Upgrade or remove
 
-Keep projects, expected declarations, objects, executables and proofs outside the installation. To upgrade, extract and check the new archive in a fresh directory. Change the path in your shell profile and start a new terminal. Check `pel --version` and try your programs and proof replays. A compact proof can depend on the old toolchain's definitions. Keep that installation until you have checked the replacement.
+Keep projects, expected declarations, objects, executables and proofs outside the installation. Extract and check each upgrade in a fresh directory, even when two development builds have the same archive name. To relocate an installation, move the entire extracted directory.
 
-To uninstall, remove its path from your profile and delete only the extracted directory after checking it for personal files. Other installations can still use `~/.cache/pel`.
+Set `kit` to the new absolute path and replace the old `bin` entry in your shell profile. In a new terminal, run `command -v pel` and `pel --version`. Try your programs and replay their proofs. A compact proof can depend on the old toolchain's definitions. Keep the previous installation until you have checked the replacement. You can switch back by restoring its path.
+
+To uninstall, set `kit` to the absolute path of the installation you want to remove. Remove its `bin` entry from your profile. From outside that directory, run `python3 -ISB "$checker" --check "$kit"` with the trusted checker for that release. If the check fails, look for added or changed files and save your work elsewhere before trying again. Delete only the checked installation directory. Leave the cache in place for other installations.
 
 ## Build and check a program
 
@@ -98,4 +100,6 @@ python3 -ISB tools/distribution/package.py --output dist
 
 The builder uses the workspace version and the native target for the archive name. It writes a `.tar.gz` archive and its `.sha256` sidecar. For version 0.2.0 and later, including development builds, `target/release/toolchain.json` must match the workspace version, recorded revision and five native binaries. The builder verifies the archive before moving it to the output directory. Identical inputs with the same Python and zlib produce the same archive bytes regardless of input timestamps or output path. Compiling the native tools is a separate step.
 
-To test your own build, run `python3 -ISB tools/distribution/test.py`. It packages twice, checks the offline links and runs a copied project and proof replay from separate installations.
+To test your own build, run `python3 -ISB tools/distribution/test.py`. It packages twice, checks the offline links, runs a copied project and replays a proof after moving the second installation. It checks that the program still runs after both temporary installations are removed.
+
+To test an upgrade, run `python3 -ISB tools/distribution/test.py --upgrade "$previous" "$archive"` with two different trusted native builds and their adjacent checksum files. The test runs each trusted kit, including the previous kit’s own inventory checker. Both kits must support the packet example and its linked proof. Their lists of bundled examples and libraries can differ.

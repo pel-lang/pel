@@ -14,12 +14,20 @@ name = "pel-core"
 version = "0.2.0-dev"
 dependencies = [
  "pel-digest",
+ "pel-fingerprint",
  "pel-logic",
 ]
 
 [[package]]
 name = "pel-digest"
 version = "0.2.0-dev"
+
+[[package]]
+name = "pel-fingerprint"
+version = "0.2.0-dev"
+dependencies = [
+ "pel-digest",
+]
 
 [[package]]
 name = "pel-hol"

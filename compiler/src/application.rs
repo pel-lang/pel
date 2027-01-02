@@ -49,6 +49,7 @@ fn header(hosts: &[(&Graph, &str)]) -> Result<Host, String> {
     let mut text = String::from("#ifndef PEL_HOST_H\n#define PEL_HOST_H\n#include <stdint.h>\ntypedef struct { uint64_t value, error; } pel_result;\n");
     for &(g, name) in hosts {
         let result = match g.sig.result {
+            ResultType::Void => "void",
             ResultType::Value(WORD) | ResultType::Status => "uint64_t",
             ResultType::Fallible(WORD) => "pel_result",
             _ => return Err(format!("unsupported host result for '{name}'")),
@@ -93,7 +94,7 @@ pub(super) fn ordered_guide(mut args: impl Iterator<Item = String>) -> Result<()
         .compile(true)
         .map_err(|e| project.diagnostic(request, e))?;
     let locals = Locals::select(Unit::Program, request, &graph);
-    let (id, symbol) = match locals.0.get(&name) {
+    let (id, symbol) = match locals.proofs.get(&name) {
         Some((id, label)) => (*id, label.as_str()),
         None => (
             graph.find(&name).ok_or_else(|| locals.missing(&name))?,
@@ -116,6 +117,29 @@ pub(super) fn ordered_guide(mut args: impl Iterator<Item = String>) -> Result<()
     write(&folder.join("guide.peli"), guide.declaration)?;
     write(&folder.join("tail.pel"), tail.source)?;
     write(&folder.join("tail.peli"), tail.declaration)
+}
+
+pub(super) fn static_linux(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let path = PathBuf::from(argument(&mut args)?);
+    let library = PathBuf::from(argument(&mut args)?);
+    let folder = PathBuf::from(argument(&mut args)?);
+    if args.next().is_some() {
+        return Err("expected static-linux MAIN LIB OUT".into());
+    }
+    let source = std::io::read_to_string(std::io::stdin().lock()).map_err(|e| e.to_string())?;
+    let project =
+        ProjectLoader::for_target(true).load(&path, source, &library, BTreeMap::new(), None)?;
+    if !project.components.is_empty() {
+        return Err("static Linux programs need Pel module implementations".into());
+    }
+    let request = &project.request;
+    let (size, model) = request
+        .compile(true)
+        .and_then(|m| pel_compiler::linux::lower(&m))
+        .map_err(|e| project.diagnostic(request, e))?;
+    save_inputs(&project, &folder)?;
+    write(&folder.join("events.pel"), model)?;
+    write(&folder.join("size"), size.to_string())
 }
 
 pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
@@ -194,7 +218,10 @@ fn target(name: &str) -> Result<bool, String> {
 }
 
 #[derive(Default)]
-struct Locals(BTreeMap<String, (usize, String)>);
+struct Locals {
+    proofs: BTreeMap<String, (usize, String)>,
+    targets: BTreeMap<String, usize>,
+}
 
 impl Locals {
     fn select(unit: Unit, request: &Snapshot, graph: &Module) -> Self {
@@ -202,43 +229,60 @@ impl Locals {
             return Self::default();
         }
         let live = graph.reachable(graph.entry("main"));
-        let mut entries = graph
-            .graphs
+        let bindings = request
+            .declarations()
             .iter()
-            .enumerate()
-            .filter(|(i, _)| live[*i])
-            .filter_map(|(i, g)| Some((g.symbol().strip_prefix("pel_local.")?, i)))
+            .filter(|b| !b.record && !b.constant)
+            .map(|b| (b.resolved.as_str(), b))
             .collect::<BTreeMap<_, _>>();
-        Self(
-            request
-                .declarations()
-                .iter()
-                .filter(|b| !b.record && !b.constant)
-                .filter_map(|b| {
-                    let id = entries.remove(b.resolved.as_str())?;
-                    let source = format!("{}.{}", b.module, b.name);
-                    let label = graph.graphs[id].retained_entry()?;
-                    Some((source, (id, label)))
-                })
-                .collect(),
-        )
+        let mut locals = Self::default();
+        for (id, g) in graph.graphs.iter().enumerate() {
+            if !live[id] || g.local_label().is_none() {
+                continue;
+            }
+            let Some((name, arguments)) = graph.local_instance(id) else {
+                continue;
+            };
+            let Some(b) = bindings.get(name) else {
+                continue;
+            };
+            let source = format!("{}.{}{arguments}", b.module, b.name);
+            if let Some(label) = g.retained_entry() {
+                locals.proofs.insert(source.clone(), (id, label));
+            }
+            locals.targets.insert(source, id);
+        }
+        locals
     }
 
     fn missing(&self, name: &str) -> String {
-        let (kind, short) = match name.split_once('.') {
+        if self.targets.contains_key(name) && !self.proofs.contains_key(name) {
+            return format!("no independent declaration for local function '{name}'");
+        }
+        fn base(name: &str) -> &str {
+            name.split_once('[').map_or(name, |(short, _)| short)
+        }
+        let requested = base(name);
+        let (kind, short) = match requested.rsplit_once('.') {
             Some((_, short)) => ("eligible local", short),
-            None => ("public", name),
+            None => ("public", requested),
         };
-        let choices: Vec<_> = self
-            .0
+        let mut choices: Vec<_> = self
+            .targets
             .keys()
-            .filter(|s| s.rsplit_once('.').is_some_and(|(_, n)| n == short))
+            .filter(|s| base(s).rsplit_once('.').is_some_and(|(_, n)| n == short))
             .map(String::as_str)
             .collect();
+        if choices.iter().any(|s| base(s) == requested) {
+            choices.retain(|s| base(s) == requested);
+        }
         let mut message = format!("no {kind} function '{name}' in the program object");
         if !choices.is_empty() {
             message.push_str(". For a local function use ");
             message.push_str(&choices.join(" or "));
+        } else if name.contains('[') {
+            message
+                .push_str(". Use the defining module and function name, even for a renamed import");
         }
         message
     }
@@ -256,7 +300,7 @@ impl Locals {
                     }
                     return Ok(name.clone());
                 }
-                let (id, _) = self.0.get(name).ok_or_else(|| self.missing(name))?;
+                let id = self.targets.get(name).ok_or_else(|| self.missing(name))?;
                 Ok(graph.graphs[*id].symbol().to_owned())
             })
             .collect()
@@ -291,7 +335,7 @@ fn save_object(
                 describe(g.symbol(), None);
             }
         }
-        for (source, (id, label)) in &locals.0 {
+        for (source, (id, label)) in &locals.proofs {
             describe(graph.graphs[*id].symbol(), Some((source, label)));
         }
     }
@@ -309,6 +353,15 @@ fn save_object(
 fn save_inputs(project: &Project, folder: &Path) -> Result<(), String> {
     let inputs = folder.join("inputs");
     fs::create_dir(&inputs).map_err(|e| e.to_string())?;
+    if let Some(paths) = &project.module_paths {
+        write(&inputs.join("pel.paths"), &paths.text)?;
+        let mut roots = Vec::new();
+        for path in &paths.directories {
+            roots.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            roots.push(0);
+        }
+        write(&folder.join("module-roots"), roots)?;
+    }
     for (name, path, text) in project.inputs() {
         let file = path
             .file_name()
@@ -416,7 +469,7 @@ impl Unit<'_> {
 
     fn inspect(&self, graph: &Module, listing: &mut String) -> Result<Option<Host>, String> {
         let entry = match *self {
-            Unit::Program => Some(graph.entry("main").ok_or("expected 'fn main() -> error'")?),
+            Unit::Program => Some(graph.entry("main").ok_or("expected a main function")?),
             Unit::Library(name, _) | Unit::Component(_, name) => {
                 if graph.find(name).is_none()
                     || graph.graphs.iter().filter(|g| g.sig.public).count() != 1
@@ -469,7 +522,12 @@ impl Unit<'_> {
             if let Some([left, right]) = g.parallel_workers() {
                 let a = self.symbol(&graph.graphs[left]);
                 let b = self.symbol(&graph.graphs[right]);
-                writeln!(listing, "parallel\t{name}\t{a}\t{b}").unwrap();
+                let kind = if g.parallel_io() {
+                    "parallel_io"
+                } else {
+                    "parallel"
+                };
+                writeln!(listing, "{kind}\t{name}\t{a}\t{b}").unwrap();
             }
             for step in g.blocks.iter().flat_map(|b| &b.steps) {
                 if let Op::Call(to, _) = step.op {

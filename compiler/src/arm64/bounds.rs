@@ -147,7 +147,39 @@ impl Range {
 #[derive(Clone, Default)]
 struct Facts {
     values: Vec<(Reg, Range)>,
-    less: Vec<(Reg, Reg)>,
+    order: Vec<(Reg, Cc, Reg)>,
+    table: Option<Table>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Table {
+    base: Reg,
+    length: Reg,
+    width: usize,
+}
+
+impl Table {
+    fn access(self, addr: Address, width: usize) -> Option<Arg> {
+        if width != self.width {
+            return None;
+        }
+        match addr {
+            Index(Var(base), index, shift)
+                if base == self.base && 1usize.checked_shl(shift.into()) == Some(width) =>
+            {
+                Some(index)
+            }
+            Offset(Var(base), off) if base == self.base && off.is_multiple_of(width) => {
+                Some(Num((off / width) as u64))
+            }
+            _ => None,
+        }
+    }
+
+    fn index(self, facts: &Facts, addr: Address, width: usize) -> bool {
+        self.access(addr, width)
+            .is_some_and(|k| facts.holds(Test(Cc::Lo, k, Var(self.length))))
+    }
 }
 
 impl Facts {
@@ -173,12 +205,23 @@ impl Facts {
 
     fn forget(&mut self, r: Reg) {
         self.values.retain(|&(d, _)| d != r);
-        self.less.retain(|&(a, b)| a != r && b != r);
+        self.order.retain(|&(a, _, b)| a != r && b != r);
     }
 
-    fn record(&mut self, a: Reg, b: Reg) {
-        if self.less.len() < LIMIT && !self.less.contains(&(a, b)) {
-            self.less.push((a, b));
+    fn relation(&self, x: Reg, y: Reg) -> Option<Cc> {
+        self.order
+            .iter()
+            .find_map(|&(a, c, b)| (a == x && b == y).then_some(c))
+    }
+
+    fn record(&mut self, x: Reg, c: Cc, y: Reg) {
+        debug_assert!(matches!(c, Cc::Lo | Cc::Ls));
+        if let Some((_, prior, _)) = self.order.iter_mut().find(|(a, _, b)| *a == x && *b == y) {
+            if c == Cc::Lo {
+                *prior = c;
+            }
+        } else if self.order.len() < LIMIT {
+            self.order.push((x, c, y));
         }
     }
 
@@ -187,8 +230,11 @@ impl Facts {
             return c.test(0, 0);
         }
         if let (Var(x), Var(y)) = (a, b) {
-            if matches!(c, Cc::Lo | Cc::Ls | Cc::Ne) && self.less.contains(&(x, y))
-                || matches!(c, Cc::Hi | Cc::Hs | Cc::Ne) && self.less.contains(&(y, x))
+            if self.relation(x, y).and_then(|known| c.assuming(known)) == Some(true)
+                || self
+                    .relation(y, x)
+                    .and_then(|known| c.swap().assuming(known))
+                    == Some(true)
             {
                 return true;
             }
@@ -244,8 +290,8 @@ impl Facts {
         self.restrict(c.swap(), b, a)?;
         if let (Var(x), Var(y)) = (a, b) {
             match c {
-                Cc::Lo => self.record(x, y),
-                Cc::Hi => self.record(y, x),
+                Cc::Lo | Cc::Ls => self.record(x, c, y),
+                Cc::Hi | Cc::Hs => self.record(y, c.swap(), x),
                 _ => {}
             }
         }
@@ -287,15 +333,36 @@ impl Facts {
         .map(Expr::Copy);
         let result = replacement.unwrap_or(expr);
         let range = self.value(result);
+        let limit = match result {
+            Expr::Load(addr, width) => self
+                .table
+                .filter(|t| t.index(self, addr, width))
+                .map(|t| t.length),
+            Expr::Math(Alu::Sub, Var(r), n)
+                if d != r && self.get(n).unsigned.lo > 0 && self.holds(Test(Cc::Ls, n, Var(r))) =>
+            {
+                Some(r)
+            }
+            _ => None,
+        };
         self.forget(d);
         self.set(d, range);
-        if let Expr::Copy(Var(r)) = result {
-            for i in 0..self.less.len() {
-                let (a, b) = self.less[i];
+        if let Some(r) = limit {
+            self.record(d, Cc::Lo, r);
+            for i in 0..self.order.len() {
+                let (a, _, b) = self.order[i];
                 if a == r {
-                    self.record(d, b);
+                    self.record(d, Cc::Lo, b);
+                }
+            }
+        }
+        if let Expr::Copy(Var(r)) = result {
+            for i in 0..self.order.len() {
+                let (a, c, b) = self.order[i];
+                if a == r {
+                    self.record(d, c, b);
                 } else if b == r {
-                    self.record(a, d);
+                    self.record(a, c, d);
                 }
             }
         }
@@ -310,9 +377,18 @@ impl Facts {
             *v = next;
             next != Range::FULL
         });
-        let count = self.less.len();
-        self.less.retain(|pair| incoming.less.contains(pair));
-        changed || count != self.less.len()
+        let count = self.order.len();
+        self.order.retain_mut(|&mut (a, ref mut c, b)| {
+            let Some(other) = incoming.relation(a, b) else {
+                return false;
+            };
+            if *c == Cc::Lo && other == Cc::Ls {
+                *c = other;
+                changed = true;
+            }
+            true
+        });
+        changed || count != self.order.len()
     }
 }
 
@@ -324,7 +400,7 @@ pub(super) fn rewrite(body: &Body) -> Option<Body> {
         return None;
     }
     let mut trial = body.clone();
-    let entry = analyze(&mut trial)?;
+    let entry = indexed(&mut trial).or_else(|| analyze(&mut trial, None))?;
     let mut changed = false;
     for (b, input) in trial.blocks.iter_mut().zip(entry) {
         let Some(mut facts) = input else { continue };
@@ -350,10 +426,60 @@ pub(super) fn rewrite(body: &Body) -> Option<Body> {
     changed.then_some(trial)
 }
 
-fn analyze(body: &mut Body) -> Option<Vec<Option<Facts>>> {
+fn indexed(body: &mut Body) -> Option<Vec<Option<Facts>>> {
+    if body.fresh.is_empty() {
+        return None;
+    }
+    let tables = body
+        .fresh
+        .iter()
+        .filter_map(|slot| {
+            Some(Table {
+                base: body.params[slot.pointer]?,
+                length: body.params[slot.length]?,
+                width: slot.width,
+            })
+        })
+        .collect::<Vec<_>>();
+    let order = body.order();
+    let ops = order.iter().flat_map(|&i| &body.blocks[i].ops);
+    if ops.clone().any(|op| match op {
+        Inst::Call(..) => true,
+        Inst::Set(r, _) => tables.iter().any(|t| t.base == *r || t.length == *r),
+        _ => false,
+    }) {
+        return None;
+    }
+    let &table = tables.iter().find(|t| {
+        ops.clone()
+            .any(|op| matches!(*op,Inst::Set(_,Expr::Load(addr,w)) if t.access(addr,w).is_some()))
+    })?;
+    let entry = analyze(body, Some(table))?;
+    for (b, input) in body.blocks.iter().zip(&entry) {
+        let Some(mut facts) = input.clone() else {
+            continue;
+        };
+        for op in &b.ops {
+            if let Inst::Store(addr, width, value) = *op {
+                let owner = tables.iter().find(|t| t.index(&facts, addr, width))?;
+                if owner.base == table.base && !facts.holds(Test(Cc::Lo, value, Var(table.length)))
+                {
+                    return None;
+                }
+            }
+            facts.step(op);
+        }
+    }
+    Some(entry)
+}
+
+fn analyze(body: &mut Body, table: Option<Table>) -> Option<Vec<Option<Facts>>> {
     let live = allocate::discard_unused(body);
     let mut entry = vec![None; body.blocks.len()];
-    let mut initial = Facts::default();
+    let mut initial = Facts {
+        table,
+        ..Facts::default()
+    };
     for (r, bits) in body.params.iter().zip(body.input_bits) {
         if let Some(d) = *r {
             initial.set(d, Range::unsigned(0, u64::MAX >> (64 - bits)));
@@ -379,8 +505,8 @@ fn analyze(body: &mut Body) -> Option<Vec<Option<Facts>>> {
             } else {
                 state.values.retain(|(r, _)| live[target].contains(r));
                 state
-                    .less
-                    .retain(|(a, b)| live[target].contains(a) && live[target].contains(b));
+                    .order
+                    .retain(|(a, _, b)| live[target].contains(a) && live[target].contains(b));
                 entry[target] = Some(state);
                 true
             };

@@ -31,26 +31,35 @@ pub(crate) fn make(source: &crate::specialize::Concrete) -> Result<(Module, Inst
         graphs[id].workers = Some(workers);
         graphs[id].uses_parallel = true;
     }
-    check_workers(&graphs)?;
+    check_workers(&graphs, &memory)?;
     storage_dependencies(&mut graphs)?;
-    Ok((Module { graphs, memory }, instances))
+    let specializations = source.specializations.clone();
+    Ok((
+        Module {
+            graphs,
+            memory,
+            specializations,
+        },
+        instances,
+    ))
 }
 
-fn check_workers(graphs: &[Graph]) -> Result<()> {
+fn check_workers(graphs: &[Graph], memory: &crate::storage::Memory) -> Result<()> {
     let mut pending = vec![];
     for g in graphs {
         if let Some(workers) = g.workers {
             if !g.calls().eq(workers) {
                 return Err("inconsistent parallel worker selection".into());
             }
-            for layout in &g.sig.parameters {
-                if matches!(layout.ty, Type::Record(..))
-                    && layout
-                        .leaves
+            for layout in g.sig.parameters.iter().flat_map(Layout::arguments) {
+                if let Type::Record(id, _) = layout.ty {
+                    if memory.frames[id]
+                        .fields
                         .iter()
-                        .any(|slot| matches!(slot.ty, Type::View(..)))
-                {
-                    return Err("pass a borrowed view directly to a parallel worker".into());
+                        .any(|(_, ty, _)| matches!(ty, Type::View(..)))
+                    {
+                        return Err("pass a borrowed view directly to a parallel worker".into());
+                    }
                 }
             }
             pending.extend(workers);
@@ -62,9 +71,13 @@ fn check_workers(graphs: &[Graph]) -> Result<()> {
             continue;
         }
         let target = &graphs[id];
-        if target.interface.is_some() || target.sig.effects == Effects::Io {
+        if target
+            .interface
+            .as_ref()
+            .is_some_and(|i| i.policy.is_some())
+        {
             return Err(format!(
-                "line {}: parallel workers cannot call external or I/O functions",
+                "line {}: parallel workers cannot call imported proof functions",
                 target.file_line
             ));
         }
@@ -201,6 +214,7 @@ fn emit(
         ));
     }
     let graph = Graph {
+        structure: Structure::default(),
         workers: None,
         uses_parallel: false,
         iterations: Vec::new(),
@@ -313,7 +327,10 @@ fn emit(
         build.scope(&f.body)?;
     }
     if build.at.is_some() {
-        return Err(build.error("missing return"));
+        if f.result != ResultType::Void {
+            return Err(build.error("missing return"));
+        }
+        build.leave(0, Exit::Return(None, None))?;
     }
     build.rights.verify(&build.graph)?;
     Ok(build.graph)
@@ -488,11 +505,18 @@ impl Build<'_, '_> {
         }
         Ok(())
     }
-    fn describe(&self, ty: Type) -> String {
-        if let Type::Record(id, access) = ty {
-            format!("{access:?} {}", self.records[id].name)
-        } else {
-            format!("{ty:?}")
+    fn mismatch(&self, expected: Type, actual: Type) -> String {
+        let describe = |ty| match ty {
+            Type::Record(id, _) if crate::parse::callable::is_function(&self.records[id]) => None,
+            _ => Some(ty.spelling(self.records)),
+        };
+        match (describe(expected), describe(actual)) {
+            (None, None) => "different function signatures".into(),
+            (want, got) => format!(
+                "expected {}, found {}",
+                want.as_deref().unwrap_or("a function value"),
+                got.as_deref().unwrap_or("a function value")
+            ),
         }
     }
     fn member(&self, p: Slot, name: &str) -> Result<Slot> {
@@ -559,7 +583,7 @@ impl Build<'_, '_> {
                 return Ok(v);
             }
         }
-        Err(self.error(format!("expected {to:?}, found {actual:?}")))
+        Err(self.error(self.mismatch(to, actual)))
     }
     fn truth(&mut self, x: &Expr) -> Result<Value> {
         let v = self.eval(x)?;
@@ -645,6 +669,10 @@ impl Build<'_, '_> {
                     .insert(self.at.unwrap(), (*op, dest));
                 let right = self.block();
                 let join = self.block();
+                self.graph
+                    .structure
+                    .joins
+                    .insert(self.at.unwrap(), Some(join));
                 self.close(if or {
                     End::Branch(a, join, right)
                 } else {
@@ -708,6 +736,18 @@ impl Build<'_, '_> {
             return Err(self.error("propagating an error needs a fallible result"));
         }
         match (name, args, q) {
+            ("needs_drop", [], false) if spec.types.len() == 1 => {
+                self.memory.validate(spec.types[0])?;
+                let owns = self.memory.needs_drop(spec.types[0]);
+                Ok(Some(self.raw(
+                    Op::Constant(u64::from(owns)),
+                    Type::Bool,
+                    None,
+                )))
+            }
+            ("needs_drop", _, _) => {
+                Err(self.error("use needs_drop[T]() with one type and no arguments"))
+            }
             ("le_view", _, true) => self.le_view(&spec.types, args).map(Some),
             ("le_view", _, false) => {
                 Err(self.error("use le_view with ? in a fallible function or with match try"))
@@ -767,26 +807,88 @@ impl Build<'_, '_> {
             }
         }
     }
-    fn forwarded_call(&mut self, values: &[Expr]) -> Result<Option<Exit>> {
-        let [Expr {
-            kind: Kind::Call(name, _, args, false),
-            ..
-        }] = values
-        else {
-            return Ok(None);
+    fn fallible_result(&self, name: &str, spec: &Arguments) -> Option<ResultType> {
+        let result = match (name, spec.types.as_slice()) {
+            ("allocate", [t]) => ResultType::Fallible(Type::Buffer(t.element().ok()?)),
+            ("le_view", [Type::Number(u)]) => ResultType::Fallible(Type::View(*u, false)),
+            ("read" | "write", []) => ResultType::Fallible(WORD),
+            ("resize", []) => ResultType::Status,
+            _ => self.instances.signature(self.instances.get(name)?).result,
         };
-        let Some(id) = self.instances.get(name) else {
-            return Ok(None);
+        result.fails().then_some(result)
+    }
+    fn forward(&mut self, expr: &Expr) -> Result<bool> {
+        let Kind::Call(name, spec, args, false) = &expr.kind else {
+            return Ok(false);
         };
-        let result = self.instances.signature(id).result;
-        if !result.fails() || !self.graph.sig.result.fails() {
-            return Ok(None);
-        }
-        if result != self.graph.sig.result {
+        let Some(ty) = self.fallible_result(name, spec) else {
+            return Ok(false);
+        };
+        if ty != self.graph.sig.result {
             return Err(self.error("forwarding a call requires matching fallible results"));
         }
-        let (value, status) = self.fallible_call(id, args)?;
-        Ok(Some(Exit::Return(value, Some(status))))
+        if self.graph.sig.output.is_some() {
+            self.publish(&Expr {
+                line: expr.line,
+                kind: Kind::Call(name.clone(), spec.clone(), args.clone(), true),
+            })?;
+        } else {
+            let (value, status) = if let Some(id) = self.instances.get(name) {
+                self.fallible_call(id, args)?
+            } else {
+                (self.call(name, spec, args, true)?, self.num(0))
+            };
+            self.leave(0, Exit::Return(value, Some(status)))?;
+        }
+        Ok(true)
+    }
+    fn return_values(&mut self, values: &[Expr]) -> Result<()> {
+        let result = self.graph.sig.result;
+        if let [x] = values {
+            if result.fails() && self.forward(x)? {
+                return Ok(());
+            }
+        }
+        if self.graph.sig.output.is_some() {
+            let x = match (result, values) {
+                (ResultType::Value(_), [x]) => x,
+                (
+                    ResultType::Fallible(_),
+                    [x, Expr {
+                        kind: Kind::Number(0, Unit::WORD, _),
+                        ..
+                    }],
+                ) => x,
+                _ => return Err(self.error("return a complete value on success or use fail")),
+            };
+            return self.publish(x);
+        }
+        let pair = match (result, values) {
+            (ResultType::Void, []) => (None, None),
+            (
+                ResultType::Void,
+                [Expr {
+                    kind: Kind::Call(name, spec, args, false),
+                    ..
+                }],
+            ) => {
+                if self.call(name, spec, args, false)?.is_some() {
+                    return Err(self.error("cannot return a value from a function with no result"));
+                }
+                (None, None)
+            }
+            (ResultType::Value(t), [x]) => {
+                let v = self.eval(x)?;
+                (Some(self.fit(v, t)?), None)
+            }
+            (ResultType::Status, [e]) => (None, Some(self.word(e)?)),
+            (ResultType::Fallible(t), [x, e]) => {
+                let v = self.eval(x)?;
+                (Some(self.fit(v, t)?), Some(self.word(e)?))
+            }
+            _ => return Err(self.error("wrong return shape")),
+        };
+        self.leave(0, Exit::Return(pair.0, pair.1))
     }
     fn fallible_call(&mut self, id: usize, args: &[Expr]) -> Result<(Option<Value>, Value)> {
         let inputs = self.actuals(id, args, true, false)?;
@@ -926,12 +1028,12 @@ impl Build<'_, '_> {
         if let Kind::Call(f, _, args, false) = &x.kind {
             if f == "take" {
                 let [item] = args.as_slice() else {
-                    return Err(self.error("take needs an indexed place"));
+                    return Err(self.error("take needs one mutable place"));
                 };
-                let access = self
-                    .indexed(item)?
-                    .ok_or_else(|| self.error("take needs an indexed place"))?;
-                return self.read_element(&access, name, mutable, annotation, true);
+                if let Some(access) = self.indexed(item)? {
+                    return self.read_element(&access, name, mutable, annotation, true);
+                }
+                return self.take_place(item, name, mutable, annotation);
             }
         }
         if self.product_binding(name, mutable, annotation, x)? {
@@ -1092,28 +1194,11 @@ impl Build<'_, '_> {
                 self.push(Op::Assert(ok), None, None);
                 self.failure(code, self.guards.len())?;
             }
-            Action::Return(xs) if self.graph.sig.output.is_some() => self.publish(xs)?,
-            Action::Return(xs) => {
-                if let Some(exit) = self.forwarded_call(xs)? {
-                    return self.leave(0, exit);
-                }
-                let pair = match (self.graph.sig.result, xs.as_slice()) {
-                    (ResultType::Value(t), [x]) => {
-                        let v = self.eval(x)?;
-                        (Some(self.fit(v, t)?), None)
-                    }
-                    (ResultType::Status, [e]) => (None, Some(self.word(e)?)),
-                    (ResultType::Fallible(t), [x, e]) => {
-                        let v = self.eval(x)?;
-                        (Some(self.fit(v, t)?), Some(self.word(e)?))
-                    }
-                    _ => return Err(self.error("wrong return shape")),
-                };
-                self.leave(0, Exit::Return(pair.0, pair.1))?;
-            }
+            Action::Return(xs) => self.return_values(xs)?,
             Action::Block(body) => self.scope(body)?,
             Action::Branch(test, a, b) => {
                 let cond = self.condition(test)?;
+                let split = self.at.unwrap();
                 let yes = self.block();
                 let no = self.block();
                 self.close(End::Branch(cond, yes, no));
@@ -1132,6 +1217,12 @@ impl Build<'_, '_> {
                     }
                     _ => one.or(two),
                 };
+                let join = match (one, two) {
+                    (Some(_), None) => Some(yes),
+                    (None, Some(_)) => Some(no),
+                    _ => next,
+                };
+                self.graph.structure.joins.insert(split, join);
                 self.at = next;
             }
             Action::While(test, body) => {
@@ -1144,6 +1235,10 @@ impl Build<'_, '_> {
                     let entry = self.block();
                     let exit = self.block();
                     let cond = self.condition(test)?;
+                    self.graph
+                        .structure
+                        .joins
+                        .insert(self.at.unwrap(), Some(entry));
                     self.close(End::Branch(cond, entry, exit));
                     self.at = Some(entry);
                     Some(exit)
@@ -1158,6 +1253,7 @@ impl Build<'_, '_> {
                     self.close(End::Jump(head));
                 }
                 self.at = self.loops.pop().unwrap().exit;
+                self.graph.structure.loops.insert(head, self.at);
             }
             Action::For(name, start, end, body) => {
                 self.counted(name, start, end, Counted::Body(body))?;

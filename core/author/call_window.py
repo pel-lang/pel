@@ -4,7 +4,7 @@ import struct
 
 import component
 from author import pipeline, retained, window
-from author.retained_code import Proof, decode, pc
+from author.retained_code import Proof, decode, path_steps, pc
 from author.transfer import decoded, literal, sequence
 from check import linked as placement
 from verify import OUTPUT, Rejected
@@ -18,7 +18,7 @@ def boundary(data):
     if not 0 < len(data) <= 512 or len(data) % 4:
         raise Rejected("expected a caller of at most 128 words")
     if word(data, 0) & 0xffc003ff != 0xd10003ff:
-        raise Rejected("the caller must begin with a stack frame")
+        return None
     ops = {0: decode(word(data, 0))}
     start = 4
     saves = []
@@ -34,7 +34,7 @@ def boundary(data):
         start += 4
     returns = [j for j in range(start, len(data), 4) if word(data, j) == 0xd65f03c0]
     if len(returns) != 1:
-        raise Rejected("expected a single return from the caller")
+        return None
     end = returns[0] - 4 * (1 + len(saves))
     if end <= start or word(data, returns[0] - 4) != word(data, 0) ^ 0x40000000:
         raise Rejected("expected a shared exit restoring the caller frame")
@@ -83,15 +83,18 @@ class Route(pipeline.LinkedSlices):
         return self.caller.name, self.helper.name, self.caller.offset, self.helper.offset
 
     def framed(self):
-        start, end, saved, ops = boundary(self.caller.data)
+        shared = boundary(self.caller.data)
+        if shared is None:
+            return PathRoute.select_path(self)
+        start, end, saved, ops = shared
         if not start <= self.placement["call"] < end:
-            raise Rejected("the call must lie between the saves and restores")
+            return PathRoute.select_path(self)
         if self.span >= 1 << 20 or len(self.caller.data) - start + len(self.helper.data) > 512:
             raise Rejected("expected at most 128 body words within one megabyte")
-        return FramedRoute(self.caller, self.helper, self.placement, start, end, saved, ops)
+        return FramedRoute(self.caller, self.helper, self.placement, start, ops, end, saved)
 
     def propose(self, generated):
-        room, = self.framed().frame[0].args
+        room = self.framed().room
         return replace_stack(generated, 0, room)
 
     def law(self, compiler, text):
@@ -116,18 +119,16 @@ define routed image =
 
         def submit(prover, model, policy, package):
             route = self.framed()
-            if route.frame[0].args != (room,):
+            if route.room != room:
                 raise Rejected("supply the caller's stack size")
-            return route.generate(compiler, text, room, prover, [*model, policy], package)
+            return route.generate(compiler, text, law, room, prover, [*model, policy], package)
 
         return law, submit
 
 
 @dataclass(frozen=True)
-class FramedRoute(Route):
+class AllocatedRoute(Route):
     start: int
-    end: int
-    saved: list
     frame: dict
 
     @property
@@ -135,49 +136,29 @@ class FramedRoute(Route):
         return self.caller.offset + self.start
 
     @property
-    def exit(self):
-        return self.caller.offset + self.end
+    def room(self):
+        return next(op.args[0] for op in self.frame.values() if op.op == "Subsp")
 
-    def generate(self, compiler, text, room, prover, imports, package):
-        bare = replace_stack(text, room, 0)
-        rules, _ = window.typed(compiler, bare, 1)
-        rules = re.sub(r"\basked\b", "admitted", rules)
-        rules = re.sub(r"\bwanted\b", "agreed", rules)
-        spec = window.outcome_rules(rules.split("define available", 1)[0], self.exit, (0,), self.saved)
-        spec += r"define frame_possible = ?r h. asked (\i. T) (\i. T) r h /\ (!i. i < 31 ==> r i < WORD);" + "\n"
-        body = self.caller.data[self.start:]
-        route = f"{self.begin},{self.end-self.start},{len(body)},{self.helper.offset}"
-        regs = ",".join(map(str, self.saved))
-        candidate, pieces = compiler.render(
-            ("candidate.thy", "pieces.txt"), "call-window", body + self.helper.data, bare,
-            OUTPUT, route, regs
-        )
-        if pieces:
-            raise Rejected("the linked body needs a separate lemma")
+    @property
+    def corridor(self):
+        a, b = self.order
+        return f"join {a.label}_body (join padding {b.label}_body)"
+
+    extra = ()
+
+    def generate(self, compiler, text, law, room, prover, imports, package):
         parts = []
 
         def build(name, source, *goal):
             part, _ = prover.build(name, [*imports, *parts], [source], *goal)
             parts.append(part)
 
-        for rule in ("transfer", "retained", "calm/runs", "retained_stack", "join_layout"):
+        for rule in ("transfer", "retained", "calm/runs", "retained_stack", "join_layout", *self.extra):
             build(rule.replace("/", "_"), (pipeline.RULES / f"{rule}.thy").read_bytes())
-        spec += """theorem register_choice: !p x y. x < WORD ==> y < WORD ==> (if p then x else y) < WORD
-proof intro; cases "p" >> simp qed
-"""
-        build("segment", spec.encode() + candidate)
-        build("layout", self.decode().encode())
-        build("middle", self.middle(room, rules, candidate).encode())
-        plain = Frame(self, room, False).section()
-        guarded = Frame(self, room, True).section()
-        build("candidate", (plain + guarded + self.finish(room)).encode(), "checked_route")
+        bodies = self.bodies(compiler, text, law, room, build)
+        build("candidate", (bodies + self.finish(room)).encode(), "checked_route")
         (package / "body.bin").write_bytes(self.image)
         return parts
-
-    @property
-    def corridor(self):
-        a, b = self.order
-        return f"join {a.label}_body (join padding {b.label}_body)"
 
     def decode(self):
         head = sequence([op.term for at, op in self.frame.items() if at < self.start])
@@ -235,6 +216,121 @@ proof
 """
         return result + "qed\n"
 
+
+    def finish(self, room):
+        return rf"""
+theorem certify_gap: !padding. extent padding = {self.gap} ==>
+  direct ({self.corridor}) /\ guarded ({self.corridor})
+proof
+  intro
+  have span "extent ({self.corridor}) = {self.span}" {{ apply corridor_size; assumption }}
+  split
+  {{ unfold [direct_def]; intro
+    apply from_returns {{ assumption }}
+    rewrite [span]
+    apply direct_body {{ assumption }} {{ assumption }} {{ unfold_at h4 [span]; assumption }}
+    apply corridor_installed "padding" >> assumption }}
+  unfold [guarded_def]; intro
+  have input "asked R W r h" {{ assumption }}; unfold_at input [asked_def]
+  apply guarded_inside "{room}" "{self.corridor}" "promises 18 wanted r h" "R" "W" "r" "z" "c" "p" "{pc(self.caller.offset)}" "h" "nf" "vf" "lo" "g" "k"
+    {{ rewrite [span]
+      apply protected_body {{ assumption }} {{ assumption }} {{ unfold_at h4 [span]; assumption }}
+      apply corridor_installed "padding" >> assumption }}
+    {{ intro; apply promised_top "18" "wanted" "r" "h" >> {{ assumption | arith }} }}
+    {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }}
+qed
+
+theorem checked_route: routed packet
+proof
+  unfold [routed_def]
+  split
+  {{ unfold [viable_def]; have exists_ "frame_possible" {{ apply frame_entry }}; unfold_at exists_ [frame_possible_def]; exists "r" "h"; split >> assumption }}
+  exists "caller_body" "helper_body"
+  split {{ apply packet_shape }} split {{ apply caller_body_size }} split {{ apply helper_body_size }}
+  intro; rewrite [chain_join]; apply certify_gap; assumption
+qed
+"""
+
+
+@dataclass(frozen=True)
+class PathRoute(AllocatedRoute):
+    leaf: dict
+    extra = ("foreign", "retained_access")
+
+    @classmethod
+    def select_path(cls, route):
+        if route.span >= 1 << 20 or len(route.caller.data) + len(route.helper.data) > 512:
+            raise Rejected("expected at most 128 body words within one megabyte")
+        caller, helper = route.caller, route.helper
+        try:
+            ops = path_steps(caller.data)
+            leaf = path_steps(helper.data)
+        except ValueError as error:
+            raise Rejected(str(error)) from error
+        frames = [at for at, op in ops.items() if op.op == "Subsp"]
+        if len(frames) != 1 or frames[0] >= route.placement["call"]:
+            raise Rejected("expected one allocation before the linked call")
+        return cls(caller, helper, route.placement, 0, ops, leaf)
+
+    def bodies(self, compiler, text, policy, room, build):
+        area = re.findall(rb"ordinary \(r (\d+)\) \((\d+|r \d+(?: \* [248])?)\) h", policy)
+        slots = {int(i): width.decode() for i, width in area}
+        fixed = (int(size) for size in slots.values() if size.isdecimal())
+        top = room + (max(fixed, default=0) + 15) // 16 * 16
+        definitions = [s.decode() + "_def" for s in re.findall(rb"^define (policy_spec_\w+)", policy, re.M)]
+        caller = sequence([op.term for op in self.frame.values()])
+        helper = sequence([op.term for op in self.leaf.values()])
+        steps = rf"""
+define caller_steps = {caller};
+define leaf_steps = {helper};
+define frame_possible = ?r h. asked (\i. T) (\i. T) r h /\ (!i. i < 31 ==> r i < WORD);
+theorem frame_entry: frame_possible
+proof
+  unfold [frame_possible_def]; exists "(\i. if i = 31 then {top} else 0)" "(\x. 0)"
+  unfold [asked_def, permits_def, ordinary_def, separate_def]
+  simp [WORD_def]; conjs >> {{ intro; {{ arith | {{ have ne "~(i = 31)" {{ arith }}; simp }} }} }}
+qed
+"""
+        build("layout", (steps + self.decode()).encode())
+        plain = PathProof(self, room, slots, definitions, False).section()
+        guarded = PathProof(self, room, slots, definitions, True).section()
+        return plain + guarded
+
+
+@dataclass(frozen=True)
+class FramedRoute(AllocatedRoute):
+    end: int
+    saved: list
+
+    @property
+    def exit(self):
+        return self.caller.offset + self.end
+
+    def bodies(self, compiler, text, policy, room, build):
+        bare = replace_stack(text, room, 0)
+        rules, _ = window.typed(compiler, bare, 1)
+        rules = re.sub(r"\basked\b", "admitted", rules)
+        rules = re.sub(r"\bwanted\b", "agreed", rules)
+        spec = window.outcome_rules(rules.split("define available", 1)[0], self.exit, (0,), self.saved)
+        spec += r"define frame_possible = ?r h. asked (\i. T) (\i. T) r h /\ (!i. i < 31 ==> r i < WORD);" + "\n"
+        body = self.caller.data[self.start:]
+        route = f"{self.begin},{self.end-self.start},{len(body)},{self.helper.offset}"
+        regs = ",".join(map(str, self.saved))
+        candidate, pieces = compiler.render(
+            ("candidate.thy", "pieces.txt"), "call-window", body + self.helper.data, bare,
+            OUTPUT, route, regs
+        )
+        if pieces:
+            raise Rejected("the linked body needs a separate lemma")
+        spec += """theorem register_choice: !p x y. x < WORD ==> y < WORD ==> (if p then x else y) < WORD
+proof intro; cases "p" >> simp qed
+"""
+        build("segment", spec.encode() + candidate)
+        build("layout", self.decode().encode())
+        build("middle", self.middle(room, rules, candidate).encode())
+        plain = Frame(self, room, False).section()
+        guarded = Frame(self, room, True).section()
+        return plain + guarded
 
     def middle(self, room, rules, candidate):
         base = f"DIFF (r 31) {room}"
@@ -322,41 +418,6 @@ qed
 """
 
 
-    def finish(self, room):
-        return rf"""
-theorem certify_gap: !padding. extent padding = {self.gap} ==>
-  direct ({self.corridor}) /\ guarded ({self.corridor})
-proof
-  intro
-  have span "extent ({self.corridor}) = {self.span}" {{ apply corridor_size; assumption }}
-  split
-  {{ unfold [direct_def]; intro
-    apply from_returns {{ assumption }}
-    rewrite [span]
-    apply direct_body {{ assumption }} {{ assumption }} {{ unfold_at h4 [span]; assumption }}
-    apply corridor_installed "padding" >> assumption }}
-  unfold [guarded_def]; intro
-  have input "asked R W r h" {{ assumption }}; unfold_at input [asked_def]
-  apply guarded_inside "{room}" "{self.corridor}" "promises 18 wanted r h" "R" "W" "r" "z" "c" "p" "{pc(self.caller.offset)}" "h" "nf" "vf" "lo" "g" "k"
-    {{ rewrite [span]
-      apply protected_body {{ assumption }} {{ assumption }} {{ unfold_at h4 [span]; assumption }}
-      apply corridor_installed "padding" >> assumption }}
-    {{ intro; apply promised_top "18" "wanted" "r" "h" >> {{ assumption | arith }} }}
-    {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }}
-qed
-
-theorem checked_route: routed packet
-proof
-  unfold [routed_def]
-  split
-  {{ unfold [viable_def]; have exists_ "frame_possible" {{ apply frame_entry }}; unfold_at exists_ [frame_possible_def]; exists "r" "h"; split >> assumption }}
-  exists "caller_body" "helper_body"
-  split {{ apply packet_shape }} split {{ apply caller_body_size }} split {{ apply helper_body_size }}
-  intro; rewrite [chain_join]; apply certify_gap; assumption
-qed
-"""
-
-
 def replace_stack(text, old, new):
     label = str(old).encode()
     result, n = re.subn(rb"(?m)^([ \t]*stack[ \t]+)" + label + rb"$", rb"\g<1>" + str(new).encode(), text)
@@ -371,8 +432,6 @@ class Frame(Proof):
         super().__init__(route.caller.data, route.caller.offset, room, "promises 18 wanted", frame=ops)
         self.route = route
         self.protected = protected
-        if protected:
-            self.store = "m"
 
     def section(self):
         relation = "returns f R W"
@@ -422,3 +481,62 @@ proof
                  + restores + f'have eq_ "q i = (UPDATE r 31 ({self.b})) i" {{ apply saved_ >> {{ assumption | arith }} }}; '
                  + 'simp [put_apply, eq_] } } }')
         self.add("assumption")
+
+
+class PathProof(Proof):
+    def __init__(self, route, room, slots, definitions, protected):
+        caller, helper = route.caller.offset, route.helper.offset
+        ops = {caller + at: op for at, op in route.frame.items()}
+        ops.update({helper + at: op for at, op in route.leaf.items()})
+        super().__init__(route.caller.data, caller, room, "promises 18 wanted", helper, frame=ops)
+        self.protected = protected
+        self.slots = slots
+        self.span = route.span
+        self.definitions = ", ".join(["wanted_def", *definitions])
+
+    def section(self):
+        return super().section(span=self.span)
+
+    def wanted(self):
+        self.add(f'unfold [{self.definitions}]; exists "h"; split {{ assumption }}')
+        self.add("simp; conjs >> { arith | { intro; { arith | { ifs >> arith } } } | { ifs >> arith } }")
+
+    def load(self, pos, i):
+        if i.op == "Ldst":
+            size, _, t, n, _, off = i.args
+            targets, k = [t], 1 << size
+        elif i.op == "Ldp":
+            _, _, t, u, n, _, off = i.args
+            targets, k = [t, u], 8
+        else:
+            raise Rejected(f"expected a fixed field at byte {pos}")
+        base = self.word[n]
+        slot = next((k for r, k in self.slots.items() if base == f"r {r}"), None)
+        if slot is None or 31 in targets or len(set(targets)) != len(targets):
+            raise Rejected(f"expected an input field at byte {pos}")
+        if slot.isdecimal() and off + k * len(targets) > int(slot):
+            raise Rejected(f"read beyond input at byte {pos}")
+        slot = f"({slot})"
+        self.framed()
+        self.add(f'have limit{pos} "{base} + {slot} < WORD" {{ have area "ordinary ({base}) {slot} h" {{ assumption }}; unfold_at area [ordinary_def]; assumption }}')
+        for idx, reg in enumerate(targets):
+            at = off + k * idx
+            self.add(f'have cell{pos}_{idx} "load {k} ({self.store}) ({base} + {at}) = load {k} h ({base} + {at}) /\\ load {k} h ({base} + {at}) < WORD"')
+            self.add(f'  {{ apply field_word "{base}" "{slot}" "{self.b}" "{self.room}" >> {{ assumption | arith | {{ note sizes read_limits; arith }} }} }}')
+            self.add(f"simp_at cell{pos}_{idx}")
+            self.word[reg] = f"load {k} h ({base} + {at})" if at else f"load {k} h ({base})"
+        if i.op == "Ldp":
+            self.add(f'apply step_pair_load_near "2" "8" "{t}" "{u}" "{n}" "{off}" "{base}" "{base} + {off}" "{self.word[t]}" "{self.word[u]}" "p + {pos + 4}"')
+            self.add("  { assumption } { simp [put_apply] } { arith } { simp } { apply wadd_small >> arith } { arith }")
+        else:
+            self.add(f'apply step_load_near "{size}" "1" "{k}" "{t}" "{n}" "{off}" "{base}" "{base} + {off}" "{self.word[t]}" "p + {pos + 4}"')
+            self.add("  { assumption } { simp [put_apply] } { arith } { simp [pow2_num] } { apply wadd_small >> arith } { arith }")
+        permission = "R"
+        if self.protected and self.word[31] != self.b:
+            top = "r 31" if self.store == "h" else f"{self.b} + {self.room}"
+            permission = f"off_stack R ({self.b}) ({top})"
+        self.add(f'  {{ apply narrow_read "{permission}" "{base}" "{slot}" {{ {{ assumption | {{ apply field_permits "{base}" "{slot}" "{self.b}" "{self.room}" >> {{ assumption | arith }} }} }} }} {{ arith }} }}')
+        self.add("  { arith } { arith } { simp [aldv_def] } { arith }")
+        if i.op == "Ldp":
+            self.add("  { simp [aldv_def, add_assoc] } { arith }")
+        self.add("  { assumption }")

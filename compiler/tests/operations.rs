@@ -285,3 +285,81 @@ fn recovery_and_byte_field_edits_are_compositional() {
         }
     }
 }
+
+#[test]
+fn function_arguments_can_specialize_to_loans() {
+    let loans = "
+        struct Row { index:usize, data:Buffer[u8] }
+        fn apply[T, op:fn(T)->usize](x:T)->usize { return op(x); }
+        fn pass[T](x:T)->usize { return x.index; }
+        fn bump(x:&mut Row)->usize { x.index=x.index+1; return x.index; }
+        fn size(x:&mut Buffer[u8])->usize { return x.len(); }
+        fn both[T](x:T, y:T)->usize { return x.index + y.index; }
+        fn run(x:&mut Row)->usize {
+            let first=apply[&Row, fn pass[&Row]](x);
+            let second=apply[&mut Row, fn bump](x);
+            let n=apply[&mut Buffer[u8], fn size](x.data);
+            return first+second+n+both[&Row](x,x);
+        }";
+    let module = build(loans).unwrap();
+    for suffix in ["ref.Row", "unique.Row", "edit.8"] {
+        assert!(module
+            .graphs
+            .iter()
+            .any(|g| g.symbol().contains(&format!(".apply.{suffix}."))));
+    }
+    for (before, after, why) in [
+        (
+            "both[&Row](x,x)",
+            "both[&mut Row](x,x)",
+            "conflicting arguments",
+        ),
+        (
+            "apply[&mut Row, fn bump]",
+            "apply[&Row, fn bump]",
+            "incompatible input",
+        ),
+        (
+            "fn run(x:&mut Row)",
+            "fn run(x:&Row)",
+            "expected &mut Row, found &Row",
+        ),
+        (
+            "fn size(x:&mut Buffer[u8])",
+            "fn size(x:&[u8])",
+            "incompatible input",
+        ),
+    ] {
+        reject(&loans.replace(before, after), why);
+    }
+}
+
+#[test]
+fn nominal_loans_stay_out_of_stored_values_and_result_positions() {
+    let head = "struct Row { index:usize } struct Box[T] { row:T }";
+    for (body, why) in [
+        ("fn f(x:Box[&Row])->usize {return 0;}", "generic arguments"),
+        (
+            "fn keep[T](x:T)->usize {let b=Box[T]{row:x};return 1;}
+          fn f(x:&Row)->usize {return keep[&Row](x);}",
+            "generic arguments",
+        ),
+        (
+            "fn keep[T](x:T)->usize {let b=Box[T]{row:x};return 1;}
+          fn f(x:&mut Buffer[u8])->usize {return keep[&mut Buffer[u8]](x);}",
+            "generic arguments",
+        ),
+        (
+            "fn keep[T](x:T)->T{return x;}
+          fn f(x:&Row)->usize {let y=keep[&Row](x);return 0;}",
+            "return storage",
+        ),
+        (
+            "fn keep[T](x:T)->T{return x;}
+          fn f(x:&mut Buffer[u8])->usize {let y=keep[&mut Buffer[u8]](x);return 0;}",
+            "return storage",
+        ),
+    ] {
+        reject(&format!("{head} {body}"), why);
+    }
+}

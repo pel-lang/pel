@@ -20,6 +20,7 @@ pub(super) enum Kind {
 #[derive(Clone, Debug)]
 pub(super) struct Member {
     pub implementation: bool,
+    pub generic: bool,
     pub name: String,
     pub role: Role,
     pub public: bool,
@@ -225,6 +226,7 @@ impl<'a> Scan<'a> {
         };
         let label = self.offset(self.at);
         let name = self.name()?;
+        let generic = role == Role::Function && self.word() == "[";
         if implementation && self.word() != "{" {
             return Err(self.bad());
         }
@@ -240,6 +242,7 @@ impl<'a> Scan<'a> {
             }
             return Ok(Member {
                 implementation,
+                generic,
                 name,
                 role,
                 public,
@@ -279,6 +282,7 @@ impl<'a> Scan<'a> {
         }
         Ok(Member {
             implementation,
+            generic,
             name,
             role,
             public,
@@ -462,6 +466,7 @@ impl Document {
         let name = crate::contracts::import(text)?.name;
         let member = Member {
             implementation: false,
+            generic: false,
             name: name.clone(),
             role: Role::Function,
             public: true,

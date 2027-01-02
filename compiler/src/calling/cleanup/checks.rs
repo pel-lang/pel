@@ -91,7 +91,7 @@ fn inspect(module: &Module, index: usize, abi: Abi) -> (usize, usize, usize) {
                 actual.clear();
             }
             match &s.op {
-                Op::New(p) | Op::Adopt(p) => live.push(*p),
+                Op::New(p) | Op::Adopt(p) | Op::Take(_, p) => live.push(*p),
                 Op::Move(p, q) => {
                     live.retain(|x| x != p);
                     live.push(*q);

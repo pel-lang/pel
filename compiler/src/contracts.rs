@@ -745,7 +745,7 @@ pub fn exact_result(g: &Graph, stack: u64) -> Result<String> {
 pub fn program_page(m: &Module, id: usize, stack: u64) -> Result<String> {
     let g = m.graphs.get(id).ok_or("unknown function")?;
     if g.sig.public && exact::predicate::eligible(g) {
-        return exact::predicate::derive(m, g, g.symbol(), crate::calling::Abi::Fields, stack)
+        return exact::predicate::derive(m, g, g.symbol(), crate::calling::Abi::Fields, stack, &[])
             .map_err(str::to_owned);
     }
     render_page(g, g.symbol(), stack, true, &m.graphs)
@@ -771,16 +771,33 @@ pub fn entry_with_abi(
     exact: bool,
     abi: crate::calling::Abi,
 ) -> Result<String> {
+    entry_proposal(m, id, symbol, exact, abi, &[])
+}
+
+pub fn entry_proposal(
+    m: &Module,
+    id: usize,
+    symbol: &str,
+    exact: bool,
+    abi: crate::calling::Abi,
+    fixed: &[String],
+) -> Result<String> {
     let g = m.graphs.get(id).ok_or("unknown function")?;
     let worker = g.sig.public && g.contract.selected.is_none() && symbol == g.body_symbol();
     if symbol != g.symbol() && !worker && !local_symbol(g, symbol, exact) {
         return Err("unexpected contract symbol".into());
     }
+    if !fixed.is_empty() {
+        if !exact || !exact::predicate::eligible(g) {
+            return Err("--specialize needs a predicate with unsigned inputs".into());
+        }
+        return exact::predicate::derive(m, g, symbol, abi, 0, fixed).map_err(str::to_owned);
+    }
     if exact && g.record_signature() {
         return exact::boundary::derive(m, g, symbol, abi).map_err(str::to_owned);
     }
     if exact && exact::predicate::eligible(g) {
-        return exact::predicate::derive(m, g, symbol, abi, 0).map_err(str::to_owned);
+        return exact::predicate::derive(m, g, symbol, abi, 0, &[]).map_err(str::to_owned);
     }
     render_page(g, symbol, 0, exact, &m.graphs)
 }

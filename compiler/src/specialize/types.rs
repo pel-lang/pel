@@ -22,7 +22,23 @@ pub(super) enum Ty {
 pub(super) const WORD: Ty = Ty::Number(Unit::WORD);
 
 impl Ty {
+    pub fn scalar_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Number(unit) => unit.scalar_name(),
+            Self::Bool => Some("bool"),
+            _ => None,
+        }
+    }
+
     pub fn wrap(self, shell: Shell) -> Self {
+        if let (Self::Layer(Shell::Buffer, element), Shell::Borrow(mode)) = (&self, shell) {
+            let access = if mode == Mode::Unique {
+                Shell::Edit
+            } else {
+                Shell::View(false)
+            };
+            return Self::Layer(access, Arc::clone(element));
+        }
         Self::Layer(shell, Arc::new(self))
     }
 
@@ -53,6 +69,7 @@ impl Ty {
             Type::Record(i, Mode::Owned) => unit(Unit::row(i)),
             Type::Record(i, m) => unit(Unit::row(i)).wrap(Shell::Borrow(m)),
             Type::Borrow(i, m) => unit(Unit::param(i)).wrap(Shell::Borrow(m)),
+            Type::ScalarRef(u, m) => unit(u).wrap(Shell::Borrow(m)),
             Type::Buffer(u) => unit(u).wrap(Shell::Buffer),
             Type::View(u, m) => unit(u).wrap(Shell::View(m)),
             Type::Edit(u) => unit(u).wrap(Shell::Edit),
@@ -219,11 +236,11 @@ impl Declarations {
             if f.name == "main"
                 && (f.generic()
                     || !f.inputs.is_empty()
-                    || f.result != ResultType::Status
+                    || !matches!(f.result, ResultType::Void | ResultType::Status)
                     || !matches!(f.specification, Specification::Inline))
             {
                 return Err(format!(
-                    "line {}: program entry must be 'fn main() -> error' with optional effects",
+                    "line {}: program entry must be 'fn main()' or 'fn main() -> error' with optional effects",
                     f.line
                 ));
             }

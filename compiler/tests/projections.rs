@@ -41,7 +41,7 @@ fn main() -> error with alloc {
 }
 "#;
 
-const HOST: &str = r#"
+const ABI: &str = r#"
 #include <assert.h>
 #include <string.h>
 typedef struct {
@@ -55,7 +55,9 @@ typedef struct {
 typedef struct { W value, status; } Result;
 Result apply(const Reading *, W, Reading *, W, W);
 W group(W, W);
+"#;
 
+const HOST: &str = r#"
 int main(void) {
     assert(sizeof(Reading) == 24);
     assert(group(65535, 252) == 3);
@@ -85,6 +87,25 @@ int main(void) {
 }
 "#;
 
+const CHECKED: &str = r#"
+int main(void) {
+    Reading rows[] = {
+        {.sequence=1, .channel=65535, .verified=1, .lane=127},
+        {.sequence=2, .channel=128, .verified=0, .lane=128},
+    };
+    Reading out;
+    Result r = apply(rows, 2, &out, 1, 0);
+    assert(r.status == 0 && r.value == 1);
+    assert(!memcmp(&out, rows, sizeof out));
+    rows[1].verified = 1;
+    r = apply(rows, 2, &out, 0, 0);
+    assert(r.status == 73 && r.value == 0);
+    signal(SIGTRAP, trapped);
+    apply(rows, 2, &out, 1, 0);
+    return 1;
+}
+"#;
+
 fn options() -> arm64::Options<'static> {
     arm64::Options {
         entry: Some("main"),
@@ -102,6 +123,15 @@ fn selected(image: &Object) -> bool {
         .any(|f| f.name == "pel_local.selected")
 }
 
+fn retained_group(image: &Object, compiled: &arm64::Emitted, checked: bool) {
+    assert_eq!(compiled.inlined, ["pel_local.selected".to_owned()].into());
+    assert!(!compiled.direct.contains_key("pel_local.selected"));
+    assert_eq!(compiled.direct["group"], 1);
+    assert!(!selected(image));
+    support::function(image, "pel_local.collect", false, &["group"]);
+    support::function(image, "group", checked, &[]);
+}
+
 #[test]
 fn selected_fields_preserve_partial_output_and_short_circuiting() {
     let m = build(READINGS).unwrap();
@@ -109,7 +139,10 @@ fn selected_fields_preserve_partial_output_and_short_circuiting() {
     let plain = arm64::compile_without_search(&m, &options).unwrap();
     let fast = arm64::compile(&m, &options).unwrap();
     assert!(selected(&plain));
+    support::function(&plain, "pel_local.collect", false, &["pel_local.selected"]);
+    support::function(&plain, "pel_local.selected", false, &["group"]);
     assert!(!selected(&fast));
+    support::function(&fast, "pel_local.collect", false, &[]);
     assert!(fast.text.len() < plain.text.len());
     let compiled = arm64::program(&m, &options, false).unwrap();
     assert!(compiled.inlined.contains("group"));
@@ -120,12 +153,21 @@ fn selected_fields_preserve_partial_output_and_short_circuiting() {
         ..options
     };
     let direct = arm64::program(&m, &kept, false).unwrap();
-    assert!(direct.inlined.is_empty());
-    assert_eq!(direct.direct["group"], 1);
+    let retained = arm64::compile(&m, &kept).unwrap();
+    retained_group(&retained, &direct, false);
+    let both = arm64::Options {
+        keep_calls: &["pel_local.selected".to_owned(), "group".to_owned()],
+        ..options
+    };
+    let separate = arm64::program(&m, &both, false).unwrap();
+    assert!(separate.inlined.is_empty());
+    assert_eq!(separate.direct["pel_local.selected"], 1);
+    assert_eq!(separate.direct["group"], 1);
     let mut code = arm64::Cache::default();
     for (o, expect) in [
         (&options, &compiled),
         (&kept, &direct),
+        (&both, &separate),
         (&options, &compiled),
     ] {
         let output = code.emit(&m, o).unwrap();
@@ -137,8 +179,8 @@ fn selected_fields_preserve_partial_output_and_short_circuiting() {
     assert!(ordinary.inlined.is_empty());
     assert_eq!(ordinary.direct["group"], 1);
     support::function(&fast, "group", false, &[]);
-    for image in [plain, fast] {
-        run(image, HOST);
+    for image in [plain, fast, retained] {
+        run(image, &format!("{ABI}{HOST}"));
     }
 }
 
@@ -154,15 +196,23 @@ fn run(mut image: Object, driver: &str) {
 
 #[test]
 fn public_checks_and_narrow_inputs_stay_at_the_boundary() {
-    for source in [
-        READINGS.replace("group(channel: usize", "group(channel: u16"),
-        READINGS.replace("-> usize {", "-> usize requires lane <= 127 {"),
+    for (source, checked, driver) in [
+        (
+            READINGS.replace("group(channel: usize", "group(channel: u16"),
+            false,
+            HOST,
+        ),
+        (
+            READINGS.replace("-> usize {", "-> usize requires lane <= 127 {"),
+            true,
+            CHECKED,
+        ),
     ] {
         let m = build(&source).unwrap();
-        assert!(selected(&arm64::compile(&m, &options()).unwrap()));
+        let image = arm64::compile(&m, &options()).unwrap();
         let compiled = arm64::program(&m, &options(), false).unwrap();
-        assert!(!compiled.inlined.contains("group"));
-        assert_eq!(compiled.direct["group"], 1);
+        retained_group(&image, &compiled, checked);
+        run(image, &format!("{ABI}{driver}"));
     }
 }
 

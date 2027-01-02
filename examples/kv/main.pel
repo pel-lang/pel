@@ -1,11 +1,15 @@
-use byte_map: get;
-use digits: format_uint;
+use byte_map: byte_map, get;
+use digits: format_uint, parse_uint;
+use priority: PriorityQueue, priority_queue, length as scheduled, set_priority, discard, first_priority, pop_first;
+use time: deadline_ms;
 use io: write_all;
 use process: argument, argument_count;
-use resp: MAX_FRAME, MAX_KEY, OVERSIZE, Request, request, verb, text, bulk;
+use resp: MAX_FRAME, MAX_KEY, OVERSIZE, Request, request, verb, text, bulk, compact;
 use snapshot: Store, DATABASE_FULL, INVALID_SNAPSHOT, open_store, update;
-use tcp: Server, Ready, serve_ipv4, server_port, peer_slot, accept_ready,
-    set_interest, wait_ready, receive_ready, send_ready, retire, WOULD_BLOCK;
+use ring: Ring, ring, length, push_back, pop_front;
+use tcp: Server, Ready, Peer, Stream, local_pair, wait_with, shutdown_write, write_stream, serve_ipv4, server_port, peer_slot, accept_ready,
+    set_interest, wait_ready, receive_ready, send_ready, retire, WOULD_BLOCK,
+    wait_until, wait_with_until, peer_hash, peer_equal;
 
 const CLIENTS: usize = 16;
 
@@ -19,9 +23,23 @@ struct Session {
     closing: bool,
 }
 
-fn execute(
-    out: &mut [u8], store: &mut Store, path: &[u8], data: &[u8], frame: Request
-) -> (usize, error) with io {
+struct Change[S] {
+    peer: Peer[S],
+    frame: Request,
+}
+
+struct Clients[S] {
+    sessions: Buffer[Session],
+    changes: Ring[Change[S]],
+    idle_ms: usize,
+    timers: PriorityQueue[Peer[S]],
+}
+
+enum Activity { progress, queued, closed }
+
+fn reply(
+    out: &mut [u8], store: &Store, data: &[u8], frame: Request
+) -> (usize, error) {
     let command = data[frame.command.start..frame.command.end];
     let key = data[frame.key.start..frame.key.end];
     if verb(command, "ping") && frame.count <= 2 {
@@ -40,8 +58,15 @@ fn execute(
         if hit.len() == 0 { return text(out, "$-1\r\n"); }
         return bulk(out, hit[0]);
     }
+    return (0, 0);
+}
+
+fn save(out: &mut [u8], store: &Store, path: &[u8], next: &mut Store,
+        data: &[u8], frame: &Request) -> (usize, error) with io {
+    let key = data[frame.key.start..frame.key.end];
+    let set = frame.count == 3;
     let value = data[frame.value.start..frame.value.end];
-    match try update(store, path, key, value, erase) {
+    match try update(store, next, path, key, value, !set) {
         ok(changed) {
             if set { return text(out, "+OK\r\n"); }
             if changed { return text(out, ":1\r\n"); }
@@ -60,20 +85,24 @@ fn reject(client: &mut Session, message: &[u8]) -> error {
     return 0;
 }
 
-fn prepare(client: &mut Session, store: &mut Store, path: &[u8]) -> error with io {
+fn prepare[S](client: &mut Session, store: &Store, queue: &mut Ring[Change[S]],
+              peer: Peer[S]) -> (bool, error) with alloc {
     let data = client.input[client.first..client.end];
     match try request(data) {
         ok(frame) {
             if frame.end != 0 {
-                client.reply_end = execute(client.output, store, path, data, frame)?;
+                client.reply_end = reply(client.output, store, data, frame)?;
+                if client.reply_end == 0 {
+                    push_back(queue, Change[S] { peer: peer, frame: frame })?;
+                    return (true, 0);
+                }
                 client.first = client.first + frame.end;
             } else if data.len() == MAX_FRAME {
                 reject(client, "-ERR request too large\r\n")?;
             } else if client.first != 0 {
                 let remaining = data.len();
-                for i in 0..remaining { client.input[i] = client.input[client.first + i]; }
+                client.end = compact(client.input, client.first, remaining);
                 client.first = 0;
-                client.end = remaining;
             }
         }
         error(code) {
@@ -81,32 +110,35 @@ fn prepare(client: &mut Session, store: &mut Store, path: &[u8]) -> error with i
             else { reject(client, "-ERR protocol error\r\n")?; }
         }
     }
-    return 0;
+    return (false, 0);
 }
 
 fn serve[S](
-    server: &mut Server[S], event: &Ready[S], client: &mut Session,
-    store: &mut Store, path: &[u8]
-) -> (bool, error) with io {
+    server: &mut Server[S], event: Ready[S], client: &mut Session,
+    store: &Store, queue: &mut Ring[Change[S]]
+) -> (Activity, error) with io {
     if event.writable {
         let n = send_ready(server, event.peer, client.output[client.sent..client.reply_end])?;
         client.sent = client.sent + n;
-        if client.sent < client.reply_end { return (true, 0); }
-        if client.closing { return (false, 0); }
+        if client.sent < client.reply_end { return (Activity::progress, 0); }
+        if client.closing { return (Activity::closed, 0); }
         client.sent = 0;
         client.reply_end = 0;
     } else {
         let n = receive_ready(server, event.peer, client.input[client.end..])?;
         if n == 0 {
-            if client.end == 0 { return (false, 0); }
+            if client.end == 0 { return (Activity::closed, 0); }
             reject(client, "-ERR incomplete request\r\n")?;
         }
         client.end = client.end + n;
     }
-    if !client.closing { prepare(client, store, path)?; }
+    if !client.closing && prepare(client, store, queue, event.peer)? {
+        set_interest(server, event.peer, false, false)?;
+        return (Activity::queued, 0);
+    }
     let writing = client.reply_end != 0;
     set_interest(server, event.peer, !writing, writing)?;
-    return (true, 0);
+    return (Activity::progress, 0);
 }
 
 fn session() -> (Session, error) with alloc {
@@ -116,49 +148,174 @@ fn session() -> (Session, error) with alloc {
     }, 0);
 }
 
-fn admit[S](server: &mut Server[S], sessions: &mut [Session]) -> error with io {
-    let peer = accept_ready(server)?;
-    match try session() {
-        ok(client) { sessions[peer_slot(peer)] = move(client); }
-        error(unavailable) { retire(server, peer)?; }
-    }
+fn renew[S](clients: &mut Clients[S], peer: Peer[S]) -> error with io {
+    if clients.idle_ms == 0 { return 0; }
+    let stop = deadline_ms(clients.idle_ms)?;
+    return set_priority(clients.timers, peer, stop);
+}
+
+fn release[S](server: &mut Server[S], clients: &mut Clients[S], peer: Peer[S]) -> error with io {
+    retire(server, peer)?;
+    let released = take(clients.sessions[peer_slot(peer)]);
     return 0;
 }
 
-fn run(path: &[u8]) -> error with io {
+fn expire[S](server: &mut Server[S], clients: &mut Clients[S]) -> error with io {
+    let peer = pop_first(clients.timers)?;
+    return release(server, clients, peer);
+}
+
+fn admit[S](server: &mut Server[S], clients: &mut Clients[S]) -> error with io {
+    let peer = accept_ready(server)?;
+    match try session() {
+        ok(client) {
+            clients.sessions[peer_slot(peer)] = move(client);
+            return renew(clients, peer);
+        }
+        error(unavailable) { return retire(server, peer); }
+    }
+}
+
+fn dispatch[S](server: &mut Server[S], clients: &mut Clients[S],
+               store: &Store, event: Ready[S]) -> error with io {
+    if event.listener {
+        match try admit(server, clients) {
+            ok {}
+            error(code) { if code != WOULD_BLOCK { return code; } }
+        }
+        return 0;
+    }
+    let slot = peer_slot(event.peer);
+    match try serve(server, event, clients.sessions[slot], store, clients.changes) {
+        ok(state) {
+            match state {
+                progress { return renew(clients, event.peer); }
+                queued { return discard(clients.timers, event.peer); }
+                closed {}
+            }
+        }
+        error(code) { if code == WOULD_BLOCK { return 0; } }
+    }
+    discard(clients.timers, event.peer)?;
+    return release(server, clients, event.peer);
+}
+
+fn pump[S](server: &mut Server[S], clients: &mut Clients[S], store: &Store,
+           wake: &Stream) -> error with io {
+    while true {
+        if scheduled(clients.timers) == 0 {
+            let ready = wait_with(server, wake)?;
+            if ready.interrupted { return 0; }
+            dispatch(server, clients, store, ready)?;
+        } else {
+            let stop = first_priority(clients.timers)?;
+            let answer = wait_with_until(server, wake, stop)?;
+            match answer {
+                expired { expire(server, clients)?; }
+                event(ready) {
+                    if ready.interrupted { return 0; }
+                    dispatch(server, clients, store, ready)?;
+                }
+            }
+        }
+    }
+}
+
+fn persist(client: &mut Session, frame: &Request, path: &[u8],
+           store: &Store, next: &mut Store, wake: &mut Stream) -> error with io {
+    let data = client.input[client.first..client.end];
+    let mut status = 0;
+    match try save(client.output, store, path, next, data, frame) {
+        ok(n) { client.reply_end = n; }
+        error(code) { status = code; }
+    }
+    match try shutdown_write(wake) {
+        ok {}
+        error(code) { write_stream(wake, "x")?; }
+    }
+    return status;
+}
+
+fn publish[S](server: &mut Server[S], clients: &mut Clients[S], store: &Store,
+              next: &mut Store, client: &mut Session, frame: &Request, path: &[u8]) -> error with io {
+    using link = local_pair()?;
+    return parallel(
+        persist(client, frame, path, store, next, link.first),
+        pump(server, clients, store, link.second)
+    );
+}
+
+fn commit[S](server: &mut Server[S], clients: &mut Clients[S], store: &Store,
+             next: &mut Store, path: &[u8]) -> error with io {
+    let change = pop_front(clients.changes)?;
+    let slot = peer_slot(change.peer);
+    let mut client = take(clients.sessions[slot]);
+    match try publish(server, clients, store, next, client, change.frame, path) {
+        ok {}
+        error(code) {
+            if client.reply_end != 0 || next.bytes != 0 { return code; }
+            client.reply_end = text(client.output, "-ERR snapshot failed\r\n")?;
+        }
+    }
+    client.first = client.first + change.frame.end;
+    clients.sessions[slot] = move(client);
+    set_interest(server, change.peer, false, true)?;
+    return renew(clients, change.peer);
+}
+
+fn run(path: &[u8], idle_ms: usize) -> error with io {
     let mut store = open_store(path)?;
-    let mut sessions = allocate[Session](CLIENTS)?;
+    let mut next = Store { entries: byte_map[Buffer[u8]]()?, bytes: 0 };
     using server = brand App in serve_ipv4(0x7f000001, 0, CLIENTS, CLIENTS)?;
+    let mut clients = Clients[App] {
+        sessions: allocate[Session](CLIENTS)?,
+        changes: ring[Change[App]](CLIENTS)?,
+        idle_ms: idle_ms,
+        timers: priority_queue[Peer[App]](fn peer_hash[App], fn peer_equal[App])?,
+    };
     let mut port = local_array[u8](6);
     let n = format_uint(port, server_port(server)?, 10)?;
     port[n] = 10;
     write_all(1, port[..n + 1])?;
     while true {
-        let event = wait_ready(server)?;
-        if event.listener {
-            match try admit(server, sessions) {
-                ok {}
-                error(code) { if code != WOULD_BLOCK { return code; } }
+        if length(clients.changes) != 0 {
+            commit(server, clients, store, next, path)?;
+            if next.bytes != 0 { store = take(next); }
+        } else if scheduled(clients.timers) == 0 {
+            let ready = wait_ready(server)?;
+            dispatch(server, clients, store, ready)?;
+        } else {
+            let stop = first_priority(clients.timers)?;
+            let answer = wait_until(server, stop)?;
+            match answer {
+                expired { expire(server, clients)?; }
+                event(ready) { dispatch(server, clients, store, ready)?; }
             }
-            continue;
         }
-        let slot = peer_slot(event.peer);
-        match try serve(server, event, sessions[slot], store, path) {
-            ok(active) { if active { continue; } }
-            error(code) { if code == WOULD_BLOCK { continue; } }
-        }
-        retire(server, event.peer)?;
-        let released = take(sessions[slot]);
     }
 }
 
+fn idle_limit() -> (usize, error) with io {
+    let count = argument_count();
+    if count == 1 { return (0, 0); }
+    if count != 2 { fail 22; }
+    let arg = argument(1)?;
+    let delay = parse_uint(arg, 10)?;
+    if delay == 0 || delay > 4294967295 { fail 22; }
+    return (delay, 0);
+}
+
 fn main() -> error with io {
-    if argument_count() != 1 {
-        write_all(2, "usage: kv SNAPSHOT\n")?;
-        return 22;
+    let mut idle_ms = 0;
+    match try idle_limit() {
+        ok(limit) { idle_ms = limit; }
+        error(code) {
+            write_all(2, "usage: kv SNAPSHOT [IDLE_MS]\n")?;
+            return code;
+        }
     }
     let path = argument(0)?;
-    match try run(path) {
+    match try run(path, idle_ms) {
         ok { return 0; }
         error(code) {
             if code == INVALID_SNAPSHOT {

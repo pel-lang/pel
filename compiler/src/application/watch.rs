@@ -23,6 +23,7 @@ struct Build {
     folder: PathBuf,
     imports: Vec<String>,
     claims: Vec<(String, bool)>,
+    specialized: Vec<String>,
     chain: Option<(String, String)>,
     hosts: Vec<PathBuf>,
 }
@@ -102,7 +103,7 @@ impl Program {
                 };
                 if matches!(unit, Unit::Program) {
                     let select = |name: &str, exact: bool| {
-                        if let Some((id, label)) = locals.0.get(name) {
+                        if let Some((id, label)) = locals.proofs.get(name) {
                             if !exact && graph.graphs[*id].local_entry().is_none() {
                                 return Err(format!(
                                     "no independent declaration for local function '{name}'. Try --exact-result"
@@ -138,12 +139,13 @@ impl Program {
                                 let kind = if ordered { "ordered" } else { "counted" };
                                 listing.push_str(&format!("loop\t{}\t{kind}\n", g.symbol()));
                             }
-                            contracts::entry_with_abi(
+                            contracts::entry_proposal(
                                 graph,
                                 id,
                                 label,
                                 *exact,
                                 unit.options(build.linux, &[]).abi,
+                                &build.specialized,
                             )
                         });
                         save(&index.to_string(), page)?;
@@ -176,8 +178,26 @@ impl Program {
             .map_or(cfg!(target_os = "linux"), |build| build.linux);
         let mut inputs = ProjectLoader::for_target(linux);
         let mut pending = true;
-        for byte in io::stdin().lock().bytes() {
-            let request = byte?;
+        let mut input = io::stdin().lock();
+        let mut byte = [0];
+        while input.read(&mut byte)? != 0 {
+            let [request] = byte;
+            if request == b'+' {
+                let mut size = [0; 8];
+                input.read_exact(&mut size)?;
+                let size = u64::from_le_bytes(size);
+                let mut policy = String::new();
+                let n = input.by_ref().take(size).read_to_string(&mut policy)?;
+                if n as u64 != size {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                policy.push('\n');
+                let source = pel_compiler::proposal::from_policy(&policy).unwrap_or_default();
+                writeln!(out, "proposal {}", source.len())?;
+                out.write_all(source.as_bytes())?;
+                out.flush()?;
+                continue;
+            }
             if request == b'%' {
                 let mut loaded = Vec::new();
                 for (path, data) in inputs.loaded() {
@@ -239,6 +259,7 @@ pub(crate) fn watch(
             hosts: Vec::new(),
             imports: Vec::new(),
             claims: Vec::new(),
+            specialized: Vec::new(),
             chain: None,
         })
     } else {
@@ -264,6 +285,10 @@ pub(crate) fn watch(
             continue;
         }
         if let Some(job) = &mut build {
+            if name == "--specialize" {
+                job.specialized.push(argument(&mut args)?);
+                continue;
+            }
             if name == "--keep-call" {
                 job.keep_calls.push(argument(&mut args)?);
                 continue;
@@ -285,6 +310,13 @@ pub(crate) fn watch(
         }
         if links.insert(name.clone(), (page, object)).is_some() {
             return Err(format!("repeated import '{name}'"));
+        }
+    }
+    if let Some(job) = &build {
+        if !job.specialized.is_empty()
+            && (job.claims.len() != 1 || !job.claims[0].1 || job.chain.is_some())
+        {
+            return Err("--specialize expects one --claim-result".into());
         }
     }
     Program {

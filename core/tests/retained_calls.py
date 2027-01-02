@@ -141,9 +141,9 @@ class RetainedCall(unittest.TestCase):
         (submission / "000.holproof").write_bytes(b"truncated")
         refused(*verify)
 
-    def run_fixture(self, project):
+    def run_fixture(self, project, *flags):
         executable = project.with_suffix(".bin")
-        subprocess.run([PEL, "build", project, "-o", executable], cwd=self.work, check=True,
+        subprocess.run([PEL, "build", project, *flags, "-o", executable], cwd=self.work, check=True,
                        capture_output=True, timeout=90)
         subprocess.run([executable], check=True, timeout=10)
         return executable
@@ -262,6 +262,161 @@ fn main() -> error {
         refused = self.pel("check", project, "listen_port", *flags, "--contract", expected, status=1)
         self.assertFalse(refused["component"]["accepted"])
 
+    def test_short_circuit_guards_a_helper_with_multiple_returns(self):
+        project = self.work / "spacing"
+        project.mkdir()
+        (project / "main.pel").write_text("""pub fn gap(parts: usize) -> usize
+    requires parts != 0
+{
+    if parts == 1 { return 0; }
+    return 96 / parts;
+}
+
+pub fn fits(parts: usize, limit: usize) -> bool {
+    return parts != 0 && (limit == 0 || gap(parts) < limit);
+}
+
+fn main() -> error {
+    if fits(0, 1) { return 1; }
+    if !fits(1, 1) { return 2; }
+    if !fits(2, 0) { return 3; }
+    if fits(3, 32) { return 4; }
+    if !fits(3, 33) { return 5; }
+    return 0;
+}
+""")
+        native = self.run_fixture(project)
+        through = ("--through", "gap")
+        claim = project.with_suffix(".peli")
+        proposed = self.pel("define", project, "fits", *through)
+        self.assertFalse(proposed["verified"])
+        self.assertIn("96 /", proposed["declaration"])
+        claim.write_text(proposed["declaration"])
+        proof = self.work / "spacing proof"
+        made = self.pel("check", project, "fits", *through, "--out", proof)
+        self.assertTrue(made["exact_result"] and made["component"]["accepted"])
+        replay = ("verify", proof, claim, *through, "--program", native)
+        result = self.pel(*replay, "--python")
+        self.assertTrue(result["accepted"] and result["python"])
+        self.assertEqual(result["receipt"], made["component"]["receipt"])
+        claim.write_text(proposed["declaration"].replace("96 /", "93 /"))
+        self.assertFalse(self.pel(*replay, status=1)["accepted"])
+
+    def test_public_slice_with_an_early_exit_and_a_read_after_the_call(self):
+        project = self.work / "inventory"
+        project.mkdir()
+        (project / "main.pel").write_text("""pub fn quota(kind: usize) -> usize {
+    if kind == 1 { return 32; }
+    if kind == 2 { return 128; }
+    return 0;
+}
+
+pub fn ready(row: &[u64]) -> bool {
+    if row.len() != 3 { return false; }
+    if row[0] == 0 { return false; }
+    let limit = quota(row[1]);
+    return row[0] <= limit && row[2] == 1;
+}
+
+fn main() -> error with alloc {
+    let mut line = allocate[u64](3)?;
+    line[0] = 128;
+    line[1] = 2;
+    line[2] = 1;
+    if !ready(line[0..3]) { return 1; }
+    if ready(line[0..2]) { return 2; }
+    line[0] = 129;
+    if ready(line[0..3]) { return 3; }
+    return 0;
+}
+""")
+        claim = project.with_suffix(".peli")
+        claim.write_text("""spec fn admitted(n: usize, kind: usize, valid: usize) -> bool {
+    n > 0 && valid == 1 && ((kind == 1 && n <= 32) || (kind == 2 && n <= 128))
+}
+
+fn ready(row: &[u64]) -> bool
+    stack 32
+    ensures row.len() != 3 ==> result == false,
+            row.len() == 3 ==> result == admitted(row[0], row[1], row[2]);
+""")
+        native = self.run_fixture(project)
+        args = (project, "ready", "--through", "quota")
+        proposal = self.pel("define", *args)
+        self.assertFalse(proposal["verified"])
+        exact = proposal["declaration"]
+        self.assertIn("fn ready(row: &[u64]) -> bool", exact)
+        self.assertIn("stack 32", exact)
+        self.assertLess(exact.index(".len() != 3"), exact.index("[0]"))
+        self.assertNotIn("requires", exact)
+        proof = self.work / "inventory proof"
+        report = self.pel("check", *args, "--contract", claim, "--out", proof)
+        self.assertTrue(report["component"]["accepted"])
+        replay = ("verify", proof, claim, "--through", "quota", "--program", native)
+        answer = self.pel(*replay, "--python")
+        self.assertTrue(answer["accepted"] and answer["python"])
+        self.assertEqual(answer["receipt"], report["component"]["receipt"])
+        self.assertEqual(answer["program_status"], "open")
+        claim.write_text(claim.read_text().replace("result == false", "result == true"))
+        self.assertFalse(self.pel(*replay, status=1)["accepted"])
+
+    def test_guarded_call_reads_fields_and_checks_the_helper_domain(self):
+        project = self.work / "bundles"
+        project.mkdir()
+        source = """struct Region { tag: usize, start: usize, stop: usize, bytes: usize }
+
+fn packets(bytes: usize) -> usize
+    requires bytes <= 65535
+{
+    return (bytes + 23) / 24;
+}
+
+fn fits(r: Region) -> bool {
+    return r.tag == 1 && r.start < r.stop && r.bytes > 0 && r.bytes <= 65535 &&
+        packets(r.bytes) <= r.stop - r.start;
+}
+
+fn main() -> error {
+    if !fits(Region { tag: 1, start: 6, stop: 8, bytes: 48 }) { return 1; }
+    if fits(Region { tag: 1, start: 6, stop: 8, bytes: 49 }) { return 2; }
+    if fits(Region { tag: 1, start: 9, stop: 8, bytes: 48 }) { return 3; }
+    if fits(Region { tag: 1, start: 0, stop: 9000, bytes: 65536 }) { return 4; }
+    return 0;
+}
+"""
+        claim = project.with_suffix(".peli")
+        claim.write_text("""spec fn accepts_record(tag: usize, start: usize, end: usize, count: usize) -> bool {
+    tag == 1 && start < end && count > 0 && count <= 65535 &&
+    (count + 23) / 24 <= end - start
+}
+
+fn pel_local_fits(r: &[u64; 4]) -> bool
+    stack 32
+    ensures result == accepts_record(r[0], r[1], r[2], r[3]);
+""")
+        entry = project / "main.pel"
+        entry.write_text(source)
+        keep = ("--keep-call", "main.fits", "--keep-call", "main.packets")
+        native = self.run_fixture(project, *keep)
+        args = ("check", project, "main.fits", "--through", "main.packets", *keep)
+        proof = self.work / "packet proof"
+        report = self.pel(*args, "--out", proof)
+        self.assertTrue(report["component"]["accepted"])
+        self.assertEqual((proof / "program").read_bytes(), native.read_bytes())
+        answer = self.pel("verify", proof, claim, "--through", "pel_local_packets",
+                          "--program", native, "--python")
+        self.assertTrue(answer["accepted"] and answer["python"])
+        self.assertEqual(answer["receipt"], report["component"]["receipt"])
+        self.assertEqual(answer["program_status"], "open")
+
+        for before, after in [("requires bytes <= 65535", "requires bytes <= 65534"),
+                              ("bytes + 23", "bytes + 22")]:
+            with self.subTest(change=after):
+                entry.write_text(source.replace(before, after))
+                refused = self.work / "invalid packets"
+                failed = self.pel(*args, "--contract", claim, "--out", refused, status=1)
+                self.assertFalse(failed["component"]["accepted"] or refused.exists())
+
     def test_record_predicate_and_nonadjacent_scalar_calls(self):
         project = self.work / "pages"
         project.mkdir()
@@ -325,17 +480,24 @@ fn main() -> error {
             receipt = result["receipt"]
             self.assertEqual(receipt["Predicate"], "routed")
             self.assertEqual({r["Symbol"] for r in receipt["Regions"]}, {caller, helper})
-            if name == "fits":
-                self.assertIn("packet[0]", report["declaration"])
-                continue
-            first, second = receipt["Regions"]
-            self.assertLess(first["Bytes"], second["Offset"])
-            claim = self.work / "storage.peli"
+            claim = self.work / (name + ".peli")
             claim.write_text(report["declaration"])
             replay = ("verify", proof, claim, "--through", helper, "--program")
             answer = self.pel(*replay, native, "--python")
             self.assertTrue(answer["accepted"] and answer["python"])
             self.assertEqual(answer["receipt"], receipt)
+            if name == "fits":
+                self.assertIn("packet[0]", report["declaration"])
+                self.assertIn("packet[3]", report["declaration"])
+                entry.write_text(source.replace("packet.quota", "packet.height"))
+                other = build("other-field")
+                self.assertFalse(self.pel(*replay, other, status=1)["accepted"])
+                entry.write_text(source)
+                claim.write_text(report["declaration"].replace("packet[3]", "packet[1]"))
+                self.assertFalse(self.pel(*replay, native, status=1)["accepted"])
+                continue
+            first, second = receipt["Regions"]
+            self.assertLess(first["Bytes"], second["Offset"])
             profile = self.work / "regions"
             subprocess.run([sys.executable, "-IB", ROOT / "core/offer.py", "claim", claim, profile,
                             "--routed", helper, "--program", native], check=True, timeout=60)

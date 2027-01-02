@@ -1,0 +1,74 @@
+struct Part[T] {
+    bytes: Buffer[T],
+    used: usize,
+}
+
+struct Message {
+    ready: bool,
+    body: Part[usize],
+    links: Buffer[Buffer[u8]],
+}
+
+zero enum Packet { empty, full(Message) }
+
+fn extract[T](bytes: &mut Buffer[T]) -> (Buffer[T], error) with alloc {
+    let content = take(bytes);
+    resize(bytes, 1)?;
+    return (move(content), 0);
+}
+
+fn reset(msg: &mut Message, n: usize) -> error with alloc {
+    let mut body = take(msg.body);
+    if msg.body.used != 0 || msg.body.bytes.len() != 0 || !msg.ready { return 1; }
+    let content = extract(body.bytes)?;
+    if body.used != n || body.bytes.len() != 1 || content[n] != n + 5 { return 2; }
+    body.bytes[0] = 9;
+    msg.body = take(body);
+    if body.bytes.len() != 0 || msg.body.bytes[0] != 9 || msg.body.used != n { return 3; }
+    let was_ready = take(msg.ready);
+    if msg.ready || !was_ready { return 4; }
+    let prev = take(msg);
+    if msg.body.used != 0 || msg.body.bytes.len() != 0 || msg.links.len() != 0 { return 5; }
+    if prev.body.bytes[0] != 9 || prev.body.used != n || prev.links[1].len() != n { return 6; }
+    msg = move(prev);
+    return 0;
+}
+
+pub fn offset(n: usize) -> usize {
+    let mut item = n;
+    let earlier = take(item);
+    return earlier + item;
+}
+
+pub fn cycle(n: usize) -> error with alloc {
+    let mut x = Message {
+        ready: false,
+        body: Part[usize] { bytes: allocate[usize](0)?, used: 0 },
+        links: allocate[Buffer[u8]](2)?,
+    };
+    for i in 0..n {
+        resize(x.body.bytes, i + 1)?;
+        x.body.bytes[i] = i + 5;
+        resize(x.links[1], i)?;
+        x.ready = true;
+        x.body.used = i;
+        reset(x, i)?;
+        if x.ready || take(x.body.used) != i || x.body.used != 0 { return 7; }
+        let mut queued = Packet::full(take(x));
+        match take(queued) {
+            empty { return 8; }
+            full(m) { x = move(m); }
+        }
+        match &queued {
+            empty {}
+            full(_) { return 9; }
+        }
+        if x.body.bytes.len() != 1 || x.body.bytes[0] != 9 || x.links[1].len() != i { return 10; }
+    }
+    let mut y = take(x.links);
+    x.links = take(y);
+    if y.len() != 0 || x.links.len() != 2 { return 11; }
+    let mut z: i32 = -9;
+    if take(z) != -9 || z != 0 { return 12; }
+    return 0;
+}

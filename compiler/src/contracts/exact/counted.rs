@@ -139,10 +139,6 @@ pub(super) fn clauses(
             }
         }
     }
-    let words = g.word_signature();
-    if writer.is_none() && !words {
-        return Err(UNSUPPORTED);
-    }
     let answer = returned(&mut entry.clone(), g, exit, &hi, out)?;
     entry.enter(cursor.binary(Binary::Lt, &hi, Type::Bool)?)?;
     let c = &g.contract;
@@ -158,7 +154,7 @@ pub(super) fn clauses(
             return Err(UNSUPPORTED);
         }
         let value = updates::element(g, it, entry, &hi, out, dest)?;
-        if !words && !updates::fill_input(g, dest, &value.term) {
+        if !g.word_signature() && !updates::fill_input(g, dest, &value.term) {
             return Err(UNSUPPORTED);
         }
         let rhs = value.term.at(c, &name);

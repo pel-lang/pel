@@ -106,15 +106,24 @@ fn invalid_or_uncalled_predicates_cannot_satisfy_keep_call() {
     for helper in [
         "fn same()->bool with io {return true;}",
         "fn same()->(bool,error) {return (false,0);}",
-        "fn same()->u8 {return 1;}",
+        "fn same()->u8 with io {return 1;}",
     ] {
         let module = build(&format!("{helper}\nfn main()->error {{return 0;}}")).unwrap();
         assert!(module.graphs.iter().all(|g| g.retained_entry().is_none()));
         assert!(arm64::emit(&module, &options).is_err());
     }
-    let dead = build("fn same()->bool {return true;} fn main()->error {return 0;}").unwrap();
-    let error = arm64::emit(&dead, &options).unwrap_err();
-    assert!(error.contains("needs a direct branch"), "{error}");
+    for valid in [
+        "fn same()->bool {return true;}",
+        "fn same()->u8 {return 1;}",
+    ] {
+        let dead = build(&format!("{valid} fn main()->error {{return 0;}}")).unwrap();
+        assert!(dead
+            .graphs
+            .iter()
+            .any(|g| g.retained_entry().as_deref() == Some("pel_local_same")));
+        let error = arm64::emit(&dead, &options).unwrap_err();
+        assert!(error.contains("needs a direct branch"), "{error}");
+    }
 }
 
 #[test]

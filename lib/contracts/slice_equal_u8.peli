@@ -1,0 +1,10 @@
+spec fn agrees(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else {
+        agrees(a, b, n - 1) && a[n - 1] == b[n - 1]
+    }
+}
+
+fn pel_instance_18_local5_slice_equal_8(a: &[u8], b: &[u8]) -> bool
+    stack 0
+    ensures a.len() != b.len() ==> result == false,
+        a.len() == b.len() ==> result == agrees(a, b, b.len());

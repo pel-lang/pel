@@ -16,7 +16,7 @@ const DYNAMIC: &str = include_str!("../programs/dynamic.pel");
 const POOLED: &str = include_str!("../programs/pooled.pel");
 const BASIC: &str = "
 struct State { n:usize }
-struct Lease { size:usize }
+affine struct Lease { size:usize }
 fn refund(s:&mut State,v:&mut Lease)->error { s.n=s.n-v.size; return 0; }
 fn debit(s:&mut State,n:usize)->(Lease,error) finally refund {
     s.n=s.n+n; return (Lease{size:n},0);
@@ -184,7 +184,7 @@ fn resource_protocol_is_part_of_the_callable_type() {
         &defs.replace("grow: fn(&mut P", "grow: fn(&P"),
         "incompatible input types",
     );
-    reject(&format!("{BASIC} fn borrow[P](p:&mut P)->error{{return 0;}} fn fail_type()->error{{borrow[usize](1)?;return 0;}}"), "must select a record");
+    reject(&format!("{BASIC} fn borrow[P](p:&mut P)->error{{return 0;}} fn fail_type()->error{{borrow[usize](1)?;return 0;}}"), "requires an editable place");
 }
 
 #[test]
@@ -239,7 +239,10 @@ fn a_joint_loan_needs_distinct_leases_and_stable_backing() {
         }}"
     );
     build(&demo).unwrap();
-    reject(&demo.replace("(p,a,b)", "(p,a,a)"), "conflicting arguments");
+    reject(
+        &demo.replace("(p,a,b)", "(p,a,a)"),
+        "overlapping loans of an affine value",
+    );
     reject(
         &demo.replace("pair.first[0]=42;", "expand[B,usize](p,a,n+1)?;"),
         "conflict",
@@ -376,14 +379,22 @@ fn cleanup_and_generic_application_cannot_erase_permissions() {
         pub fn entry(x:&mut[u8])->usize{return ask[&mut[u8]](x);}",
         "must select a record",
     );
+    build(
+        "struct Box[T]{items:T} fn ask[T](x:T)->usize{return 0;}
+        fn forward[T](x:&T)->usize{return ask[&T](x);}
+        fn run(x:&Box[usize])->usize{return forward[Box[usize]](x);}",
+    )
+    .unwrap();
     reject(
         "struct Box[T]{items:T} fn ask[T](x:&T)->usize{return 0;}
-        fn forward[T](x:&T)->usize{return ask[&T](x);}",
-        "values or slices",
+        fn forward[T](x:&T)->usize{return ask[&T](x);}
+        fn run(x:&Box[usize])->usize{return forward[Box[usize]](x);}",
+        "must select a record",
     );
     reject(
         "struct Box[T]{items:T} fn ask[T](x:&T)->usize{return 0;}
-        fn forward[T](x:&T)->usize{return ask[&mut T](x);}",
-        "values or slices",
+        fn forward[T](x:&T)->usize{return ask[&mut T](x);}
+        fn run(x:&Box[usize])->usize{return forward[Box[usize]](x);}",
+        "must select a record",
     );
 }

@@ -28,8 +28,10 @@ EXAMPLES = {
     "deframe": "main.pel README.md",
     "denul": "main.pel compact.peli README.md",
     "digits": "main.pel ascii.peli output.peli README.md",
+    "dircmp": "main.pel names.pel diff.pel output.pel quote.peli README.md",
     "indexed_file": "main.pel archive.pel README.md",
-    "kv": "main.pel resp.pel snapshot.pel entry_end.peli ping.peli README.md",
+    "kv": "main.pel resp.pel snapshot.pel entry_end.peli compact.peli ping.peli README.md",
+    "kv_dump": "main.pel pel.paths README.md",
     "location": "main.pel after.peli advance.peli refine.peli reference/steps.pel reference/count.peli README.md",
     "mailidx": "main.pel classify.peli README.md",
     "packet": "main.pel load16.peli load16.pel",
@@ -37,15 +39,19 @@ EXAMPLES = {
     "records": "main.pel marks.peli pop.peli README.md",
     "relief": "main.pel grid.pel sweep.pel best.pel report.pel candidate_key.peli hills.hgt README.md",
     "reverse_lines": "main.pel lines.pel",
+    "schedule": "main.pel graph.pel plan.pel wire.pel extend_path.peli README.md",
     "size_diff": "main.pel difference.peli elf.pel macho.pel table.pel README.md",
+    "squeeze": "main.pel transfer.pel README.md",
     "store": "main.pel record_size.peli first_difference.peli README.md",
     "tail_bytes": "main.pel README.md",
     "waveidx": "main.pel roles.pel roles.peli README.md",
     "zipstat": "main.pel directory.pel entry_end.peli README.md",
 }
 GROUPS = {
-    "lib/*.pel": """bufio byte_map digits file file_flags.linux file_flags.macos hash_map io ordering process
-        ring slice tcp tcp_flags.linux tcp_flags.macos vector""",
+    "lib/*.pel": """bufio byte_map clock_id.linux clock_id.macos digits directories
+        directory_entries.linux directory_entries.macos file file_flags.linux file_flags.macos
+        hash_map io ordering pool priority process ring slice tcp tcp_flags.linux tcp_flags.macos
+        time vector""",
     "core/lib/*.pel": """arena args byte_map byte_pool byte_set bytes delimited files named
         numbers ordered packed packed_batch sequence slab streams tcp_service""",
     "core/system/*.pel": "linux macos",
@@ -55,12 +61,12 @@ GROUPS = {
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
     "core/author/*.py": """arithmetic bookends call_window capacity classifier classifier_run compose compute counts decision_sites discover dispatch entered events evidence expression_sites
-        execution hol invoke joined linked lookup lookup_run lookup_sites loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection prologue retained retained_code returning
+        execution handoff hol invoke joined linked lookup lookup_run lookup_sites loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection prologue retained retained_code returning
         scopes single source_chain span splice stack_moves statement table_cells table_law transfer unmap watch window window_piece""",
     "core/check/*.py": "linked native replay still submission",
     "prover/theories/*.thy": "bool num tree arith pel borrow arm machine decoding packed",
     "core/proof/*.thy": """adapter blocks bookends bridge bytes calls capacity compare confined counts
-        deliver deliver_layout dispatch dispatch_return effects entry equal execution fold foreign frames invoke join_layout lanes layout ledger length_path
+        deliver deliver_layout dispatch dispatch_return effects entry equal execution fold foreign frames handoff invoke join_layout lanes layout ledger length_path
         lifetimes locations mappings masks modules packing page_call page_memory page_size pages
         partition pass_input pipeline prefix reads reduction regions release_status relocation replies reserved retained retained_access retained_stack routing run_call run_frame run_pair run_pass run_setup run_span scopes
         search settle setup signals slice_span stack_moves stages stores tables target transfer unmap wrapper writes""",
@@ -102,6 +108,7 @@ def inventory(target, version, identity):
             "core/examples/advance.pel", "core/examples/find_from.pel",
             "core/examples/copy_bytes.pel", "core/examples/copy_bytes/interface.peli",
             "core/examples/read_value/main.pel", "core/examples/read_value/interface.peli",
+            "lib/contracts/remaining_ms.peli", "lib/contracts/slice_equal_u8.peli",
         })
         for app, names in EXAMPLES.items():
             paths.update(f"examples/{app}/{name}" for name in names.split())

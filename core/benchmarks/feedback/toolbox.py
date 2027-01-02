@@ -22,9 +22,10 @@ def change(text, old, new):
 @cache
 def project():
     files = {p.name: p.read_text() for p in (HERE / "toolbox").glob("*.pel")}
+    files["slices.pel"] = (ROOT / "lib/slice.pel").read_text()
     for app in APPS:
         for path in (ROOT / "examples" / app).glob("*.pel"):
-            name, text = path.name, path.read_text()
+            name, text = path.name, path.read_text().replace("use slice:", "use slices:")
             if name == "main.pel":
                 name = app + ".pel"
                 text = change(text, "fn main()", f"fn run_{app}()").replace("use process:", "use cmdline:")

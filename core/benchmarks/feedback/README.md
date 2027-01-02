@@ -80,7 +80,9 @@ Two producers can give different proofs of the same claim.
 
 Run from this checkout. Use a fresh output directory each time. The optional
 `--tree DIR` and `--baseline DIR` select built trees. Both use the same
-example sources from this checkout and their own standard libraries.
+example sources from this checkout. The toolbox includes this checkout's
+slice helpers as a local module so that both compilers see the same
+generic comparisons. Each uses its own remaining standard library.
 
 ```sh
 python3 -IB core/benchmarks/feedback/watch.py --out build/watch --quick

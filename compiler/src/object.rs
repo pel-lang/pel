@@ -6,10 +6,24 @@ use std::collections::BTreeMap;
 
 pub(crate) fn local_label(name: &str) -> Option<String> {
     let id = name.strip_prefix("pel_local.")?;
-    if id.is_empty() || id.contains('.') {
+    let Some((base, args)) = id.split_once('.') else {
+        return (!id.is_empty()).then(|| format!("pel_local_{id}"));
+    };
+    if base.is_empty()
+        || !args.split('.').all(|s| {
+            matches!(
+                s,
+                "8" | "16" | "32" | "64" | "bool" | "i8" | "i16" | "i32" | "i64"
+            )
+        })
+    {
         return None;
     }
-    Some(format!("pel_local_{id}"))
+    Some(format!(
+        "pel_instance_{}_{base}_{}",
+        base.len(),
+        args.replace('.', "_")
+    ))
 }
 
 fn label(name: &str) -> Cow<'_, str> {

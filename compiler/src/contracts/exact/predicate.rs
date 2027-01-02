@@ -1,17 +1,24 @@
 use super::facts;
 mod projection;
 
-use super::{Expr, Node, Path, Result, Term, LIMIT};
+use super::{Checks, Expr, Node, Path, Result, Term, LIMIT};
 use crate::calling::Abi;
 use crate::contracts::Contract;
 use crate::ir::{Actual, End, Graph, Label, Module, Op, Slot, Step, WORD};
 use crate::tree::{Binary, Effects, ResultType, Type};
 use std::collections::BTreeSet;
 
-const UNSUPPORTED: &str = "exact predicate needs pure scalar expressions and finite branches";
+const UNSUPPORTED: &str =
+    "exact predicate needs pure scalar expressions, bounded immutable reads and finite branches";
 
 pub(in crate::contracts) fn eligible(g: &Graph) -> bool {
-    g.sig.result == ResultType::Value(Type::Bool) && g.sig.inputs.iter().all(|ty| ty.number())
+    g.sig.result == ResultType::Value(Type::Bool)
+        && (g.sig.inputs.iter().all(|ty| ty.number())
+            || g.iterations.is_empty() && g.sig.inputs.iter().all(supported_input))
+}
+
+fn supported_input(ty: &Type) -> bool {
+    matches!(ty, Type::Number(u) | Type::View(u, false) if u.unsigned())
 }
 
 enum Decision {
@@ -19,12 +26,45 @@ enum Decision {
     Branch(Expr, Box<Decision>, Box<Decision>),
 }
 
+fn split(mut path: Path, test: &Expr) -> Result<(Path, Path)> {
+    let mut other = path.clone();
+    facts::assume(&mut path, test.clone(), true)?;
+    facts::assume(&mut other, test.clone(), false)?;
+    Ok((path, other))
+}
+
 impl Decision {
-    fn value(self) -> Result<Expr> {
-        if let Self::Value(value) = self {
-            Ok(value)
+    fn branch(test: Expr, yes: Self, no: Self) -> Self {
+        Self::Branch(test, Box::new(yes), Box::new(no))
+    }
+
+    fn short_circuit(test: Expr, op: Binary, rhs: Self) -> Result<Self> {
+        if let Self::Value(value) = rhs {
+            return Ok(Self::Value(test.binary(op, &value, Type::Bool)?));
+        }
+        let or = op == Binary::Or;
+        let skip = Self::Value(Expr::new(Type::Bool, Node::Literal(u64::from(or))));
+        Ok(if or {
+            Self::branch(test, skip, rhs)
         } else {
-            Err(UNSUPPORTED)
+            Self::branch(test, rhs, skip)
+        })
+    }
+
+    fn resume(
+        self,
+        path: Path,
+        depth: usize,
+        next: &mut impl FnMut(Path, Expr, usize) -> Result<Self>,
+    ) -> Result<Self> {
+        match self {
+            Self::Value(value) => next(path, value, depth),
+            Self::Branch(test, yes, no) => {
+                let (path, other) = split(path, &test)?;
+                let left = yes.resume(path, depth + 1, next)?;
+                let right = no.resume(other, depth + 1, next)?;
+                Ok(Self::branch(test, left, right))
+            }
         }
     }
 
@@ -34,12 +74,12 @@ impl Decision {
                 Node::Input(i) => {
                     inputs.insert(*i);
                 }
-                Node::Binary(_, a, b) => {
+                Node::Binary(_, a, b) | Node::Index(a, b) | Node::Packed(a, b, ..) => {
                     used(a, inputs)?;
                     used(b, inputs)?;
                 }
                 Node::Literal(_) => {}
-                Node::Not(a) => used(a, inputs)?,
+                Node::Not(a) | Node::Length(a) => used(a, inputs)?,
                 _ => return Err(UNSUPPORTED),
             }
             Ok(())
@@ -104,11 +144,7 @@ fn supported(g: &Graph) -> Result<()> {
         || !g.cleanup.is_empty()
         || !g.iterations.is_empty()
         || g.contract.selected.is_some()
-        || !g
-            .sig
-            .inputs
-            .iter()
-            .all(|ty| matches!(ty, Type::Number(u) if u.unsigned()))
+        || !g.sig.inputs.iter().all(supported_input)
     {
         return Err(UNSUPPORTED);
     }
@@ -119,8 +155,14 @@ fn supported(g: &Graph) -> Result<()> {
 }
 
 impl Evaluation<'_> {
-    fn apply(&mut self, path: &Path, target: usize, args: &[Actual], depth: usize) -> Result<Expr> {
-        let g = &self.module.graphs[target];
+    fn apply(
+        &mut self,
+        path: &Path,
+        target: usize,
+        args: &[Actual],
+        depth: usize,
+    ) -> Result<Decision> {
+        let g = self.module.graphs.get(target).ok_or(UNSUPPORTED)?;
         supported(g)?;
         if g.sig.result != ResultType::Value(WORD) || g.sig.inputs.len() != args.len() {
             return Err(UNSUPPORTED);
@@ -133,10 +175,10 @@ impl Evaluation<'_> {
             };
             frame.slots[i] = Some(path.get(*v)?);
         }
-        self.run(g, frame, (0, 0), None, depth + 1)?.value()
+        self.run(g, frame, (0, 0), None, depth + 1)
     }
 
-    fn step(&mut self, g: &Graph, path: &mut Path, step: &Step, depth: usize) -> Result<()> {
+    fn step(g: &Graph, path: &mut Path, step: &Step) -> Result<()> {
         match step.op {
             Op::Bind(p, v) if step.error.is_none() => {
                 path.slots[p] = Some(path.get(v)?);
@@ -148,17 +190,19 @@ impl Evaluation<'_> {
                 }
                 return Ok(());
             }
+            Op::Locate(..) => return path.value(g, step, &mut Checks::Predicate),
             _ => {}
         }
         let id = step.value.ok_or(UNSUPPORTED)?;
         let ty = g.regs[id].ty;
-        if !matches!(ty, Type::Bool) && !matches!(ty, Type::Number(u) if u.unsigned()) {
+        if ty != Type::Bool && !supported_input(&ty) {
             return Err(UNSUPPORTED);
         }
         let result = match &step.op {
-            Op::Call(id, args) if step.error.is_none() => self.apply(path, *id, args, depth)?,
             Op::Constant(n) => Expr::new(ty, Node::Literal(*n)),
-            Op::Load(p) => path.slots[*p].clone().ok_or(UNSUPPORTED)?,
+            Op::Load(_) | Op::Len(_) | Op::Read(..) => {
+                return path.value(g, step, &mut Checks::Predicate)
+            }
             Op::Not(v) if ty == Type::Bool => path.get(*v)?.opposite(),
             Op::Binary(op, a, b) if g.regs[*a].ty.number() && g.regs[*b].ty.number() => {
                 let value = path.get(*a)?.binary(*op, &path.get(*b)?, ty)?;
@@ -200,11 +244,29 @@ impl Evaluation<'_> {
                 _ => None,
             };
             let end = block.steps.len() - if checked.is_some() { 3 } else { 0 };
-            for step in block.steps.get(offset..end).ok_or(UNSUPPORTED)? {
+            let steps = block.steps.get(offset..end).ok_or(UNSUPPORTED)?;
+            for (i, step) in steps.iter().enumerate() {
                 if step.error.is_some() {
                     return Err(UNSUPPORTED);
                 }
-                self.step(g, &mut path, step, depth)?;
+                let Op::Call(id, args) = &step.op else {
+                    Self::step(g, &mut path, step)?;
+                    continue;
+                };
+                let slot = step.value.ok_or(UNSUPPORTED)?;
+                if g.regs[slot].ty != WORD {
+                    return Err(UNSUPPORTED);
+                }
+                let result = self.apply(&path, *id, args, depth)?;
+                if let Decision::Value(value) = result {
+                    path.values[slot] = Some(value);
+                } else {
+                    let next = (index, offset + i + 1);
+                    return result.resume(path, depth, &mut |mut path, value, depth| {
+                        path.values[slot] = Some(value);
+                        self.run(g, path, next, stop, depth)
+                    });
+                }
             }
             offset = 0;
             if let Some((step, next, failed)) = checked {
@@ -213,7 +275,7 @@ impl Evaluation<'_> {
                 {
                     return Err(UNSUPPORTED);
                 }
-                self.step(g, &mut path, step, depth)?;
+                Self::step(g, &mut path, step)?;
                 index = next;
                 continue;
             }
@@ -224,26 +286,34 @@ impl Evaluation<'_> {
                 }
                 End::Branch(v, yes, no) => {
                     let test = path.get(v)?;
+                    if let Some(truth) = test.truth() {
+                        index = if truth { yes } else { no };
+                        continue;
+                    }
                     if let Some(&(op, dest)) = g.short_circuits.get(&index) {
                         let and = op == Binary::And;
                         let (next, join) = if and { (yes, no) } else { (no, yes) };
                         let mut rhs = path.clone();
                         facts::assume(&mut rhs, test.clone(), and)?;
-                        let val = self
-                            .run(g, rhs, (next, 0), Some((join, dest)), depth + 1)?
-                            .value()?;
-                        path.slots[dest] = Some(test.binary(op, &val, Type::Bool)?);
-                        index = join;
+                        let rhs = self.run(g, rhs, (next, 0), Some((join, dest)), depth + 1)?;
+                        let result = Decision::short_circuit(test, op, rhs)?;
+                        if let Decision::Value(value) = result {
+                            path.slots[dest] = Some(value);
+                            index = join;
+                        } else {
+                            return result.resume(path, depth, &mut |mut path, value, depth| {
+                                path.slots[dest] = Some(value);
+                                self.run(g, path, (join, 0), stop, depth)
+                            });
+                        }
                     } else {
                         if stop.is_some() {
                             return Err(UNSUPPORTED);
                         }
-                        let mut other = path.clone();
-                        facts::assume(&mut path, test.clone(), true)?;
-                        facts::assume(&mut other, test.clone(), false)?;
+                        let (path, other) = split(path, &test)?;
                         let left = self.run(g, path, (yes, 0), None, depth + 1)?;
                         let right = self.run(g, other, (no, 0), None, depth + 1)?;
-                        return Ok(Decision::Branch(test, Box::new(left), Box::new(right)));
+                        return Ok(Decision::branch(test, left, right));
                     }
                 }
                 _ => return Err(UNSUPPORTED),
@@ -258,8 +328,15 @@ pub(in crate::contracts) fn derive(
     symbol: &str,
     abi: Abi,
     stack: u64,
+    fixed: &[String],
 ) -> Result<String> {
     supported(g)?;
+    if !fixed.is_empty() && g.sig.inputs.iter().any(|ty| !ty.number()) {
+        return Err("--specialize needs a predicate with unsigned inputs");
+    }
+    if !fixed.is_empty() && (!g.contract.pre.is_empty() || !g.contract.post.is_empty()) {
+        return Err("--specialize needs a predicate without written clauses");
+    }
     let mut path = Path::new(g);
     for (i, &ty) in g.sig.inputs.iter().enumerate() {
         path.slots[i] = Some(Expr::new(ty, Node::Input(i)));
@@ -272,5 +349,5 @@ pub(in crate::contracts) fn derive(
         remaining: 160,
     };
     let body = evaluation.run(g, path, g.body, None, 0)?;
-    projection::page(m, g, symbol, abi, body, stack)
+    projection::page(m, g, symbol, abi, body, stack, fixed)
 }

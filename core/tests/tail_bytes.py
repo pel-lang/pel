@@ -82,5 +82,124 @@ fn main() -> error with alloc {
         subprocess.run([PEL, "run", source], check=True, cwd=self.work, timeout=60)
 
 
+class RingQueue(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+        self.source = self.work / "main.pel"
+
+    def test_owned_jobs_wrap_and_drain(self):
+        self.source.write_text("""
+use ring: Ring, ring, capacity, length, front, push_back, push_front, pop_front, pop_back;
+
+struct Job { id: usize, payload: Buffer[u8] }
+
+fn job(id: usize) -> (Job, error) with alloc {
+    let mut data = allocate[u8](id + 1)?;
+    data[id] = id;
+    return (Job { id: id, payload: move(data) }, 0);
+}
+
+fn check(item: &Job, id: usize) -> error {
+    if item.id != id || item.payload.len() != id + 1 || item.payload[id] != id { return 22; }
+    return 0;
+}
+
+fn empty(q: &mut Ring[Job]) -> error with alloc {
+    match try pop_front(q) {
+        ok(item) { return 1; }
+        error(code) { if code != 34 { return 2; } }
+    }
+    match try pop_back(q) {
+        ok(item) { return 3; }
+        error(code) { if code != 34 { return 4; } }
+    }
+    if length(q) != 0 || front(q).len() != 0 { return 5; }
+    return 0;
+}
+
+fn full(q: &mut Ring[Job]) -> error with alloc {
+    match try push_back(q, job(90)?) {
+        ok { return 6; }
+        error(code) { if code != 34 { return 7; } }
+    }
+    match try push_front(q, job(91)?) {
+        ok { return 8; }
+        error(code) { if code != 34 { return 9; } }
+    }
+    if length(q) != capacity(q) { return 10; }
+    return 0;
+}
+
+fn main() -> error with alloc {
+    let mut zero = ring[Job](0)?;
+    full(zero)?;
+    empty(zero)?;
+    let mut queue = ring[Job](3)?;
+    empty(queue)?;
+    for i in 1..4 {
+        push_back(queue, job(i)?)?;
+        if length(queue) != i { return 12; }
+    }
+    let first = pop_front(queue)?;
+    push_back(queue, job(4)?)?;
+    full(queue)?;
+    if capacity(queue) != 3 || front(queue).len() != 2 { return 11; }
+    check(first, 1)?;
+    for i in 2..5 {
+        let item = pop_front(queue)?;
+        check(item, i)?;
+    }
+    empty(queue)?;
+    push_front(queue, move(first))?;
+    push_front(queue, job(5)?)?;
+    push_back(queue, job(6)?)?;
+    full(queue)?;
+    let last = pop_back(queue)?;
+    let urgent = pop_front(queue)?;
+    let retry = pop_back(queue)?;
+    check(last, 6)?;
+    check(urgent, 5)?;
+    check(retry, 1)?;
+    return empty(queue);
+}
+""")
+        for name, flags in (("default", []), ("ordinary", ["--without-search"])):
+            with self.subTest(build=name):
+                tool = self.work / name
+                subprocess.run([PEL, "build", self.source, *flags, "-o", tool],
+                               check=True, cwd=self.work, timeout=60)
+                subprocess.run([tool], check=True, cwd=self.work, timeout=10)
+
+    def test_queue_ownership_errors(self):
+        for push, pop in (("push_back", "pop_front"), ("push_front", "pop_back")):
+            cases = [
+                (0, f"""match try {push}(queue, move(value)) {{
+        ok {{ return 1; }}
+        error(code) {{ return value.len(); }}
+    }}""", b"moved"),
+                (1, f"""{push}(queue, move(value))?;
+    let view = front(queue);
+    let taken = {pop}(queue)?;
+    return view[0].len();""", b"live view"),
+            ]
+            for capacity, body, reason in cases:
+                self.source.write_text(f"""
+use ring: ring, front, {push}, {pop};
+fn main() -> error with alloc {{
+    let mut queue = ring[Buffer[u8]]({capacity})?;
+    let value = allocate[u8](5)?;
+    {body}
+}}
+""")
+                for flags in ([], ["--without-search"]):
+                    with self.subTest(push=push, reason=reason, flags=flags):
+                        result = subprocess.run([PEL, "build", self.source, *flags, "-o", self.work / "bad"],
+                                                cwd=self.work, capture_output=True, timeout=60)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(reason, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

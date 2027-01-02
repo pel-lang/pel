@@ -237,7 +237,7 @@ fn erasing_phantoms_cannot_merge_two_nominal_definitions() {
         assert_eq!(
             m.graphs
                 .iter()
-                .filter(|f| f.symbol().starts_with("pel_local.wrap."))
+                .filter(|f| f.symbol().starts_with("pel_local.local4_main_wrap."))
                 .count(),
             2
         );
@@ -289,7 +289,10 @@ fn lexical_type_and_value_names_do_not_select_records() {
     let a = w.snapshot("main", "run").unwrap();
     let chosen: Vec<_> = a.declarations().iter().map(|b| b.name.as_str()).collect();
     assert!(chosen.contains(&"A") && !chosen.contains(&"Hidden") && !chosen.contains(&"From"));
-    assert!(a.source().contains("fn add[A](n:A)") && a.source().contains("struct Type3_lib_A"));
+    assert!(
+        a.source().contains("fn local4_main_add[A](n:A)")
+            && a.source().contains("struct Type3_lib_A")
+    );
     a.compile(false).unwrap();
     let lib = "pub fn same()->usize{return 3;}";
     set(&mut w, "l", lib);

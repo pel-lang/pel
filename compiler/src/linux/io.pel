@@ -1,0 +1,19 @@
+fn receive(fd: usize, data: &mut [u8]) -> (usize, error) with io
+    requires fd <= 2147483647
+    ensures result.0 <= data.len()
+{
+    loop {
+        let (n, code) = read(fd, data);
+        if code != 4 { return (n, code); }
+    }
+}
+
+fn send(fd: usize, data: &[u8]) -> (usize, error) with io
+    requires fd <= 2147483647
+    ensures result.0 <= data.len()
+{
+    loop {
+        let (n, code) = write(fd, data);
+        if code != 4 { return (n, code); }
+    }
+}

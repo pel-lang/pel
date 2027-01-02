@@ -14,6 +14,8 @@ pub struct Storage {
 #[derive(Debug)]
 pub(crate) struct Frame {
     pub bytes: usize,
+    pub loans: bool,
+    copyable: bool,
     pub fields: Vec<(String, Type, usize)>,
 }
 #[derive(Debug)]
@@ -35,22 +37,29 @@ fn aligned(n: usize, width: usize) -> usize {
     n.next_multiple_of(width)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Public,
+    Element,
+    Copy,
+}
+
 impl Storage {
-    fn permits(&self, records: &[Record], default: bool) -> bool {
+    fn permits(&self, records: &[Record], access: Access) -> bool {
         if let Type::Record(id, _) = self.ty {
             if records[id].affine {
                 return false;
             }
             match records[id].representation {
                 Representation::Open => {}
-                Representation::Sealed { zero: true, .. } if default => {}
-                Representation::Sum { zero: true, .. } if default => return true,
+                Representation::Sealed { zero: true, .. } if access != Access::Public => {}
+                Representation::Sum { zero: true, .. } if access == Access::Element => return true,
                 _ => return false,
             }
         }
         self.fields
             .iter()
-            .all(|(_, _, child)| child.permits(records, default))
+            .all(|(_, _, child)| child.permits(records, access))
     }
 
     fn shape(ty: Type, records: &[Record]) -> Result<Self> {
@@ -60,6 +69,12 @@ impl Storage {
             Type::Buffer(_) | Type::View(..) => (16, 8),
             Type::Bool => (1, 1),
             Type::Record(id, Mode::Owned) => {
+                if records[id].groups_loans() {
+                    return Err(format!(
+                        "'{}' groups loans for a call and cannot be stored",
+                        records[id].label()
+                    ));
+                }
                 let mut len = 0;
                 let mut alignment = 1;
                 for (name, ty) in &records[id].fields {
@@ -111,16 +126,41 @@ impl Memory {
         let mut frames = Vec::new();
         let mut sealed = Vec::new();
         for (id, result) in rows.iter_mut().enumerate() {
+            let record = &records[id];
+            if record.groups_loans() {
+                if record.affine
+                    || !record
+                        .fields
+                        .iter()
+                        .all(|(_, ty)| ty.requires_place() || matches!(ty, Type::View(..)))
+                {
+                    return Err(format!(
+                        "'{}' must group only borrowed fields",
+                        record.label()
+                    ));
+                }
+                sealed.push(true);
+                frames.push(Frame {
+                    bytes: 0,
+                    loans: true,
+                    copyable: false,
+                    fields: Vec::new(),
+                });
+                continue;
+            }
             let row = result.as_ref().map_err(Clone::clone)?;
-            sealed.push(!row.permits(records, false));
+            sealed.push(!row.permits(records, Access::Public));
             let mut leaves = Vec::new();
             row.visit(0, "", &mut leaves);
             let invalid = leaves.iter().any(|(_, ty, _)| !ty.scalar() && !ty.owned());
             frames.push(Frame {
                 bytes: row.stride,
+                loans: false,
+                copyable: leaves.iter().all(|(_, ty, _)| ty.scalar())
+                    && row.permits(records, Access::Copy),
                 fields: leaves,
             });
-            if !row.permits(records, true) {
+            if !row.permits(records, Access::Element) {
                 let subject = if matches!(records[id].representation, Representation::Sum { .. }) {
                     "an enum"
                 } else {
@@ -252,8 +292,18 @@ impl Memory {
         }
     }
 
-    pub(crate) fn plain_record(&self, id: usize) -> bool {
-        !self.sealed[id] && self.frames[id].fields.iter().all(|(_, ty, _)| ty.scalar())
+    pub(crate) fn copyable_record(&self, id: usize) -> bool {
+        self.frames[id].copyable
+    }
+
+    pub(crate) fn needs_drop(&self, ty: Type) -> bool {
+        match ty {
+            Type::Record(id, Mode::Owned) => self.frames[id]
+                .fields
+                .iter()
+                .any(|(_, field, _)| field.owned()),
+            _ => ty.owned(),
+        }
     }
 
     pub(crate) fn sealed(&self, unit: Unit) -> bool {
@@ -263,8 +313,14 @@ impl Memory {
     pub fn frame_bytes(&self, name: &str) -> Result<usize> {
         self.names
             .get(name)
-            .map(|&i| self.frames[i].bytes)
             .ok_or_else(|| format!("no instance of '{name}'"))
+            .and_then(|&i| {
+                if self.frames[i].loans {
+                    Err(format!("'{name}' has no stored layout"))
+                } else {
+                    Ok(self.frames[i].bytes)
+                }
+            })
     }
 
     pub fn layout(&self, name: &str) -> Result<&Storage> {

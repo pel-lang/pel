@@ -81,6 +81,34 @@ def decode(w):
     raise ValueError(f"unsupported instruction {w:08x}")
 
 
+def path_steps(data):
+    result = {}
+    for j, (w,) in enumerate(struct.iter_unpack("<I", data)):
+        d, n = w & 31, w >> 5 & 31
+        if w == 0xD4200000:
+            op = Instruction("Undefined")
+        elif w >> 24 == 0xB4 and d != 31 and not w & (1 << 23):
+            op = Instruction("Cbz", d, (w >> 5 & 0x7FFFF) * 4)
+        elif w & 0xFFE00000 == 0xA9400000 and 31 not in (n, d, w >> 10 & 31):
+            op = Instruction("Ldp", 2, 1, d, w >> 10 & 31, n, 0, 8 * (w >> 15 & 63), ext=True)
+        elif w & 0xFFE0FC00 in (0xCB000000, 0x9AC00800) and 31 not in (n, d, w >> 16 & 31):
+            op = Instruction("Sub" if w >> 24 == 0xCB else "Udiv", d, n, w >> 16 & 31)
+        elif w & 0xFFC0FC00 == 0xD340FC00:
+            op = Instruction("Bfm", 1, 2, d, n, w >> 16 & 63, 63, ext=True)
+        elif w & 0xFFC00000 == 0x91000000 and d != 31 and n != 31:
+            op = Instruction("Addi", d, n, w >> 10 & 4095)
+        elif w & 0xFFE0EC00 == 0x9A802000:
+            op = Instruction("Csel", 1, 0, 0, d, n, w >> 16 & 31, w >> 12 & 15, ext=True)
+        elif w & ~31 in (0x9A9F17E0, 0x9A9F27E0) and d != 31:
+            op = Instruction("CsetEq" if w & 4096 else "CsetLo", d)
+        elif w & 0xFFFF0FE0 == 0x9A9F07E0:
+            op = Instruction("Csel", 1, 0, 1, d, 31, 31, w >> 12 & 15, ext=True)
+        else:
+            op = decode(w)
+        result[4 * j] = op
+    return result
+
+
 def instructions(data, entry, callee):
     if not 0 < len(data) <= 512 or len(data) % 4:
         raise ValueError("expected one to 128 complete instructions")
@@ -128,11 +156,11 @@ class Proof:
         self.hi = None
         self.decisions = {}
         self.registers = sorted(
-            {r for i in self.inst.values() if i.op == "Ldp" for r in i.args[2:4] if r != 31}
+            {r for i in self.inst.values() if i.op == "Ldp" and i.args[4] == 31 for r in i.args[2:4] if r != 31}
         )
         self.pieces = [0]
         start = self.inst[entry]
-        if start.op != "Subsp" or start.args != (room,):
+        if frame is None and (start.op != "Subsp" or start.args != (room,)):
             raise ValueError("the caller must allocate the declared frame on entry")
         self.b = f"DIFF (r 31) {self.room}"
         self.saved = {}
@@ -225,7 +253,7 @@ class Proof:
         if self.protected:
             self.add("apply calms_leave")
         self.framed()
-        self.add("unfold_at framed_out [framed_def]")
+        self.add(f"unfold_at {self.frame_label} [framed_def]")
         if self.effect == "shown":
             self.add(
                 f'unfold [shown_def]; exists "{self.word[0]}" "{self.word[1]}" "{self.store}"; split'
@@ -235,7 +263,7 @@ class Proof:
                 f'unfold [promises_def]; exists "{self.word[0]}" "{self.store}"; split'
             )
         restores = "".join(
-            f'cases "i = {reg}" {{ simp [put_apply] }}; ' for reg in self.registers
+            f'cases "i = {reg}" {{ simp [put_apply] }}; ' for reg in self.registers if reg >= 18
         )
         volatile = "".join(
             f'have local{reg} "~(i = {reg})" {{ arith }}; '
@@ -248,6 +276,9 @@ class Proof:
         )
         if self.effect == "shown":
             self.add("split { simp [policy_second_def, put_apply] }")
+        self.wanted()
+
+    def wanted(self):
         self.add(
             'unfold [wanted_def]; exists "h"; conjs >> { assumption | arith | { intro; { assumption | arith | absurd | simp } } | simp }'
         )
@@ -256,13 +287,14 @@ class Proof:
         if self.store == self.known_frame:
             return
         self.known_frame = self.store
+        self.frame_label = f"frame_{self.pieces[0]}"
         self.add(
-            f'have framed_out "framed (byte_in ({self.b}) {self.room}) h ({self.store})"'
+            f'have {self.frame_label} "framed (byte_in ({self.b}) {self.room}) h ({self.store})"'
         )
         self.add(
             "{ "
             + "apply transfer_store { " * len(self.saved)
-            + ("assumption" if self.protected else "unfold [framed_def]; intro; simp")
+            + ("assumption" if self.protected and self.store != "h" else "unfold [framed_def]; intro; simp")
             + " } { arith }" * len(self.saved)
             + " }"
         )
@@ -411,27 +443,60 @@ class Proof:
             yield path, yes
             self.add("}")
 
+    def shift(self, pos, i):
+        _, _, d, n, power, top = i.args
+        x, read = self.operand(n)
+        y, kept = self.operand(d)
+        value = f"DIV ({x}) {1 << power}"
+        self.add(
+            f'have shift{pos} "!x y. x < 18446744073709551616 ==> MOD (abfm 1 2 {power} {top} y x) (alim 1) = DIV x {1 << power}"'
+        )
+        self.add(
+            "  { intro; simp [abfm_def, abfk_def, abfsrc_def, abfpos_def, afield_def, ains_def, abits_def, alim_def, WORD_def, pow2_num, pow2_def]; arith }"
+        )
+        self.add(
+            f'apply code_part "1" "2" "{n}" "{power}" "{top}" "{x}" "{y}" "{d}" "{value}" "p + {pos + 4}"'
+        )
+        self.add(
+            f"  {{ assumption }} {{ arith }} {read} {kept} {{ apply shift{pos}; arith }} {{ assumption }}"
+        )
+        self.word[d] = value
+
     def select(self, pos, i):
-        _, _, _, d, n, m, k = i.args
+        if i.op != "Csel":
+            cond = self.z if i.op == "CsetEq" else self.c
+            if cond is None:
+                raise ValueError(f"expected a comparison at byte {pos}")
+            self.add(f'apply enter "{i.term}" {{ assumption }}; rewrite [go_def, next{pos}]')
+            for path, match in self.choices(cond):
+                path.word[i.args[0]] = str(int(match == (i.op == "CsetEq")))
+                value = "T" if match else "F"
+                self.add(f'have bit{pos} "({cond}) = {value}" {{ simp }}')
+                self.add(f"rewrite [bit{pos}, select_yes, select_no]")
+                path.walk(pos + 4)
+            return
+        _, _, increment, d, n, m, k = i.args
         if d == 31:
             self.add(
                 f'apply enter "{i.term}" {{ assumption }}; rewrite [go_def, ago_def, aput_def, reflexive, select_yes, next{pos}]'
             )
             self.walk(pos + 4)
             return
-        condition = self.hi if k in (8, 9) else self.z
+        condition = {0: self.z, 2: self.c, 8: self.hi}.get(k & ~1)
         if condition is None:
             raise ValueError(f"expected a preceding comparison at byte {pos}")
         flags = "rewrite [unsigned_flags]; simp" if k in (8, 9) else "simp [aholds_def]"
         x, left = self.operand(n)
         y, right = self.operand(m)
         for path, matched in self.choices(condition):
-            first = matched == (k in (0, 8))
-            value = x if first else y
+            first = matched == (k % 2 == 0)
+            value = x if first else "1" if increment else y
             rule = "pick_first" if first else "pick_second"
             keep = "apply keep_word" if first else "apply second_same; simp [alim_def]"
+            if increment and not first:
+                keep = "simp [acs_def, alim_def, WORD_def]"
             self.add(
-                f'apply step_pick "1" "0" "0" "{n}" "{m}" "{x}" "{y}" "{k}" "{d}" "{value}" "p + {pos + 4}"'
+                f'apply step_pick "1" "0" "{increment}" "{n}" "{m}" "{x}" "{y}" "{k}" "{d}" "{value}" "p + {pos + 4}"'
             )
             self.add(f"  {{ assumption }} {{ arith }} {left} {right}")
             self.add(
@@ -472,6 +537,34 @@ class Proof:
             self.add(f"  rewrite [{rules}, flag{pos}, select_{choice}, go{pos}]")
             path.walk(target)
 
+    def arithmetic(self, pos, i):
+        d, n, m = i.args
+        x, y = self.word[n], self.word[m]
+        rule, op = ("route_subtract", "DIFF") if i.op == "Sub" else ("route_divide", "DIV")
+        self.add(f'apply {rule} "{d}" "{n}" "{m}" "{x}" "{y}" "p + {pos + 4}"')
+        self.add("  { assumption } { simp [put_apply] } { simp [put_apply] } { assumption } { arith }")
+        if i.op == "Sub":
+            self.add("  " + WORD_BOUND)
+        self.word[d] = f"{op} ({x}) ({y})"
+
+    def zero_branch(self, pos, i):
+        n, off = i.args[-2:]
+        x = self.word[n]
+        empty = i.op == "Cbz"
+        if x.isdecimal():
+            self.decisions[f"{x} = 0"] = int(x) == 0
+        for path, zero in self.choices(f"{x} = 0"):
+            target = pos + (off if zero == empty else 4)
+            rule = "empty_test" if empty else "filled_test"
+            self.add(f'apply {rule} "{n}" "{x}" "p + {target}" "{off}" {{ assumption }}')
+            if not empty:
+                self.add("  { arith }")
+            self.add("  { simp [put_apply] }")
+            if not empty:
+                self.add("  " + WORD_BOUND)
+            self.add("  { simp; apply wadd_small >> arith }")
+            path.walk(target)
+
     def guard(self, pos, i):
         _, _, _, _, d, n, m, _ = i.args
         compare = self.inst[pos + 4]
@@ -510,6 +603,9 @@ class Proof:
                 raise ValueError("cyclic path")
             self.path.add(pos)
             i = self.inst[pos]
+            if i.op == "Undefined":
+                self.add("arith")
+                return
             self.add(
                 f'have next{pos} "WADD (p + {pos}) 4 = p + {pos + 4}" {{ apply wadd_small >> arith }}'
                 if pos
@@ -519,10 +615,20 @@ class Proof:
                 self.add(
                     f'have quiet{pos} "hushed f {pc(pos)} = {i.term}" {{ apply hushed_is {{ assumption }} {{ simp [keeps_sp_def, akeeps_sp_def] }} }}'
                 )
-            if self.protected and i.op == "Subsp":
+            if self.protected and i.op == "Subsp" and pos != self.entry:
+                self.add(
+                    f'apply protected_late "{self.room}" "{self.b}" "r 31" "p + {pos + 4}"'
+                )
+                self.add(
+                    "  { assumption } { assumption } { simp [put_apply] } { assumption } { assumption } { arith } { assumption } { assumption } { assumption }; intro"
+                )
+                self.store = "m"
+                self.word[31] = self.b
+            elif self.protected and i.op == "Subsp":
                 self.add(
                     f'apply protected_lower "{self.room}" "{self.b}" "p + {pos + 4}" {{ assumption }} {{ assumption }} {{ assumption }} {{ assumption }} {{ arith }} {{ assumption }} {{ assumption }} {{ assumption }}; intro'
                 )
+                self.store = "m"
                 self.word[31] = self.b
             elif self.protected and i.op == "Addsp":
                 self.add(
@@ -531,7 +637,7 @@ class Proof:
                 self.word[31] = "r 31"
             elif i.op == "Subsp":
                 self.add(
-                    f'apply transfer_lower "{self.room}" "{self.b}" "p + {pos + 4}" {{ assumption }} {{ assumption }} {{ assumption }} {{ arith }}'
+                    f'apply transfer_lower "{self.room}" "{self.b}" "p + {pos + 4}" {{ assumption }} {{ assumption }} {{ simp [put_apply]; arith }} {{ simp [put_apply]; arith }}'
                 )
                 self.word[31] = self.b
             elif i.op == "Addsp":
@@ -539,7 +645,7 @@ class Proof:
                     f'apply transfer_raise "{self.room}" "{self.b}" "p + {pos + 4}" {{ assumption }} {{ assumption }} {{ simp [put_apply] }} {{ arith }}'
                 )
                 self.word[31] = "r 31"
-            elif i.op == "Ldp":
+            elif i.op == "Ldp" and i.args[4] == 31:
                 self.stack(pos, i)
             elif i.op == "Spadd":
                 d, off = i.args
@@ -568,6 +674,17 @@ class Proof:
                     )
                 pos = target
                 continue
+            elif i.op == "Addi":
+                d, n, k = i.args
+                x = self.word[n]
+                value = f"({x}) + {k}"
+                self.add(
+                    f'apply step_plus "{d}" "{n}" "{k}" "{x}" "{value}" "p + {pos + 4}"'
+                )
+                self.add("  { assumption } { simp [put_apply] } { apply wadd_small >> arith } { assumption }")
+                self.word[d] = value
+            elif i.op == "Bfm" and i.args[-2]:
+                self.shift(pos, i)
             elif i.op == "Bfm":
                 _, _, d, n, _, top = i.args
                 x = self.word[n]
@@ -588,7 +705,7 @@ class Proof:
                 self.constant(pos, i)
             elif i.op == "Cmp" or i.op == "AddR" and i.args[4] == 31:
                 self.compare(pos, i)
-            elif i.op == "Csel":
+            elif i.op in ("Csel", "CsetLo", "CsetEq"):
                 self.select(pos, i)
                 return
             elif i.op == "Movz":
@@ -607,16 +724,12 @@ class Proof:
             elif i.op in ("Bhs", "Blo", "Bne", "Bcond"):
                 self.branch(pos, i)
                 return
-            elif i.op == "Cbr":
-                n, off = i.args[-2:]
-                x = int(self.word[n])
-                target = pos + (off if x else 4)
-                self.add(
-                    f'apply filled_test "{n}" "{x}" "p + {target}" "{off}" {{ assumption }} {{ arith }} {{ simp [put_apply] }} {{ arith }} {{ simp; apply wadd_small >> arith }}'
-                )
-                pos = target
-                continue
-            elif i.op in ("Ldst", "Ldsr"):
+            elif i.op in ("Udiv", "Sub"):
+                self.arithmetic(pos, i)
+            elif i.op in ("Cbr", "Cbz"):
+                self.zero_branch(pos, i)
+                return
+            elif i.op in ("Ldst", "Ldsr", "Ldp"):
                 self.load(pos, i)
             elif i.op == "Dp1":
                 self.reverse(pos, i)
@@ -646,7 +759,6 @@ class Proof:
         ordinary = self.section()
         calm = Proof(self.data, self.entry, self.room, self.effect, self.callee)
         calm.protected = True
-        calm.store = "m"
         body = calm.section()
         room = self.room
         entry = f"p + {self.entry}" if self.entry else "p"
@@ -691,7 +803,9 @@ qed
 """
         )
 
-    def section(self):
+    def section(self, *, span=None):
+        layout = f"installed ({self.code}) f p" if span is None else "in_place f p"
+        setup = "installed_def, add_assoc" if span is None else "in_place_def, caller_steps_def, leaf_steps_def, installed_def, add_assoc"
         relation = "returns f R W"
         name = "direct_body"
         if self.protected:
@@ -699,11 +813,11 @@ qed
             relation = f"calms (byte_in ({self.b}) {self.room}) f (off_stack R ({self.b}) (r 31)) (off_stack W ({self.b}) (r 31))"
         self.lines = [
             f"""theorem {name}: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-    asked R W r h ==> (!i. i < 31 ==> r i < WORD) ==> p + {len(self.data)} < WORD ==>
-    installed ({self.code}) f p ==>
+    asked R W r h ==> (!i. i < 31 ==> r i < WORD) ==> p + {span or len(self.data)} < WORD ==>
+    {layout} ==>
     {relation} (Mach r z c {pc(self.entry)} h nf vf) ({self.effect} r h)
 proof
-  intro; unfold_at h1 [asked_def]; unfold_at h4 [installed_def, add_assoc]"""
+  intro; unfold_at h1 [asked_def]; unfold_at h4 [{setup}]"""
         ]
         self.add('have width "WORD = 18446744073709551616" { rewrite [WORD_def] }')
         self.add(
@@ -721,8 +835,10 @@ proof
             self.add(
                 'have limit "r 0 + r 1 < WORD" { have area "ordinary (r 0) (r 1) h" { assumption }; unfold_at area [ordinary_def]; assumption }'
             )
+        if self.protected and self.inst[self.entry].op != "Subsp":
+            self.add("apply calms_lift")
         self.walk(self.entry)
-        if self.protected:
+        if self.protected or span is not None:
             return "\n".join(self.lines) + "\nqed\n"
         self.lines.append("""qed
 

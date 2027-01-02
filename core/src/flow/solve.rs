@@ -195,6 +195,8 @@ pub(super) struct Solver<'a> {
 pub(super) const ARITH: &str =
     "{ assumption | arith | { apply word_top >> assumption } | { diffs; arith } | close | absurd | simp }";
 
+pub(super) const READ_LIMIT: &str = "{ rewrite [read_limits]; { arith | { diffs; arith } } }";
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ReadBack {
     Same,
@@ -313,7 +315,8 @@ impl Flow {
             None => format!(" {ARITH}").repeat(if side == "left" { 2 } else { 1 }),
         };
         if side == "same" && kind == "store_load" {
-            close.push_str(" { rewrite [read_limits]; arith }");
+            close.push(' ');
+            close.push_str(READ_LIMIT);
         }
         let rule = if side == "left" {
             let [room, limit] = [at, to].map(|r| {

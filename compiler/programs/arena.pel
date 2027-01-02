@@ -10,7 +10,7 @@ seal {
         limit: usize,
     }
 
-    struct Extent[B,T] {
+    affine struct Extent[B,T] {
         first: usize,
         size: usize,
     }

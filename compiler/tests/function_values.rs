@@ -42,19 +42,88 @@ fn effects_authority_and_access_are_part_of_the_type() {
         ("fn f(x:usize)->(usize,error){return (x,0);} fn g()->usize {let op:fn(usize)->usize=fn f;return 1;}", "incompatible record"),
         ("fn f(x:&mut[u8])->usize{return 1;} fn g()->usize {let op:fn(&[u8])->usize=fn f;return 1;}", "incompatible record"),
         ("fn f(x:usize)->usize{return 1;} fn g()->usize {let op:fn(i64)->usize=fn f;return 1;}", "incompatible record"),
-        ("fn f(x:&mut[u8])->usize{return 1;} fn g(a:&[u8])->usize {let op=fn f;return op(a);}", "expected View"),
+        ("fn f(x:&mut[u8])->usize{return 1;} fn g(a:&[u8])->usize {let op=fn f;return op(a);}", "expected &mut [u8], found &[u8]"),
         ("fn f(a:&mut[u8],b:&[u8])->error{return 0;} fn g(a:&mut[u8])->error {let op=fn f;return op(a,a);}", "conflicting arguments"),
-        ("fn f[T](a:T)->T{return a;} fn g()->usize{let v=fn f;return 0;}", "ordinary concrete Pel"),
-        ("seal {private fn f()->usize{return 1;}} fn g()->usize{let v=fn f;return v();}", "ordinary concrete Pel"),
-        ("fn main()->error{let op=fn main;return op();}", "ordinary concrete Pel"),
+        ("fn f[T](a:T)->T{return a;} fn g()->usize{let v=fn f;return 0;}", "explicit type argument"),
+        ("seal {private fn f()->usize{return 1;}} fn g()->usize{let v=fn f;return v();}", "private to its seal"),
+        ("seal {private fn f[T](x:T)->T{return x;} fn g()->usize{let v=fn f;return 0;}}", "explicit type argument"),
+        ("fn main()->error{let op=fn main;return op();}", "program entry"),
         ("fn f()->usize{return 0;} fn g()->usize{let op=fn f;return op.selector;}", "sealed"),
-        ("fn g()->usize{let op:fn()->usize=0;return 0;}", "expected Record"),
+        ("fn g()->usize{let op:fn()->usize=0;return 0;}", "expected a function value, found usize"),
         ("fn g()->error with alloc {let x=allocate[fn()->usize](1)?;return 0;}", "zero"),
         ("pub fn g(x:fn()->usize)->usize{return 0;}", "public ABI"),
         ("pub fn g(x:&[fn()->usize])->usize{return x.len();}", "sealed"),
     ] {
         refusal(source, why);
     }
+}
+
+#[test]
+fn private_function_values_require_access_at_every_reference() {
+    let inside = "seal {
+        fn choose()->fn(usize)->usize{return fn bump;}
+        private fn bump(n:usize)->usize{return n+1;}
+        fn again()->fn(usize)->usize{return fn bump;}
+    }";
+    build(&format!(
+        "{inside} fn run()->usize{{let op=choose();return op(3);}}"
+    ))
+    .unwrap();
+    for outside in [
+        "fn bad()->fn(usize)->usize{return fn bump;}",
+        "seal {fn bad()->fn(usize)->usize{return fn bump;}}",
+        "fn bad[T](v:T)->fn(usize)->usize{return fn bump;}",
+        "fn bad()->usize{return bump(3);}",
+    ] {
+        refusal(
+            &format!("{inside}\n{outside}"),
+            "line 6: 'bump' is private to its seal",
+        );
+        refusal(
+            &format!("{outside}\n{inside}"),
+            "line 1: 'bump' is private to its seal",
+        );
+    }
+}
+
+#[test]
+fn private_callbacks_preserve_effects_owners_and_loan_origins() {
+    let consume = "
+        seal {
+            private fn length(b:Buffer[u8])->usize with alloc {return b.len();}
+            fn measure()->fn(Buffer[u8])->usize with alloc {return fn length;}
+        }
+        fn run(n:usize)->(usize,error) with alloc {
+            let b=allocate[u8](n)?;
+            let op=measure();
+            return (op(move(b)),0);
+        }";
+    build(consume).unwrap();
+    refusal(
+        &consume.replace("op(move(b))", "op(move(b))+b.len()"),
+        "moved or released",
+    );
+    refusal(
+        "seal {
+            private fn emit()->error with io {return 0;}
+            fn writer()->fn()->error with io {return fn emit;}
+        }
+        fn run()->error {let op=writer();return op();}",
+        "needs Io effects",
+    );
+    let choose = "
+        seal {
+            private fn first(x:&[u8],y:&[u8])->&[u8]{return x;}
+            private fn last(x:&[u8],y:&[u8])->&[u8]{return y;}
+            fn which()->fn(&[u8],&[u8])->&[u8]{return fn first;}
+            fn other(x:&[u8],y:&[u8])->&[u8]{return last(x,y);}
+        }
+        fn select(x:&[u8],y:&[u8])->&[u8]{let op=which();return op(x,y);}";
+    build(choose).unwrap();
+    refusal(
+        &choose.replace("return last(x,y);", "let op=fn last;return op(x,y);"),
+        "different origins",
+    );
 }
 
 #[test]

@@ -93,9 +93,9 @@ class ReadResult(unittest.TestCase):
 
     def test_equality_accounts_for_each_byte_and_both_lengths(self):
         examples = PEL.parents[1] / "examples"
-        for project, label, mask in (
-            ("indexed_file", "main.equal", ""),
-            ("kv", "resp.verb", " | 32"),
+        for project, label, symbol, mask in (
+            ("indexed_file", "slice.equal[u8]", "pel_instance_18_local5_slice_equal_8", ""),
+            ("kv", "resp.verb", "pel_local_verb", " | 32"),
         ):
             with self.subTest(project=project), tempfile.TemporaryDirectory() as home:
                 root = Path(home)
@@ -109,6 +109,7 @@ class ReadResult(unittest.TestCase):
                 self.assertEqual(result["program_status"], "open")
                 self.assertGreater(result["direct_branches"], 0)
                 self.assertTrue(result["component"]["accepted"])
+                self.assertEqual(result["symbol"], symbol)
                 page = root / "compare.peli"
                 declaration = f"""spec fn agrees(x: &[u8], y: &[u8], k: usize) -> bool {{
     if k == 0 {{ true }} else {{
@@ -116,7 +117,7 @@ class ReadResult(unittest.TestCase):
     }}
 }}
 
-fn pel_local_{label.split('.')[-1]}(a: &[u8], b: &[u8]) -> bool
+fn {symbol}(a: &[u8], b: &[u8]) -> bool
     stack 0
     ensures a.len() != b.len() ==> result == false,
         a.len() == b.len() ==> result == agrees(a, b, b.len());
@@ -127,6 +128,23 @@ fn pel_local_{label.split('.')[-1]}(a: &[u8], b: &[u8]) -> bool
                 replay = self.invoke(PEL, "verify", root / "chosen", page, "--object", image, "--program", program, "--json")
                 self.assertTrue(replay["accepted"])
                 self.assertEqual(replay["receipt"]["Image"], result["component"]["receipt"]["Image"])
+                if project == "indexed_file":
+                    expected = examples.parent / "lib/contracts/slice_equal_u8.peli"
+                    second = examples / "schedule"
+                    for mode in ([], ["--without-search"]):
+                        target = root / ("ordinary" if mode else "scheduler")
+                        parts = target.with_suffix(".objects")
+                        subprocess.run([PEL, "build", second, *keep, *mode, "--objects", parts, "-o", target],
+                                       check=True, timeout=60)
+                        received = self.invoke(PEL, "verify", proof, expected, "--object", parts / "pel.program.o",
+                                               "--program", target, "--json", status=int(bool(mode)))
+                        if mode:
+                            self.assertFalse(received["accepted"])
+                            self.assertNotIn("receipt", received)
+                        else:
+                            self.assertTrue(received["accepted"])
+                            self.assertEqual(received["receipt"]["Image"], replay["receipt"]["Image"])
+                            self.assertNotEqual(received["receipt"]["Linked"], replay["receipt"]["Linked"])
                 for bad in (
                     declaration.replace("{ true }", "{ false }"),
                     declaration.replace("== false", "== true"),

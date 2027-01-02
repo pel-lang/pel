@@ -1,4 +1,5 @@
 use super::{plain, Fact, Flow, Known, Node, Size, Term, Writer};
+use crate::flow::solve::READ_LIMIT;
 use crate::flow::{Axiom, Logic};
 use crate::model::Cmp;
 use std::borrow::Cow;
@@ -169,7 +170,11 @@ impl Field {
             return load;
         }
         let stored = flow.state(Fact(load, Cmp::Eq, y), &plain);
-        write!(steps, "; have written \"{stored}\" {{ apply packed_roundtrip; rewrite [read_limits]; arith }}").unwrap();
+        write!(
+            steps,
+            "; have written \"{stored}\" {{ apply packed_roundtrip; {READ_LIMIT} }}"
+        )
+        .unwrap();
         y
     }
 }

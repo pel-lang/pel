@@ -108,6 +108,32 @@ impl Build<'_, '_> {
         Ok(p)
     }
 
+    pub(super) fn scalar_place(&mut self, x: &Expr, u: Unit) -> Result<Slot> {
+        let p = if x.path().is_some() {
+            self.place(x)?
+        } else {
+            let access = self
+                .indexed(x)?
+                .ok_or_else(|| self.error("a mutable scalar requires an editable place"))?;
+            if access.encoding.is_some() {
+                return Err(self.error("an encoded byte field cannot be borrowed for editing"));
+            }
+            if access.ty != u.value_type() {
+                return Err(self.error("different borrowed element type"));
+            }
+            let addr = self.locate(&access, true)?;
+            self.field_place("", addr, access.fields[0].2, access.ty)?
+        };
+        let place = &self.graph.places[p];
+        if place.ty != u.value_type() {
+            return Err(self.error(self.mismatch(Type::ScalarRef(u, Mode::Unique), place.ty)));
+        }
+        if !place.mutable {
+            return Err(self.error("a mutable scalar requires an editable place"));
+        }
+        Ok(p)
+    }
+
     pub(super) fn buffer_place(&mut self, x: &Expr) -> Result<Slot> {
         if x.path().is_some() {
             return self.place(x);

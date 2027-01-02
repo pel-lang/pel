@@ -1,3 +1,28 @@
+theorem route_subtract: !d n m x y q f R W (r:num -> num) z c p h nf vf P.
+  f p = Sub d n m ==> r n = x ==> r m = y ==> WADD p 4 = q ==> y <= x ==> x < WORD ==>
+  returns f R W (Mach (UPDATE r d (DIFF x y)) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have small "WSUB x y = DIFF x y"
+  { have dx "x = y + DIFF x y" { apply diff_spec; assumption }
+    have dy "WORD = y + DIFF WORD y" { apply diff_spec; arith }
+    unfold [WSUB_def]; apply arith_mod "x + DIFF WORD y" "WORD" "1" "DIFF x y" >> arith }
+  apply enter "Sub d n m" { assumption }
+  rewrite [go_def, h2, h3, h4, small]; assumption
+qed
+
+theorem route_divide: !d n m x y q f R W (r:num -> num) z c p h nf vf P.
+  f p = Udiv d n m ==> r n = x ==> r m = y ==> WADD p 4 = q ==> 0 < y ==>
+  returns f R W (Mach (UPDATE r d (DIV x y)) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pos "WDIV x y = DIV x y" { apply wdiv_pos; assumption }
+  apply enter "Udiv d n m" { assumption }
+  rewrite [go_def, h2, h3, h4, pos]; assumption
+qed
+
 theorem after_frame: !a n b room h m i.
   separate a n b room ==> framed (byte_in b room) h m ==>
   i < n ==> m (a + i) = h (a + i)
@@ -103,4 +128,30 @@ proof
     { assumption } { assumption } { apply read_register >> assumption } { simp }
     { rewrite [same]; simp [alim_def]; apply within_word; assumption }
     { assumption } { assumption }
+qed
+
+theorem field_permits: !a n b k top R.
+  permits R a n ==> separate a n b k ==> top = b + k ==>
+  permits (off_stack R b top) a n
+proof
+  intro; unfold [permits_def, off_stack_def]; intro
+  split { apply may_access "R" "a" "n" >> assumption }
+  unfold_at h2 [separate_def]; intro
+  cases h2 >> arith
+qed
+
+theorem field_word: !a n b k h m i w.
+  ordinary a n h ==> separate a n b k ==> framed (byte_in b k) h m ==>
+  i + w <= n ==> octet_limit w <= WORD ==>
+  load w m (a + i) = load w h (a + i) /\ load w h (a + i) < WORD
+proof
+  intro
+  split
+  { apply load_same; intro
+    unfold_at h3 [framed_def]; apply h3
+    unfold_at h2 [separate_def]; unfold [byte_in_def]
+    cases h2 >> { intro; arith } }
+  have bound "load w h (a + i) < octet_limit w"
+    { apply packed_bound; intro; rewrite [add_assoc]; apply typed_at "a" "n" >> { assumption | arith } }
+  arith
 qed

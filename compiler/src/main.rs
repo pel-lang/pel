@@ -80,6 +80,9 @@ fn run() -> Result<(), String> {
         args.next().ok_or_else(|| String::from("missing argument"))
     };
     let mode = next(&mut args)?;
+    if mode == "static-linux" {
+        return application::static_linux(args);
+    }
     if mode == "linker" {
         if args.next().is_some() {
             return Err("linker takes no arguments".into());

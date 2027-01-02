@@ -1,0 +1,81 @@
+use pool: Key, visit, get, get_mut;
+use vector: Vector, vector, append, extend, items, items_mut;
+use ordering: stable_sort;
+use slice: less;
+use graph: Graph, Job, state;
+use wire: Reply, word, ranked;
+
+struct Pick {
+    rank: usize,
+    start: usize,
+    end: usize,
+}
+
+fn earlier(names: &[u8], a: Pick, b: Pick) -> bool {
+    if a.rank != b.rank { return a.rank > b.rank; }
+    return less(names[a.start..a.end], names[b.start..b.end]);
+}
+
+fn pending[B](keys: &mut Vector[Key[B]], k: Key[B], jobs: &[Job[B]]) -> error with alloc {
+    if !jobs[0].clean { append(keys, k)?; }
+    return 0;
+}
+
+pub fn extend_path(best: usize, tail: usize, cost: usize) -> (usize, error) {
+    let path = tail + cost;
+    if path > best { return (path, 0); }
+    return (best, 0);
+}
+
+fn score[B](db: &mut Graph[B], keys: &[Key[B]]) -> error with alloc {
+    let mut queue = vector[Key[B]]()?;
+    for i in 0..keys.len() {
+        let mut row = get_mut(db.jobs, keys[i]);
+        row[0].rank = row[0].cost;
+        row[0].pending = items(row[0].users).len();
+        if row[0].pending == 0 { append(queue, keys[i])?; }
+    }
+    let mut at = 0;
+    while at < items(queue).len() {
+        let here = items(queue)[at];
+        let score = get(db.jobs, here)[0].rank;
+        let n = items(get(db.jobs, here)[0].deps).len();
+        for i in 0..n {
+            let k = items(get(db.jobs, here)[0].deps)[i];
+            let mut parent = get_mut(db.jobs, k);
+            if parent[0].clean { continue; }
+            parent[0].rank = extend_path(parent[0].rank, score, parent[0].cost)?;
+            parent[0].pending = parent[0].pending - 1;
+            if parent[0].pending == 0 { append(queue, k)?; }
+        }
+        at = at + 1;
+    }
+    if at != keys.len() { return 5; }
+    return 0;
+}
+
+fn ready[B](db: &mut Graph[B], out: &mut Reply) -> error with io {
+    let mut keys = vector[Key[B]]()?;
+    visit[B, Job[B], Vector[Key[B]], fn pending[B]](db.jobs, keys)?;
+    let all = items(keys);
+    score(db, all)?;
+    let mut names = vector[u8]()?;
+    let mut rows = vector[Pick]()?;
+    for i in 0..all.len() {
+        if state(db, all[i]) == 0 {
+            let job = get(db.jobs, all[i]);
+            let start = items(names).len();
+            extend(names, job[0].name)?;
+            append(rows, Pick { rank: job[0].rank, start: start, end: items(names).len() })?;
+        }
+    }
+    let data = items(names);
+    let mut sorted = items_mut(rows);
+    stable_sort[Pick, u8, fn earlier](data, sorted)?;
+    word(out, "ready")?;
+    for i in 0..sorted.len() {
+        let p = sorted[i];
+        ranked(out, data[p.start..p.end], p.rank)?;
+    }
+    return 0;
+}

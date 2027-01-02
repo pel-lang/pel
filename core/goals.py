@@ -340,7 +340,15 @@ def proposal(args, project, name, state):
     if page.name != symbol:
         return result | unavailable("the proposed declaration names another function")
     selection = [name]
-    if args.through:
+    if args.specialize:
+        result.update(scope="linked-site", entry_status="assumed", function_status="open",
+                      specialization=args.specialize)
+        selection.append("--expressions")
+        flags = application.build_options(args)
+        for pair in args.specialize:
+            flags.extend(["--specialize", pair])
+        linkage = "Match the specialized predicate at each selected instruction range"
+    elif args.through:
         linkage = f"Check '{symbol}' from entry to return through its direct call to '{args.through}'"
     else:
         linkage = f"Match the complete object symbol '{symbol}' to the linked function"
@@ -367,12 +375,14 @@ def proposal(args, project, name, state):
         if key in unit:
             result[key] = unit[key]
     needs = [("postcondition", clause) for clause in page.ensures]
-    needs.extend([
-        ("execution", "Return without trapping and preserve memory outside the declared changes"),
-        ("stack", "Keep the stack pointer fixed" if page.stack == "0" else f"Stay within {page.stack} stack bytes"),
-        ("linkage", linkage),
-    ])
     assumptions = list(page.requires)
+    if args.specialize:
+        assumptions.append("Execution starts at each selected offset with the declared scalar inputs")
+        needs.append(("execution", "Take the indicated branch and preserve memory"))
+    else:
+        needs.append(("execution", "Return without trapping and preserve memory outside the declared changes"))
+    needs.append(("stack", "Keep the stack pointer fixed" if page.stack == "0" else f"Stay within {page.stack} stack bytes"))
+    needs.append(("linkage", linkage))
     if page.slices:
         assumptions.append(page.valid)
     if page.written and len(page.slices) > 1:
@@ -408,7 +418,8 @@ def show_project(args, result):
     if "object_issue" in result:
         print(f"Object check blocked. {result['object_issue']}", file=sys.stderr if defining else sys.stdout)
     label = "Proposed declaration. No proof checked." if defining else "Proof pending."
-    print(f"{label} To check the symbol, run {shlex.join(result['check'])}",
+    target = "matching instruction ranges" if args.specialize else "the symbol"
+    print(f"{label} To check {target}, run {shlex.join(result['check'])}",
           file=sys.stderr if defining else sys.stdout, flush=True)
 
 

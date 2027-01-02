@@ -250,7 +250,9 @@ pub(in crate::arm64) fn encode(image: &mut Object, body: Body, plan: Plan) -> Re
         image,
         frame: Frame {
             homes: (0..16).map(|i| Some(Home::Cpu(i))).collect(),
+            live_after_extend: Default::default(),
             saved: vec![],
+            deferred: 0,
             outgoing: 0,
             bytes: 0,
         },

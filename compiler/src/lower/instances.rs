@@ -74,6 +74,12 @@ impl Instances {
             let ResultType::Fallible(Type::Record(id, Mode::Owned)) = sig.result else {
                 return Err(invalid());
             };
+            if !source.records[id].affine {
+                return Err(format!(
+                    "line {}: declare the resource '{}' as an affine struct for scoped cleanup",
+                    f.line, source.records[id].name
+                ));
+            }
             let finalizer = &source.functions[*indices.get(name).ok_or_else(invalid)?];
             let resource = Type::Record(id, Mode::Unique);
             let compatible = match finalizer.inputs.as_slice() {
@@ -114,6 +120,17 @@ impl Instances {
         } else {
             format!("pel_local.{}", f.name)
         };
+        for ty in f.inputs.iter().map(|(_, t)| *t).chain(f.result.value()) {
+            if let Type::Record(id, Mode::Owned) = ty {
+                if records[id].groups_loans() {
+                    return Err(format!(
+                        "line {}: '{}' groups loans and must be borrowed for a call",
+                        f.line,
+                        records[id].label()
+                    ));
+                }
+            }
+        }
         let parameters = f
             .inputs
             .iter()
@@ -135,10 +152,12 @@ impl Instances {
             ));
         }
         if f.public
-            && (parameters
-                .iter()
-                .any(|p| matches!(p.ty, Type::Record(..) | Type::Edit(_) | Type::Buffer(_)))
-                || output.is_some())
+            && (parameters.iter().any(|p| {
+                matches!(
+                    p.ty,
+                    Type::Record(..) | Type::Edit(_) | Type::Buffer(_) | Type::ScalarRef(..)
+                )
+            }) || output.is_some())
         {
             return Err(format!(
                 "line {}: expose scalar results and slice parameters at the public ABI",
@@ -148,7 +167,7 @@ impl Instances {
         if let Some(layout) = &output {
             if matches!(
                 layout.ty,
-                Type::Edit(_) | Type::Record(_, Mode::Shared | Mode::Unique)
+                Type::Edit(_) | Type::ScalarRef(..) | Type::Record(_, Mode::Shared | Mode::Unique)
             ) {
                 return Err(format!(
                     "line {}: return storage, a view or a record",

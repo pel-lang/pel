@@ -1,0 +1,9 @@
+fn flush(fd: usize, data: &[u8]) -> error with io {
+    let mut at = 0;
+    while at < data.len() {
+        let n = write(fd, data[at..])?;
+        if n == 0 { return 5; }
+        at = at + n;
+    }
+    return 0;
+}

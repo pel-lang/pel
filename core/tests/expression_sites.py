@@ -148,6 +148,38 @@ class ExpressionSites(unittest.TestCase):
             changed[index] ^= bit
             self.assertFalse(matches(page, changed))
 
+    def test_masked_comparisons_can_share_an_interior_exit(self):
+        words = [0xF1008C3F, 0x54000141, *([0xD65F03C0] * 9),
+                 0x927BF821, 0xF100BC3F, 0x54FFFEA0, 0xD65F03C0]
+        for rule in ("c == 63 || c == 35 || c == 47", "c != 35 && c != 47 && c != 63"):
+            page = indexed([("c", "usize")], "result == (" + rule + ")", results=["bool"])
+            no, yes = (56, 8) if "==" in rule else (8, 56)
+            self.assertEqual(matches(page, words), [(0, 56, [1], {"false": no, "true": yes})])
+            for index, bit in ((11, 1 << 5), (11, 1 << 16), (12, 1 << 10), (13, 1)):
+                changed = words.copy()
+                changed[index] ^= bit
+                self.assertFalse(matches(page, changed))
+
+    def test_bit_operations_preserve_unsigned_comparison_domains(self):
+        from author.decision_sites import WORD, _taken, _preimage
+
+        for op, arg, value in (("&", WORD - 17, lambda x: x & ~16),
+                               ("|", 5, lambda x: x | 5),
+                               ("^", 1 << 63, lambda x: x ^ (1 << 63)),
+                               ("<<", 2, lambda x: x * 4 % WORD),
+                               (">>", 5, lambda x: x >> 5)):
+            for n in (0, 1, 35, 63, 97, (1 << 63) - 1, WORD - 1):
+                for cond in (0, 1, 2, 3, 8, 9):
+                    spans = _preimage(op, arg, _taken(cond, n))
+                    self.assertIsNotNone(spans)
+                    for base in (0, n, 1 << 63, n << 5, n >> 2):
+                        for d in (-1, 0, 1, 16):
+                            x = (base + d) % WORD
+                            y = value(x)
+                            wanted = {0: y == n, 1: y != n, 2: y >= n, 3: y < n, 8: y > n, 9: y <= n}[cond]
+                            self.assertEqual(any(lo <= x < hi for lo, hi in spans), wanted)
+        self.assertIsNone(_preimage("&", 255, _taken(0, 17)))
+
     def test_shifted_comparison_handles_both_sides_of_zero(self):
         from author.decision_sites import WORD, _taken
 

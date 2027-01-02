@@ -102,6 +102,11 @@ class Site:
             info = json.loads(data.decode("ascii"), object_pairs_hook=unique)
         except (ValueError, RecursionError):
             raise Rejected("expected one small JSON object with distinct site fields") from None
+        has_handoff = isinstance(info, dict) and "handoff" in info
+        if has_handoff:
+            handoff = info.pop("handoff")
+            if "entry" in info or "lookup" in info:
+                raise Rejected("select a handoff separately from an entry or lookup")
         has_entry = isinstance(info, dict) and "entry" in info
         if has_entry:
             entry = info.pop("entry")
@@ -180,6 +185,10 @@ class Site:
         if page.macos and placement["platform"] != "macos-arm64":
             raise Rejected("this declaration requires macOS")
         site = cls(symbol, tuple(offsets), size, tuple(inputs), outputs, image, placement, guide, tuple(clobbers), decision)
+        if has_handoff:
+            from author.handoff import Handoff
+
+            return Handoff.bind(site, page, handoff)
         if has_entry:
             from author.entered import Entered
 
@@ -204,6 +213,9 @@ class Site:
 
         return source.encode("ascii"), submit
 
+    def padding(self, name, data, groups):
+        return padding(name, data, groups)
+
     def produce(self, compiler, text, prover, model, policy, package, checks):
         end = self.offset + self.size
         block = self.image[self.offset:end]
@@ -226,12 +238,12 @@ class Site:
         cursor = 0
         for i, at in enumerate(self.offsets):
             name = f"gap{i}" if len(self.offsets) > 1 else "before_span"
-            fragments.append(padding(name, self.image[cursor:at], groups))
+            fragments.append(self.padding(name, self.image[cursor:at], groups))
             if not i:
                 fragments.append(literal("active_span", block))
             parts.extend([name, "active_span"])
             cursor = at + self.size
-        fragments.append(padding("after_span", self.image[cursor:], groups))
+        fragments.append(self.padding("after_span", self.image[cursor:], groups))
         parts.append("after_span")
         fragments.append(interval("containing", parts, len(self.image), groups))
         if len(self.offsets) > 1:

@@ -204,6 +204,10 @@ def show_goals(args):
 
 
 def inspect_source(args):
+    if args.specialize:
+        if args.through is not None:
+            raise Told("--specialize cannot be combined with --through")
+        args.exact_result = True
     if args.through is not None:
         check_helper_name(args.through)
         args.exact_result = True
@@ -224,6 +228,8 @@ def inspect_source(args):
         with contextlib.suppress(KeyboardInterrupt) if args.watch else contextlib.nullcontext():
             return goals.project(args, project, names[0])
         return 0
+    if args.specialize:
+        raise Told("--specialize needs a program with fn main()")
     if args.through is not None:
         raise Told("--through needs a program with fn main()")
     if directory:
@@ -468,12 +474,30 @@ def site_mappings(data):
         raise Rejected(f"--site-list needs a JSON array of 1 to {SITE_LIMIT} site objects with distinct fields") from None
 
 
+def handoff_summary(site):
+    row = site["handoff"]
+    branch = site["offset"] + site["bytes"]
+    target = row["offset"]
+    end = target + 4
+    move = f"branch at byte {branch} to byte {target}, result in x{row['register']}"
+    if "stack" in row:
+        end += 4
+        move += (f" and in the eight-byte slot at sp + {row['stack']}"
+                 " (16-byte aligned sp, writable slot separate from input slices)")
+    return f"{move}, resume at byte {end}"
+
+
 def sites(args):
     from author import discover, expression_sites, loop_sites, window
     import offer
 
     ready()
     executable = read(args.program)
+    if args.handoff:
+        if not (args.loops or args.name):
+            raise Told("pel sites --handoff needs --loops or an ordered scan name")
+        if args.site_list:
+            raise Told("select one loop handoff at a time with --out")
     if args.from_entry and not args.expressions:
         raise Told("pel sites --from-entry needs --expressions")
     if args.name is not None:
@@ -507,7 +531,7 @@ def sites(args):
                 raise Told("select one decision from --out for a proof from entry")
             found = candidates
     elif guide is not None or args.loops:
-        found, extra = loop_sites.candidates(executable, page, args.within)
+        found, extra = loop_sites.candidates(executable, page, args.within, handoff=args.handoff)
         after_probe = list(range(len(found), len(found) + len(extra)))
         found.extend(extra)
     else:
@@ -554,6 +578,8 @@ def sites(args):
                 returned = ", ".join(f"x{n}" for n in outputs)
             path = args.out / f"{i}.json" if args.out else i
             print(f"{path}  {site['symbol']} [{offset}, {offset + site['bytes']})  {registers} -> {returned}")
+            if "handoff" in site:
+                print(f"  {handoff_summary(site)}")
             if "entry" in site:
                 print(f"  {entry_conditions(site['entry'])}")
             if "lookup" in site:
@@ -869,9 +895,16 @@ def expression_selection(args, state, report):
 
 
 def entry_conditions(entry):
-    inputs = ", ".join(f"x{n}" for n in entry["inputs"])
+    def describe(n):
+        if isinstance(n, dict):
+            return f"byte at x{n['base']} + x{n['index']} when x{n['index']} < x{n['length']}"
+        return f"x{n}"
+
+    inputs = ", ".join(map(describe, entry["inputs"]))
     guards = "".join(f", {reg} = {value}" for reg, value in entry.get("equals", {}).items())
-    return f"caller inputs {inputs}{guards}, {entry['frame']}-byte writable stack frame separate from the inputs"
+    frame = (f"{entry['frame']}-byte writable stack frame separate from the inputs"
+             if entry["frame"] else "no stack allocation before the decision")
+    return f"caller inputs {inputs}{guards}, {frame}"
 
 
 def linked_site(args):
@@ -888,7 +921,7 @@ def linked_site(args):
         names = application.checked_symbols(args)
         if len(names) != 1 or not application.function_name(names[0]):
             raise Told("--expressions needs one public function or module.name")
-        linked_options(args, "--expressions", {"expressions", "function", "without_search", "keep_call", "link", "host", "from_entry"})
+        linked_options(args, "--expressions", {"expressions", "specialize", "function", "without_search", "keep_call", "link", "host", "from_entry"})
         args.exact_result = True
     else:
         flag = "--site-list" if args.site_list else "--site"
@@ -907,6 +940,8 @@ def linked_site(args):
             if source:
                 word.start_of(names[0])
                 report.update(function=names[0], exact_result=True, function_status="open")
+                if args.specialize:
+                    report["specialization"] = args.specialize
                 builds = stack.enter_context(contextlib.closing(application.generations(args)))
                 state = next(builds)
                 text, page, executable, mappings = expression_selection(args, state, report)
@@ -935,6 +970,8 @@ def linked_site(args):
                     mappings = [(json.dumps(dict(row, entry=site.mapping)) + "\n").encode("ascii")]
             if multiple and any(s.predicate == "entered" for s in sites):
                 raise Rejected("select one decision from entry at a time")
+            if multiple and any(s.predicate == "delivered_site" for s in sites):
+                raise Rejected("check one handoff at a time")
             if multiple and any(s.predicate != "sliced" for s in sites):
                 raise Rejected("check one table lookup at a time")
             points = [(s.symbol, offset, s.size, s.inputs, s.outputs, s.decision) for s in sites for offset in s.offsets]
@@ -984,7 +1021,8 @@ def linked_site(args):
     elif result["accepted"]:
         if source:
             print(report["declaration"], end="")
-            print(f"The declaration of {names[0]} matched. The function itself remains open.")
+            which = "specialized declaration" if args.specialize else "declaration"
+            print(f"The {which} of {names[0]} matched. The function itself remains open.")
         entries = result["ranges"] if multiple else [result]
         for site, entry in zip(sites, entries, strict=True):
             r = entry["receipt"]
@@ -1001,6 +1039,9 @@ def linked_site(args):
                 print(f"proved setup from {site.symbol} entry under these conditions")
                 print(entry_conditions(site.mapping))
                 print(f"decision inputs {before}, result {after}, memory unchanged after setup")
+            elif site.predicate == "delivered_site":
+                print(f"inputs {before}, result {after}, memory unchanged up to the branch")
+                print(handoff_summary(report["site"]))
             else:
                 print(f"inputs {before}, result {after}, memory unchanged")
             if site.predicate == "classified":
@@ -1052,12 +1093,12 @@ def linked_result(session, state, proof, name, text, data, symbol):
     return finish(state.executable, state.folder / "program")
 
 
-def prepare_component(session, proof, name, text, data, symbol):
+def prepare_component(session, proof, name, text, data, symbol, proposal=None):
     def produce(page, image, output):
         declaration = text.decode("ascii")
         def fallback():
             return session.choose(hollow(page, declaration), page.name)
-        prove_object(session, page, name + ".peli", page, image, text, output, declaration, fallback)
+        prove_object(session, page, name + ".peli", page, image, text, output, declaration, fallback, proposal)
 
     return proof.prepare(session, text, data, produce, symbol=symbol)
 
@@ -1081,16 +1122,21 @@ def request_ids():
         print(json.dumps({"id": None, "error": "expected a JSON object with one string or integer id"}), flush=True)
 
 
-def show_components(args, reports, accepted, request=None):
+def show_components(args, reports, accepted, request=None, *, saved=None):
     if args.json:
         answer = reports[0] if len(reports) == 1 else {
             "scope": "components", "program_status": "open", "components": reports,
         }
+        if saved is not None:
+            answer["accepted"] = accepted
+            answer["bundle"] = {"path": str(args.out), "symbols": saved} if saved else None
         if request is not None:
             answer.update(request)
         print(json.dumps(answer, indent=None if args.watch else 2), flush=True)
         return
     for report in reports:
+        if saved is not None and "function" in report:
+            print(f"{report['function']} as {report['symbol']}")
         if "declaration" in report:
             print(report["declaration"], end="")
         result = report["component"]
@@ -1110,7 +1156,11 @@ def show_components(args, reports, accepted, request=None):
         else:
             name = report.get("symbol") or report["module"]
             print(f"{name}: not proved\n{result['reason']}", flush=True)
-    if accepted and args.out:
+    if saved:
+        print(f"wrote {args.out} with component.o, program and proofs for {', '.join(saved)}")
+    elif saved is not None:
+        print("no proofs saved")
+    elif accepted and args.out:
         print(f"wrote {args.out} with component.o and program")
     if any(report["component"]["accepted"] for report in reports):
         print("the rest of the program remains open", flush=True)
@@ -1171,16 +1221,16 @@ def component_results(args, names, symbols):
                     if args.watch and not observed:
                         session.observe()
                         observed = True
-                    finish = prepare_component(session, proof, name, text, data, report.get("symbol"))
-                    pending.append((report, finish, name, unit))
-                    if args.out:
-                        exports.append((report.get("symbol", name), proof.bundle, text if symbols else None))
+                    finish = prepare_component(session, proof, name, text, data, report.get("symbol"), state.proposal)
+                    pending.append((report, finish, name, unit, proof, text))
                 except (Rejected, Unsaid, Told) as error:
                     report["component"] = {"accepted": False, "reason": application.symbol_issue(error, name, unit, args)}
                 reports.append(report)
-            for report, finish, name, unit in pending:
+            for report, finish, name, unit, proof, text in pending:
                 try:
                     report["component"] = finish(state.executable, state.folder / "program")
+                    if args.out and report["component"]["accepted"]:
+                        exports.append((report.get("symbol", name), proof.bundle, text if symbols else None))
                 except (Rejected, Unsaid, Told) as error:
                     report["component"] = {"accepted": False, "reason": application.symbol_issue(error, name, unit, args)}
             if not isinstance(state, str) and not state.current():
@@ -1188,9 +1238,10 @@ def component_results(args, names, symbols):
                     continue
                 raise Refused("inputs changed while checking the component")
             accepted = all(report["component"]["accepted"] for report in reports)
-            if accepted and args.out:
-                component.export(args.out, exports, data, state.executable)
-            show_components(args, reports, accepted, details)
+            if exports and (accepted or args.keep_proved):
+                component.export(args.out, exports, state.object if symbols else data, state.executable)
+            saved = [name for name, _, _ in exports] if args.keep_proved else None
+            show_components(args, reports, accepted, details, saved=saved)
             if requested:
                 ticket = next(ids, None)
                 if ticket is None:
@@ -1429,7 +1480,7 @@ def from_object(args, session, source, name, row, image, client):
                         client.source, args.out, args.pages.get(name), lambda: source)
 
 
-def prove_object(session, page, path, row, image, interface, out, declaration, fallback):
+def prove_object(session, page, path, row, image, interface, out, declaration, fallback, proposal=None):
     name = page.name
     fitting(page, path)
     extended = {key.strip(): kind.strip() for key, kind in (field.split(":") for field in page.macos)}
@@ -1444,7 +1495,7 @@ def prove_object(session, page, path, row, image, interface, out, declaration, f
         return receipt, interface, page
 
     if declaration:
-        guide = witness(row, declaration)
+        guide = witness(row, declaration, proposal)
         if guide:
             try:
                 return prove(session.choose(guide, name))
@@ -1620,8 +1671,8 @@ def pages(path, files):
     return rows or functions(text, *more), sources
 
 
-def witness(row, text):
-    source = component.witness(BIN / "pel-compiler", text)
+def witness(row, text, proposal=None):
+    source = proposal(text) if proposal is not None else component.witness(BIN / "pel-compiler", text)
     if source is None:
         return None
     lines = source.decode()
@@ -2474,6 +2525,8 @@ def verify_component(args):
                 print(f"refused: {reason}")
             return 1
     if args.json:
+        if args.program:
+            result.update(scope="component", program_status="open")
         print(json.dumps(result, indent=2))
     else:
         verified_component(args, result, args.file)
@@ -2684,9 +2737,15 @@ def verify(args):
     return 0
 
 
+def specialization_option(p):
+    p.add_argument("--specialize", action="append", default=[], metavar="NAME=NUMBER",
+                   help="fix an unsigned predicate input or field for an instruction range, repeat for more inputs")
+
+
 def inspection_options(p):
+    specialization_option(p)
     cli.call_option(p)
-    p.add_argument("--through", metavar="HELPER", help="use the linked caller and its helper when proposing a result")
+    p.add_argument("--through", type=application.canonical_name, metavar="HELPER", help="use the linked caller and its helper when proposing a result")
     p.set_defaults(link=(), host=())
     p.add_argument("--exact-result", action="store_true", help="include the result derived from a function in a program with fn main()")
     p.add_argument("--without-search", action="store_true", help="inspect the program object built without optimization search")
@@ -2705,7 +2764,7 @@ def parser(argv=()):
         "pel define examples/location/reference/steps.pel --equations",
     ])
     p.add_argument("file", type=Path)
-    p.add_argument("function", nargs="*", metavar="NAME")
+    p.add_argument("function", type=application.canonical_name, nargs="*", metavar="NAME")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--executable", action="store_true", help="print an executable Pel model of the result and its definedness")
     mode.add_argument("--example", nargs="*", metavar="NAME=VALUE",
@@ -2737,7 +2796,7 @@ def parser(argv=()):
         "pel goals core/examples/copy_bytes.pel copy_bytes --watch",
     ])
     p.add_argument("file", type=Path)
-    p.add_argument("function")
+    p.add_argument("function", type=application.canonical_name)
     p.add_argument("--watch", action="store_true", help="repeat after edits to the source or an import")
     p.add_argument("--seconds", type=float, metavar="N", help="stop each standalone search after N seconds, 10 by default, 0 for no deadline")
     inspection_options(p)
@@ -2758,6 +2817,7 @@ def parser(argv=()):
     kind = p.add_mutually_exclusive_group()
     kind.add_argument("--loops", action="store_true", help="look for loops using the input types in a .peli declaration")
     kind.add_argument("--expressions", action="store_true", help="find arithmetic, decisions, indexed selections or byte counts from a .peli result equation")
+    p.add_argument("--handoff", action="store_true", help="include a loop's branch back to a result move and optional stack spill")
     p.add_argument("--from-entry", action="store_true", help="include caller inputs, guard and frame for an inlined decision")
     p.add_argument("--program", type=Path, required=True, metavar="FILE", help="search this linked executable")
     p.add_argument("--within", metavar="SYMBOL", help="restrict the search to one containing symbol")
@@ -2777,11 +2837,12 @@ def parser(argv=()):
         "pel check examples/tail_bytes advance contiguous --watch",
     ])
     p.add_argument("file", type=Path)
-    p.add_argument("function", nargs="*", help="function names, including module.name for local functions in a program")
-    p.add_argument("--through", metavar="HELPER", help="prove an application function through one direct call to a helper")
-    p.add_argument("--pages", metavar="HELPER", help="check allocation and release sites in a helper built with --locate")
+    p.add_argument("function", type=application.canonical_name, nargs="*", help="function names, including module.name or module.name[types] in a program")
+    p.add_argument("--through", type=application.canonical_name, metavar="HELPER", help="prove an application function through one direct call to a helper")
+    p.add_argument("--pages", type=application.canonical_name, metavar="HELPER", help="check allocation and release sites in a helper built with --locate")
     p.add_argument("--program", type=Path, metavar="FILE", help="select an executable for a linked claim or --process")
     p.add_argument("--out", type=Path, metavar="BUNDLE", help="write the code and its proof to a new folder, for 'pel verify'")
+    p.add_argument("--keep-proved", action="store_true", help="with --out and multiple program functions, save the proved subset even when the check fails")
     p.add_argument("--types", action="store_true", help="check a program with fn main() for type and ownership errors only")
     p.add_argument("--component", metavar="MODULE", help="build the program and prove just the linked function declared by MODULE.peli")
     p.add_argument("--object", type=Path, metavar="FILE.o", help="prove the complete relocation-free function in this object file")
@@ -2789,6 +2850,7 @@ def parser(argv=()):
     p.set_defaults(images={})
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="select the combined contract for --chain or prove this additional contract so a recipient needs no source")
     mode = p.add_mutually_exclusive_group()
+    specialization_option(p)
     mode.add_argument("--expressions", action="store_true", help="check instruction ranges that match one program function's result, assuming entry at each range")
     mode.add_argument("--exact-result", action="store_true", help="derive result, status and arithmetic conditions for a function in a program with fn main()")
     mode.add_argument("--definition", action="store_true", help="prove the ordinary machine code against the definition from the source")
@@ -2838,8 +2900,8 @@ def parser(argv=()):
     mode.add_argument("--caller", dest="convention", action="store_const", const="caller", help="verify a composed package under the caller convention")
     mode.add_argument("--callee", dest="convention", action="store_const", const="callee", help="verify a replacement package under the callee convention")
     p.add_argument("more", nargs="*", metavar="NAME_OR_FILE", help="a function name for source, or additional .peli declarations for a group")
-    p.add_argument("--through", metavar="HELPER", help="check the caller declaration and both linked symbols with --program")
-    p.add_argument("--pages", metavar="HELPER", help="check the page sites against the selected source and executable")
+    p.add_argument("--through", type=application.canonical_name, metavar="HELPER", help="check the caller declaration and both linked symbols with --program")
+    p.add_argument("--pages", type=application.canonical_name, metavar="HELPER", help="check the page sites against the selected source and executable")
     p.add_argument("--program", type=Path, metavar="FILE", help="locate the proved bytes in an executable and report any unproved suffix or missing name")
     p.add_argument("--watch", action="store_true", help="pin this proof until restart and recheck the named executable function after source or program edits")
     p.add_argument("--records", action="store_true", help="also check the proof with the checker written in Pel")
@@ -2861,6 +2923,15 @@ def execute(args):
             return sites(args)
         if args.command in ("define", "goals"):
             return inspect_source(args)
+        if args.command == "check" and args.keep_proved:
+            if args.file.is_dir():
+                args.file = args.file / "main.pel"
+            if (not args.out or len(application.checked_symbols(args)) < 2
+                    or args.file.suffix != ".pel" or not application.main_source(read(args.file))):
+                raise Told("--keep-proved needs --out and at least two named functions of a program with fn main()")
+            return check_component(args)
+        if args.command == "check" and args.specialize and not args.expressions:
+            raise Told("--specialize needs --expressions")
         if (args.command in ("check", "verify") and args.from_entry and not args.chain
                 and not (args.site or args.site_list or getattr(args, "expressions", False))):
             raise Told("--from-entry requires --chain, --expressions or a selected decision")

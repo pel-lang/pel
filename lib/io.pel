@@ -54,20 +54,20 @@ seal {
     }
 
     fn read_all_with_hint(fd: usize, hint: usize) -> (Buffer[u8], error) with io {
-        if hint == 0 || hint > MAX_READ_HINT { return (read_all(fd)?, 0); }
+        if hint == 0 || hint > MAX_READ_HINT { return read_all(fd); }
         match try allocate[u8](hint) {
             ok(storage) {
                 let mut data = move(storage);
                 collect(fd, data, MAX_BYTES, true)?;
                 return (move(data), 0);
             }
-            error(code) { return (read_all(fd)?, 0); }
+            error(code) { return read_all(fd); }
         }
     }
 }
 
 fn read_all(fd: usize) -> (Buffer[u8], error) with io {
-    return (read_limit(fd, MAX_BYTES)?, 0);
+    return read_limit(fd, MAX_BYTES);
 }
 
 fn write_all(fd: usize, bytes: &[u8]) -> error with io {

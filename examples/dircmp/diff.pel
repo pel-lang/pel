@@ -1,0 +1,33 @@
+use names: Entry, spelling, key, compare;
+use output: Output, row;
+
+fn group(out: &mut Output, bytes: &[u8], old: &[Entry], new: &[Entry], all: bool) -> error with io {
+    if old.len() > 1 || new.len() > 1 {
+        for i in 0..old.len() { row(out, "conflict", spelling(bytes, old[i]), "")?; }
+        for j in 0..new.len() { row(out, "conflict", "", spelling(bytes, new[j]))?; }
+        return 0;
+    }
+    if old.len() == 0 { return row(out, "added", "", spelling(bytes, new[0])); }
+    if new.len() == 0 { return row(out, "removed", spelling(bytes, old[0]), ""); }
+    let a = spelling(bytes, old[0]);
+    let b = spelling(bytes, new[0]);
+    if compare(a, b) != 0 { return row(out, "case", a, b); }
+    if all { return row(out, "common", a, b); }
+    return 0;
+}
+
+fn report(out: &mut Output, bytes: &[u8], entries: &[Entry], all: bool) -> error with io {
+    let mut start = 0;
+    while start < entries.len() {
+        let first = key(bytes, entries[start]);
+        let mut end = start + 1;
+        while end < entries.len() && compare(first, key(bytes, entries[end])) == 0 {
+            end = end + 1;
+        }
+        let mut mid = start;
+        while mid < end && !entries[mid].newer { mid = mid + 1; }
+        group(out, bytes, entries[start..mid], entries[mid..end], all)?;
+        start = end;
+    }
+    return 0;
+}

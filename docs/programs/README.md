@@ -1,12 +1,26 @@
 # Programs in Pel
 
-They exist to try the language on real tasks. Look at the last column before you use one: most are
-tested against other programs, and only some are proved, often in part.
+Start with a [program that uses `fn main()`](../programming.md).
+Each example includes build instructions and describes what its proof covers.
+You can run the program while other obligations remain open.
+
+| Application | What it does | What you can check |
+| --- | --- | --- |
+| [Key-value server](../../examples/kv) | serve RESP2 clients while a worker publishes a snapshot | a length calculation, buffer compaction and command parsing |
+| [Snapshot exporter](../../examples/kv_dump) | stream binary keys and values into a fresh server | the same length calculation in two executables |
+| [Job scheduler](../../examples/schedule) | rank jobs by their dependencies | the rank update, including overflow |
+| [Directory comparison](../../examples/dircmp) | find name changes and case collisions | the branch that selects bytes to escape |
+| [Blank line filter](../../examples/squeeze) | collapse repeated blank lines | the sequence of I/O requests from entry in a static Linux build |
+| [Remove NUL bytes](../../examples/denul) | filter a file or stream in place | output length, order and preservation of the buffer tail in `compact` |
+| [ELF header count](../../examples/phnum) | read the program header count in little-endian ELF32 and ELF64 | the caller's result through a direct call |
+
+## Direct machine-code examples
+
+These programs use the [direct producer](../reference.md) and its own entry
+points. Follow each program's build command and check the scope of its proof.
 
 | Program | What it does | Proof |
 | --- | --- | --- |
-| [Remove NUL bytes](../../examples/denul) | filter a file or stream in place | output length, order and preservation of the buffer tail in `compact` |
-| [ELF header count](../../examples/phnum) | read the program header count in little-endian ELF32 and ELF64 | the caller's result through a direct call |
 | [Reading JSON](json.md) | text to a tape of values, numbers to the nearest double | the values are those of the text |
 | [Tail](tail.md) | keep the last lines of a stream in reusable blocks | pool creation and handle checks |
 | [Sort lines](sort_lines.md) | sort a file by byte value and optionally drop duplicates | none |

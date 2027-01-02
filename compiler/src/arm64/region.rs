@@ -1,7 +1,7 @@
 mod memory;
 
 use super::machine::*;
-pub(super) use memory::forward;
+pub(super) use memory::{forward, joined};
 use std::collections::{BTreeMap, BTreeSet};
 
 const AVAILABLE: usize = 40;

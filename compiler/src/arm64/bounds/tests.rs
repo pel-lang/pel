@@ -90,6 +90,50 @@ fn overflow_and_large_shifts_do_not_imply_small_results() {
 }
 
 #[test]
+fn a_join_keeps_only_the_common_unsigned_order() {
+    let mut strong = Facts::default();
+    let mut weak = Facts::default();
+    strong.assume(Test(Cc::Lo, Var(0), Var(1))).unwrap();
+    weak.assume(Test(Cc::Hs, Var(1), Var(0))).unwrap();
+    for (mut state, other) in [(strong.clone(), &weak), (weak.clone(), &strong)] {
+        let was_strict = state.holds(Test(Cc::Lo, Var(0), Var(1)));
+        assert_eq!(state.join(other, false), was_strict);
+        assert!(state.holds(Test(Cc::Ls, Var(0), Var(1))));
+        assert_eq!(state.test(Test(Cc::Lo, Var(0), Var(1))), None);
+        assert_eq!(state.test(Test(Cc::Le, Var(0), Var(1))), None);
+        state.step(&Inst::Set(2, Expr::Copy(Var(0))));
+        state.step(&Inst::Call("update".into(), vec![], vec![Some(0)], 0, None));
+        assert!(!state.holds(Test(Cc::Ls, Var(0), Var(1))));
+        assert!(state.holds(Test(Cc::Ls, Var(2), Var(1))));
+        state.step(&Inst::Set(1, Expr::Copy(Num(0))));
+        assert!(!state.holds(Test(Cc::Ls, Var(2), Var(1))));
+    }
+}
+
+#[test]
+fn decreasing_a_bounded_value_requires_a_positive_step_and_no_wrap() {
+    for positive in [false, true] {
+        for fits in [false, true] {
+            let mut facts = Facts::default();
+            facts.assume(Test(Cc::Ls, Var(0), Var(1))).unwrap();
+            if positive {
+                facts.assume(Test(Cc::Ne, Var(2), Num(0))).unwrap();
+            }
+            if fits {
+                facts.assume(Test(Cc::Ls, Var(2), Var(0))).unwrap();
+            }
+            facts.step(&Inst::Set(3, Expr::Math(Alu::Sub, Var(0), Var(2))));
+            for bound in [0, 1] {
+                assert_eq!(
+                    facts.test(Test(Cc::Lo, Var(3), Var(bound))),
+                    (fits && positive).then_some(true)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn both_arms_must_establish_a_dynamic_limit() {
     let mut b = Body::new("choose", false);
     let a = b.argument();
@@ -133,4 +177,59 @@ fn backedges_can_disprove_a_first_visit_fact() {
     b.set(i, Expr::Math(Alu::Add, Var(i), Num(1)));
     b.end(Exit::Jump(header));
     assert!(rewrite(&b).is_none());
+}
+
+#[test]
+fn an_index_table_must_survive_every_backedge() {
+    let mut b = Body::new("walk", false);
+    let base = b.argument();
+    let length = b.argument();
+    let i = b.argument();
+    let other = b.argument();
+    b.fresh.push(crate::arm64::slices::Fresh {
+        pointer: 0,
+        length: 1,
+        width: 4,
+    });
+    let read = b.block();
+    let step = b.block();
+    let bad = b.block();
+    let done = b.block();
+    b.end(Exit::If(Test(Cc::Lo, i, length), read, bad));
+    b.at = read;
+    let cell = Index(base, i, 2);
+    let x = b.value(Expr::Load(cell, 4));
+    b.end(Exit::If(Test(Cc::Lo, x, length), step, bad));
+    b.at = step;
+    b.push(Inst::Store(cell, 4, i));
+    b.end(Exit::If(Test(Cc::Eq, x, i), done, read));
+    b.at = done;
+    b.end(Exit::Return(vec![x]));
+    assert_eq!(rewrite(&b).unwrap().blocks[read].end, Exit::Jump(step));
+    for (addr, width) in [
+        (Index(base, other, 2), 4),
+        (Index(base, i, 1), 4),
+        (Offset(base, 2), 4),
+        (cell, 2),
+    ] {
+        let mut changed = b.clone();
+        let Inst::Set(_, expr) = &mut changed.blocks[read].ops[0] else {
+            unreachable!()
+        };
+        *expr = Expr::Load(addr, width);
+        assert!(rewrite(&changed).is_none());
+    }
+    for op in [
+        Inst::Store(cell, 4, other),
+        Inst::Store(cell, 1, i),
+        Inst::Store(Index(base, i, 1), 4, i),
+        Inst::Store(Index(base, other, 2), 4, i),
+        Inst::Store(Index(other, i, 2), 4, i),
+        Inst::Store(Offset(base, 2), 4, i),
+        Inst::Set(b.params[1].unwrap(), Expr::Copy(other)),
+        Inst::Call("mutate".into(), vec![base], vec![], 0, None),
+    ] {
+        b.blocks[step].ops[0] = op;
+        assert!(rewrite(&b).is_none());
+    }
 }

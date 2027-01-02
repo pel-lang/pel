@@ -1,0 +1,86 @@
+use io: write_all;
+use vector: Vector, items, extend, clear;
+use digits: parse_uint, format_uint;
+
+const COMMAND: usize = 1001;
+const NAME: usize = 1002;
+const NUMBER: usize = 1003;
+const MISSING: usize = 1004;
+const DUPLICATE: usize = 1005;
+const CYCLE: usize = 1006;
+const EDGE: usize = 1007;
+const WAITING: usize = 1008;
+const DONE: usize = 1009;
+const RUNNING: usize = 1010;
+const STALE: usize = 1011;
+const LONG: usize = 1012;
+
+struct Reply {
+    data: Vector[u8],
+}
+
+fn validate(name: &[u8]) -> error {
+    if name.len() == 0 || name.len() > 120 { return NAME; }
+    for i in 0..name.len() {
+        let b = name[i];
+        if b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 { continue; }
+        if b != 45 && b != 46 && b != 47 && b != 95 { return NAME; }
+    }
+    return 0;
+}
+
+fn parse(text: &[u8]) -> (usize, error) {
+    match try parse_uint(text, 10) {
+        ok(n) { return (n, 0); }
+        error(code) { fail NUMBER; }
+    }
+}
+
+fn word(out: &mut Reply, data: &[u8]) -> error with alloc {
+    if items(out.data).len() != 0 { extend(out.data, "\t")?; }
+    return extend(out.data, data);
+}
+
+fn number(out: &mut Reply, n: usize) -> error with alloc {
+    let mut bytes = local_array[u8](20);
+    let width = format_uint(bytes, n, 10)?;
+    return word(out, bytes[..width]);
+}
+
+fn ranked(out: &mut Reply, name: &[u8], cost: usize) -> error with alloc {
+    let mut bytes = local_array[u8](20);
+    let width = format_uint(bytes, cost, 10)?;
+    word(out, name)?;
+    extend(out.data, "=")?;
+    return extend(out.data, bytes[..width]);
+}
+
+fn label(code: usize) -> &[u8] {
+    if code == 0 { return "ready"; }
+    if code == COMMAND { return "command"; }
+    if code == NAME { return "name"; }
+    if code == NUMBER { return "number"; }
+    if code == MISSING { return "missing"; }
+    if code == DUPLICATE { return "duplicate"; }
+    if code == CYCLE { return "cycle"; }
+    if code == EDGE { return "edge"; }
+    if code == WAITING { return "waiting"; }
+    if code == DONE { return "done"; }
+    if code == RUNNING { return "running"; }
+    if code == STALE { return "stale"; }
+    return "long";
+}
+
+fn send(out: &mut Reply, code: usize) -> error with io {
+    if code != 0 {
+        if code < COMMAND || code > LONG { return code; }
+        clear(out.data);
+        word(out, "error")?;
+        word(out, label(code))?;
+    }
+    if items(out.data).len() == 0 { word(out, "ok")?; }
+    extend(out.data, "\n")?;
+    write_all(1, items(out.data))?;
+    clear(out.data);
+    return 0;
+}

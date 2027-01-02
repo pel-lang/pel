@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = (("pel-core", "switches"), ("pel-prover", "--switches"))
 BINARIES = ("pel-compiler", "pel-core", "pel-prover", "pel-accept", "pel-receive")
-SOURCES = ("compiler/src", "compiler/Cargo.toml", "lib", "core/src", "core/proof", "core/check", "prover", "hol", "digest", "logic", "Cargo.toml", "Cargo.lock")
+SOURCES = ("compiler/src", "compiler/Cargo.toml", "lib", "core/Cargo.toml", "core/fingerprint", "core/src", "core/proof", "core/check", "prover", "hol", "digest", "logic", "Cargo.toml", "Cargo.lock")
 PASSED = {"PEL_CACHE_SIZE", "PEL_WORKERS"}
 SETTINGS = PASSED | {
     "PEL_BEFORE",

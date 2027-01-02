@@ -200,7 +200,28 @@ def _ranges(words, slots, view, scale, count):
                 yield after_probe, dict(offset=4 * start, bytes=4 * (end - start), inputs=inputs, output=output)
 
 
-def candidates(program: bytes, page, within: str | None = None) -> tuple[list, list]:
+def _handoff(words, match):
+    source = match["output"]
+    branch = (match["offset"] + match["bytes"]) // 4
+    if not isinstance(source, int) or branch >= len(words):
+        return None
+    target = _target(branch, words[branch])
+    if target is None or not 0 <= target < match["offset"] // 4:
+        return None
+    move = words[target]
+    dest = move & 31
+    if move & 0xFFFFFFE0 != 0xAA0003E0 | (source << 16) or dest >= 16:
+        return None
+    row = dict(offset=4 * target, register=dest)
+    store = words[target + 1]
+    if store & 0xFFC003FF == 0xF90003E0 | dest:
+        if 4 * (target + 2) > match["offset"]:
+            return None
+        row["stack"] = 8 * (store >> 10 & 4095)
+    return row
+
+
+def candidates(program: bytes, page, within: str | None = None, *, handoff=False) -> tuple[list, list]:
     slots = window.parameters(page)
     views = [(i, SCALES[kind]) for i, (_, kind) in enumerate(page.parameters) if kind in SCALES]
     if len(views) > 1:
@@ -224,7 +245,8 @@ def candidates(program: bytes, page, within: str | None = None) -> tuple[list, l
         budget -= len(body)
         if budget < 0:
             raise Rejected("limit the loop search to one symbol with --within")
-        matches = _ranges(discover._words(body), slots, view, scale, count)
+        words = discover._words(body)
+        matches = _ranges(words, slots, view, scale, count)
         first = next(matches, None)
         if first is None:
             continue
@@ -237,6 +259,11 @@ def candidates(program: bytes, page, within: str | None = None) -> tuple[list, l
         if page.macos and placement["platform"] != "macos-arm64":
             continue
         for after_probe, match in chain((first,), matches):
+            if handoff:
+                delivery = _handoff(words, match)
+                if delivery is None:
+                    continue
+                match["handoff"] = delivery
             group = tails if after_probe else full
             group.append(dict(symbol=name, **match, program=placement["sha256"]))
             if len(full) + len(tails) > 32:

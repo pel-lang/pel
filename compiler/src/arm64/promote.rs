@@ -39,17 +39,30 @@ pub fn run(body: &mut Body) {
         return;
     }
     let mut candidate = body.clone();
-    replace(&mut candidate, |at| at / 8, body.frame / 8, &[]);
+    replace(&mut candidate, |at| Some(at / 8), body.frame / 8, &[], 0);
     let live = super::allocate::discard_unused(&mut candidate);
     if live[0].range(body.registers..).next().is_none() {
         *body = candidate;
     }
 }
 
-pub(super) fn fields(mut body: Body) -> Option<Body> {
+pub(super) fn fields(body: Body) -> Option<Body> {
+    partial(body).filter(|b| b.frame == 0)
+}
+
+pub(super) fn partial(mut body: Body) -> Option<Body> {
+    let ends = &body.allocation_ends;
+    if ends.last() != Some(&body.frame) {
+        return None;
+    }
+    let owner = |at| ends.partition_point(|&end| end <= at);
+    let mut pinned = vec![false; ends.len() + 1];
     let mut cells = BTreeMap::new();
-    let mut escaped = false;
-    let mut check = |arg: &mut Arg| escaped |= matches!(arg, Stack(_));
+    let mut pin = |a: &mut Arg| {
+        if let Stack(at) = *a {
+            pinned[owner(at)] = true;
+        }
+    };
     for block in &mut body.blocks {
         for op in &mut block.ops {
             let (base, delta, width) = match op {
@@ -57,26 +70,30 @@ pub(super) fn fields(mut body: Body) -> Option<Body> {
                     (*base, *delta, *width)
                 }
                 Inst::Store(Offset(Stack(base), delta), width, v) => {
-                    check(v);
+                    pin(v);
                     (*base, *delta, *width)
                 }
                 _ => {
-                    op.visit(&mut check);
+                    op.visit(&mut pin);
                     continue;
                 }
             };
             let at = base.checked_add(delta)?;
             if !matches!(width, 1 | 2 | 4 | 8)
                 || !at.is_multiple_of(width)
-                || at.checked_add(width).is_none_or(|end| end > body.frame)
+                || at.checked_add(width)? > *ends.get(owner(base))?
                 || cells.insert(at, width).is_some_and(|old| old != width)
             {
                 return None;
             }
         }
-        block.end.visit(&mut check);
+        block.end.visit(&mut pin);
     }
-    if escaped || cells.is_empty() {
+    if pinned.pop()? {
+        return None;
+    }
+    cells.retain(|&at, _| !pinned[owner(at)]);
+    if cells.is_empty() {
         return None;
     }
     let mut end = 0;
@@ -89,7 +106,14 @@ pub(super) fn fields(mut body: Body) -> Option<Body> {
     }
     let first = body.registers;
     let widths = value_widths(&body);
-    replace(&mut body, |at| cells[&at], cells.len(), &widths);
+    let keep = pinned.iter().rposition(|&p| p).map_or(0, |i| i + 1);
+    replace(
+        &mut body,
+        |at| cells.get(&at).copied(),
+        cells.len(),
+        &widths,
+        keep,
+    );
     let live = super::allocate::discard_unused(&mut body);
     live[0].range(first..).next().is_none().then_some(body)
 }
@@ -110,22 +134,34 @@ fn value_widths(body: &Body) -> Vec<usize> {
     widths
 }
 
-fn replace(body: &mut Body, index: impl Fn(usize) -> usize, count: usize, widths: &[usize]) {
+fn replace(
+    body: &mut Body,
+    index: impl Fn(usize) -> Option<usize>,
+    count: usize,
+    widths: &[usize],
+    keep: usize,
+) {
     let first = body.registers;
     body.registers += count;
-    body.frame = 0;
+    body.allocation_ends.truncate(keep);
+    body.frame = body.allocation_ends.last().copied().unwrap_or(0);
     for op in body.blocks.iter_mut().flat_map(|b| &mut b.ops) {
         match *op {
             Inst::Set(r, Expr::Load(Offset(Stack(base), off), _)) => {
-                *op = Inst::Set(r, Expr::Copy(Var(first + index(base + off))));
+                if let Some(cell) = index(base + off) {
+                    *op = Inst::Set(r, Expr::Copy(Var(first + cell)));
+                }
             }
             Inst::Store(Offset(Stack(base), off), width, v) => {
+                let Some(cell) = index(base + off) else {
+                    continue;
+                };
                 let value = if width == 8 || matches!(v, Var(r) if widths[r] <= width) {
                     Expr::Copy(v)
                 } else {
                     Expr::Math(Alu::And, v, Num((1 << (width * 8)) - 1))
                 };
-                *op = Inst::Set(first + index(base + off), value);
+                *op = Inst::Set(first + cell, value);
             }
             _ => {}
         }
@@ -197,6 +233,74 @@ mod tests {
         let r = b.load(base, 0, 1);
         b.end(Exit::Return(vec![r]));
         assert!(fields(b).is_none());
+    }
+
+    #[test]
+    fn an_interior_address_keeps_its_entire_allocation() {
+        let mut b = Body::new("views", false);
+        let before = b.space(8);
+        let shared = b.space(24);
+        let after = b.space(8);
+        b.store(before, 0, 8, Num(6));
+        b.store(shared, 0, 8, Num(7));
+        b.store(shared, 16, 8, Num(9));
+        b.store(after, 0, 1, Num(256));
+        let interior = b.offset(shared, 8);
+        b.call("visit", vec![interior], &[]);
+        let a = b.load(before, 0, 8);
+        let x = b.load(shared, 0, 8);
+        let y = b.load(shared, 16, 8);
+        let z = b.load(after, 0, 1);
+        b.end(Exit::Return(vec![a, x, y, z]));
+        assert!(fields(b.clone()).is_none());
+        let mut b = partial(b).unwrap();
+        super::super::simplify::run(&mut b);
+        super::super::allocate::discard_unused(&mut b);
+        assert_eq!(b.frame, 32);
+        assert_eq!(b.blocks[0].end, Exit::Return(vec![Num(6), x, y, Num(0)]));
+        assert_eq!(b.blocks[0].ops.len(), 5);
+        assert!(matches!(&b.blocks[0].ops[2], Inst::Call(_, args, ..) if args == &[Stack(16)]));
+        assert_eq!(
+            b.blocks[0].ops[0],
+            Inst::Store(Offset(shared, 0), 8, Num(7))
+        );
+        assert_eq!(
+            b.blocks[0].ops[1],
+            Inst::Store(Offset(shared, 16), 8, Num(9))
+        );
+    }
+
+    #[test]
+    fn indirect_uses_keep_storage_and_direct_access_cannot_cross_slots() {
+        for path in 0..5 {
+            let mut b = Body::new("exposed", false);
+            let p = b.argument();
+            let base = b.space(16);
+            let next = b.space(8);
+            b.store(base, 8, 8, Num(19));
+            b.store(next, 0, 8, Num(42));
+            let mut result = vec![];
+            match path {
+                0 => b.store(p, 0, 8, base),
+                1 => b.push(Inst::Store(Index(base, p, 3), 8, Num(9))),
+                2 => result.push(base),
+                3 => b.store(base, 16, 8, Num(5)),
+                _ => b.call("visit", vec![Stack(24)], &[]),
+            }
+            result.push(b.load(base, 8, 8));
+            result.push(b.load(next, 0, 8));
+            b.end(Exit::Return(result));
+            if path < 3 {
+                let candidate = partial(b).unwrap();
+                assert_eq!(candidate.frame, 16);
+                assert!(candidate.blocks[0]
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, Inst::Set(_, Expr::Load(Offset(Stack(0), 8), 8)))));
+            } else {
+                assert!(partial(b).is_none());
+            }
+        }
     }
 
     #[test]

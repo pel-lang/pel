@@ -41,7 +41,7 @@ impl Parameters {
     pub fn new(sig: &Signature, memory: &Memory, abi: Abi) -> Self {
         let mut inputs = Vec::new();
         let mut locations = Vec::new();
-        for layout in &sig.parameters {
+        for layout in sig.parameters.iter().flat_map(|layout| layout.arguments()) {
             let first = locations.len();
             if let Some((row, mode)) = abi.groups(memory, layout.ty) {
                 inputs.push(Argument::Record(first, row, mode));

@@ -154,11 +154,15 @@ impl Data {
 }
 
 pub(crate) fn literal(bytes: &[u8]) -> String {
+    prefix(bytes, "End")
+}
+
+pub(super) fn prefix(bytes: &[u8], rest: &str) -> String {
     let mut out = bytes
         .iter()
         .map(|b| format!("Byte {b} ("))
         .collect::<String>();
-    out.push_str("End");
+    out.push_str(rest);
     out.push_str(&")".repeat(bytes.len()));
     out
 }

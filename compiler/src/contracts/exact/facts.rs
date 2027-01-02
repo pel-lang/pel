@@ -28,8 +28,10 @@ pub(super) fn formula(test: &Term) -> Result<Expr> {
 
 fn length(t: &Term) -> usize {
     match &t.node {
-        Node::Not(a) => length(a) + 1,
-        Node::Binary(_, a, b) => 1 + length(a) + length(b),
+        Node::Not(a) | Node::Length(a) => length(a) + 1,
+        Node::Binary(_, a, b) | Node::Index(a, b) | Node::Packed(a, b, ..) => {
+            1 + length(a) + length(b)
+        }
         _ => 1,
     }
 }
@@ -97,6 +99,11 @@ pub(super) fn established(path: &Path, test: &Term) -> bool {
 fn refine(t: &Term, input: &Term, low: &mut u64, high: &mut u64) {
     let Node::Binary(op, a, b) = &t.node else {
         return;
+    };
+    let (a, b) = if matches!(op, Eq | Ne) && matches!(a.node, Node::Literal(_)) {
+        (b, a)
+    } else {
+        (a, b)
     };
     if *op == And {
         refine(a, input, low, high);

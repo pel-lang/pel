@@ -215,7 +215,7 @@ fn shared_and_mutable_views_owners_and_recovery() {
     );
     reject(
         &source.replace("let mut bytes", "let bytes"),
-        "expected View",
+        "expected &mut [u8], found &[u8]",
     );
 }
 
@@ -405,11 +405,40 @@ fn set(w: &mut Workspace, module: &str, text: &str) {
 }
 
 #[test]
-fn byte_vector_checks_literals_and_rejects_a_word_constant_after_an_edit() {
+fn storage_determines_value_width_in_either_argument_order() {
+    let source = "
+        struct Slot[T] {value:T}
+        fn put[T](v:T,s:&mut Slot[T]) {s.value=move(v);}
+        fn take_value[T](a:&[T], n:T)->T{return n;}
+        fn exchange[T](x:&mut T,y:T)->error{x=move(y);return 0;}
+        pub fn run(a:&[u16],n:usize)->(usize,error){
+            let mut s=Slot[u8]{value:0};
+            put(n+1,s);
+            let mut z:u32=1;
+            exchange(z,n)?;
+            return (take_value(a,n)+s.value+z,0);
+        }";
+    let explicit = source
+        .replace("put(n+1", "put[u8](n+1")
+        .replace("exchange(z", "exchange[u32](z")
+        .replace("take_value(a", "take_value[u16](a");
+    same(&explicit, source);
+    reject(
+        &source.replace("put(n+1,s)", "put(true,s)"),
+        "conflicting types",
+    );
+    reject(
+        "fn f[T](l:&[T],v:T,r:&[T]){} pub fn g(a:&[u8],b:&[u16],n:usize){f(a,n,b);}",
+        "conflicting types",
+    );
+}
+
+#[test]
+fn byte_vector_checks_integer_values_and_rejects_type_changes_after_an_edit() {
     let mut w = Workspace::default();
     set(&mut w, "vector", include_str!("../../lib/vector.pel"));
     let mut session = Session::default();
-    for rhs in ["3", "0x100", "THREE", "3"] {
+    for rhs in ["3", "0x100", "THREE", "true", "THREE + 1", "3"] {
         let source = format!(
             "use vector: vector, append, items;
              const THREE:usize = 3;
@@ -422,7 +451,7 @@ fn byte_vector_checks_literals_and_rejects_a_word_constant_after_an_edit() {
         set(&mut w, "client", &source);
         let live = session.analyze(&mut w, "client", "run");
         let cold = w.snapshot("client", "run").unwrap().compile(false);
-        if rhs == "THREE" {
+        if rhs == "true" {
             let e = live.unwrap_err();
             assert!(e.contains("conflicting types"), "{e}");
             assert_eq!(e, cold.unwrap_err());

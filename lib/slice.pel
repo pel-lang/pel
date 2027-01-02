@@ -13,3 +13,27 @@ fn drop_prefix[T](data: &[T], count: usize) -> &[T]
     if count < data.len() { return data[count..]; }
     return data[data.len()..];
 }
+
+fn position[T](data: &[T], needle: T) -> usize {
+    for i in 0..data.len() {
+        if data[i] == needle { return i; }
+    }
+    return data.len();
+}
+
+fn equal[T](a: &[T], b: &[T]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn less[T](a: &[T], b: &[T]) -> bool {
+    let mut n = a.len();
+    if b.len() < n { n = b.len(); }
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] < b[i]; }
+    }
+    return a.len() < b.len();
+}

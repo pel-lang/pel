@@ -9,267 +9,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-const SEARCH: &[(&str, &str)] = &[
-    ("act.rs", include_str!("act.rs")),
-    ("alone.rs", include_str!("alone.rs")),
-    ("bytes.rs", include_str!("bytes.rs")),
-    ("cache.rs", include_str!("cache.rs")),
-    ("carry.rs", include_str!("carry.rs")),
-    ("carry/range.rs", include_str!("carry/range.rs")),
-    ("climb.rs", include_str!("climb.rs")),
-    ("closed.rs", include_str!("closed.rs")),
-    ("facts.rs", include_str!("facts.rs")),
-    ("infer.rs", include_str!("infer.rs")),
-    ("least.rs", include_str!("least.rs")),
-    ("linear.rs", include_str!("linear.rs")),
-    ("linear/quotients.rs", include_str!("linear/quotients.rs")),
-    ("linear/trial.rs", include_str!("linear/trial.rs")),
-    ("parts.rs", include_str!("parts.rs")),
-    ("ring.rs", include_str!("ring.rs")),
-    ("rounds.rs", include_str!("rounds.rs")),
-    ("sample.rs", include_str!("sample.rs")),
-    ("scan.rs", include_str!("scan.rs")),
-    ("signed.rs", include_str!("signed.rs")),
-    ("solve.rs", include_str!("solve.rs")),
-    ("solve/byte_test.rs", include_str!("solve/byte_test.rs")),
-    ("solve/digits.rs", include_str!("solve/digits.rs")),
-    (
-        "solve/digits/diagram.rs",
-        include_str!("solve/digits/diagram.rs"),
-    ),
-    ("digits.thy", include_str!("../../proof/digits.thy")),
-    ("logic/lib.rs", include_str!("../../../logic/src/lib.rs")),
-    ("solve/joined.rs", include_str!("solve/joined.rs")),
-    ("solve/lane.rs", include_str!("solve/lane.rs")),
-    ("solve/modular.rs", include_str!("solve/modular.rs")),
-    ("solve/sum.rs", include_str!("solve/sum.rs")),
-    ("solve/zip.rs", include_str!("solve/zip.rs")),
-    ("ratio.rs", include_str!("ratio.rs")),
-    ("ratios.thy", include_str!("../../proof/ratios.thy")),
-    ("spec.rs", include_str!("spec.rs")),
-    ("tell.rs", include_str!("tell.rs")),
-    ("words.rs", include_str!("words.rs")),
-    ("flow.rs", include_str!("../flow.rs")),
-    ("contract.rs", include_str!("../contract.rs")),
-];
-const REST: &[(&str, &str)] = &[
-    ("adopt.rs", include_str!("adopt.rs")),
-    ("adopt/agreement.rs", include_str!("adopt/agreement.rs")),
-    ("adopt/batches.rs", include_str!("adopt/batches.rs")),
-    ("adopt/cycles.rs", include_str!("adopt/cycles.rs")),
-    ("adopt/guards.rs", include_str!("adopt/guards.rs")),
-    ("adopt/interval.rs", include_str!("adopt/interval.rs")),
-    ("adopt/sure.rs", include_str!("adopt/sure.rs")),
-    ("adopt/through.rs", include_str!("adopt/through.rs")),
-    ("adopt/vector.rs", include_str!("adopt/vector.rs")),
-    ("adopt/versions.rs", include_str!("adopt/versions.rs")),
-    ("blocks.rs", include_str!("blocks.rs")),
-    ("blocks/fills.rs", include_str!("blocks/fills.rs")),
-    ("blocks/records.rs", include_str!("blocks/records.rs")),
-    ("build.rs", include_str!("build.rs")),
-    ("build/borrow.rs", include_str!("build/borrow.rs")),
-    ("build/dispatch.rs", include_str!("build/dispatch.rs")),
-    ("chain.rs", include_str!("chain.rs")),
-    ("checks.rs", include_str!("checks.rs")),
-    ("data.rs", include_str!("data.rs")),
-    ("entry.rs", include_str!("entry.rs")),
-    ("drive.rs", include_str!("drive.rs")),
-    ("emit.rs", include_str!("emit.rs")),
-    ("emit/dispatch.rs", include_str!("emit/dispatch.rs")),
-    ("emit/packed.rs", include_str!("emit/packed.rs")),
-    ("emit/rooms.rs", include_str!("emit/rooms.rs")),
-    ("frame.rs", include_str!("frame.rs")),
-    ("grow.rs", include_str!("grow.rs")),
-    ("grow/induction.rs", include_str!("grow/induction.rs")),
-    (
-        "grow/induction/potential.rs",
-        include_str!("grow/induction/potential.rs"),
-    ),
-    ("inline.rs", include_str!("inline.rs")),
-    ("keep.rs", include_str!("keep.rs")),
-    ("lane.rs", include_str!("lane.rs")),
-    ("left.rs", include_str!("left.rs")),
-    ("merge.rs", include_str!("merge.rs")),
-    ("only.rs", include_str!("only.rs")),
-    ("order.rs", include_str!("order.rs")),
-    ("order/interval.rs", include_str!("order/interval.rs")),
-    ("placement.rs", include_str!("placement.rs")),
-    ("prefix.rs", include_str!("prefix.rs")),
-    ("pages.rs", include_str!("pages.rs")),
-    ("proof.rs", include_str!("proof.rs")),
-    ("proof/array.rs", include_str!("proof/array.rs")),
-    ("proof/batches.rs", include_str!("proof/batches.rs")),
-    ("behavior/calls.rs", include_str!("behavior/calls.rs")),
-    (
-        "behavior/calls/inline.rs",
-        include_str!("behavior/calls/inline.rs"),
-    ),
-    (
-        "behavior/calls/inline/choice.rs",
-        include_str!("behavior/calls/inline/choice.rs"),
-    ),
-    (
-        "behavior/calls/inline/preserved.rs",
-        include_str!("behavior/calls/inline/preserved.rs"),
-    ),
-    ("behavior/dispatch.rs", include_str!("behavior/dispatch.rs")),
-    ("behavior/tree.rs", include_str!("behavior/tree.rs")),
-    (
-        "behavior/traversal.rs",
-        include_str!("behavior/traversal.rs"),
-    ),
-    ("behavior/literals.rs", include_str!("behavior/literals.rs")),
-    ("behavior/stack.rs", include_str!("behavior/stack.rs")),
-    ("behavior.rs", include_str!("behavior.rs")),
-    ("behavior/sharing.rs", include_str!("behavior/sharing.rs")),
-    ("proof/blend.rs", include_str!("proof/blend.rs")),
-    ("proof/call.rs", include_str!("proof/call.rs")),
-    ("proof/crew.rs", include_str!("proof/crew.rs")),
-    ("proof/events.rs", include_str!("proof/events.rs")),
-    ("proof/fields.rs", include_str!("proof/fields.rs")),
-    ("proof/sparse.rs", include_str!("proof/sparse.rs")),
-    ("proof/span.rs", include_str!("proof/span.rs")),
-    ("proof/foreign.rs", include_str!("proof/foreign.rs")),
-    (
-        "proof/foreign/sure.rs",
-        include_str!("proof/foreign/sure.rs"),
-    ),
-    (
-        "proof/foreign/vector.rs",
-        include_str!("proof/foreign/vector.rs"),
-    ),
-    ("proof/frame.rs", include_str!("proof/frame.rs")),
-    ("proof/glide.rs", include_str!("proof/glide.rs")),
-    ("proof/inherit.rs", include_str!("proof/inherit.rs")),
-    ("proof/library.rs", include_str!("proof/library.rs")),
-    ("proof/local.rs", include_str!("proof/local.rs")),
-    ("proof/pattern.rs", include_str!("proof/pattern.rs")),
-    ("proof/process.rs", include_str!("proof/process.rs")),
-    (
-        "proof/process/arguments.rs",
-        include_str!("proof/process/arguments.rs"),
-    ),
-    ("proof/position.rs", include_str!("proof/position.rs")),
-    ("proof/reduction.rs", include_str!("proof/reduction.rs")),
-    (
-        "proof/reduction/marks.rs",
-        include_str!("proof/reduction/marks.rs"),
-    ),
-    (
-        "proof/reduction/score.rs",
-        include_str!("proof/reduction/score.rs"),
-    ),
-    (
-        "proof/reduction/score/band.rs",
-        include_str!("proof/reduction/score/band.rs"),
-    ),
-    ("proof/manner.rs", include_str!("proof/manner.rs")),
-    ("proof/compact.rs", include_str!("proof/compact.rs")),
-    ("proof/calm.rs", include_str!("proof/calm.rs")),
-    ("proof/vector.rs", include_str!("proof/vector.rs")),
-    ("proof/rooms.rs", include_str!("proof/rooms.rs")),
-    ("proof/split.rs", include_str!("proof/split.rs")),
-    ("proof/system.rs", include_str!("proof/system.rs")),
-    ("proof/turn.rs", include_str!("proof/turn.rs")),
-    ("proof/wipe.rs", include_str!("proof/wipe.rs")),
-    ("reuse.rs", include_str!("reuse.rs")),
-    ("scale.rs", include_str!("scale.rs")),
-    ("separate.rs", include_str!("separate.rs")),
-    ("separate/session.rs", include_str!("separate/session.rs")),
-    ("sieve.rs", include_str!("sieve.rs")),
-    ("span.rs", include_str!("span.rs")),
-    ("system.rs", include_str!("system.rs")),
-    ("release.rs", include_str!("release.rs")),
-    ("turn.rs", include_str!("turn.rs")),
-    ("even.rs", include_str!("even.rs")),
-    ("together.rs", include_str!("together.rs")),
-    ("why.rs", include_str!("why.rs")),
-    ("wipe.rs", include_str!("wipe.rs")),
-    ("addresses.thy", include_str!("../../proof/addresses.thy")),
-    ("batches.thy", include_str!("../../proof/batches.thy")),
-    ("events.thy", include_str!("../../proof/events.thy")),
-    ("process.thy", include_str!("../../proof/process.thy")),
-    ("argv.thy", include_str!("../../proof/argv.thy")),
-    (
-        "entry_arguments.thy",
-        include_str!("../../proof/entry_arguments.thy"),
-    ),
-    ("foreign.thy", include_str!("../../proof/foreign.thy")),
-    ("reductions.thy", include_str!("../../proof/reductions.thy")),
-    ("packing.thy", include_str!("../../proof/packing.thy")),
-    ("countshift.thy", include_str!("../../proof/countshift.thy")),
-    ("pack_fixed.thy", include_str!("../../proof/pack_fixed.thy")),
-    ("pack_tail.thy", include_str!("../../proof/pack_tail.thy")),
-    (
-        "pack_reserve.thy",
-        include_str!("../../proof/pack_reserve.thy"),
-    ),
-    ("selectors.thy", include_str!("../../proof/selectors.thy")),
-    ("unpack.thy", include_str!("../../proof/unpack.thy")),
-    (
-        "unpack_words.thy",
-        include_str!("../../proof/unpack_words.thy"),
-    ),
-    (
-        "pack_stores.thy",
-        include_str!("../../proof/pack_stores.thy"),
-    ),
-    ("drop_masks.thy", include_str!("../../proof/drop_masks.thy")),
-    (
-        "pack_advance.thy",
-        include_str!("../../proof/pack_advance.thy"),
-    ),
-    ("pack_probe.thy", include_str!("../../proof/pack_probe.thy")),
-    ("pack_pairs.thy", include_str!("../../proof/pack_pairs.thy")),
-    ("pack_setup.thy", include_str!("../../proof/pack_setup.thy")),
-    ("pack_shift.thy", include_str!("../../proof/pack_shift.thy")),
-    ("pack_unzip.thy", include_str!("../../proof/pack_unzip.thy")),
-    (
-        "pack_writes.thy",
-        include_str!("../../proof/pack_writes.thy"),
-    ),
-    (
-        "selector_lanes.thy",
-        include_str!("../../proof/selector_lanes.thy"),
-    ),
-    (
-        "pack_budget.thy",
-        include_str!("../../proof/pack_budget.thy"),
-    ),
-    ("pack_gate.thy", include_str!("../../proof/pack_gate.thy")),
-    ("pack_dense.thy", include_str!("../../proof/pack_dense.thy")),
-    ("pack_masks.thy", include_str!("../../proof/pack_masks.thy")),
-    (
-        "selector_run.thy",
-        include_str!("../../proof/selector_run.thy"),
-    ),
-    ("pack_mixed.thy", include_str!("../../proof/pack_mixed.thy")),
-    ("pack_scan.thy", include_str!("../../proof/pack_scan.thy")),
-    ("traversal.thy", include_str!("../../proof/traversal.thy")),
-    (
-        "traversal_client.thy",
-        include_str!("../../proof/traversal_client.thy"),
-    ),
-    ("pack_route.thy", include_str!("../../proof/pack_route.thy")),
-    ("pack_edit.thy", include_str!("../../proof/pack_edit.thy")),
-    (
-        "pack_classify.thy",
-        include_str!("../../proof/pack_classify.thy"),
-    ),
-    ("pack_cycle.thy", include_str!("../../proof/pack_cycle.thy")),
-    ("packed.thy", include_str!("../../proof/packed.thy")),
-    ("marks.thy", include_str!("../../proof/marks.thy")),
-    ("score_maps.thy", include_str!("../../proof/score_maps.thy")),
-    (
-        "score_bands.thy",
-        include_str!("../../proof/score_bands.thy"),
-    ),
-    ("scores.thy", include_str!("../../proof/scores.thy")),
-    ("vectors.thy", include_str!("../../proof/vectors.thy")),
-    ("halves.thy", include_str!("../../proof/halves.thy")),
-    ("span.thy", include_str!("../../proof/span.thy")),
-    ("wipe.thy", include_str!("../../proof/wipe.thy")),
-];
+include!("cache_inputs.rs");
+
 pub(super) const FRAMES: &str = "frames";
 
 pub(super) struct Session {
@@ -284,24 +25,17 @@ pub(super) struct Session {
 static SESSION: OnceLock<Session> = OnceLock::new();
 static REFUSED: OnceLock<Vec<String>> = OnceLock::new();
 
-type Source = (&'static str, &'static str);
-
-fn salts(frames: &[String], search: &[Source], rest: &[Source]) -> ([u8; 32], [u8; 32]) {
-    let digest = |mut hash: Hash, sources: &[Source]| {
-        for (name, text) in sources {
-            hash.field(name.as_bytes());
-            hash.field(text.as_bytes());
-        }
-        hash.finish()
-    };
+fn salts(frames: &[String], search: &[u8], rest: &[u8]) -> ([u8; 32], [u8; 32]) {
     let mut first = Hash::new();
     for name in frames {
         first.field(name.as_bytes());
     }
-    let salt = digest(first, search);
+    first.field(search);
+    let salt = first.finish();
     let mut second = Hash::new();
     second.field(&salt);
-    (salt, digest(second, rest))
+    second.field(rest);
+    (salt, second.finish())
 }
 
 pub fn open(folder: &Path, again: &[String]) {
@@ -314,7 +48,7 @@ pub fn open(folder: &Path, again: &[String]) {
     }
     let mut other = frames.clone();
     other.extend(crate::switch::changed());
-    let (salt, whole) = salts(&other, SEARCH, REST);
+    let (salt, whole) = salts(&other, SEARCH_KEY, REST_KEY);
     let _ = SESSION.set(Session {
         store: Store::open(folder, "goals", room() / 16),
         salt,
@@ -989,11 +723,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_compiler_carries_the_current_source_keys() {
+        assert_eq!(&fingerprint(SEARCH), SEARCH_KEY);
+        assert_eq!(&fingerprint(REST), REST_KEY);
+    }
+
+    #[test]
     fn every_source_is_in_a_key() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/flow");
         let mut found = BTreeSet::from(["flow.rs".into(), "contract.rs".into()]);
         for (name, source) in SEARCH.iter().chain(REST) {
-            if *name == "cache.rs" || !name.ends_with(".rs") {
+            if matches!(*name, "cache.rs" | "cache_inputs.rs") || !name.ends_with(".rs") {
                 continue;
             }
             for path in source.split('"').filter(|s| s.ends_with(".thy")) {
@@ -1134,7 +874,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("pel-goals-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         let session = |frames: &[String], search, rest| {
-            let (salt, whole) = salts(frames, &[("solve.rs", search)], &[("emit.rs", rest)]);
+            let search = fingerprint(&[("solve.rs", search)]);
+            let rest = fingerprint(&[("emit.rs", rest)]);
+            let (salt, whole) = salts(frames, &search, &rest);
             Session {
                 store: Store::open(&path, "goals", 1 << 20),
                 salt,

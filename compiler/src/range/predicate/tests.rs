@@ -1,7 +1,13 @@
 use super::*;
 
 const VERB: &str = include_str!("../../../../examples/kv/resp.pel");
-const INDEXED: &str = include_str!("../../../../examples/indexed_file/main.pel");
+const SLICE: &str = include_str!("../../../../lib/slice.pel");
+
+fn byte_equality() -> String {
+    function(SLICE, "fn equal[T](")
+        .replacen("equal[T]", "equal", 1)
+        .replace("&[T]", "&[u8]")
+}
 
 fn function(source: &'static str, name: &str) -> &'static str {
     let body = &source[source.find(name).unwrap()..];
@@ -36,9 +42,9 @@ fn exhaustive(source: &str, expected: fn(u8, u8) -> bool) {
 
 #[test]
 fn either_input_and_either_length_bound() {
-    let equal = function(INDEXED, "fn equal(");
+    let equal = byte_equality();
     let verb = function(VERB, "fn verb(");
-    exhaustive(equal, |x, y| x == y);
+    exhaustive(&equal, |x, y| x == y);
     exhaustive(&equal.replace("0..a.len()", "0..b.len()"), |x, y| x == y);
     exhaustive(verb, |x, y| x | 32 == y);
     exhaustive(&verb.replace("0..name.len()", "0..data.len()"), |x, y| {
@@ -131,7 +137,7 @@ fn reject(source: &str) {
 
 #[test]
 fn early_exits_length_and_loop_state() {
-    let equal = function(INDEXED, "fn equal(");
+    let equal = byte_equality();
     for (needle, replacement) in [
         ("a.len() !=", "a.len() <"),
         ("a.len() !=", "b.len() !="),
@@ -171,7 +177,7 @@ fn early_exits_length_and_loop_state() {
 
 #[test]
 fn traps_calls_and_mutation_even_if_one_slice_looks_safe() {
-    let equal = function(INDEXED, "fn equal(");
+    let equal = byte_equality();
     for extra in [
         "let unused=1/b[i];",
         "let narrow:u8=b[i].wrapping_add(1);",

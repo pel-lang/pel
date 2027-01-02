@@ -58,8 +58,14 @@ fn type_and_propagation_are_explicit() {
         ("let v=le_view[u32](a);", "fallible"),
         ("le_view[u32](a)?;", "unused result"),
         ("let v=le_view[u32](a)?; v[0]=3;", "shared slice"),
-        ("let mut v=le_view[u32](a)?;", "expected View"),
-        ("let v:&mut[u32]=le_view[u32](a)?;", "expected View"),
+        (
+            "let mut v=le_view[u32](a)?;",
+            "expected &mut [u32], found &[u32]",
+        ),
+        (
+            "let v:&mut[u32]=le_view[u32](a)?;",
+            "expected &mut [u32], found &[u32]",
+        ),
     ] {
         reject(
             &format!("fn f(a:&mut[u8],b:&[u16])->error{{{body}return 0;}}"),

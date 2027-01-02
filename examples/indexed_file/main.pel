@@ -1,16 +1,9 @@
+use slice: equal;
 use process: argument, argument_count;
 use digits: parse_uint;
 use file: open_file, read_exact_at;
 use io: write_all, block_end, IO_BLOCK;
 use archive: pack, lookup;
-
-fn equal(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
-    for i in 0..a.len() {
-        if a[i] != b[i] { return false; }
-    }
-    return true;
-}
 
 fn get(path: &[u8], index: usize) -> error with io {
     using file = open_file(path)?;

@@ -95,13 +95,17 @@ production nor the program being checked has to run on the recipient.
 The [replay guide](../docs/replay.md) covers both readers and the files
 to exchange. For a caller and a helper, [choose the caller's entry](../docs/replay.md#check-a-linked-interval)
 and check their placement together.
+For an inlined search, [follow the result](../examples/location/README.md#follow-the-search-result)
+through the branch and register move in the default line index program.
 
 ## Build reports
 
 `pel build examples/packet -o app --obligations report.json` lists inputs,
 objects, calls and open machine obligations. A type check or a build proves
 no machine claim. This guide uses programs with `fn main() -> error`.
-Whole-program proofs use a different entry convention.
+For a fixed-buffer filter, [build a static Linux program](../examples/squeeze/README.md)
+to check its entry and I/O against a separate event model. Review that model
+and the local tool that turns it into a statement.
 
 ## Language notes
 
@@ -116,8 +120,9 @@ for overflow, shifts and error codes.
 
 ### Local identities and sealed records
 
-A `seal` block limits access to record fields and construction. A
-`private fn` inside it is callable only in that block. See
+A `seal` block limits access to record fields and construction. Only code
+in that block can name its `private fn` functions. It can pass a function
+value to a caller outside the block. See
 [the vector module](../lib/vector.pel) for a sealed representation.
 
 ### Local arrays
@@ -139,7 +144,12 @@ might be `fn(usize) -> usize`. Assign `op = fn decrease;` to change the
 selection and call `op(n)` to use it. The argument types, access, return
 type, errors and effects must match. Pass state explicitly. A function value
 can live in a record or in the occupied case of an enum. It has no zero
-initializer or C representation. See [choosing a function](../docs/programming.md#choosing-a-function-at-run-time).
+initializer or C representation.
+
+To store a generic function, supply the type arguments at that point.
+The [snapshot server](../examples/kv/main.pel) uses `fn peer_hash[App]`
+and `fn peer_equal[App]` as the two operations of a priority queue.
+See [choosing a function](../docs/programming.md#choosing-a-function-at-run-time).
 
 ### Function parameters at compile time
 
