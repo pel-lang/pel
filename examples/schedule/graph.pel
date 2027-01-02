@@ -1,6 +1,6 @@
 use pool: Pool, Key, get, get_mut, get_pair_mut, same, insert, remove, length;
 use vector: Vector, vector, items, items_mut, append, reserve, pop;
-use byte_map: ByteMap, get as find, insert as bind, remove as erase;
+use byte_map as names;
 use wire: Reply, word, number, label, validate, parse,
     NUMBER, MISSING, DUPLICATE, EDGE, CYCLE, WAITING, DONE, RUNNING, STALE;
 
@@ -24,7 +24,7 @@ struct Ticket[B] {
 
 struct Graph[B] {
     jobs: Pool[B, Job[B]],
-    names: ByteMap[Key[B]],
+    names: names::ByteMap[Key[B]],
     history: Vector[Ticket[B]],
     epoch: usize,
     edges: usize,
@@ -32,25 +32,37 @@ struct Graph[B] {
 
 fn lookup[B](db: &Graph[B], name: &[u8]) -> (Key[B], error) {
     validate(name)?;
-    let hit = find(db.names, name);
-    if hit.len() == 0 { fail MISSING; }
-    return (hit[0], 0);
+    let some(key) = names::get(db.names, name) else { fail MISSING; };
+    return (key, 0);
+}
+
+fn read_job[B](jobs: &Pool[B, Job[B]], k: &Key[B]) -> (&Job[B], error) {
+    let some(job) = get(jobs, k) else { fail 34; };
+    return (job, 0);
+}
+
+fn edit_job[B](jobs: &mut Pool[B, Job[B]], k: &Key[B]) -> (&mut Job[B], error) {
+    let some(mut job) = get_mut(jobs, k) else { fail 34; };
+    return (job, 0);
 }
 
 fn downstream[B](db: &mut Graph[B], start: Key[B]) -> (Vector[Key[B]], error) with alloc {
     let mut queue = vector[Key[B]]()?;
     append(queue, start)?;
     db.epoch = db.epoch + 1;
-    get_mut(db.jobs, start)[0].stamp = db.epoch;
+    edit_job(db.jobs, start)?.stamp = db.epoch;
     let mut at = 0;
     while at < items(queue).len() {
         let k = items(queue)[at];
-        let count = items(get(db.jobs, k)[0].users).len();
-        for i in 0..count {
-            let user = items(get(db.jobs, k)[0].users)[i];
-            let mut entry = get_mut(db.jobs, user);
-            if entry[0].stamp != db.epoch {
-                entry[0].stamp = db.epoch;
+        let mut i = 0;
+        while true {
+            let users = items(read_job(db.jobs, k)?.users);
+            if i == users.len() { break; }
+            let user = users[i];
+            i = i + 1;
+            let mut entry = edit_job(db.jobs, user)?;
+            if entry.stamp != db.epoch {
+                entry.stamp = db.epoch;
                 append(queue, user)?;
             }
         }
@@ -61,9 +73,9 @@ fn downstream[B](db: &mut Graph[B], start: Key[B]) -> (Vector[Key[B]], error) wi
 
 fn invalidate[B](db: &mut Graph[B], keys: &[Key[B]]) -> error {
     for i in 0..keys.len() {
-        let mut row = get_mut(db.jobs, keys[i]);
-        row[0].clean = false;
-        row[0].running = 0;
+        let mut job = edit_job(db.jobs, keys[i])?;
+        job.clean = false;
+        job.running = 0;
     }
     return 0;
 }
@@ -77,22 +89,24 @@ fn put[B](db: &mut Graph[B], name: &[u8], text: &[u8]) -> error with alloc {
     validate(name)?;
     let cost = parse(text)?;
     if cost == 0 || cost > 1000000 { return NUMBER; }
-    let hit = find(db.names, name);
-    if hit.len() != 0 {
-        let k = hit[0];
-        let mut job = get_mut(db.jobs, k);
-        if job[0].cost == cost { return 0; }
-        job[0].cost = cost;
-        return touch(db, k);
+    match names::get(db.names, name) {
+        some(hit) {
+            let k = hit;
+            let mut job = edit_job(db.jobs, k)?;
+            if job.cost == cost { return 0; }
+            job.cost = cost;
+            return touch(db, k);
+        }
+        none {}
     }
     let mut copy = allocate[u8](name.len())?;
     for i in 0..name.len() { copy[i] = name[i]; }
     let job = Job[B] {
-        name: move(copy), cost: cost, deps: vector[Key[B]]()?, users: vector[Key[B]]()?,
+        name: move(copy), cost, deps: vector[Key[B]]()?, users: vector[Key[B]]()?,
         clean: false, running: 0, stamp: 0, pending: 0, rank: 0,
     };
     let k = insert(db.jobs, move(job))?;
-    return bind(db.names, name, k);
+    return names::insert(db.names, name, k);
 }
 
 fn index[B](keys: &[Key[B]], key: &Key[B]) -> usize {
@@ -111,22 +125,26 @@ fn unlink[B](edges: &mut Vector[Key[B]], k: &Key[B]) -> error with alloc {
 }
 
 fn dependency[B](db: &mut Graph[B], target: Key[B], source: Key[B], add: bool) -> error with alloc {
-    let deps = items(get(db.jobs, target)[0].deps);
+    let deps = items(read_job(db.jobs, target)?.deps);
     let exists = index(deps, source) < deps.len();
     if exists && add { return DUPLICATE; }
     if !exists && !add { return EDGE; }
     let affected = downstream(db, target)?;
-    if add && get(db.jobs, source)[0].stamp == db.epoch { return CYCLE; }
+    if add {
+        if read_job(db.jobs, source)?.stamp == db.epoch { return CYCLE; }
+    }
     let mut pair = get_pair_mut(db.jobs, target, source)?;
     if add {
-        reserve(pair.first[0].deps, items(pair.first[0].deps).len() + 1)?;
-        reserve(pair.second[0].users, items(pair.second[0].users).len() + 1)?;
-        append(pair.first[0].deps, source)?;
-        append(pair.second[0].users, target)?;
+        let next_deps = items(pair.first.deps).len() + 1;
+        reserve(pair.first.deps, next_deps)?;
+        let next_users = items(pair.second.users).len() + 1;
+        reserve(pair.second.users, next_users)?;
+        append(pair.first.deps, source)?;
+        append(pair.second.users, target)?;
         db.edges = db.edges + 1;
     } else {
-        unlink(pair.first[0].deps, source)?;
-        unlink(pair.second[0].users, target)?;
+        unlink(pair.first.deps, source)?;
+        unlink(pair.second.users, target)?;
         db.edges = db.edges - 1;
     }
     return invalidate(db, items(affected));
@@ -135,34 +153,39 @@ fn dependency[B](db: &mut Graph[B], target: Key[B], source: Key[B], add: bool) -
 fn forget[B](db: &mut Graph[B], target: Key[B]) -> error with alloc {
     touch(db, target)?;
     let job = remove(db.jobs, target)?;
-    let key = erase(db.names, job.name)?;
+    let key = names::remove(db.names, job.name)?;
     if !same(target, key) { return 5; }
     let deps = items(job.deps);
     let users = items(job.users);
-    for i in 0..deps.len() { unlink(get_mut(db.jobs, deps[i])[0].users, target)?; }
-    for i in 0..users.len() { unlink(get_mut(db.jobs, users[i])[0].deps, target)?; }
+    for i in 0..deps.len() {
+        let mut parent = edit_job(db.jobs, deps[i])?;
+        unlink(parent.users, target)?;
+    }
+    for i in 0..users.len() {
+        let mut child = edit_job(db.jobs, users[i])?;
+        unlink(child.deps, target)?;
+    }
     db.edges = db.edges - deps.len() - users.len();
     return 0;
 }
 
-fn state[B](db: &Graph[B], k: &Key[B]) -> usize {
-    let job = get(db.jobs, k);
-    if job[0].clean { return DONE; }
-    if job[0].running != 0 { return RUNNING; }
-    let deps = items(job[0].deps);
+fn state[B](db: &Graph[B], job: &Job[B]) -> (usize, error) {
+    if job.clean { return (DONE, 0); }
+    if job.running != 0 { return (RUNNING, 0); }
+    let deps = items(job.deps);
     for i in 0..deps.len() {
-        if !get(db.jobs, deps[i])[0].clean { return WAITING; }
+        if !read_job(db.jobs, deps[i])?.clean { return (WAITING, 0); }
     }
-    return 0;
+    return (0, 0);
 }
 
 fn claim[B](db: &mut Graph[B], k: Key[B], out: &mut Reply) -> error with alloc {
-    let code = state(db, k);
+    let code = state(db, read_job(db.jobs, k)?)?;
     if code != 0 { return code; }
-    let mut job = get_mut(db.jobs, k);
-    append(db.history, Ticket[B] { job: k, estimate: job[0].cost, done: false })?;
+    let mut job = edit_job(db.jobs, k)?;
+    append(db.history, Ticket[B] { job: k, estimate: job.cost, done: false })?;
     let n = items(db.history).len();
-    job[0].running = n;
+    job.running = n;
     word(out, "ticket")?;
     return number(out, n);
 }
@@ -170,36 +193,39 @@ fn claim[B](db: &mut Graph[B], k: Key[B], out: &mut Reply) -> error with alloc {
 fn ticket[B](db: &mut Graph[B], n: usize, finish: bool, out: &mut Reply) -> error with alloc {
     let history = items(db.history);
     if n == 0 || n > history.len() { return STALE; }
-    let k = history[n - 1].job;
-    let mut job = get_mut(db.jobs, k);
+    let entry = history[n - 1];
     if finish {
-        if job.len() == 0 || job[0].running != n { return STALE; }
-        job[0].clean = true;
-        job[0].running = 0;
+        let some(mut job) = get_mut(db.jobs, entry.job) else { return STALE; };
+        if job.running != n { return STALE; }
+        job.clean = true;
+        job.running = 0;
         items_mut(db.history)[n - 1].done = true;
         return 0;
     }
     word(out, "work")?;
     number(out, n)?;
-    if job.len() == 0 { word(out, "-")?; }
-    else { word(out, job[0].name)?; }
-    number(out, history[n - 1].estimate)?;
-    if job.len() == 0 { return word(out, "retired"); }
-    if history[n - 1].done { return word(out, "done"); }
-    if job[0].running == n { return word(out, "running"); }
+    let some(job) = get(db.jobs, entry.job) else {
+        word(out, "-")?;
+        number(out, entry.estimate)?;
+        return word(out, "retired");
+    };
+    word(out, job.name)?;
+    number(out, entry.estimate)?;
+    if entry.done { return word(out, "done"); }
+    if job.running == n { return word(out, "running"); }
     return word(out, "cancelled");
 }
 
 fn describe[B](db: &Graph[B], k: &Key[B], out: &mut Reply) -> error with alloc {
-    let s = state(db, k);
-    let job = get(db.jobs, k);
+    let job = read_job(db.jobs, k)?;
+    let s = state(db, job)?;
     word(out, "job")?;
-    word(out, job[0].name)?;
-    number(out, job[0].cost)?;
+    word(out, job.name)?;
+    number(out, job.cost)?;
     word(out, label(s))?;
-    number(out, items(job[0].deps).len())?;
-    number(out, items(job[0].users).len())?;
-    return number(out, job[0].running);
+    number(out, items(job.deps).len())?;
+    number(out, items(job.users).len())?;
+    return number(out, job.running);
 }
 
 fn stats[B](db: &Graph[B], out: &mut Reply) -> error with alloc {

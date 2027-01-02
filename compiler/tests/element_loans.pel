@@ -1,0 +1,203 @@
+enum Option[T] { none, some(T) }
+
+struct Record {
+    weight: usize,
+    payload: Buffer[u8],
+}
+
+fn get[T](data: &[T], at: usize) -> Option[&T] {
+    if at >= data.len() { return Option[&T]::none; }
+    return Option[&T]::some(data[at]);
+}
+
+fn get_mut[T](data: &mut [T], at: usize) -> Option[&mut T] {
+    if at >= data.len() { return Option[&mut T]::none; }
+    return Option[&mut T]::some(data[at]);
+}
+
+fn next(cursor: &mut usize) -> usize {
+    let i = cursor;
+    cursor = i + 1;
+    return i;
+}
+
+fn select(data: &mut [usize], cursor: &mut usize) -> Option[&mut usize] {
+    return Option[&mut usize]::some(data[next(cursor)]);
+}
+
+fn at(data: &[usize], i: usize) -> (Option[&usize], error) {
+    return (Option[&usize]::some(data[i]), 0);
+}
+
+fn bounds(data: &[usize], i: usize) -> error {
+    match try at(data, i) {
+        ok(_) { return 99; }
+        error(code) { if code != 34 { return 100; } }
+    }
+    return 0;
+}
+
+pub fn exercise() -> error with alloc {
+    propagate()?;
+    rewrap()?;
+    let mut rows = allocate[Record](3)?;
+    rows[1].payload = allocate[u8](9)?;
+    match get_mut(rows, 1) {
+        some(mut v) { v.payload[2] = 7; v.weight = 14; }
+        none { return 1; }
+    }
+    match get(rows, 1) {
+        some(v) { if v.weight != 14 || v.payload[2] != 7 { return 2; } }
+        none { return 3; }
+    }
+    match get(rows, 5) {
+        some(v) { return 4; }
+        none {}
+    }
+    let mut counts = allocate[usize](3)?;
+    match get_mut(counts, 1) {
+        some(mut v) { v = 13; }
+        none { return 5; }
+    }
+    if counts[1] != 13 { return 6; }
+    let mut lines = allocate[Buffer[u8]](3)?;
+    match get_mut(lines, 2) {
+        some(mut row) { resize(row, 4)?; row[0] = 100; }
+        none { return 7; }
+    }
+    match get(lines, 2) {
+        some(row) { if row.len() != 4 || row[0] != 100 { return 8; } }
+        none { return 9; }
+    }
+    let mut cursor = 0;
+    for i in 0..counts.len() {
+        match select(counts, cursor) {
+            none { return 10; }
+            some(mut value) { value = i + value; }
+        }
+    }
+    if cursor != 3 || counts[1] != 14 || counts[2] != 2 { return 11; }
+    bounds(counts, counts.len())?;
+    bounds(counts, 18446744073709551615)?;
+    let held = get_mut(rows, 1);
+    match &held {
+        some(value) { if value.weight != 14 { return 12; } }
+        none { return 13; }
+    }
+    match held {
+        some(mut value) {
+            let bytes = value.payload[..];
+            value.weight = bytes[2] + 4;
+            resize(value.payload, 8)?;
+        }
+        none { return 14; }
+    }
+    if rows[1].weight != 11 || rows[1].payload.len() != 8 { return 15; }
+    resize(rows, 1)?;
+    return 0;
+}
+
+enum Reply[T,E] { ok(T), error(E) }
+enum Next[T,E] { error(E), ok(T) }
+struct Row { key: usize, bytes: Buffer[u8] }
+
+fn require_item[T](a: &mut [T], i: usize) -> Reply[&mut T,usize] {
+    if i >= a.len() { fail 2; }
+    return Reply[&mut T,usize]::ok(a[i]);
+}
+
+fn bump(a: &mut [usize], i: usize) -> Next[usize,usize] {
+    let mut value = require_item(a, i)?;
+    value = value + 4;
+    return Next[usize,usize]::ok(value);
+}
+
+fn edit(a: &mut [Row], i: usize) -> Next[usize,usize] {
+    let mut row = require_item(a, i)?;
+    row.key = 5;
+    row.bytes[0] = 7;
+    return Next[usize,usize]::ok(row.bytes[0]);
+}
+
+fn fault(a: &mut [usize]) -> Reply[usize,&mut usize] {
+    if a[0] < 10 { fail a[0]; }
+    return Reply[usize,&mut usize]::ok(a[0]);
+}
+
+fn relay(a: &mut [usize]) -> Next[bool,&mut usize] {
+    let x = fault(a)?;
+    return Next[bool,&mut usize]::ok(x == 10);
+}
+
+fn propagate() -> error with alloc {
+    let mut counts = allocate[usize](1)?;
+    match bump(counts, 0) {
+        ok(n) { if n != 4 || counts[0] != 4 { return 1; } }
+        error(_) { return 2; }
+    }
+    match bump(counts, 1) {
+        ok(_) { return 3; }
+        error(e) { if e != 2 { return 4; } }
+    }
+    let mut rows = allocate[Row](1)?;
+    rows[0].bytes = allocate[u8](1)?;
+    match edit(rows, 0) {
+        ok(n) { if n != 7 || rows[0].key != 5 || rows[0].bytes[0] != 7 { return 5; } }
+        error(_) { return 6; }
+    }
+    match relay(counts) {
+        ok(_) { return 7; }
+        error(mut fix) { fix = 10; }
+    }
+    match relay(counts) {
+        error(_) { return 8; }
+        ok(b) { if !b { return 9; } }
+    }
+    return 0;
+}
+
+fn find_row(a: &mut [Row], i: usize) -> Option[&mut Row] {
+    let some(mut row) = get_mut(a, i) else { return Option[&mut Row]::none; };
+    if row.bytes.len() == 0 { return Option[&mut Row]::none; }
+    return Option[&mut Row]::some(row);
+}
+
+fn first_live(a: &[usize], b: &[usize]) -> Option[&usize] {
+    let some(v) = get(a, 0) else { return get(b, 0); };
+    if v == 0 { return get(b, 0); }
+    return Option[&usize]::some(v);
+}
+
+fn relay_value[T](a: &mut [T], i: usize) -> Next[&mut T,usize] {
+    return Next[&mut T,usize]::ok(require_item(a, i)?);
+}
+
+fn rewrap() -> error with alloc {
+    let mut rows = allocate[Row](3)?;
+    rows[1].bytes = allocate[u8](3)?;
+    let some(mut row) = find_row(rows, 1) else { return 16; };
+    row.key = 12;
+    resize(row.bytes, 5)?;
+    if rows[1].key != 12 || rows[1].bytes.len() != 5 { return 17; }
+    match find_row(rows, 0) { none {} some(_) { return 18; } }
+    match find_row(rows, 6) { none {} some(_) { return 19; } }
+    let mut data = allocate[usize](3)?;
+    let some(mut e) = get_mut(data, 0) else { return 20; };
+    e = 2;
+    let some(shared) = Option[&usize]::some(e) else { return 21; };
+    if shared != 2 { return 22; }
+    match relay_value(data, 2) {
+        ok(mut n) { n = 9; }
+        error(_) { return 23; }
+    }
+    match relay_value(data, 4) {
+        ok(_) { return 24; }
+        error(code) { if code != 2 { return 25; } }
+    }
+    let some(left) = first_live(data, data[2..]) else { return 26; };
+    if left != 2 { return 27; }
+    data[0] = 0;
+    let some(right) = first_live(data, data[2..]) else { return 28; };
+    if right != 9 { return 29; }
+    return 0;
+}

@@ -1,4 +1,4 @@
-use super::{Graph, Live, Op, Slot, Value};
+use super::{Access, Graph, Live, Op, Slot, Use, Value};
 use crate::ir::Actual;
 use crate::tree::Type;
 
@@ -277,7 +277,7 @@ impl<'g> Paths<'g> {
         })
     }
 
-    pub(super) fn temporary_view(&self, loan: Live) -> bool {
+    fn temporary_view(&self, loan: Live) -> bool {
         let Live::Temp(v) = loan else {
             return false;
         };
@@ -286,12 +286,46 @@ impl<'g> Paths<'g> {
             && !(reg.assignment_base && matches!(self.definitions[v], Some(Op::Load(_))))
     }
 
-    pub(super) fn overlap(&self, a: Live, b: Live) -> bool {
+    fn overlap(&self, a: Live, b: Live) -> bool {
         if self.graph.root(a.slot(self.graph)) != self.graph.root(b.slot(self.graph)) {
             return false;
         }
         !self
             .projections(a)
             .any(|x| self.projections(b).any(|y| x.separates(&y)))
+    }
+
+    fn ancestor(&self, a: Slot, mut b: Slot) -> bool {
+        while a != b {
+            let Some(p) = self.graph.places[b].parent else {
+                return false;
+            };
+            b = p;
+        }
+        true
+    }
+
+    pub(super) fn conflicts(
+        &self,
+        Use(at, access): Use,
+        Use(loan, mode): Use,
+        parent: Option<Slot>,
+    ) -> bool {
+        if access == Access::Read && mode == Access::Read {
+            return false;
+        }
+        at.origins(self.graph).any(|source| {
+            let p = source.slot(self.graph);
+            let through = parent.is_some_and(|q| {
+                (access == Access::Read || at == loan || !self.temporary_view(loan))
+                    && self.ancestor(q, p)
+                    && (access != Access::Relocate
+                        || self.graph.places[p].address.is_some() && (q != p || at == loan))
+            });
+            !through
+                && loan
+                    .origins(self.graph)
+                    .any(|other| self.overlap(source, other))
+        })
     }
 }

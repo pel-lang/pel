@@ -52,6 +52,8 @@ fn describe(out: &mut impl Write, request: &Snapshot) -> io::Result<()> {
     for def in request.declarations() {
         let kind = if def.record {
             "record"
+        } else if def.signature {
+            "signature"
         } else if def.constant {
             "constant"
         } else {

@@ -14,7 +14,6 @@ pub struct Storage {
 #[derive(Debug)]
 pub(crate) struct Frame {
     pub bytes: usize,
-    pub loans: bool,
     copyable: bool,
     pub fields: Vec<(String, Type, usize)>,
 }
@@ -69,16 +68,10 @@ impl Storage {
             Type::Buffer(_) | Type::View(..) => (16, 8),
             Type::Bool => (1, 1),
             Type::Record(id, Mode::Owned) => {
-                if records[id].groups_loans() {
-                    return Err(format!(
-                        "'{}' groups loans for a call and cannot be stored",
-                        records[id].label()
-                    ));
-                }
                 let mut len = 0;
                 let mut alignment = 1;
                 for (name, ty) in &records[id].fields {
-                    let value = Storage::shape(*ty, records)
+                    let value = Storage::shape(ty.field_storage()?, records)
                         .map_err(|why| format!("{}.{}: {why}", records[id].name, name))?;
                     let offset = aligned(len, value.align);
                     len = offset + value.stride;
@@ -126,28 +119,6 @@ impl Memory {
         let mut frames = Vec::new();
         let mut sealed = Vec::new();
         for (id, result) in rows.iter_mut().enumerate() {
-            let record = &records[id];
-            if record.groups_loans() {
-                if record.affine
-                    || !record
-                        .fields
-                        .iter()
-                        .all(|(_, ty)| ty.requires_place() || matches!(ty, Type::View(..)))
-                {
-                    return Err(format!(
-                        "'{}' must group only borrowed fields",
-                        record.label()
-                    ));
-                }
-                sealed.push(true);
-                frames.push(Frame {
-                    bytes: 0,
-                    loans: true,
-                    copyable: false,
-                    fields: Vec::new(),
-                });
-                continue;
-            }
             let row = result.as_ref().map_err(Clone::clone)?;
             sealed.push(!row.permits(records, Access::Public));
             let mut leaves = Vec::new();
@@ -155,7 +126,6 @@ impl Memory {
             let invalid = leaves.iter().any(|(_, ty, _)| !ty.scalar() && !ty.owned());
             frames.push(Frame {
                 bytes: row.stride,
-                loans: false,
                 copyable: leaves.iter().all(|(_, ty, _)| ty.scalar())
                     && row.permits(records, Access::Copy),
                 fields: leaves,
@@ -314,13 +284,7 @@ impl Memory {
         self.names
             .get(name)
             .ok_or_else(|| format!("no instance of '{name}'"))
-            .and_then(|&i| {
-                if self.frames[i].loans {
-                    Err(format!("'{name}' has no stored layout"))
-                } else {
-                    Ok(self.frames[i].bytes)
-                }
-            })
+            .map(|&i| self.frames[i].bytes)
     }
 
     pub fn layout(&self, name: &str) -> Result<&Storage> {

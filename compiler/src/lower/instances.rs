@@ -120,21 +120,10 @@ impl Instances {
         } else {
             format!("pel_local.{}", f.name)
         };
-        for ty in f.inputs.iter().map(|(_, t)| *t).chain(f.result.value()) {
-            if let Type::Record(id, Mode::Owned) = ty {
-                if records[id].groups_loans() {
-                    return Err(format!(
-                        "line {}: '{}' groups loans and must be borrowed for a call",
-                        f.line,
-                        records[id].label()
-                    ));
-                }
-            }
-        }
         let parameters = f
             .inputs
             .iter()
-            .map(|(_, ty)| Layout::of(*ty, records))
+            .map(|(_, ty)| Layout::parameter(*ty, records))
             .collect::<Result<Vec<_>>>()?;
         let leaves = parameters.iter().flat_map(|layout| &layout.leaves);
         let by_address: Vec<_> = leaves.clone().map(|leaf| leaf.address).collect();
@@ -142,7 +131,7 @@ impl Instances {
         let result = f.result;
         let output = result
             .value()
-            .map(|t| Layout::of(t, records))
+            .map(|t| Layout::of(t.field_storage()?, records))
             .transpose()?
             .filter(Layout::represented);
         if inputs.iter().any(|t| t.owned()) && f.effects == Effects::Pure {
@@ -163,17 +152,6 @@ impl Instances {
                 "line {}: expose scalar results and slice parameters at the public ABI",
                 f.line
             ));
-        }
-        if let Some(layout) = &output {
-            if matches!(
-                layout.ty,
-                Type::Edit(_) | Type::ScalarRef(..) | Type::Record(_, Mode::Shared | Mode::Unique)
-            ) {
-                return Err(format!(
-                    "line {}: return storage, a view or a record",
-                    f.line
-                ));
-            }
         }
 
         Ok(Signature {

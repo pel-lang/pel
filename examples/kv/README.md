@@ -141,6 +141,12 @@ change its permissions. Interruption may leave a temporary file or an
 update without a reply. The directory is never synced. Power-loss
 durability and recovery of damaged files are outside this example.
 
+The file writer and the in-memory test in `core/tests/kv_storage.pel`
+use the same `encode` and `update_on` functions. The test stops the writer
+after each byte of a snapshot, then checks what the caller sees if the
+writer finishes but the acknowledgement is lost. The test runs with
+`alloc` alone. The server's file operations require `io`.
+
 ## Check the linked length calculation
 
 The build above retains a direct call to `bulk_end`. Given `start <= limit`,

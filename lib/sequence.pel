@@ -1,0 +1,287 @@
+use option: Option;
+
+seal {
+    zero struct Link {
+        left: usize,
+        right: usize,
+        count: usize,
+        height: usize,
+    }
+
+    zero struct Sequence[T] {
+        links: Buffer[Link],
+        values: Buffer[T],
+        root: usize,
+        free: usize,
+    }
+
+    struct Removal {
+        root: usize,
+        slot: usize,
+    }
+
+    fn sequence[T]() -> (Sequence[T], error) with alloc {
+        return (Sequence {
+            links: allocate[Link](0)?, values: allocate[T](0)?, root: 0, free: 0,
+        }, 0);
+    }
+
+    fn length[T](seq: &Sequence[T]) -> usize {
+        if seq.root == 0 { return 0; }
+        return seq.links[seq.root].count;
+    }
+
+    fn capacity[T](seq: &Sequence[T]) -> usize {
+        return seq.values.len();
+    }
+
+    fn reserve[T](seq: &mut Sequence[T], minimum: usize) -> error with alloc {
+        if minimum <= capacity(seq) { return 0; }
+        let mut n = capacity(seq) * 2;
+        if n < 8 { n = 8; }
+        if n < minimum { n = minimum; }
+        if n.add_high(1) != 0 { return 12; }
+        if seq.links.len() < n + 1 { resize(seq.links, n + 1)?; }
+        resize(seq.values, n)?;
+        return 0;
+    }
+
+    private fn locate(links: &[Link], root: usize, index: usize) -> usize {
+        let mut at = root;
+        let mut rank = index;
+        while at != 0 {
+            let node = links[at];
+            let left = links[node.left].count;
+            if rank == left { return at; }
+            if rank < left {
+                at = node.left;
+            } else {
+                rank = rank - left - 1;
+                at = node.right;
+            }
+        }
+        return 0;
+    }
+
+    fn get[T](seq: &Sequence[T], index: usize) -> Option[&T] {
+        let at = locate(seq.links, seq.root, index);
+        if at == 0 { return Option::none; }
+        return Option::some(seq.values[at - 1]);
+    }
+
+    fn get_mut[T](seq: &mut Sequence[T], index: usize) -> Option[&mut T] {
+        let at = locate(seq.links, seq.root, index);
+        if at == 0 { return Option::none; }
+        return Option::some(seq.values[at - 1]);
+    }
+
+    private fn update(links: &mut [Link], at: usize) {
+        let left = links[links[at].left];
+        let right = links[links[at].right];
+        links[at].count = 1 + left.count + right.count;
+        let mut height = left.height;
+        if right.height > height { height = right.height; }
+        links[at].height = height + 1;
+    }
+
+    private fn rotate_left(links: &mut [Link], at: usize) -> usize {
+        let pivot = links[at].right;
+        links[at].right = links[pivot].left;
+        links[pivot].left = at;
+        update(links, at);
+        update(links, pivot);
+        return pivot;
+    }
+
+    private fn rotate_right(links: &mut [Link], at: usize) -> usize {
+        let pivot = links[at].left;
+        links[at].left = links[pivot].right;
+        links[pivot].right = at;
+        update(links, at);
+        update(links, pivot);
+        return pivot;
+    }
+
+    private fn balance(links: &mut [Link], at: usize) -> usize {
+        let left = links[at].left;
+        let right = links[at].right;
+        let a = links[left];
+        let b = links[right];
+        if a.height > b.height + 1 {
+            if links[a.left].height < links[a.right].height {
+                links[at].left = rotate_left(links, left);
+            }
+            return rotate_right(links, at);
+        }
+        if b.height > a.height + 1 {
+            if links[b.right].height < links[b.left].height {
+                links[at].right = rotate_right(links, right);
+            }
+            return rotate_left(links, at);
+        }
+        update(links, at);
+        return at;
+    }
+
+    private fn attach(links: &mut [Link], at: usize, index: usize, slot: usize) -> usize {
+        if at == 0 { return slot; }
+        let node = links[at];
+        let left = links[node.left].count;
+        if index <= left {
+            links[at].left = attach(links, node.left, index, slot);
+        } else {
+            links[at].right = attach(links, node.right, index - left - 1, slot);
+        }
+        return balance(links, at);
+    }
+
+    fn insert[T](seq: &mut Sequence[T], index: usize, value: T) -> error with alloc {
+        let n = length(seq);
+        if index > n { return 34; }
+        reserve(seq, n + 1)?;
+        let mut slot = seq.free;
+        if slot == 0 {
+            slot = n + 1;
+        } else {
+            seq.free = seq.links[slot].left;
+        }
+        seq.values[slot - 1] = move(value);
+        seq.links[slot] = Link { left: 0, right: 0, count: 1, height: 1 };
+        seq.root = attach(seq.links, seq.root, index, slot);
+        return 0;
+    }
+
+    private fn detach(links: &mut [Link], at: usize, index: usize) -> Removal {
+        let node = links[at];
+        let left = links[node.left].count;
+        if index == left {
+            if node.left == 0 { return Removal { root: node.right, slot: at }; }
+            if node.right == 0 { return Removal { root: node.left, slot: at }; }
+            let next = detach(links, node.right, 0);
+            links[next.slot].left = node.left;
+            links[next.slot].right = next.root;
+            return Removal { root: balance(links, next.slot), slot: at };
+        }
+        if index < left {
+            let cut = detach(links, node.left, index);
+            links[at].left = cut.root;
+            return Removal { root: balance(links, at), slot: cut.slot };
+        }
+        let cut = detach(links, node.right, index - left - 1);
+        links[at].right = cut.root;
+        return Removal { root: balance(links, at), slot: cut.slot };
+    }
+
+    fn remove[T](seq: &mut Sequence[T], index: usize) -> (T, error) with alloc {
+        if index >= length(seq) { fail 34; }
+        let cut = detach(seq.links, seq.root, index);
+        seq.root = cut.root;
+        seq.links[cut.slot].left = seq.free;
+        seq.free = cut.slot;
+        return (take(seq.values[cut.slot - 1]), 0);
+    }
+
+    struct Split {
+        front: usize,
+        back: usize,
+    }
+
+    private fn join(links: &mut [Link], left: usize, pivot: usize, right: usize) -> usize {
+        let a = links[left];
+        let b = links[right];
+        if a.height > b.height + 1 {
+            links[left].right = join(links, a.right, pivot, right);
+            return balance(links, left);
+        }
+        if b.height > a.height + 1 {
+            links[right].left = join(links, left, pivot, b.left);
+            return balance(links, right);
+        }
+        links[pivot].left = left;
+        links[pivot].right = right;
+        update(links, pivot);
+        return pivot;
+    }
+
+    private fn split(links: &mut [Link], at: usize, index: usize) -> Split {
+        if index == 0 { return Split { front: 0, back: at }; }
+        let node = links[at];
+        if index == node.count { return Split { front: at, back: 0 }; }
+        let left = links[node.left].count;
+        if index <= left {
+            let parts = split(links, node.left, index);
+            return Split { front: parts.front, back: join(links, parts.back, at, node.right) };
+        }
+        let parts = split(links, node.right, index - left - 1);
+        return Split { front: join(links, node.left, at, parts.front), back: parts.back };
+    }
+
+    private fn concat(links: &mut [Link], left: usize, right: usize) -> usize {
+        if left == 0 { return right; }
+        if right == 0 { return left; }
+        let head = detach(links, right, 0);
+        return join(links, left, head.slot, head.root);
+    }
+
+    fn move_range[T](seq: &mut Sequence[T], start: usize, end: usize, dest: usize) -> error {
+        let n = length(seq);
+        if end < start || end > n { return 34; }
+        let width = end - start;
+        if dest > n - width { return 34; }
+        if start == dest || width == 0 { return 0; }
+        let mut first = start;
+        let mut pivot = end;
+        let mut last = dest + width;
+        if dest < start {
+            first = dest;
+            pivot = start;
+            last = end;
+        }
+        let prefix = split(seq.links, seq.root, first);
+        let a = split(seq.links, prefix.back, pivot - first);
+        let b = split(seq.links, a.back, last - pivot);
+        let left = concat(seq.links, prefix.front, b.front);
+        let right = concat(seq.links, a.front, b.back);
+        seq.root = concat(seq.links, left, right);
+        return 0;
+    }
+
+    fn partition_point[T, C, before: fn(&C, &T) -> bool](seq: &Sequence[T], context: &C) -> usize {
+        let mut at = seq.root;
+        let mut rank = 0;
+        while at != 0 {
+            let node = seq.links[at];
+            if before(context, seq.values[at - 1]) {
+                rank = rank + seq.links[node.left].count + 1;
+                at = node.right;
+            } else {
+                at = node.left;
+            }
+        }
+        return rank;
+    }
+
+    private fn walk[T, S, each: fn(&mut S, &T) -> error with io](
+        seq: &Sequence[T], at: usize, base: usize, start: usize, end: usize, state: &mut S
+    ) -> error with each {
+        if at == 0 { return 0; }
+        let node = seq.links[at];
+        let pos = base + seq.links[node.left].count;
+        if start < pos {
+            walk[T, S, fn each](seq, node.left, base, start, end, state)?;
+        }
+        if start <= pos && pos < end { each(state, seq.values[at - 1])?; }
+        if pos + 1 < end {
+            walk[T, S, fn each](seq, node.right, pos + 1, start, end, state)?;
+        }
+        return 0;
+    }
+
+    fn visit[T, S, each: fn(&mut S, &T) -> error with io](
+        seq: &Sequence[T], start: usize, end: usize, state: &mut S
+    ) -> error with each {
+        if end < start || end > length(seq) { return 34; }
+        if start == end { return 0; }
+        return walk[T, S, fn each](seq, seq.root, 0, start, end, state);
+    }
+}

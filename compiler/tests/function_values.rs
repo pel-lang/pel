@@ -120,9 +120,11 @@ fn private_callbacks_preserve_effects_owners_and_loan_origins() {
         }
         fn select(x:&[u8],y:&[u8])->&[u8]{let op=which();return op(x,y);}";
     build(choose).unwrap();
+    let shared = choose.replace("return last(x,y);", "let op=fn last;return op(x,y);");
+    build(&shared).unwrap();
     refusal(
-        &choose.replace("return last(x,y);", "let op=fn last;return op(x,y);"),
-        "different origins",
+        &format!("{shared} fn run(a:&[u8],b:&mut[u8])->usize{{let v=select(a,b);b[0]=0;return v.len();}}"),
+        "conflicts",
     );
 }
 
@@ -146,7 +148,16 @@ fn loans_and_owners_reach_the_selected_body() {
             if b {op=fn second;}
             return op(x,y);
         }";
-    refusal(contested, "different origins");
+    build(contested).unwrap();
+    for target in ["x", "y"] {
+        refusal(
+            &format!(
+                "{contested} fn run(x:&mut[u8],y:&mut[u8],b:bool)->usize{{
+                let v=forward(x,y,b);{target}[0]=0;return v.len();}}"
+            ),
+            "conflicts",
+        );
+    }
     refusal(
         &transfer.replace("op(move(b))", "op(move(b))+b.len()"),
         "moved or released",

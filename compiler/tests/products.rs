@@ -68,7 +68,7 @@ fn return_ownership_cannot_be_forged() {
     );
     reject("struct Pair {a:&[u8],b:&[u8]} fn leak(x:&[u8])->(Pair,error) with alloc {let y=allocate[u8](3)?;return (Pair{a:x,b:y[..]},0);}","escapes local");
     reject(
-        "fn pick(x:&[u8],y:&[u8],b:bool)->&[u8]{if b{return x;}return y;}",
+        "fn pick(x:&mut[u8],y:&mut[u8],b:bool)->&mut[u8]{if b{return x;}return y;}",
         "different origins",
     );
     reject(

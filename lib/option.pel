@@ -1,0 +1,1 @@
+zero enum Option[T] { none, some(T) }

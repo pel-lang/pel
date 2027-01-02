@@ -92,18 +92,18 @@ int main(void) {
 #[test]
 fn fields_do_not_acquire_ownership_or_stronger_permissions() {
     for (source, reason) in [
-        ("fn own(s:Session[Counter])->usize{return 1;}","must be borrowed"),
+        ("fn own(s:&Session[Counter])->Session[Counter]{return s;}","borrowed record"),
         ("fn copy(s:&Session[Counter])->usize{let v=s;return 1;}","borrowed record"),
-        ("fn give(s:&mut Session[Counter])->Session[Counter]{return move(s);}","must be borrowed"),
+        ("fn give(s:&mut Session[Counter])->Session[Counter]{return move(s);}","cannot move a borrowed record"),
         ("fn update(s:&Session[Counter])->usize{s.counter.n=1;return 1;}","mutable"),
         ("fn update(s:&mut Session[Counter])->usize{s.start.n=1;return 1;}","mutable"),
         ("fn update(s:&mut Session[Counter])->usize{return add(s.start,1);}","access mode"),
         ("fn update(s:&Session[Counter])->error with alloc{resize(s.data,1)?;return 0;}","buffer"),
-        ("fn f(s:&mut Session[Counter])->usize{let a=take(s);return 1;}","cannot be stored"),
-        ("struct Group{x:&Counter} struct Held{g:Group}","cannot nest"),
-        ("struct Wrong{x:&Counter, n:usize}","only borrowed fields"),
-        ("struct Group{x:&Counter} fn f(x:&Counter)->usize{let s=Group{x:x};return 1;}","only group loans"),
-        ("struct Group{x:&Counter} pub fn f(n:usize)->(usize,error) with alloc{let b=allocate[Group](n)?;return (b.len(),0);}","cannot be stored"),
+        ("fn f(s:&mut Session[Counter])->usize{let a=take(s);return 1;}","stored records"),
+        ("struct Group{x:&Counter} struct Held{g:Group} fn f()->(Held,error) with alloc{let a=allocate[Counter](1)?; return (Held{g:Group{x:a[0]}},0);}","escapes local"),
+        ("struct Mixed{x:&Counter,n:usize} fn f(x:&mut [Counter])->Mixed{return Mixed{x:x[0],n:false};}","expected usize"),
+        ("struct Group{x:&Counter} fn f(x:&Counter)->usize{let s=Group{x:x};return 1;}","indexed element"),
+        ("struct Group{x:&Counter} pub fn f(n:usize)->(usize,error) with alloc{let b=allocate[Group](n)?;return (b.len(),0);}","stored records"),
     ] {
         rejected(source,reason);
     }

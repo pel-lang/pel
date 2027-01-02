@@ -3,17 +3,34 @@ use crate::arm64::machine::*;
 use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Clone, PartialEq, Eq)]
+enum Location {
+    Frame(usize),
+    Computed(Word),
+}
+
+impl Location {
+    fn depends_on(&self, r: Reg) -> bool {
+        matches!(self, Self::Computed(word) if word.terms.contains_key(&r))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct Cell {
-    address: Word,
+    address: Location,
     width: usize,
     value: Expr,
 }
 
 impl Cell {
-    fn disjoint(&self, address: &Word, width: usize) -> bool {
-        self.address.terms == address.terms
-            && self.address.offset.wrapping_sub(address.offset) >= width as u64
-            && address.offset.wrapping_sub(self.address.offset) >= self.width as u64
+    fn disjoint(&self, address: &Location, width: usize) -> bool {
+        let (a, b) = match (&self.address, address) {
+            (Location::Frame(a), Location::Frame(b)) => (*a as u64, *b as u64),
+            (Location::Computed(a), Location::Computed(b)) if a.terms == b.terms => {
+                (a.offset, b.offset)
+            }
+            _ => return false,
+        };
+        a.wrapping_sub(b) >= width as u64 && b.wrapping_sub(a) >= self.width as u64
     }
 }
 
@@ -34,6 +51,13 @@ impl Memory {
         let a = self.words.read(base, stable)?;
         let b = self.words.read(index, stable)?;
         a.combine(&b, scale)
+    }
+
+    fn location(&mut self, addr: Address, stable: &[bool]) -> Option<Location> {
+        match addr {
+            Offset(Stack(base), delta) => base.checked_add(delta).map(Location::Frame),
+            _ => self.address(addr, stable).map(Location::Computed),
+        }
     }
 
     fn stored(&self, width: usize, value: Arg, stable: &[bool]) -> Option<Expr> {
@@ -57,7 +81,7 @@ impl Memory {
     }
 
     fn store(&mut self, addr: Address, width: usize, value: Arg, stable: &[bool]) {
-        let Some(address) = self.address(addr, stable) else {
+        let Some(address) = self.location(addr, stable) else {
             self.cells.clear();
             return;
         };
@@ -105,7 +129,7 @@ impl Memory {
         };
         let word = match *expr {
             Expr::Load(addr, width @ (1 | 2 | 4 | 8)) => {
-                let address = self.address(addr, stable)?;
+                let address = self.location(addr, stable)?;
                 if let Some(cell) = self
                     .cells
                     .iter_mut()
@@ -175,23 +199,21 @@ fn entries(body: &Body, stable: &[bool], joins: &Joins) -> Option<Vec<Option<Vec
                     if cells.is_empty() {
                         continue;
                     }
-                    let address = mem.address(addr, stable);
+                    let address = mem.location(addr, stable);
                     cells.retain(|c| address.as_ref().is_some_and(|a| c.disjoint(a, w)));
                 }
                 Inst::Set(d, e) => {
-                    cells.retain(|c| {
-                        !c.address.terms.contains_key(&d) && c.value != Expr::Copy(Var(d))
-                    });
+                    cells.retain(|c| !c.address.depends_on(d) && c.value != Expr::Copy(Var(d)));
                     let Expr::Load(addr, width @ (1 | 2 | 4 | 8)) = e else {
                         continue;
                     };
                     if !joins.repeated[d] || !stable[d] || cells.len() >= AVAILABLE {
                         continue;
                     }
-                    let Some(address) = mem.address(addr, stable) else {
+                    let Some(address) = mem.location(addr, stable) else {
                         continue;
                     };
-                    if !address.terms.contains_key(&d)
+                    if !address.depends_on(d)
                         && !cells
                             .iter()
                             .any(|c| c.address == address && c.width == width)
@@ -426,6 +448,60 @@ mod tests {
             Inst::Call("change".into(), vec![base], vec![], 1, None),
             Inst::Set(0, Expr::Copy(other)),
             Inst::Set(2, Expr::Copy(Num(123))),
+        ] {
+            let mut trial = b.clone();
+            trial.blocks[0].ops.insert(1, barrier);
+            assert!(forward(&trial).is_none());
+        }
+    }
+
+    #[test]
+    fn a_frame_reload_uses_the_absolute_byte_offset_and_width() {
+        for width in [1, 2, 4, 8] {
+            let mut b = Body::new("stored", false);
+            let full = b.argument();
+            let base = b.space(24);
+            let at = b.offset(base, 8);
+            b.store(base, 8, width, full);
+            b.store(base, 0, 8, Num(37));
+            b.store(base, 16, 8, Num(11));
+            let v = b.load(at, 0, width);
+            b.end(Exit::Return(vec![v]));
+            let mask = u64::MAX >> (64 - 8 * width);
+            let saved = if width == 8 {
+                Expr::Copy(full)
+            } else {
+                Expr::Math(Alu::And, full, Num(mask))
+            };
+            let (proposal, removed) = forward(&b).unwrap();
+            assert_eq!(removed, BTreeSet::from([(0, 1)]));
+            assert_eq!(proposal.blocks[0].ops[3], Inst::Set(1, saved));
+            for w in [1, 2, 4, 8] {
+                if w == width {
+                    continue;
+                }
+                let mut trial = b.clone();
+                trial.blocks[0].ops[3] = Inst::Set(1, Expr::Load(Offset(at, 0), w));
+                assert!(forward(&trial).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn changes_to_a_frame_field_kill_the_saved_value() {
+        let mut b = Body::new("frame", false);
+        let other = b.argument();
+        let base = b.space(24);
+        let first = b.load(base, 8, 8);
+        let second = b.load(base, 8, 8);
+        b.end(Exit::Return(vec![first, second]));
+        assert!(forward(&b).is_some());
+        for barrier in [
+            Inst::Store(Offset(Stack(4), 3), 2, Num(1)),
+            Inst::Store(Offset(base, 15), 8, Num(2)),
+            Inst::Store(Offset(other, 0), 8, Num(3)),
+            Inst::Store(Index(base, other, 3), 8, Num(4)),
+            Inst::Call("update".into(), vec![base], vec![], 1, None),
         ] {
             let mut trial = b.clone();
             trial.blocks[0].ops.insert(1, barrier);

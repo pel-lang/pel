@@ -1,5 +1,5 @@
 use super::syntax::Call;
-use super::types::{Declarations, Invocation, Selection, Shell, Symbol, Ty};
+use super::types::{Declarations, Selection, Shell, Symbol, Ty};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,9 @@ struct Hole {
 
 struct Equations<'a> {
     names: &'a Declarations,
+    caller: usize,
+    apps: &'a [Application],
+    infer: bool,
     variables: Vec<Hole>,
 }
 
@@ -191,11 +194,81 @@ impl Equations<'_> {
         })
     }
 
+    fn operations(&mut self, callee: &mut Selection, arguments: &Arguments) -> Result<()> {
+        let Symbol::Function(id) = callee.symbol else {
+            return Ok(());
+        };
+        let header = &self.names.functions[id];
+        let arity = header.operations.len();
+        if arguments.operations.len() != arity {
+            let plural = if arity == 1 { "" } else { "s" };
+            return Err(format!(
+                "'{}' expects {arity} operation argument{plural}, got {}",
+                header.name,
+                arguments.operations.len()
+            ));
+        }
+        for (i, (arg, (_, expected))) in arguments
+            .operations
+            .iter()
+            .zip(&header.operations)
+            .enumerate()
+        {
+            let symbol = self
+                .names
+                .lookup(self.caller, &arg.name)?
+                .ok_or_else(|| format!("unknown operation '{}'", arg.name))?;
+            let mut selection = self.selection(symbol, &arg.arguments);
+            match symbol {
+                Symbol::Slot { .. } if !arg.arguments.is_empty() => {
+                    return Err(format!("operation '{}' is already specialized", arg.name))
+                }
+                Symbol::Slot { .. } => {}
+                Symbol::Function(target) => {
+                    let f = &self.names.functions[target];
+                    let given = selection.parameters.len();
+                    if f.generative || (f.arity != given && (!self.infer || given != 0)) {
+                        return Err(format!("expected a concrete operation for '{}'", arg.name));
+                    }
+                    selection
+                        .parameters
+                        .extend((given..f.arity).map(|j| self.fresh(target, j)));
+                    self.operations(&mut selection, &arg.arguments)?;
+                }
+            }
+            let wanted = expected.instance(Item::Function(id), &callee.parameters);
+            let actual = selection.signature(self.names);
+            for (j, (a, b)) in wanted.inputs.iter().zip(&actual.inputs).enumerate() {
+                self.equal(a, b, Site::OperationInput(i, j))?;
+            }
+            if let (Some(a), Some(b)) = (&wanted.result, &actual.result) {
+                self.equal(a, b, Site::OperationResult(i))?;
+            }
+            callee.operations.push(selection);
+        }
+        Ok(())
+    }
+
+    fn selection(&self, symbol: Symbol, arguments: &Arguments) -> Selection {
+        Selection {
+            symbol,
+            parameters: arguments
+                .types
+                .iter()
+                .map(|&ty| Ty::read(Item::Function(self.caller), self.apps, ty))
+                .collect(),
+            operations: Vec::new(),
+        }
+    }
+
     fn finish(&self, selection: &mut Selection) -> Result<()> {
         for t in &mut selection.parameters {
             if matches!(t, Ty::Hole(_)) {
                 *t = self.freeze(t, 0, &mut 65535)?;
             }
+        }
+        for op in &mut selection.operations {
+            self.finish(op)?;
         }
         Ok(())
     }
@@ -208,7 +281,7 @@ impl Declarations {
         apps: &[Application],
         call: &Call<'_>,
         inputs: &[Option<Ty>],
-    ) -> Result<Option<Invocation>> {
+    ) -> Result<Option<Selection>> {
         let name = call.name.as_str();
         let arguments = &call.arguments;
         let context = call.context;
@@ -229,11 +302,9 @@ impl Declarations {
             if inputs.len() != self.signature(symbol).inputs.len() {
                 return Err("wrong number of inputs to function value".into());
             }
-            return Ok(Some(Invocation {
-                callee: Selection {
-                    symbol,
-                    parameters: parameters.to_vec(),
-                },
+            return Ok(Some(Selection {
+                symbol,
+                parameters: parameters.to_vec(),
                 operations: Vec::new(),
             }));
         }
@@ -247,11 +318,9 @@ impl Declarations {
             if !arguments.is_empty() || fresh {
                 return Err(format!("operation '{name}' is already specialized"));
             }
-            return Ok(Some(Invocation {
-                callee: Selection {
-                    symbol,
-                    parameters: Vec::new(),
-                },
+            return Ok(Some(Selection {
+                symbol,
+                parameters: Vec::new(),
                 operations: Vec::new(),
             }));
         };
@@ -259,22 +328,14 @@ impl Declarations {
         if header.generative != fresh {
             return Err("a brand and a generative function require each other".into());
         }
-        if arguments.operations.len() != header.operations.len() {
-            return Err(format!(
-                "'{name}' expects {} operation arguments, got {}",
-                header.operations.len(),
-                arguments.operations.len()
-            ));
-        }
-        let read = |&ty: &Type| Ty::read(Item::Function(caller), apps, ty);
         let mut eq = Equations {
             names: self,
+            caller,
+            apps,
+            infer,
             variables: Vec::new(),
         };
-        let mut callee = Selection {
-            symbol,
-            parameters: arguments.types.iter().map(read).collect(),
-        };
+        let mut callee = eq.selection(symbol, arguments);
         let mut literals = Vec::new();
         let given = callee.parameters.len();
         if given != header.arity {
@@ -315,50 +376,7 @@ impl Declarations {
                 eq.finish(&mut callee)?;
             }
         }
-        let mut operations = Vec::new();
-        for (i, (arg, (_, expected))) in arguments
-            .operations
-            .iter()
-            .zip(&header.operations)
-            .enumerate()
-        {
-            let symbol = self
-                .lookup(caller, &arg.name)?
-                .ok_or_else(|| format!("unknown operation '{}'", arg.name))?;
-            let mut selection = Selection {
-                symbol,
-                parameters: arg.types.iter().map(read).collect(),
-            };
-            match symbol {
-                Symbol::Slot { .. } if !arg.types.is_empty() => {
-                    return Err(format!("operation '{}' is already specialized", arg.name))
-                }
-                Symbol::Slot { .. } => {}
-                Symbol::Function(target) => {
-                    let f = &self.functions[target];
-                    if !f.operations.is_empty()
-                        || f.generative
-                        || (f.arity != arg.types.len() && (!infer || !arg.types.is_empty()))
-                    {
-                        return Err(format!("expected a concrete operation for '{}'", arg.name));
-                    }
-                    if selection.parameters.is_empty() {
-                        selection
-                            .parameters
-                            .extend((0..f.arity).map(|j| eq.fresh(target, j)));
-                    }
-                }
-            }
-            let wanted = expected.instance(Item::Function(id), &callee.parameters);
-            let actual = selection.signature(self);
-            for (j, (a, b)) in wanted.inputs.iter().zip(&actual.inputs).enumerate() {
-                eq.equal(a, b, Site::OperationInput(i, j))?;
-            }
-            if let (Some(a), Some(b)) = (&wanted.result, &actual.result) {
-                eq.equal(a, b, Site::OperationResult(i))?;
-            }
-            operations.push(selection);
-        }
+        eq.operations(&mut callee, arguments)?;
         literals.sort_by_key(|(_, _, unit)| !unit.signed());
         for (formal, site, unit) in literals {
             if !matches!(eq.root(&formal).0, Ty::Number(_) | Ty::Param(_)) {
@@ -366,9 +384,6 @@ impl Declarations {
             }
         }
         eq.finish(&mut callee)?;
-        for op in &mut operations {
-            eq.finish(op)?;
-        }
-        Ok(Some(Invocation { callee, operations }))
+        Ok(Some(callee))
     }
 }

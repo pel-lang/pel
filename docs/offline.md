@@ -157,6 +157,30 @@ Pass a function as a generic argument with `fn` before its name. For
 example, [the size report](../examples/size_diff/main.pel) passes a key
 function to [stable sorting](../lib/ordering.pel).
 
+### Naming a function signature
+
+A declaration such as `type Write[D] = fn(&mut D, &[u8]) -> (usize, error) with io;`
+names a signature. In a generic function with `writer: Write[D]`, use
+`with writer` to require the effects of the chosen operation. Use
+`with alloc + writer` if the function also allocates. See the
+[buffered writer](../lib/bufio.pel).
+
+### Typed alternatives and local recovery
+
+A lookup can lend an element. Write
+`let some(mut item) = get_mut(map, key) else { return 2; };`
+to edit it in place. The alternative must leave the current block.
+Use `match` when several cases need their own bindings. A shared
+match such as `match &entry` preserves the original value and permits
+only reads through its payload.
+
+For an enum with `ok(T)` and `error(E)`, a call followed by `?` yields
+the success value or returns the error payload unchanged. For `ok` without
+a payload, use a statement such as `persist(data)?;`. The caller must have
+the same error type. With `error(usize)`, the caller can also use `?` on a
+call with a numeric status. Use `match try` to keep a partial count. See
+[passing on a typed error](../docs/programming.md#passing-on-a-typed-error).
+
 ### Scoped resources
 
 `using input = open_file(path)?;` arranges cleanup on exit, including

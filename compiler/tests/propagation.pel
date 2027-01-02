@@ -1,0 +1,121 @@
+enum Status[E] { error(E), ok }
+enum Result[T,E] { ok(T), error(E) }
+struct Pending { sent: usize, code: usize, bytes: Buffer[u8] }
+
+fn packet(data: Buffer[u8]) -> Result[Buffer[u8],Pending] with alloc {
+    if data.len() == 0 {
+        fail Pending { sent: 0, code: 22, bytes: move(data) };
+    }
+    return Result::ok(move(data));
+}
+
+fn persist(data: Buffer[u8]) -> Status[Pending] with io {
+    let bytes = packet(move(data))?;
+    match try write(1, bytes) {
+        ok(n) {
+            if n == bytes.len() { return Status::ok; }
+            fail Pending { sent: n, code: 0, bytes: move(bytes) };
+        }
+        error(code) { fail Pending { sent: 0, code: code, bytes: move(bytes) }; }
+    }
+}
+
+fn submit[save: fn(Buffer[u8]) -> Status[Pending] with io](
+    head: Buffer[u8], body: Buffer[u8]
+) -> Result[usize,Pending] with alloc + save {
+    let size = head.len() + body.len();
+    save(move(head))?;
+    save(move(body))?;
+    return Result::ok(size);
+}
+
+pub fn commit(n: usize) -> (usize,error) with io {
+    let mut head = allocate[u8](2)?;
+    let mut body = allocate[u8](n)?;
+    head[0] = 65;
+    head[1] = 66;
+    for i in 0..n { body[i] = i + 67; }
+    match submit[fn persist](move(head), move(body)) {
+        ok(size) { return (size,0); }
+        error(pending) {
+            if pending.bytes.len() == 0 { return (0,pending.code); }
+            return (pending.bytes[pending.sent],pending.code);
+        }
+    }
+}
+
+enum Ack { ok, error(usize) }
+
+fn reject[E](cause: E) -> Status[E] { fail move(cause); }
+
+fn relay(code: usize) -> Ack {
+    reject(code)?;
+    return Ack::ok;
+}
+
+pub fn cause(code: usize) -> usize {
+    match relay(code) {
+        ok { return 1; }
+        error(e) { return e; }
+    }
+}
+
+struct Packet { head: Buffer[u8], tail: Buffer[u8] }
+
+fn reserve(n: usize) -> (Buffer[u8], error) with alloc {
+    if n == 0 { fail 22; }
+    let tail = allocate[u8](n)?;
+    return (move(tail), 0);
+}
+
+fn packet_for(n: usize) -> Result[Packet, usize] with alloc {
+    let mut head = allocate[u8](1)?;
+    head[0] = 65;
+    let mut tail = reserve(n)?;
+    resize(tail, n + 1)?;
+    tail[0] = 66;
+    return Result::ok(Packet { head: move(head), tail: move(tail) });
+}
+
+fn octet(bytes: &mut [u8], i: usize) -> (&mut u8, error) {
+    if i >= bytes.len() { fail 28; }
+    return (bytes[i], 0);
+}
+
+fn write_byte(dst: &mut u8, value: u8) -> error {
+    dst = value;
+    return 0;
+}
+
+fn flush(packet: &mut Packet, i: usize, value: usize) -> Status[usize] with io {
+    write_byte(octet(packet.tail, i)?, value)?;
+    if write(1, packet.head)? != packet.head.len() { fail 5; }
+    if write(1, packet.tail)? != packet.tail.len() { fail 5; }
+    return Status::ok;
+}
+
+pub fn send_packet(n: usize, i: usize, value: usize) -> usize with io {
+    match packet_for(n) {
+        ok(mut data) {
+            match flush(data, i, value) {
+                ok { return 0; }
+                error(code) { return code; }
+            }
+        }
+        error(code) { return code; }
+    }
+}
+
+fn partial(n: usize) -> (usize, error) { return (9, n); }
+
+fn read_size(code: usize) -> Result[usize, usize] {
+    let n = partial(code)?;
+    return Result::ok(n);
+}
+
+pub fn inspect_size(n: usize) -> (usize, error) {
+    match read_size(n) {
+        ok(value) { return (value, 0); }
+        error(code) { return (0, code); }
+    }
+}

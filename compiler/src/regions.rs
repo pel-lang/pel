@@ -35,6 +35,20 @@ impl Live {
             Self::Temp(v) => g.regs[v].from.unwrap(),
         }
     }
+
+    fn origins(self, g: &Graph) -> impl Iterator<Item = Self> + '_ {
+        let choices = if g.alternatives.is_empty() {
+            None
+        } else {
+            g.alternatives.get(&g.root(self.slot(g)))
+        };
+        choices.is_none().then_some(self).into_iter().chain(
+            choices
+                .into_iter()
+                .flatten()
+                .map(|edge| edge.via.map_or(Self::Name(edge.parent), Self::Temp)),
+        )
+    }
 }
 
 impl End {
@@ -62,12 +76,13 @@ fn owners(g: &Graph) -> Result<Obligations, String> {
         let (mut live, mut head) = incoming[k].clone().unwrap();
         for (index, step) in b.steps.iter().enumerate() {
             let valid = |p| -> Result<(), String> {
-                let p = g.root(p);
-                if g.places[p].ty.owned() && !live.contains(p) {
-                    return Err(format!(
-                        "line {}: '{}' has been moved or released",
-                        step.line, g.places[p].name
-                    ));
+                for source in g.roots(p) {
+                    if g.places[source].ty.owned() && !live.contains(source) {
+                        return Err(format!(
+                            "line {}: '{}' has been moved or released",
+                            step.line, g.places[source].name
+                        ));
+                    }
                 }
                 Ok(())
             };
@@ -204,11 +219,12 @@ fn previous(step: &Step, g: &Graph, set: &mut Set) {
             temp(set, g.places[*p].address.unwrap().0);
         }
         Op::Resize(p, _) | Op::Move(p, _) | Op::Take(p, _) | Op::Install(p, _) => address(set, *p),
-        Op::Load(p) if g.places[*p].parent.is_some() => {
+        Op::Load(p) if g.places[*p].parent.is_some() || g.alternatives.contains_key(p) => {
             set.insert(Live::Name(*p));
         }
         Op::Bind(p, x) => {
             set.remove(&Live::Name(*p));
+            address(set, *p);
             temp(set, *x);
         }
         Op::Len(x)
@@ -294,7 +310,10 @@ fn effects(module: &Module, g: &Graph, step: &Step) -> Vec<Use> {
         Op::Load(p) if g.places[*p].address.is_some() => vec![Use(Name(*p), Read)],
         Op::LeView(v) | Op::Read(v, _) | Op::Output(_, v) => vec![Use(Temp(*v), Read)],
         Op::Write(v, _, _) | Op::Input(_, v) => vec![Use(Temp(*v), Write)],
-        Op::Bind(p, _) if g.captures.active() && g.places[*p].ty.scalar() => {
+        Op::Bind(p, _)
+            if g.places[*p].address.is_some()
+                || g.captures.active() && g.places[*p].ty.scalar() =>
+        {
             vec![Use(Name(*p), Write)]
         }
         Op::Bind(p, v) if g.places[*p].parent.is_some() => {
@@ -342,20 +361,9 @@ pub(crate) fn invalidates_view(module: &Module, g: &Graph, step: &Step, view: Sl
         }
         _ => {}
     }
-    let root = g.root(view);
     effects(module, g, step)
         .into_iter()
-        .any(|Use(at, mode)| mode != Access::Read && g.root(at.slot(g)) == root)
-}
-
-fn ancestor(g: &Graph, a: Slot, mut b: Slot) -> bool {
-    while a != b {
-        let Some(p) = g.places[b].parent else {
-            return false;
-        };
-        b = p;
-    }
-    true
+        .any(|Use(at, mode)| mode != Access::Read && g.may_alias(at.slot(g), view))
 }
 
 fn loans(module: &Module, g: &Graph) -> Result<(), String> {
@@ -366,13 +374,13 @@ fn loans(module: &Module, g: &Graph) -> Result<(), String> {
         g.captures.previous(k, block.steps.len(), &mut after);
         for (index, step) in block.steps.iter().enumerate().rev() {
             let uses = effects(module, g, step);
-            for (i, &Use(at, access)) in uses.iter().enumerate() {
-                let p = at.slot(g);
-                let name = &g.places[p].name;
-                let conflicts = |q, mode| {
-                    (access != Access::Read || mode != Access::Read) && paths.overlap(at, q)
-                };
-                if uses[..i].iter().any(|&Use(q, m)| conflicts(q, m)) {
+            for (i, &usage) in uses.iter().enumerate() {
+                let Use(at, access) = usage;
+                let name = &g.places[at.slot(g)].name;
+                if uses[..i]
+                    .iter()
+                    .any(|&other| paths.conflicts(usage, other, None))
+                {
                     return Err(format!(
                         "line {}: conflicting arguments through '{name}'",
                         step.line
@@ -381,7 +389,7 @@ fn loans(module: &Module, g: &Graph) -> Result<(), String> {
                 for &loan in &after {
                     let (q, ty) = match loan {
                         Live::Saved(i) => {
-                            if conflicts(loan, Access::Read) {
+                            if paths.conflicts(usage, Use(loan, Access::Read), None) {
                                 let source = &g.places[g.root(g.captures.slot(i))].name;
                                 let display = source.split(['.', '$']).next().unwrap_or_default();
                                 let origin = if display.is_empty() {
@@ -404,17 +412,14 @@ fn loans(module: &Module, g: &Graph) -> Result<(), String> {
                         Live::Temp(v) if step.value == Some(v) => continue,
                         Live::Temp(v) => (g.regs[v].from.unwrap(), g.regs[v].ty),
                     };
-                    let mode = if matches!(ty, Type::View(_, true) | Type::Cell(_, true)) {
+                    let mode = if matches!(ty, Type::View(_, true) | Type::Cell(_, true))
+                        || matches!(loan, Live::Name(_) if g.places[q].mutable && g.places[q].address.is_some())
+                    {
                         Access::Write
                     } else {
                         Access::Read
                     };
-                    let through = (access == Access::Read
-                        || at == loan
-                        || !paths.temporary_view(loan))
-                        && ancestor(g, q, p)
-                        && (access != Access::Relocate || q != p && g.places[p].address.is_some());
-                    if !through && conflicts(loan, mode) {
+                    if paths.conflicts(usage, Use(loan, mode), Some(q)) {
                         return Err(format!(
                             "line {}: {access:?} on '{name}' conflicts with live view through '{}'",
                             step.line, g.places[q].name
@@ -440,4 +445,33 @@ pub fn check(m: &mut Module) -> Result<(), String> {
         m.graphs[i].obligations = unit(m, &m.graphs[i])?;
     }
     Ok(())
+}
+
+#[test]
+fn writes_to_any_possible_source_invalidate_the_view() {
+    let module = crate::build(
+        "fn longer(a:&[u8],b:&[u8])->&[u8]{if a.len()<b.len(){return b;}return a;}
+         pub fn f(a:&mut[u8],b:&mut[u8],c:&mut[u8],d:&mut[u8])->usize{
+             let v=longer(longer(c,b),a);
+             let part=v[1..];
+             let n=part.len();
+             a[0]=1;b[0]=2;c[0]=3;d[0]=4;
+             return n;
+         }",
+    )
+    .unwrap();
+    let g = &module.graphs[module.find("f").unwrap()];
+    let view = g.places.iter().position(|p| p.name == "part").unwrap();
+    assert_eq!(
+        g.roots(view).collect::<BTreeSet<_>>(),
+        BTreeSet::from([0, 1, 2])
+    );
+    let changed = g
+        .blocks
+        .iter()
+        .flat_map(|b| &b.steps)
+        .filter(|s| matches!(s.op, Op::Write(..)))
+        .map(|s| invalidates_view(&module, g, s, view))
+        .collect::<Vec<_>>();
+    assert_eq!(changed, [true, true, true, false]);
 }

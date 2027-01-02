@@ -99,7 +99,7 @@ fn label(known: bool) -> &[u8] {
 }
 ```
 
-Static initializers may use other byte constants, ranges, lengths, indexing and explicit byte fields. Invalid bounds or widths reject the declaration. Operations inside functions use the usual slice checks. A view can travel through a generic function or a field of a private result. It grants no mutation, transfer or release rights. If the same result can also come from an argument, the caller keeps that argument loan for the lifetime of the result. Two different argument origins remain an error.
+Static initializers may use other byte constants, ranges, lengths, indexing and explicit byte fields. Invalid bounds or widths reject the declaration. Operations inside functions use the usual slice checks. A view can travel through a generic function or a field of a private result. It grants no mutation, transfer or release rights. When other return paths lend argument data, the caller keeps each possible argument loan until the last use of the result.
 
 A generated unit keeps its own read-only data. Literal roots start at eight-byte boundaries. A constant subrange keeps the same alignment as a runtime slice of the same bytes, including through nested ranges. Equal byte sequences may share storage when their start offsets agree modulo eight. A body edit replaces the data with its unit. Changing a selected constant rebuilds the selection. Contracts and receiver declarations cannot refer to static byte views. A scalar computed in a constant initializer still projects as its value. Ordinary page export and the `proposal` command reject direct or indirect uses of static byte storage. Exact result inference can handle some [classifiers with literal keys](../docs/programming.md#checking-a-classifier-from-entry-to-return). See `tests/literals.pel` for a hexadecimal formatter and binary field checks.
 
@@ -153,13 +153,28 @@ For this build the caller must establish every precondition. Omit `--assume-inpu
 
 `programs/vector.pel` defines storage and a logical length in an ordinary generic product. The library chooses how to grow. The `Catalog` type in `programs/catalog.pel` owns two vectors. Its constructor returns ownership through a fallible call. The lookup returns named views without a copy. A caller can extend the catalog after the last use of those views. Run `sh tests/native.sh` to exercise both optimization levels and fault-injected storage.
 
-A private callback can accept [a group of loans](../docs/programming.md#borrowing-several-values-in-a-callback). Each component has the same calling convention and access checks it would have as a separate parameter. The group has no stored layout. The compiler checks arguments against the original places and follows the source of each returned view. Grouped parameters cannot cross the public ABI. A proof of a callee with individual parameters gives no guarantee about a caller that groups loans.
+A private callback can accept [a group of loans](../docs/programming.md#borrowing-several-values-in-a-callback). Each component has the same calling convention and access checks it would have as a separate parameter. An inline group can borrow named variables, fields and indexed elements. Pel evaluates the fields in source order and passes them in declaration order. A loan of a local variable ends at the call. The compiler follows the source of each returned view. Grouped parameters cannot cross the public ABI. A proof of a callee with individual parameters gives no guarantee about a caller that groups loans.
 
-For an integer or boolean input, `&mut T` passes the address of exactly one value of type `T`. An edit writes only the bytes of that value. A shared scalar captures its value at argument evaluation. An indexed mutable argument checks its bounds before the next argument is evaluated. An encoded byte field has no directly borrowable address. A borrowed scalar cannot be returned or passed through the public ABI. When `T` is an owned buffer, `&mut T` gives the callee the ability to resize it and `&T` gives a read-only slice.
+A record value can borrow an indexed element through a field of type `&T` or `&mut T`. A generic field instantiated with the same type works identically. Records can mix these loans with ordinary values and can be nested, moved or returned while their sources remain live. Editing an element requires a mutable binding. A record with an exclusive element loan cannot be copied. See [the pool](../lib/pool.pel) for a pair of disjoint edits.
 
-Inputs and results have logical layouts. Each private input path becomes a scalar, a view, or an address for exclusive editing. Private products and loans use separate result slots. A successful return transfers all owners after evaluating the complete product. Earlier failures unwind partial construction. The caller never observes a partially constructed product. The checked graph records the precise source of each returned loan by following the value across calls. Each loan in a private result must have the same argument source on every path that returns a nonstatic view. A view into the callee's own storage cannot escape. Cyclic provenance is rejected.
+For an integer or boolean input, `&mut T` passes the address of exactly one value of type `T`. An edit writes only the bytes of that value. A shared scalar captures its value at argument evaluation. An indexed mutable argument checks its bounds before the next argument is evaluated. An encoded byte field has no directly borrowable address. Scalar references stay inside Pel's private ABI. When `T` is an owned buffer, `&mut T` gives the callee the ability to resize it and `&T` gives a read-only slice.
 
-Multiple possible argument sources and ownership or allocation facts in public machine contracts remain open. The compiler selects a private calling convention for each product. There is no public ABI for products.
+Inputs and results have logical layouts. Each private input path becomes a scalar, a view, or an address for exclusive editing. Private products and loans use separate result slots. A successful return transfers all owners after evaluating the complete product. Earlier failures unwind partial construction. The caller never observes a partially constructed product.
+
+A private function can return an element as `&T`, `&mut T` or the success value of a fallible result. An indexed element and a loan of that element have the same source. Direct calls, function values and static operations follow this rule. An argument passed by address for one call cannot by itself supply a returned element. The caller may pass the result on or update it in place before the loan ends. See [editing a value in place](../docs/programming.md#editing-a-value-in-place).
+
+A private function can return a shared slice or element chosen from several inputs.
+
+```pel
+fn longer[T](a: &[T], b: &[T]) -> &[T] {
+    if a.len() < b.len() { return b; }
+    return a;
+}
+```
+
+The caller must keep both inputs available for reading until the last use of the result. This applies even when the caller knows which input is longer. Passing two slices of the same buffer can still leave a disjoint range available for writes. The compiler tracks the possible inputs separately for each returned field and follows them through calls. For example, a choice between a record's name and an external default borrows both and leaves unrelated fields free. See [the example](tests/view_choices.pel).
+
+A returned mutable slice or element must have a single argument source. A view into the callee's own storage cannot escape. The compiler rejects cyclic dependencies between returned loans. Machine contracts for borrowed results still require one declared source per slice. The compiler selects a private calling convention for each product. There is no public ABI for products.
 
 ## Arithmetic facts
 
@@ -546,11 +561,77 @@ pub fn quarter(x: usize) -> usize {
 }
 ```
 
+An operation can take operations of its own. For example,
+`twice[usize, fn twice[usize, fn halve]](x)` applies `halve` four times.
+Inside a generic function, `twice[T, fn twice[T, fn step]](x)` forwards
+the caller's `step`. Each name is resolved where it is written. The compiler
+can infer omitted types from the inputs and the nested signatures. A recursive
+call can pass an operation unchanged. Repeatedly wrapping that operation on
+a recursive path would require infinitely many specializations and is rejected.
+See [the composition example](tests/composition.pel).
+
+A function can name a static operation in its `with` clause.
+
+```pel
+fn apply[T, each: fn(&mut T) -> error with io](state: &mut T) -> error with each {
+    return each(state);
+}
+```
+
+Here `with io` sets the maximum effect allowed for `each`. The outer
+`with each` gives `apply` the declared effect of the selected function.
+For a pure callback, `apply` can update `state` without allocation or I/O.
+For an allocating callback, the caller needs at least `with alloc`.
+This rule follows forwarded and nested operations, even if a particular
+execution skips the callback.
+
+Combine effects with `+`. The strongest one applies. Write
+`with alloc + each` when the body also allocates, or `with a + b`
+when it calls two selected operations. The compiler checks every
+specialized body, including recursive calls and finalizers, against
+the resulting effect. Operation bounds and runtime function types
+still require fixed effects. The names `alloc` and `io` are reserved
+for effects in a list of operation parameters.
+See [the collection visitors](tests/visit_effects.pel).
+
 Each distinct list of concrete types and functions selects one implementation. The signatures must match at the selected types, including access modes, nominal identity and failure channels. The operation may use fewer effects. These requirements also apply to an operation that the body never calls. Ownership checks and the origin of each returned loan follow the selected function. An operation may be private if its author explicitly passes it from its defining scope.
 
 The implementation specializes calls before generating a graph. There is no new runtime parameter or indirect call. The selected operation can have a contract. Its implementation, its callers and its use inside a generic function still have their own obligations. The compiler does not infer properties such as transitivity for a comparator.
 
 See `programs/stable.pel` and `programs/reorder.pel` for a stable sort parameterized by an element, an independent context element and a comparison function. The algorithm copies elements into caller-supplied scratch space. Use it with copyable elements.
+
+## Naming a function signature
+
+Give a repeated callback signature a name at module scope.
+
+```pel
+type Write[D] = fn(&mut D, &[u8]) -> (usize, error) with io;
+
+fn encode[D, writer: Write[D]](
+    sink: &mut D, data: &[u8]
+) -> (usize, error) with writer {
+    return writer(sink, data);
+}
+
+fn send[D](
+    writer: Write[D], sink: &mut D, data: &[u8]
+) -> (usize, error) with io {
+    return writer(sink, data);
+}
+```
+
+In `encode`, the caller selects a static operation. Its effects may be
+lower than the `with io` bound. The clause `with writer` passes the
+selected effect on to the caller. In `send`, the caller passes a function
+value. Its signature must match exactly, including `with io`.
+
+The name expands to the same function type wherever it appears. It adds
+no wrapper or runtime argument. Follow the naming rules for records and
+supply each type argument explicitly. A definition can name another signature, as in
+`type FileWriter = Write[File];`. Cycles are rejected. Import a signature
+like a record, for example `use stream: Write as SinkWrite;`. Names in
+the definition resolve in its original module. Only function signatures
+can be named this way. See the [callback example](tests/named_signatures.pel).
 
 ## Value transfer and evaluation
 
@@ -648,7 +729,9 @@ Run `PEL_ABI=mixed sh tests/native.sh` and repeat for the other two conventions.
 
 ## Editing a project
 
-The `workspace` library keeps versioned source documents. It resolves the requested entry and its dependencies, including constants, record definitions and generic functions. A module has a simple identifier. `use data;` makes its definitions available to this file. `use data: read_entry, Table;` imports two specific declarations. The `pub` marker controls the machine interface. `use data: Table as Index, make as create;` gives imports local names. Name resolution uses the defining module of each reference. Private machine symbols and record names can differ in the selected text to keep distinct definitions apart. An ambiguous reference and two simultaneous exports of one machine name are errors.
+The `workspace` library keeps versioned source documents. It resolves the requested entry and its dependencies, including constants, record definitions and generic functions. A module has a simple identifier. `use data as db;` introduces the qualifier `db`, so `db::Table` and `db::read_entry` resolve in `data`. Only definitions in that module are visible through the qualifier. The module's own imports and private helpers stay local.
+
+`use data;` also brings names into scope directly. `use data: read_entry, Table;` imports two specific declarations. `use data: Table as Index, make as create;` gives them local names. The `pub` marker controls the machine interface. An imported call keeps its target even if a local function value has the same name as the original function. Private machine symbols and record names can differ in the selected text to keep distinct definitions apart. An ambiguous reference and two simultaneous exports of one machine name are errors.
 
 For applications, the [entry file and its optional `pel.paths`](../docs/programming.md#files-and-names) determine which directories can supply local modules. A project snapshot includes the file contents and the presence or absence of each possible source for the selected target. Creating a second definition of an imported module invalidates the previous selection. A watch request with ambiguous inputs leaves the last successful output intact.
 
@@ -684,7 +767,7 @@ In Rust use `Workspace::bind` and `Workspace::unbind` to update declarations. `S
 
 The `analyze` command retains one active semantic program. It answers with `analyzed VERSION TICKET STATUS DECLARATIONS INSTANCES REBUILT LENGTH`. The two final counts are the number of whole rebuilds for the request (0 or 1) and the selected source length. It sends no source and offers no origin table. Confirm the ticket before use.
 
-An edit to a selected constant rebuilds the selection. An edit to an unselected initializer can reuse it. For one body edit the session checks the concrete instances of the edited definition. It replays the same symbolic instantiations, checks every inferred result origin and its dependencies, and repeats the movement, loan and cleanup checks. A change in the reachable declarations, layout, source line count, instantiation requests or return origin may force a new analysis. The session installs a family only after all instances succeed. It can retain the last valid family privately during repairs of the same declaration. An error never makes the previous program current. `Session::program` checks the workspace version by identity and the requested module and entry. Semantic results do not authorize a machine image.
+An edit to a selected constant rebuilds the selection. An edit to an unselected initializer can reuse it. For one body edit the session checks the concrete instances of the edited definition. It replays the same symbolic instantiations, checks the set of possible sources and dependencies for each returned loan, and repeats the movement, loan and cleanup checks. A change in the reachable declarations, layout, source line count, instantiation requests or return sources may force a new analysis. The session installs a family only after all instances succeed. It can retain the last valid family privately during repairs of the same declaration. An error never makes the previous program current. `Session::program` checks the workspace version by identity and the requested module and entry. Semantic results do not authorize a machine image.
 
 ## Incremental code generation
 
@@ -752,6 +835,33 @@ The source boundary assumes the selected implementation and its dependencies are
 ## Typed alternatives and local recovery
 
 A nominal enum records which of its named payloads is active. Arguments may include scalar values, owning records, buffers or loans. An exhaustive match on a value transfers its active payload and a shared match borrows it. An enum stored in zero-initialized memory must explicitly opt in with an empty first case. Use a typed payload to keep an unsent or rejected owner on a domain failure.
+
+The type on a binding or function result supplies the arguments of a generic constructor. Both `let item: Entry[usize] = Entry::missing;` and `return Entry::missing;` in a function returning `Entry[usize]` use the same type. The rule also covers a struct literal and the value in a `(value, error)` return. Write the arguments explicitly for a constructor inside another expression, or when the binding has no annotation.
+
+An enum payload of type `&T` or `&mut T` can borrow one element of a slice or buffer. For an indexed element, Pel evaluates the collection and index once and checks the index at construction. A pattern binding denotes the element itself. Another constructor can borrow it again, including after a guard or a typed `?`. Reusing the loan preserves its origin. A new exclusive loan requires an editable binding. A copy of a scalar, a field of a borrowed record and a slice of arbitrary length cannot stand in for the original element. A scalar assignment through `some(mut n)` changes the original slot. A shared match only permits a read. The same rule covers records and a mutable buffer held inside another buffer. The loan follows the result through a call. It must end before the source storage moves. Only owned values can be stored in a buffer.
+
+```pel
+enum Entry[T] { missing, found(&mut T) }
+
+fn find[T](data: &mut [T], i: usize) -> Entry[T] {
+    if i >= data.len() { return Entry::missing; }
+    return Entry::found(data[i]);
+}
+
+fn clear(data: &mut [usize], i: usize) -> bool {
+    match find(data, i) {
+        missing { return false; }
+        found(mut x) { x = 0; return true; }
+    }
+}
+```
+
+For a single visible case with a payload, write `let queued(mut bytes) = pop(jobs)? else { continue; };`.
+The call runs once. A failed call propagates its status through `?`. A successful call that returns a different variant takes the `else` block, which must exit on every path. The payload binding is in scope only after the statement. Put `mut` inside the parentheses for a mutable binding, or use `_` to discard the payload.
+
+As with `match`, consuming an owning enum moves it on either path. The selected payload moves into the binding. Other owners receive normal scope cleanup. To keep the enum, borrow it with `let queued(view) = &items(jobs)[i] else { continue; };`. A shared binding must be immutable. The [stream and work queue tests](tests/let_else.pel) show both forms.
+
+A call with a numeric status can use `?` inside a function returning an enum with visible cases `error(usize)` and either `ok` or `ok(T)`. This uses the failure path of `match try`, including failures in argument evaluation. The success value of a failed call is discarded. A typed error can carry zero, so the caller must handle it explicitly before returning a numeric status. See [error propagation](../docs/programming.md#passing-on-a-typed-error).
 
 Use `match try operation(args)` to recover a failed checked computation locally. A successful value binds in the `ok` arm and the numerical status in the `error` arm. Failure releases temporaries of the attempted expression but does not undo earlier mutations. An enclosing fallible function can still propagate errors with `?`. An error can occur before or after an argument transfers its storage. An error handler can use an owner only if every failing path retained it.
 

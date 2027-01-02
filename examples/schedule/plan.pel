@@ -1,8 +1,8 @@
-use pool: Key, visit, get, get_mut;
+use pool: Key, visit;
 use vector: Vector, vector, append, extend, items, items_mut;
 use ordering: stable_sort;
 use slice: less;
-use graph: Graph, Job, state;
+use graph: Graph, Job, state, read_job, edit_job;
 use wire: Reply, word, ranked;
 
 struct Pick {
@@ -16,8 +16,8 @@ fn earlier(names: &[u8], a: Pick, b: Pick) -> bool {
     return less(names[a.start..a.end], names[b.start..b.end]);
 }
 
-fn pending[B](keys: &mut Vector[Key[B]], k: Key[B], jobs: &[Job[B]]) -> error with alloc {
-    if !jobs[0].clean { append(keys, k)?; }
+fn pending[B](keys: &mut Vector[Key[B]], k: Key[B], job: &Job[B]) -> error with alloc {
+    if !job.clean { append(keys, k)?; }
     return 0;
 }
 
@@ -30,23 +30,27 @@ pub fn extend_path(best: usize, tail: usize, cost: usize) -> (usize, error) {
 fn score[B](db: &mut Graph[B], keys: &[Key[B]]) -> error with alloc {
     let mut queue = vector[Key[B]]()?;
     for i in 0..keys.len() {
-        let mut row = get_mut(db.jobs, keys[i]);
-        row[0].rank = row[0].cost;
-        row[0].pending = items(row[0].users).len();
-        if row[0].pending == 0 { append(queue, keys[i])?; }
+        let mut job = edit_job(db.jobs, keys[i])?;
+        job.rank = job.cost;
+        job.pending = items(job.users).len();
+        if job.pending == 0 { append(queue, keys[i])?; }
     }
     let mut at = 0;
     while at < items(queue).len() {
         let here = items(queue)[at];
-        let score = get(db.jobs, here)[0].rank;
-        let n = items(get(db.jobs, here)[0].deps).len();
-        for i in 0..n {
-            let k = items(get(db.jobs, here)[0].deps)[i];
-            let mut parent = get_mut(db.jobs, k);
-            if parent[0].clean { continue; }
-            parent[0].rank = extend_path(parent[0].rank, score, parent[0].cost)?;
-            parent[0].pending = parent[0].pending - 1;
-            if parent[0].pending == 0 { append(queue, k)?; }
+        let mut i = 0;
+        while true {
+            let job = read_job(db.jobs, here)?;
+            let deps = items(job.deps);
+            if i == deps.len() { break; }
+            let k = deps[i];
+            let score = job.rank;
+            i = i + 1;
+            let mut parent = edit_job(db.jobs, k)?;
+            if parent.clean { continue; }
+            parent.rank = extend_path(parent.rank, score, parent.cost)?;
+            parent.pending = parent.pending - 1;
+            if parent.pending == 0 { append(queue, k)?; }
         }
         at = at + 1;
     }
@@ -56,17 +60,17 @@ fn score[B](db: &mut Graph[B], keys: &[Key[B]]) -> error with alloc {
 
 fn ready[B](db: &mut Graph[B], out: &mut Reply) -> error with io {
     let mut keys = vector[Key[B]]()?;
-    visit[B, Job[B], Vector[Key[B]], fn pending[B]](db.jobs, keys)?;
+    visit[fn pending[B]](db.jobs, keys)?;
     let all = items(keys);
     score(db, all)?;
     let mut names = vector[u8]()?;
     let mut rows = vector[Pick]()?;
     for i in 0..all.len() {
-        if state(db, all[i]) == 0 {
-            let job = get(db.jobs, all[i]);
+        let job = read_job(db.jobs, all[i])?;
+        if state(db, job)? == 0 {
             let start = items(names).len();
-            extend(names, job[0].name)?;
-            append(rows, Pick { rank: job[0].rank, start: start, end: items(names).len() })?;
+            extend(names, job.name)?;
+            append(rows, Pick { rank: job.rank, start, end: items(names).len() })?;
         }
     }
     let data = items(names);

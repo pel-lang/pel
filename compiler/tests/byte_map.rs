@@ -5,32 +5,28 @@ use pel_compiler::{arm64, workspace::Workspace};
 #[test]
 fn byte_keys_and_owned_values_survive_growth_and_allocation_failures() {
     let mut project = Workspace::default();
-    project
-        .set(0, "byte_map", include_str!("../../lib/byte_map.pel"))
-        .unwrap();
-    project
-        .set(1, "client", include_str!("byte_map_client.pel"))
-        .unwrap();
+    for (name, source) in [
+        ("option", include_str!("../../lib/option.pel")),
+        ("result", include_str!("../../lib/result.pel")),
+        ("byte_map", include_str!("../../lib/byte_map.pel")),
+        ("client", include_str!("byte_map_client.pel")),
+    ] {
+        project.set(project.revision(), name, source).unwrap();
+    }
     let module = project
         .snapshot("client", "rows")
         .unwrap()
         .compile(true)
         .unwrap();
-    let image = arm64::compile(
-        &module,
-        &arm64::Options {
-            hooks: true,
-            ranges: true,
-            linux: cfg!(target_os = "linux"),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    support::run(
-        &image,
-        concat!(
-            include_str!("host.h"),
-            r#"
+    let options = arm64::Options {
+        hooks: true,
+        ranges: true,
+        linux: cfg!(target_os = "linux"),
+        ..Default::default()
+    };
+    let driver = concat!(
+        include_str!("host.h"),
+        r#"
 typedef struct { size_t value, status; } Result;
 extern Result rows(size_t);
 
@@ -50,6 +46,8 @@ int main(void) {
     return 0;
 }
 "#
-        ),
     );
+    for compile in [arm64::compile, arm64::compile_without_search] {
+        support::run(&compile(&module, &options).unwrap(), driver);
+    }
 }

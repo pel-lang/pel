@@ -1,0 +1,101 @@
+enum Reply[T] { error(usize), ok(T) }
+enum Status[E] { ok, error(E) }
+
+struct Trace { order: usize }
+affine struct Handle { digit: usize, closing: usize }
+
+fn close(log: &mut Trace, h: &mut Handle) -> error {
+    log.order = log.order * 10 + h.digit;
+    return h.closing;
+}
+
+fn open(log: &mut Trace, digit: usize, start: usize, end: usize) -> (Handle, error) finally close {
+    if start != 0 { fail start; }
+    return (Handle { digit, closing: end }, 0);
+}
+
+fn reject_value() -> Reply[usize] { fail 0; }
+fn numeric(n: usize) -> (usize, error) { return (9, n); }
+
+fn read_pair(log: &mut Trace, a: usize, b: usize, start: usize, mode: usize)
+    -> Reply[Buffer[u8]] with alloc {
+    using left = open(log, 1, 0, a)?;
+    using _ = open(log, 2, start, b)?;
+    let mut data = allocate[u8](7)?;
+    data[2] = 94;
+    if mode == 1 { fail 0; }
+    if mode == 2 { fail 47; }
+    if mode == 3 { let _ = numeric(39)?; }
+    if mode == 4 { let _ = numeric(reject_value()?)?; }
+    if mode == 5 {
+        match try numeric(reject_value()?) {
+            ok(_) {}
+            error(code) { fail code; }
+        }
+    }
+    return Reply::ok(move(data));
+}
+
+pub fn inspect_pair(a: usize, b: usize, start: usize, mode: usize) -> usize with alloc {
+    let mut log = Trace { order: 0 };
+    match read_pair(log, a, b, start, mode) {
+        ok(bytes) { return log.order * 1000 + bytes[2] + bytes.len(); }
+        error(code) { return log.order * 1000 + code; }
+    }
+}
+
+fn outcome(code: usize) -> Status[usize] {
+    if code == 0 { return Status::ok; }
+    fail 0;
+}
+
+fn batch(log: &mut Trace, a: usize, b: usize, mode: usize) -> Status[usize] {
+    using _ = open(log, 1, 0, a)?;
+    for _ in 0..2 {
+        using _ = open(log, 2, 0, b)?;
+        if mode == 1 { break; }
+        if mode == 2 { continue; }
+        if mode == 3 { return outcome(3); }
+        if mode == 4 { return outcome(0); }
+    }
+    return Status::ok;
+}
+
+fn lend(log: &mut Trace, data: &mut [usize], code: usize) -> Reply[&mut usize] {
+    using _ = open(log, 1, 0, code)?;
+    return Reply::ok(data[0]);
+}
+
+pub fn edit(data: &mut [usize], code: usize) -> usize {
+    let mut log = Trace { order: 0 };
+    match lend(log, data, code) {
+        ok(mut slot) {
+            slot = 9;
+            return log.order;
+        }
+        error(x) { return x; }
+    }
+}
+
+fn checked(log: &mut Trace, divisor: usize, code: usize) -> Status[usize] {
+    using _ = open(log, 1, 0, 11)?;
+    { using _ = open(log, 2, 0, code)?; }
+    let _ = 100 / divisor;
+    return Status::ok;
+}
+
+pub fn check_divisor(divisor: usize, code: usize) -> usize {
+    let mut log = Trace { order: 0 };
+    match checked(log, divisor, code) {
+        ok { return 101; }
+        error(status) { return status; }
+    }
+}
+
+pub fn inspect_batch(a: usize, b: usize, mode: usize) -> usize {
+    let mut log = Trace { order: 0 };
+    match batch(log, a, b, mode) {
+        ok { return log.order * 1000 + 101; }
+        error(code) { return log.order * 1000 + code; }
+    }
+}

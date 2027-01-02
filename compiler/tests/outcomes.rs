@@ -49,7 +49,10 @@ fn alternatives_are_nominal_and_exhaustive() {
     );
     reject("enum Broken{unit,unit}", "repeated variant");
     reject("enum Broken{}", "between 1");
-    reject("enum Broken{binary(&mut Buffer[u8])}", "can hold");
+    reject(
+        "enum Loan{binary(&mut Buffer[u8])} fn f(a:&[Buffer[u8]])->Loan{return Loan::binary(a[0]);}",
+        "needs a mutable element",
+    );
     reject(
         "struct Box{n:u8} fn f(x:Box)->usize{match x{n(a){return a;}}}",
         "not an enum",
@@ -162,7 +165,20 @@ fn owned_payloads_move_once_and_borrows_cannot_be_stolen() {
 fn inactive_views_have_no_authority_and_active_loans_keep_their_origin() {
     let header = "enum Slice{none,present(&[u8])}";
     reject(&format!("{header}fn bad()->(Slice,error) with alloc{{let a=allocate[u8](1)?;return (Slice::present(a),0);}}"),"escapes local");
-    reject(&format!("{header}fn bad(a:&[u8],b:&[u8],cond:bool)->Slice{{if cond{{return Slice::present(a);}}return Slice::present(b);}}"),"different origins");
+    let choose = "fn choose(a:&[u8],b:&[u8],cond:bool)->Slice{
+        if a.len()==0{return Slice::none;}
+        if cond{return Slice::present(a);}return Slice::present(b);}";
+    build(&format!("{header}{choose}")).unwrap();
+    for source in ["a", "b"] {
+        reject(
+            &format!(
+                "{header}{choose}fn run(a:&mut[u8],b:&mut[u8],c:bool)->usize{{
+            let v=choose(a,b,c);{source}[0]=1;
+            match v{{none{{return 0;}}present(s){{return s.len();}}}}}}"
+            ),
+            "live",
+        );
+    }
     let function =
         "fn f(a:&[u8])->Slice{if a.len()==0{return Slice::none;}return Slice::present(a);}";
     let caller="fn test()->(usize,error) with alloc{let mut b=allocate[u8](1)?;let v=f(b);resize(b,8)?;match v{none{return (0,0);}present(xs){return (xs.len(),0);}}}";
@@ -268,10 +284,14 @@ fn values_can_contain_loans_but_storage_cannot_hold_them() {
     let m = build(include_str!("outcomes.pel")).unwrap();
     assert_eq!(m.memory.frame_bytes("Outcome.buf.8.mut.8").unwrap(), 40);
     let source = "enum Option[T]{none,some(T)} ";
+    build(&format!(
+        "{source}fn f(a:Option[&mut Buffer[u8]])->usize{{return 0;}}"
+    ))
+    .unwrap();
     for (body,why) in [
         ("fn f()->error with alloc{let b=allocate[&mut [u8]](2)?;return 0;}","element must"),
         ("fn f()->error with alloc{let b=allocate[&[u8]](2)?;return 0;}","element must"),
-        ("fn f(a:Option[&mut Buffer[u8]])->usize{return 0;}","generic arguments"),
+        ("fn f(a:&[Option[&mut Buffer[u8]]])->usize{return a.len();}","without a zero constructor"),
         ("fn f()->(Option[&[u8]],error) with alloc{let b=allocate[u8](1)?;return (Option[&[u8]]::some(b),0);}","escapes local"),
         ("fn f(x:&[u8])->Option[&mut [u8]]{return Option[&mut [u8]]::some(x);}","expected &mut [u8], found &[u8]"),
         ("fn f(v:Option[Buffer[u8]])->usize{return 0;}","allocation authority"),

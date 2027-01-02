@@ -1,0 +1,23 @@
+enum Sample[T] { missing, some(T) }
+struct Box[T] { value: T }
+
+fn head[T](xs: &[T]) -> Sample[&T] {
+    if xs.len() == 0 { return (Sample::missing); }
+    return Sample::some(xs[0]);
+}
+
+fn wrap[T](n: T) -> (Box[T], error) {
+    return (Box { value: n }, 0);
+}
+
+fn main() -> error with alloc {
+    let mut xs = allocate[usize](1)?;
+    xs[0] = 18;
+    let some(v) = head(xs) else { return 1; };
+    let a: Box[usize] = Box { value: v };
+    let b = wrap(a.value)?;
+    let yes: Sample[usize] = Sample::some(b.value);
+    let some(t) = yes else { return 2; };
+    if t != 18 { return 3; }
+    return 0;
+}

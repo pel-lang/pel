@@ -7,6 +7,20 @@ pub(super) struct Handler {
     reached: bool,
 }
 
+struct Outcome<'a> {
+    ty: Type,
+    ok_tag: usize,
+    ok: Option<(&'a str, Type)>,
+    error_field: &'a str,
+    error_type: Type,
+}
+
+pub(super) enum Projection {
+    Direct,
+    Empty,
+    Value(Slot, Type),
+}
+
 fn exhaustive<'a, 's>(
     line: usize,
     cases: impl Iterator<Item = (&'s str, bool)>,
@@ -40,7 +54,7 @@ fn exhaustive<'a, 's>(
     Ok(result)
 }
 
-impl Build<'_, '_> {
+impl<'a> Build<'a, '_> {
     pub(super) fn can_propagate(&self) -> bool {
         self.recover.is_some() || self.graph.sig.result.fails()
     }
@@ -52,9 +66,56 @@ impl Build<'_, '_> {
             self.cleanup(mark);
             self.close(End::Jump(target));
         } else {
-            self.failure(code, self.guards.len())?;
+            self.failure(code)?;
         }
         Ok(())
+    }
+
+    pub(super) fn returns_record(&self) -> bool {
+        matches!(self.graph.sig.result, ResultType::Value(Type::Record(..)))
+    }
+
+    pub(super) fn typed_status(&self) -> bool {
+        self.recover.is_none() && self.returns_record()
+    }
+
+    fn start_recovery(&mut self) -> Result<(Slot, Label)> {
+        let code = self.bind("", WORD, true, None)?;
+        let target = self.block();
+        self.recover = Some(Handler {
+            code,
+            target,
+            mark: self.names.len(),
+            reached: false,
+        });
+        Ok((code, target))
+    }
+
+    pub(super) fn lift_status<T>(
+        &mut self,
+        evaluate: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let outcome = self.outcome(self.graph.sig.result)?;
+        if outcome.error_type != WORD {
+            return Err(self.error(format!(
+                "a numeric status carries usize, {}. Use 'match try' to convert the error",
+                self.mismatch(outcome.error_type, WORD)
+            )));
+        }
+        let (code, target) = self.start_recovery()?;
+        let value = evaluate(self)?;
+        let handler = self.recover.take().unwrap();
+        if !handler.reached {
+            return Err(self.error("expected a checked operation"));
+        }
+        let next = self.at.replace(target);
+        let success = self.names.split_off(handler.mark);
+        let status = self.load(code);
+        self.lifted_failure(status)?;
+        self.names.truncate(handler.mark);
+        self.names.extend(success);
+        self.at = next;
+        Ok(value)
     }
 
     fn sum(&self, ty: Type) -> Result<(usize, Mode)> {
@@ -69,6 +130,164 @@ impl Build<'_, '_> {
             return Err(self.error(format!("variants of '{}' are sealed", r.name)));
         }
         Ok((id, mode))
+    }
+
+    fn outcome(&self, result: ResultType) -> Result<Outcome<'a>> {
+        let expected = || {
+            self.error(
+                "typed propagation needs exactly two variants, error(E) and either ok or ok(T)",
+            )
+        };
+        let ResultType::Value(ty @ Type::Record(id, Mode::Owned)) = result else {
+            return Err(expected());
+        };
+        self.sum(ty)?;
+        let r = &self.records[id];
+        let [(first, i), (second, j)] = r.cases.as_slice() else {
+            return Err(expected());
+        };
+        let (ok_tag, ok, error) = match (first.as_str(), i, second.as_str(), j) {
+            ("ok", ok, "error", Some(error)) => (0, ok, *error),
+            ("error", Some(error), "ok", ok) => (1, ok, *error),
+            _ => return Err(expected()),
+        };
+        Ok(Outcome {
+            ty,
+            ok_tag,
+            ok: ok.map(|i| (r.fields[i].0.as_str(), r.fields[i].1)),
+            error_field: &r.fields[error].0,
+            error_type: r.fields[error].1,
+        })
+    }
+
+    fn error_value(&self, ty: Type, x: Expr) -> Expr {
+        Expr {
+            line: self.line,
+            kind: Kind::Variant(ty, "error".into(), Some(Box::new(x))),
+        }
+    }
+
+    fn publish_error(&mut self, target: &Outcome<'_>, x: Expr) -> Result<()> {
+        if !self.guards.is_empty() && target.error_type == WORD {
+            let name = self.temporary();
+            self.declaration(&name, false, Some(WORD), &x)?;
+            let code = self.load(self.slot(&name)?);
+            return self.lifted_failure(code);
+        }
+        self.publish(&self.error_value(target.ty, x))
+    }
+
+    pub(super) fn cleanup_ok_tag(&self) -> Result<u64> {
+        let outcome = self.outcome(self.graph.sig.result)?;
+        if outcome.error_type != WORD {
+            return Err(
+                self.error("using needs a numeric status or an error(usize) variant for cleanup")
+            );
+        }
+        Ok(outcome.ok_tag as u64)
+    }
+
+    pub(super) fn cleanup_error(&mut self, code: Value) -> Result<Vec<Payload>> {
+        let outcome = self.outcome(self.graph.sig.result)?;
+        let name = self.temporary();
+        self.bind_value(&name, false, Some(WORD), code)?;
+        let x = self.error_value(outcome.ty, self.case_value(self.slot(&name)?, WORD));
+        self.result_payload(&x)
+    }
+
+    pub(super) fn typed_failure(&mut self, x: &Expr) -> Result<()> {
+        let target = self.outcome(self.graph.sig.result)?;
+        self.publish_error(&target, x.clone())
+    }
+
+    pub(super) fn case_value(&self, slot: Slot, ty: Type) -> Expr {
+        let src = &self.graph.places[slot];
+        let value = Expr {
+            line: self.line,
+            kind: Kind::Name(src.name.clone()),
+        };
+        if ty.requires_place() {
+            let zero = Expr {
+                line: self.line,
+                kind: Kind::Number(0, Unit::WORD, NumberSource::Literal),
+            };
+            Expr {
+                line: self.line,
+                kind: Kind::Index(Box::new(value), Box::new(zero), None),
+            }
+        } else if matches!(src.ty, Type::Record(..) | Type::Buffer(_)) {
+            Expr {
+                line: self.line,
+                kind: Kind::Call("move".into(), Arguments::default(), vec![value], false),
+            }
+        } else {
+            value
+        }
+    }
+
+    pub(super) fn returns_element(&self, name: &str, propagate: bool) -> bool {
+        let Some(id) = self.instances.get(name) else {
+            return false;
+        };
+        let result = self.instances.signature(id).result;
+        result.value().is_some_and(Type::requires_place)
+            || propagate
+                && matches!(result, ResultType::Value(Type::Record(..)))
+                && self
+                    .outcome(result)
+                    .is_ok_and(|o| o.ok.is_some_and(|(_, ty)| ty.requires_place()))
+    }
+
+    pub(super) fn call_projection(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        propagate: bool,
+    ) -> Result<Projection> {
+        let Some(id) = self.instances.get(name) else {
+            return Ok(Projection::Direct);
+        };
+        let result = self.instances.signature(id).result;
+        if let Some(ty) = result.value().filter(|t| t.requires_place()) {
+            let tmp = self.temporary();
+            self.project_call(id, &tmp, false, args, propagate, false)?;
+            return Ok(Projection::Value(self.slot(&tmp)?, ty));
+        }
+        if !propagate || !matches!(result, ResultType::Value(Type::Record(..))) {
+            return Ok(Projection::Direct);
+        }
+        let source = self.outcome(result)?;
+        let target = self.outcome(self.graph.sig.result)?;
+        if source.error_type != target.error_type {
+            return Err(self.error(format!(
+                "cannot propagate the error payload, {}",
+                self.mismatch(target.error_type, source.error_type)
+            )));
+        }
+        let tmp = self.temporary();
+        self.project_call(id, &tmp, false, args, false, false)?;
+        self.home(&tmp)?;
+        let tag = self.load(self.slot(&format!("{tmp}.$tag"))?);
+        let (good, bad) = self.branch_case(tag, source.ok_tag);
+        self.at = Some(bad);
+        let mark = self.names.len();
+        let err = self.slot(&format!("{tmp}.{}", source.error_field))?;
+        self.publish_error(&target, self.case_value(err, source.error_type))?;
+        self.names.truncate(mark);
+        self.at = Some(good);
+        let Some((field, ty)) = source.ok else {
+            return Ok(Projection::Empty);
+        };
+        Ok(Projection::Value(self.slot(&format!("{tmp}.{field}"))?, ty))
+    }
+
+    fn case_index(&self, id: usize, case: &str) -> Result<usize> {
+        let record = &self.records[id];
+        record
+            .cases
+            .iter()
+            .position(|(name, _)| name == case)
+            .ok_or_else(|| self.error(format!("unknown variant '{case}' of '{}'", record.name)))
     }
     fn inactive(&mut self, name: &str, ty: Type, writable: bool) -> Result<()> {
         let layout = Layout::of(ty, self.records)?;
@@ -94,14 +313,8 @@ impl Build<'_, '_> {
     ) -> Result<()> {
         let (id, _) = self.sum(ty)?;
         let record = &self.records[id];
-        let Some((index, (_, chosen))) = record
-            .cases
-            .iter()
-            .enumerate()
-            .find(|(_, (n, _))| n == case)
-        else {
-            return Err(self.error(format!("unknown variant '{case}' of '{}'", record.name)));
-        };
+        let index = self.case_index(id, case)?;
+        let chosen = record.cases[index].1;
         if chosen.is_some() != value.is_some() {
             return Err(self.error(format!("wrong payload for variant '{case}'")));
         }
@@ -120,10 +333,13 @@ impl Build<'_, '_> {
         self.push(Op::Bind(tag, v), None, None);
         for (i, (field, ty)) in record.fields.iter().enumerate().skip(1) {
             let dest = format!("{tmp}.{field}");
-            if *chosen == Some(i) {
-                self.declaration(&dest, writable, Some(*ty), value.unwrap())?;
+            let stored = ty.field_storage()?;
+            if chosen != Some(i) {
+                self.inactive(&dest, stored, writable)?;
+            } else if ty.requires_place() {
+                self.lend_element(&dest, writable, stored, value.unwrap())?;
             } else {
-                self.inactive(&dest, *ty, writable)?;
+                self.declaration(&dest, writable, Some(*ty), value.unwrap())?;
             }
         }
         for p in &mut self.graph.places[start..] {
@@ -171,6 +387,17 @@ impl Build<'_, '_> {
     }
 
     fn payload(&mut self, src: Slot, name: &str, writable: bool, shared: bool) -> Result<()> {
+        self.case_payload(src, self.graph.places[src].ty, name, writable, shared)
+    }
+
+    fn case_payload(
+        &mut self,
+        src: Slot,
+        ty: Type,
+        name: &str,
+        writable: bool,
+        shared: bool,
+    ) -> Result<()> {
         if name == "_" {
             return Ok(());
         }
@@ -179,6 +406,9 @@ impl Build<'_, '_> {
         }
         if name == "error" {
             return Err(self.error("reserved payload binding 'error'"));
+        }
+        if ty.requires_place() && matches!(self.graph.places[src].ty, Type::View(..)) {
+            return self.element_payload(src, name, writable);
         }
         let ty = self.graph.places[src].ty;
         match ty {
@@ -272,15 +502,8 @@ impl Build<'_, '_> {
         }
         let arms = exhaustive(x.line, [("ok", !status), ("error", true)].into_iter(), arms)?;
         let (ok, error) = (arms[0], arms[1]);
-        let code = self.bind("", WORD, true, None)?;
-        let target = self.block();
+        let (code, target) = self.start_recovery()?;
         let base = self.names.len();
-        self.recover = Some(Handler {
-            code,
-            target,
-            mark: base,
-            reached: false,
-        });
         let mut partial = None;
         if error.partial.is_some() {
             let saved = self.capture_result(x)?;
@@ -311,6 +534,52 @@ impl Build<'_, '_> {
         self.arm(error, mark, base, exits)
     }
 
+    fn branch_case(&mut self, tag: Value, index: usize) -> (Label, Label) {
+        let expected = self.num(index as u64);
+        let test = self.raw(Op::Binary(Binary::Eq, tag, expected), Type::Bool, None);
+        let yes = self.block();
+        let no = self.block();
+        self.close(End::Branch(test, yes, no));
+        (yes, no)
+    }
+
+    pub(super) fn let_else(&mut self, binding: &LetElse) -> Result<()> {
+        let p = self.subject(&binding.init, binding.borrow)?;
+        let (id, mode) = self.sum(self.graph.places[p].ty)?;
+        let index = self.case_index(id, &binding.case)?;
+        let record = &self.records[id];
+        let field = record.cases[index]
+            .1
+            .ok_or_else(|| self.error(format!("variant '{}' has no payload", binding.case)))?;
+        let base = &self.graph.places[p].name;
+        let src = self.slot(&format!("{base}.{}", record.fields[field].0))?;
+        let tag = self.load(self.slot(&format!("{base}.$tag"))?);
+        let split = self.at.unwrap();
+        let (yes, no) = if record.cases.len() == 2 && index == 1 {
+            let (first, second) = self.branch_case(tag, 0);
+            (second, first)
+        } else {
+            self.branch_case(tag, index)
+        };
+        self.graph.structure.joins.insert(split, Some(yes));
+        let line = self.line;
+        self.at = Some(no);
+        self.scope(&binding.fallback)?;
+        self.line = line;
+        if self.at.is_some() {
+            return Err(self.error("the else block of a let binding must not fall through"));
+        }
+        self.at = Some(yes);
+        let shared = binding.borrow || mode != Mode::Owned;
+        self.case_payload(
+            src,
+            record.fields[field].1,
+            &binding.name,
+            binding.mutable,
+            shared,
+        )
+    }
+
     fn alternatives(
         &mut self,
         x: &Expr,
@@ -334,20 +603,16 @@ impl Build<'_, '_> {
         for (i, arm) in arms.into_iter().enumerate() {
             self.line = arm.line;
             let next = if i + 1 < record.cases.len() {
-                let expected = self.num(i as u64);
-                let test = self.raw(Op::Binary(Binary::Eq, tag, expected), Type::Bool, None);
-                let yes = self.block();
-                let no = self.block();
-                self.close(End::Branch(test, yes, no));
+                let (yes, no) = self.branch_case(tag, i);
                 self.at = Some(yes);
                 Some(no)
             } else {
                 None
             };
             if let Some((name, mutable)) = &arm.binding {
-                let field = &record.fields[record.cases[i].1.unwrap()].0;
+                let (field, ty) = &record.fields[record.cases[i].1.unwrap()];
                 let src = self.slot(&format!("{base}.{field}"))?;
-                self.payload(src, name, *mutable, shared)?;
+                self.case_payload(src, *ty, name, *mutable, shared)?;
             }
             self.arm(arm, mark, start, exits)?;
             self.at = next;

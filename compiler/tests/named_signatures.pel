@@ -1,0 +1,42 @@
+type Step[S, E] = fn(&mut S, E) -> error with io;
+type Convert[A, B] = fn(A) -> B;
+
+struct Total {
+    weight: Convert[u8, usize],
+    sum: usize,
+}
+
+fn collect[E, S, each: Step[S, E]](items: &[E], state: &mut S) -> error with each {
+    for i in 0..items.len() {
+        each(state, items[i])?;
+    }
+    return 0;
+}
+
+fn add(total: &mut Total, byte: u8) -> error {
+    let weight = total.weight;
+    total.sum = total.sum + weight(byte);
+    return 0;
+}
+
+fn count(total: &mut Total, byte: u8) -> error {
+    total.sum = total.sum + 1;
+    return 0;
+}
+
+fn score(byte: u8) -> usize {
+    if byte == 97 { return 5; }
+    return 2;
+}
+
+fn weigh[step: Step[Total, u8]](data: &[u8]) -> (usize, error) with step {
+    let mut total = Total { weight: fn score, sum: 0 };
+    collect[fn step](data, total)?;
+    return (total.sum, 0);
+}
+
+fn main() -> error {
+    if weigh[fn add]("aba")? != 12 { return 1; }
+    if weigh[fn count]("aba")? != 3 { return 2; }
+    return 0;
+}

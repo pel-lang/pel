@@ -232,7 +232,7 @@ impl Locals {
         let bindings = request
             .declarations()
             .iter()
-            .filter(|b| !b.record && !b.constant)
+            .filter(|b| !b.record && !b.signature && !b.constant)
             .map(|b| (b.resolved.as_str(), b))
             .collect::<BTreeMap<_, _>>();
         let mut locals = Self::default();

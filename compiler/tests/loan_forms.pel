@@ -1,0 +1,54 @@
+struct Pair[T] { first: &mut T, second: &mut T }
+struct Mark[T] { key: usize, value: &mut T }
+struct Nest[T] { pair: Pair[T] }
+enum Slot[T] { none, some(T) }
+
+fn split[T](a: &mut [T]) -> (Pair[T], error) {
+    if a.len() < 2 { fail 22; }
+    return (Pair { first: a[0], second: a[1] }, 0);
+}
+
+fn bump(p: &mut Pair[usize]) -> error {
+    p.first = p.first + p.second;
+    return 0;
+}
+
+fn read_first(a: &mut [usize]) -> Slot[&usize] {
+    if a.len() < 2 { return Slot::none; }
+    let pair = Pair[usize] { first: a[0], second: a[1] };
+    return Slot::some(pair.first);
+}
+
+fn next(cursor: &mut usize) -> usize {
+    let i = cursor;
+    cursor = i + 1;
+    return i;
+}
+
+fn main() -> error with alloc {
+    let mut lo = 2;
+    let mut hi = 3;
+    bump(Pair[usize] { first: lo, second: hi })?;
+    let mut a = allocate[usize](3)?;
+    let mut holder = Nest[usize] { pair: split(a)? };
+    holder.pair.first = lo;
+    holder.pair.second = hi;
+    bump(holder.pair)?;
+    let some(value) = read_first(a) else { return 1; };
+    if value != 8 { return 2; }
+    let mut mark = Mark[usize] { key: 7, value: a[2] };
+    mark.value = mark.key;
+    if a[2] != 7 { return 3; }
+    let mut b = allocate[usize](2)?;
+    b[0] = 11;
+    b[1] = 19;
+    let mut cursor = 0;
+    bump(Pair[usize] { second: b[next(cursor)], first: a[next(cursor)] })?;
+    if cursor != 2 || a[0] != 8 || a[1] != 14 || a[2] != 7 { return 4; }
+    cursor = 2;
+    match try bump(Pair[usize] { second: b[next(cursor)], first: a[next(cursor)] }) {
+        ok { return 5; }
+        error(code) { if code != 34 || cursor != 3 { return 6; } }
+    }
+    return 0;
+}

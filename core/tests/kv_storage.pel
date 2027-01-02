@@ -1,0 +1,65 @@
+use byte_map: get, length;
+use snapshot: Store, decode, encode, update_on;
+
+const EMPTY: &[u8] = "PKV1\0\0\0\0";
+const FULL: &[u8] = "PKV1\x01\0\0\0\x01\0\0\0\x05\0\0\0khello";
+
+struct Disk {
+    file: Buffer[u8],
+    offset: usize,
+    limit: usize,
+    committed: bool,
+    acknowledge: bool,
+}
+
+fn write_part(disk: &mut Disk, bytes: &[u8]) -> (usize, error) {
+    let mut n = bytes.len();
+    if n > 3 { n = 3; }
+    if n > disk.limit - disk.offset { n = disk.limit - disk.offset; }
+    for i in 0..n { disk.file[disk.offset + i] = bytes[i]; }
+    disk.offset = disk.offset + n;
+    if disk.offset == disk.limit { return (n, 28); }
+    return (n, 0);
+}
+
+fn publish(disk: &mut Disk, candidate: &Store) -> error with alloc {
+    encode[fn write_part](disk, candidate)?;
+    disk.committed = true;
+    if !disk.acknowledge { return 5; }
+    return 0;
+}
+
+fn attempt(limit: usize, acknowledge: bool) -> error with alloc {
+    let mut disk = Disk {
+        file: allocate[u8](FULL.len())?, offset: 0, limit: limit,
+        committed: false, acknowledge: acknowledge,
+    };
+    let live = decode(EMPTY)?;
+    let mut next = decode(EMPTY)?;
+    match try update_on[&mut Disk, fn publish](live, next, disk, "k", "hello", false) {
+        ok(changed) {
+            if !changed || !acknowledge || !disk.committed { return 1; }
+            let some(value) = get(next.entries, "k") else { return 2; };
+            if value.len() != 5 { return 3; }
+        }
+        error(code) {
+            if length(next.entries) != 0 { return 4; }
+            if disk.committed {
+                if acknowledge || code != 5 { return 5; }
+            } else if code != 28 { return 6; }
+        }
+    }
+    if length(live.entries) != 0 { return 7; }
+    if disk.committed != (limit > FULL.len()) { return 8; }
+    if !disk.committed && disk.offset != limit { return 9; }
+    if disk.committed && disk.offset != FULL.len() { return 10; }
+    for i in 0..disk.offset {
+        if disk.file[i] != FULL[i] { return 11; }
+    }
+    return 0;
+}
+
+fn main() -> error with alloc {
+    for limit in 0..FULL.len() + 2 { attempt(limit, true)?; }
+    return attempt(FULL.len() + 1, false);
+}

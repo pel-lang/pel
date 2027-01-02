@@ -69,6 +69,7 @@ pub(super) fn direct(g: &Graph, p: Slot) -> Option<&Place> {
     let place = g.places.get(p)?;
     (place.address.is_none()
         && place.parent.is_none()
+        && !g.alternatives.contains_key(&p)
         && place.home.is_none()
         && place.reborrow.is_none()
         && !g.sig.by_address.get(p).copied().unwrap_or(false))

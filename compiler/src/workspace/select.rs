@@ -1,5 +1,5 @@
 use super::document::{Contracts, Document, Item, Kind, Member};
-use crate::parse::Role;
+use crate::parse::{Role, Use};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ pub struct Binding {
     pub source: std::ops::Range<usize>,
     pub interface_end: usize,
     pub record: bool,
+    pub signature: bool,
     pub constant: bool,
     pub sealed: bool,
     pub private: bool,
@@ -65,16 +66,20 @@ impl Translation {
         let mut from = member.label + member.name.len();
         let mut header = None;
         let sites = sites(item, member)?;
+        let locals = &item.uses()?.locals;
         let used = self
             .references
             .values()
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
         let mut local = BTreeMap::new();
-        for site in sites.iter().filter(|site| site.local) {
+        for site in sites.iter().filter(|site| site.usage == Use::Operation) {
             if !local.contains_key(&site.name) {
                 let mut symbol = site.name.clone();
-                while used.contains(symbol.as_str()) || local.values().any(|v| *v == symbol) {
+                while used.contains(symbol.as_str())
+                    || local.values().any(|v| *v == symbol)
+                    || (symbol != site.name && locals.contains(&symbol))
+                {
                     symbol.push('_');
                 }
                 local.insert(&site.name, symbol);
@@ -85,14 +90,23 @@ impl Translation {
                 header = Some(text.len() + member.header - from);
             }
             text.push_str(&item.raw[from..site.at]);
-            let symbol = if site.local {
+            let symbol = if site.usage == Use::Operation {
                 local.get(&site.name)
             } else {
                 self.references.get(&site.name)
             }
             .ok_or("unresolved reference")?;
+            text.extend(item.raw[site.at..site.label].matches('\n'));
+            match site.usage {
+                Use::Item(Role::Function) if locals.contains(symbol) => text.push_str(" ::"),
+                Use::Shorthand if symbol != &site.name => {
+                    text.push_str(&site.name);
+                    text.push_str(": ");
+                }
+                _ => {}
+            }
             text.push_str(symbol);
-            from = site.at + site.name.len();
+            from = site.end;
         }
         let header = header.unwrap_or_else(|| text.len() + member.header - from);
         text.push_str(&item.raw[from..member.end]);
@@ -150,7 +164,7 @@ impl Unit {
             let resolved = symbols[&key].clone();
             let references = sites(item, m)?
                 .iter()
-                .filter(|s| !s.local)
+                .filter(|s| s.usage != Use::Operation)
                 .map(|s| (s.name.clone(), symbols[&links[&s.name]].clone()))
                 .collect::<BTreeMap<_, _>>();
             let requirements = references.values().cloned().collect();
@@ -177,6 +191,7 @@ impl Unit {
                     start + header
                 },
                 record: m.role == Role::Record,
+                signature: m.role == Role::Signature,
                 constant: m.role == Role::Constant,
                 sealed: item.kind == Kind::Seal,
                 private: m.private,
@@ -205,11 +220,16 @@ fn symbols(units: &[Unit]) -> Result<BTreeMap<Key, String>> {
             reserved.extend(u.item.uses()?.locals.iter().cloned());
         }
         for m in &u.item.members {
-            if m.role == Role::Record {
+            if matches!(m.role, Role::Record | Role::Signature) {
                 if !m.name.as_bytes()[0].is_ascii_uppercase()
                     || matches!(m.name.as_str(), "T" | "Buffer")
                 {
-                    return Err(format!("invalid record name '{}'", m.name));
+                    let kind = if m.role == Role::Record {
+                        "record"
+                    } else {
+                        "signature"
+                    };
+                    return Err(format!("invalid {kind} name '{}'", m.name));
                 }
             } else if m.role == Role::Constant && !crate::values::valid_name(&m.name) {
                 return Err(format!("invalid constant name '{}'", m.name));
@@ -234,7 +254,7 @@ fn symbols(units: &[Unit]) -> Result<BTreeMap<Key, String>> {
                     || m.role != Role::Function && reserved.contains(&symbol))
             {
                 let ns = match m.role {
-                    Role::Record => "Type",
+                    Role::Record | Role::Signature => "Type",
                     Role::Function => "local",
                     Role::Constant => "value",
                 };
@@ -275,9 +295,18 @@ impl<'a> Scope<'a> {
                 continue;
             }
             let document = self.get(current)?;
+            let mut qualifiers = BTreeSet::new();
             for item in document.imports() {
+                if let Some(alias) = item.qualifier() {
+                    if !qualifiers.insert(alias) {
+                        return Err(format!(
+                            "repeated module qualifier '{alias}' in module '{current}'"
+                        ));
+                    }
+                }
+                todo.push(&item.name);
                 let Kind::Import(names) = &item.kind else {
-                    unreachable!()
+                    continue;
                 };
                 let file = self.get(&item.name)?;
                 for (alias, name) in names {
@@ -288,7 +317,7 @@ impl<'a> Scope<'a> {
                     if m.private {
                         return Err(format!("'{name}' is private to its seal"));
                     }
-                    if m.role == Role::Record
+                    if matches!(m.role, Role::Record | Role::Signature)
                         && (!alias.as_bytes()[0].is_ascii_uppercase() || alias == "Buffer")
                         || m.role == Role::Function && crate::specialize::reserved(alias)
                         || m.role == Role::Constant && !crate::values::valid_name(alias)
@@ -296,14 +325,27 @@ impl<'a> Scope<'a> {
                         return Err(format!("invalid import alias '{alias}'"));
                     }
                 }
-                todo.push(&item.name);
             }
         }
         Ok(())
     }
 
-    fn resolve(&self, home: &str, caller: &Item, name: &str, role: Role) -> Result<Key> {
+    fn lookup(&self, home: &str, caller: &Item, name: &str) -> Result<Option<Key>> {
         let file = self.get(home)?;
+        if let Some((alias, member)) = name.split_once("::") {
+            let source = file
+                .imports()
+                .iter()
+                .find(|item| item.qualifier() == Some(alias))
+                .ok_or_else(|| format!("unknown module qualifier '{alias}' in module '{home}'"))?;
+            let Some((_, item)) = self.get(&source.name)?.get(member) else {
+                return Err(format!("missing '{member}' in module '{}'", source.name));
+            };
+            if item.member(member).private {
+                return Err(format!("'{name}' is private to its seal"));
+            }
+            return Ok(Some((source.name.clone(), member.to_owned())));
+        }
         let mut result = None;
         if let Some((_, local)) = file.get(name) {
             if local.member(name).private && local.name != caller.name {
@@ -313,7 +355,7 @@ impl<'a> Scope<'a> {
         }
         for item in file.imports() {
             let Kind::Import(names) = &item.kind else {
-                unreachable!()
+                continue;
             };
             let actual = if names.is_empty() {
                 name
@@ -333,15 +375,22 @@ impl<'a> Scope<'a> {
             }
             result = Some((item.name.clone(), actual.to_owned()));
         }
+        Ok(result)
+    }
+
+    fn resolve(&self, home: &str, caller: &Item, name: &str, role: Role) -> Result<Key> {
+        let result = self.lookup(home, caller, name)?;
         let kind = match role {
             Role::Record => "record",
+            Role::Signature => "function signature",
             Role::Function => "call to",
             Role::Constant => "constant",
         };
         let (module, original) =
             result.ok_or_else(|| format!("unknown {kind} '{name}' in module '{home}'"))?;
         let (_, item) = self.get(&module)?.get(&original).unwrap();
-        if item.member(&original).role != role {
+        let actual = item.member(&original).role;
+        if actual != role && !(role == Role::Record && actual == Role::Signature) {
             return Err(format!(
                 "wrong declaration kind for '{name}' in module '{home}'"
             ));

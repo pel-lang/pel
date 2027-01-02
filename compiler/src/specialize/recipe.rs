@@ -11,6 +11,7 @@ pub(super) enum Binding {
 pub(super) struct Render {
     pub target: usize,
     pub name: String,
+    pub effects: Effects,
     pub steps: Vec<Binding>,
 }
 
@@ -53,6 +54,7 @@ impl Visit for Apply<'_> {
 impl Render {
     pub fn apply(&self, f: &mut Function, pairs: &mut parallel::Pairs) -> Result<()> {
         f.name.clone_from(&self.name);
+        f.effects = self.effects;
         f.arity = 0;
         let mut pass = Apply {
             steps: &self.steps,
@@ -124,6 +126,20 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_checks_which_operations_supply_the_effect() {
+        let declaration = "fn task[a: fn() with io, b: fn() with io]() with a {}";
+        let source =
+            format!("{declaration} fn quiet() {{}} fn main() {{ task[fn quiet, fn quiet](); }}");
+        let program = crate::parse::parse(&source).unwrap();
+        let (_, book) = tracked(&program).unwrap();
+        assert!(book.replay(declaration, 1, None).is_some());
+        assert!(book
+            .replay(&declaration.replace("with a", "with b"), 1, None)
+            .is_none());
+    }
+
     #[test]
     fn reuse_requires_the_same_signature_even_for_vacuous_parameters() {
         let declaration = "fn constant[T](x:T)->usize{return 1;}";

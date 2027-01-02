@@ -1,6 +1,8 @@
+use option: Option;
+
 struct Pair[T] {
-    first: &mut [T],
-    second: &mut [T],
+    first: T,
+    second: T,
 }
 
 const LAST_GENERATION: usize = 18446744073709551615;
@@ -27,14 +29,14 @@ seal {
     }
 
     generative fn pool[B, T]() -> (Pool[B, T], error) with alloc {
-        return (Pool[B, T] {
+        return (Pool {
             slots: allocate[Slot](0)?, values: allocate[T](0)?,
             count: 0, used: 0, free: 0, retired: 0,
         }, 0);
     }
 
     fn missing[B]() -> Key[B] {
-        return Key[B] { slot: 0, generation: 0 };
+        return Key { slot: 0, generation: 0 };
     }
 
     fn same[B](a: &Key[B], b: &Key[B]) -> bool {
@@ -73,32 +75,32 @@ seal {
         p.values[i] = move(value);
         p.slots[i].live = true;
         p.count = p.count + 1;
-        return (Key[B] { slot: i, generation: p.slots[i].generation }, 0);
+        return (Key { slot: i, generation: p.slots[i].generation }, 0);
     }
 
     fn contains[B, T](p: &Pool[B, T], k: &Key[B]) -> bool {
         return k.slot < p.used && p.slots[k.slot].live && p.slots[k.slot].generation == k.generation;
     }
 
-    fn get[B, T](p: &Pool[B, T], k: &Key[B]) -> &[T] {
-        if !contains(p, k) { return p.values[..0]; }
-        return p.values[k.slot..k.slot + 1];
+    fn get[B, T](p: &Pool[B, T], k: &Key[B]) -> Option[&T] {
+        if !contains(p, k) { return Option::none; }
+        return Option::some(p.values[k.slot]);
     }
 
-    fn get_mut[B, T](p: &mut Pool[B, T], k: &Key[B]) -> &mut [T] {
-        if !contains(p, k) { return p.values[..0]; }
-        return p.values[k.slot..k.slot + 1];
+    fn get_mut[B, T](p: &mut Pool[B, T], k: &Key[B]) -> Option[&mut T] {
+        if !contains(p, k) { return Option::none; }
+        return Option::some(p.values[k.slot]);
     }
 
-    fn get_pair_mut[B, T](p: &mut Pool[B, T], a: &Key[B], b: &Key[B]) -> (Pair[T], error) {
+    fn get_pair_mut[B, T](p: &mut Pool[B, T], a: &Key[B], b: &Key[B]) -> (Pair[&mut T], error) {
         if !contains(p, a) || !contains(p, b) { fail 2; }
         let i = a.slot;
         let j = b.slot;
         if i == j { fail 22; }
         if i < j {
-            return (Pair[T] { first: p.values[..j][i..i + 1], second: p.values[j..][..1] }, 0);
+            return (Pair { first: p.values[..j][i], second: p.values[j..][0] }, 0);
         }
-        return (Pair[T] { first: p.values[i..][..1], second: p.values[..i][j..j + 1] }, 0);
+        return (Pair { first: p.values[i..][0], second: p.values[..i][j] }, 0);
     }
 
     fn remove[B, T](p: &mut Pool[B, T], k: &Key[B]) -> (T, error) with alloc {
@@ -130,13 +132,13 @@ seal {
         return (insert(target, move(value))?, 0);
     }
 
-    fn visit[B, T, S, each: fn(&mut S, Key[B], &[T]) -> error with io](
+    fn visit[B, T, S, each: fn(&mut S, Key[B], &T) -> error with io](
         p: &Pool[B, T], state: &mut S
-    ) -> error with io {
+    ) -> error with each {
         for i in 0..p.used {
             if p.slots[i].live {
                 let k = Key[B] { slot: i, generation: p.slots[i].generation };
-                each(state, k, p.values[i..i + 1])?;
+                each(state, k, p.values[i])?;
             }
         }
         return 0;

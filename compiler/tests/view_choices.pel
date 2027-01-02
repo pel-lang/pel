@@ -1,0 +1,38 @@
+struct Metadata { name:&[u8], kind:&[u8] }
+struct Pair { first:&[u8], second:&[u8] }
+
+fn longer[T](a:&[T],b:&[T])->&[T] {
+    if a.len()<b.len() {return b;}
+    return a;
+}
+
+fn label(m:&Metadata,fallback:&[u8])->&[u8] {
+    if m.name.len()==0 {return fallback;}
+    return m.name;
+}
+
+fn pair(a:&[u8],b:&[u8],c:&[u8])->Pair {
+    let m=Metadata{name:b,kind:a};
+    let name=label(m,c);
+    return Pair{first:longer(a,name),second:longer(b,c)};
+}
+
+fn sum(s:&[u8])->usize {
+    let mut n=s.len();
+    for i in 0..s.len() {n=n+s[i];}
+    return n;
+}
+
+pub fn inspect(a:&[u8],b:&[u8],c:&[u8])->usize {
+    let p=pair(a,b,c);
+    return sum(p.first)*4096+sum(p.second);
+}
+
+pub fn change(x:&mut [u8],n:usize)->usize {
+    let t=longer(x[0..2],x[4..7][..n]);
+    x[2]=9;
+    let score=sum(t);
+    x[0]=11;
+    x[4]=12;
+    return score;
+}

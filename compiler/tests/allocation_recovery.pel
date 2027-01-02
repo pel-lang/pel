@@ -1,4 +1,7 @@
-use hash_map: HashMap, hash_map, get, length, insert;
+use hash_map: HashMap, hash_map, get, length, insert, get_or_insert_with;
+use result: Result, Status;
+use hash_map as words;
+use byte_map as bytes;
 use ordering: parallel_stable_sort;
 
 fn collision(key: usize) -> usize { return 7; }
@@ -10,25 +13,50 @@ fn add(map: &mut HashMap[usize, Buffer[u8]], key: usize) -> error with alloc {
     return insert(map, key, move(item));
 }
 
+fn fresh(calls: &mut usize, key: usize, count: usize) -> Result[Buffer[u8], usize] with alloc {
+    if calls != 0 || count != key { fail 22; }
+    calls = calls + 1;
+    return Result::ok(allocate[u8](1)?);
+}
+
+fn fill(map: &mut HashMap[usize, Buffer[u8]], key: usize) -> Result[usize, usize] with alloc {
+    let mut calls = 0;
+    let mut first = get_or_insert_with[fn fresh](map, key, calls)?;
+    first[0] = key + 1;
+    let second = get_or_insert_with[fn fresh](map, key, calls)?;
+    if calls != 1 { fail 22; }
+    return Result::ok(second[0]);
+}
+
+fn add_on_miss(map: &mut HashMap[usize, Buffer[u8]], key: usize) -> error with alloc {
+    match fill(map, key) {
+        ok(n) { if n != key + 1 { return 22; } return 0; }
+        error(code) { return code; }
+    }
+}
+
 fn check(map: &HashMap[usize, Buffer[u8]], n: usize) -> error {
-    if length(map) != n || get(map, n).len() != 0 { return 22; }
+    if length(map) != n { return 22; }
+    match get(map, n) { some(_) { return 22; } none {} }
     for i in 0..n {
-        let hit = get(map, i);
-        if hit.len() != 1 || hit[0].len() != 1 || hit[0][0] != i + 1 { return 22; }
+        let some(hit) = get(map, i) else { return 22; };
+        if hit.len() != 1 || hit[0] != i + 1 { return 22; }
     }
     return 0;
 }
 
-pub fn populate(n: usize) -> (usize, error) with alloc {
+fn populate_with[put: fn(&mut HashMap[usize, Buffer[u8]], usize) -> error with alloc](
+    n: usize
+) -> (usize, error) with alloc {
     let mut map = hash_map[usize, Buffer[u8]](fn collision, fn equal)?;
     let mut retried = 0;
     for i in 0..n {
-        match try add(map, i) {
+        match try put(map, i) {
             ok {}
             error(code) {
                 if code != 12 || retried != 0 { fail code; }
                 check(map, i)?;
-                add(map, i)?;
+                put(map, i)?;
                 retried = i + 1;
                 check(map, retried)?;
             }
@@ -36,6 +64,99 @@ pub fn populate(n: usize) -> (usize, error) with alloc {
     }
     check(map, n)?;
     return (retried, 0);
+}
+
+pub fn populate(n: usize) -> (usize, error) with alloc {
+    return populate_with[fn add](n);
+}
+
+pub fn ensure_entries(n: usize) -> (usize, error) with alloc {
+    return populate_with[fn add_on_miss](n);
+}
+
+enum Problem { creating(usize), installing(usize), refused(Buffer[u8]) }
+struct Quota { limit: usize, calls: usize }
+
+fn initial(state: &mut Quota, key: usize, count: usize) -> Result[Buffer[u8], Problem] with alloc {
+    state.calls = state.calls + 1;
+    match try allocate[u8](1) {
+        error(code) { fail Problem::creating(code); }
+        ok(mut item) {
+            item[0] = key;
+            if count >= state.limit { fail Problem::refused(move(item)); }
+            return Result::ok(move(item));
+        }
+    }
+}
+
+fn installation(code: usize) -> Problem with alloc { return Problem::installing(code); }
+
+fn initial_bytes(state: &mut Quota, key: &[u8], count: usize) -> Result[Buffer[u8], Problem] with alloc {
+    return initial(state, key[0], count);
+}
+
+fn update_words(
+    map: &mut HashMap[usize, Buffer[u8]], key: usize, state: &mut Quota
+) -> Status[Problem] with alloc {
+    let mut row = words::get_or_try_insert[fn initial, fn installation](map, key, state)?;
+    row[0] = row[0] + 1;
+    return Status::ok;
+}
+
+fn update_bytes(
+    map: &mut bytes::ByteMap[Buffer[u8]], key: &[u8], state: &mut Quota
+) -> Status[Problem] with alloc {
+    let mut row = bytes::get_or_try_insert[fn initial_bytes, fn installation](map, key, state)?;
+    row[0] = row[0] + 1;
+    return Status::ok;
+}
+
+fn category(issue: Problem, key: usize) -> usize with alloc {
+    match issue {
+        creating(code) { if code != 12 { return 99; } return 1; }
+        installing(code) { if code != 12 { return 99; } return 2; }
+        refused(value) { if value.len() != 1 || value[0] != key { return 99; } return 3; }
+    }
+}
+
+pub fn check_entries(n: usize, strings: bool) -> (usize, error) with alloc {
+    let mut words_map = hash_map[usize, Buffer[u8]](fn collision, fn equal)?;
+    let mut byte_map = bytes::byte_map[Buffer[u8]]()?;
+    let mut state = Quota { limit: n, calls: 0 };
+    let mut key = local_array[u8](2);
+    let mut count = 0;
+    let mut cause = 0;
+    while count <= n {
+        key[0] = count;
+        if strings {
+            match update_bytes(byte_map, key, state) {
+                ok {}
+                error(issue) { cause = category(move(issue), count); break; }
+            }
+        } else {
+            match update_words(words_map, count, state) {
+                ok {}
+                error(issue) { cause = category(move(issue), count); break; }
+            }
+        }
+        count = count + 1;
+    }
+    if state.calls != count + 1 || length(words_map) + bytes::length(byte_map) != count { fail 22; }
+    state.limit = 0;
+    for i in 0..count {
+        key[0] = i;
+        if strings {
+            match update_bytes(byte_map, key, state) { ok {} error(_) { fail 22; } }
+            let some(row) = bytes::get(byte_map, key) else { fail 22; };
+            if row[0] != i + 2 { fail 22; }
+        } else {
+            match update_words(words_map, i, state) { ok {} error(_) { fail 22; } }
+            let some(row) = get(words_map, i) else { fail 22; };
+            if row[0] != i + 2 { fail 22; }
+        }
+    }
+    if state.calls != count + 1 { fail 22; }
+    return (cause, 0);
 }
 
 struct Row { key: usize, position: usize }

@@ -231,6 +231,56 @@ fn forward[T,E](x: Outcome[T,E]) -> Outcome[T,E] with alloc {
     return move(x);
 }
 
+struct Pending { sent: usize, code: usize, bytes: Buffer[u8] }
+enum Transfer { error(Pending), ok(Buffer[u8]) }
+
+fn pump(data: Buffer[u8], start: usize) -> Transfer with io {
+    let mut sent = start;
+    while sent < data.len() {
+        match try write(1, data[sent..]) {
+            ok(n) {
+                if n == 0 { fail Pending { sent: sent, code: 5, bytes: move(data) }; }
+                sent = sent + n;
+            }
+            error(code) { fail Pending { sent: sent, code: code, bytes: move(data) }; }
+        }
+    }
+    return Transfer::ok(move(data));
+}
+
+fn send_once(data: Buffer[u8], scratch: Buffer[u8]) -> Outcome[Two,Pending] with io {
+    return Outcome[Two,Pending]::ok(Two {
+        a: move(scratch),
+        b: pump(move(data), 0)?,
+    });
+}
+
+fn sent_all(data: Buffer[u8], scratch: Buffer[u8]) -> Outcome[bool,Pending] with io {
+    let size = data.len();
+    let sent = send_once(move(data), move(scratch))?;
+    return Outcome[bool,Pending]::ok(sent.b.len() == size);
+}
+
+pub fn retry() -> (usize,error) with io {
+    let mut data = allocate[u8](37)?;
+    for i in 0..data.len() { data[i] = i; }
+    let scratch = allocate[u8](7)?;
+    match sent_all(move(data), move(scratch)) {
+        ok(complete) {
+            if !complete { fail 77; }
+            return (0,0);
+        }
+        error(pending) {
+            let progress = pending.sent;
+            let status = pending.code;
+            match pump(move(pending.bytes), progress) {
+                ok(_) { return (progress, status); }
+                error(rest) { return (rest.sent, rest.code); }
+            }
+        }
+    }
+}
+
 pub fn fallback(data: &mut [u8], n: usize) -> usize with alloc {
     match forward[Buffer[u8],&mut [u8]](choose[u8](n,data)) {
         ok(mut block) {

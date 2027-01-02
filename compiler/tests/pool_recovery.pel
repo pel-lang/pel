@@ -15,12 +15,13 @@ fn add[B](p: &mut Pool[B, Item], id: usize) -> (Key[B], error) with alloc {
 fn check[B](p: &Pool[B, Item], keys: &[Key[B]], begin: usize, end: usize) -> error {
     if length(p) != end - begin { return 22; }
     for i in 0..keys.len() {
-        let item = get(p, keys[i]);
-        if i < begin || i >= end {
-            if item.len() != 0 { return 22; }
-        } else {
-            if item.len() != 1 || item[0].id != i || item[0].bytes.len() != 2 { return 22; }
-            if item[0].bytes[0] != i || item[0].bytes[1] != 255 - i { return 22; }
+        let expected = i >= begin && i < end;
+        match get(p, keys[i]) {
+            none { if expected { return 22; } }
+            some(item) {
+                if !expected || item.id != i || item.bytes.len() != 2 { return 22; }
+                if item.bytes[0] != i || item.bytes[1] != 255 - i { return 22; }
+            }
         }
     }
     return 0;
@@ -62,7 +63,9 @@ pub fn exercise(n: usize) -> (usize, error) with alloc {
     check(right, dst, 0, n)?;
     for i in 0..n {
         let k = transfer(right, left, dst[i])?;
-        if contains(right, dst[i]) || get(left, k)[0].id != i { fail 22; }
+        if contains(right, dst[i]) { fail 22; }
+        let some(item) = get(left, k) else { fail 22; };
+        if item.id != i { fail 22; }
         release(left, k)?;
     }
     check(left, src, 0, 0)?;

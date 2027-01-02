@@ -56,6 +56,7 @@ pub enum Node {
 struct Scope<'a> {
     args: BTreeMap<String, usize>,
     hidden: BTreeSet<usize>,
+    elements: BTreeSet<usize>,
     inputs: &'a [Type],
     result: ResultType,
     names: Vec<&'a str>,
@@ -69,9 +70,11 @@ fn validate_terms(
     inputs: &[Type],
     result: ResultType,
     hidden: BTreeSet<usize>,
+    elements: BTreeSet<usize>,
 ) -> Result<Contract> {
     let mut scope = Scope {
         hidden,
+        elements,
         args: names
             .iter()
             .cloned()
@@ -105,6 +108,7 @@ fn validate_terms(
 pub fn validate(f: &Function, sig: &Signature, records: &[Record]) -> Result<Contract> {
     let mut names = Vec::new();
     let mut hidden = BTreeSet::new();
+    let mut elements = BTreeSet::new();
     for ((name, _), layout) in f.inputs.iter().zip(&sig.parameters) {
         let mut opaque = BTreeSet::new();
         if !f.requires.is_empty() || !f.ensures.is_empty() {
@@ -124,10 +128,13 @@ pub fn validate(f: &Function, sig: &Signature, records: &[Record]) -> Result<Con
             {
                 hidden.insert(names.len());
             }
+            if leaf.element {
+                elements.insert(names.len());
+            }
             names.push(format!("{name}{}", leaf.path));
         }
     }
-    let mut contract = validate_terms(f, names, &sig.inputs, sig.result, hidden)?;
+    let mut contract = validate_terms(f, names, &sig.inputs, sig.result, hidden, elements)?;
     if let Specification::Selected { text, frame } = &f.specification {
         boundary(f)?;
         let effect = frame
@@ -196,7 +203,7 @@ pub(crate) struct Frame {
 
 pub(crate) fn policy(f: &Function, inputs: &[Type], result: ResultType) -> Result<Contract> {
     let names = f.inputs.iter().map(|(n, _)| n.clone()).collect();
-    validate_terms(f, names, inputs, result, BTreeSet::new())
+    validate_terms(f, names, inputs, result, BTreeSet::new(), BTreeSet::new())
 }
 
 pub(crate) fn declaration(f: &Function, frame: &Expr) -> Result<(Contract, Frame)> {
@@ -214,6 +221,7 @@ fn checked_frame(
 ) -> Result<Frame> {
     let mut scope = Scope {
         hidden: BTreeSet::new(),
+        elements: BTreeSet::new(),
         args: contract
             .names
             .iter()
@@ -257,6 +265,43 @@ impl<'a> Scope<'a> {
             })
             .collect()
     }
+    fn input(&mut self, i: usize, line: usize) -> Result<(Type, Node)> {
+        if self.hidden.contains(&i) {
+            return Err(format!(
+                "line {line}: a contract cannot inspect a sealed field"
+            ));
+        }
+        let ty = match self.inputs[i] {
+            Type::Edit(u) | Type::Buffer(u) => Type::View(u, false),
+            ty => ty,
+        };
+        if !self.elements.contains(&i) {
+            return Ok((ty, Node::Input(i)));
+        }
+        let Type::View(unit, _) = ty else {
+            return Err(format!("line {line}: expected an indexed loan"));
+        };
+        if !unit.value_type().scalar() {
+            return Err(format!(
+                "line {line}: only scalar element loans are supported in contracts"
+            ));
+        }
+        let view = Term {
+            ty,
+            line,
+            node: Node::Input(i),
+        };
+        let zero = Term {
+            ty: WORD,
+            line,
+            node: Node::Literal(0),
+        };
+        self.expanded += 2;
+        Ok((
+            unit.value_type(),
+            Node::Index(Box::new(view), Box::new(zero)),
+        ))
+    }
     fn term(&mut self, x: &'a Expr, entry: bool) -> Result<Term> {
         let error = |m: &str| format!("line {}: {m}", x.line);
         let start = self.expanded;
@@ -277,14 +322,7 @@ impl<'a> Scope<'a> {
             Kind::Name(_) | Kind::Field(..) => {
                 let n = x.path().ok_or_else(|| error("expected a named field"))?;
                 if let Some(&i) = self.args.get(n.as_str()) {
-                    if self.hidden.contains(&i) {
-                        return Err(error("a contract cannot inspect a sealed field"));
-                    }
-                    let ty = match self.inputs[i] {
-                        Type::Edit(u) | Type::Buffer(u) => Type::View(u, false),
-                        ty => ty,
-                    };
-                    (ty, Node::Input(i))
+                    self.input(i, x.line)?
                 } else if let Some(i) = self.names.iter().position(|p| *p == n) {
                     (WORD, Node::Bound(i))
                 } else {

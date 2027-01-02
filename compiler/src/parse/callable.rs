@@ -101,11 +101,11 @@ impl Parser<'_> {
         if self.receiver {
             return Err(self.error("function values are internal to Pel applications"));
         }
-        let (inputs, result, effects) = self.operation_type()?;
+        let (inputs, result, effects) = self.signature()?;
         Ok(self.callable(inputs, result, effects))
     }
 
-    pub(super) fn operation_type(&mut self) -> Checked<(Vec<Type>, ResultType, Effects)> {
+    pub(super) fn operation_type(&mut self) -> Checked<signature::Signature> {
         self.depth += 1;
         if self.depth > 96 {
             return Err(self.error("function type too deep"));
@@ -119,7 +119,7 @@ impl Parser<'_> {
             }
         }
         self.expect(")")?;
-        let (result, effects) = self.result()?;
+        let (result, effects) = self.result(&mut [])?;
         self.depth -= 1;
         Ok((inputs, result, effects))
     }
@@ -174,12 +174,12 @@ impl Parser<'_> {
         if self.receiver {
             return Err(self.error("function values are internal to Pel applications"));
         }
-        let token = self.here();
-        let name = self.name()?;
+        let path = self.path()?;
+        let name = path.spelling();
         if self.operations.contains(&name) {
             return Err(self.error("a function value needs a concrete named function"));
         }
-        self.reference(token);
+        self.reference(path);
         let arguments = if self.at("[") {
             self.supplied()?
         } else {
@@ -193,7 +193,7 @@ impl Parser<'_> {
             .entry(name.clone())
             .or_default()
             .push(ValueSite {
-                line: token.line,
+                line: path.name.line,
                 seal: self.seal,
                 arity: arguments.types.len(),
             });
@@ -267,7 +267,6 @@ impl Parser<'_> {
         }
         program.functions.extend(generated);
         for (shape, &record) in &self.values.shapes {
-            program.callback_inputs.insert(record, shape.inputs);
             program
                 .functions
                 .push(shape.dispatcher(record, &mut self.uses));

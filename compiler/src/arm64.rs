@@ -5,6 +5,7 @@ mod cache;
 mod columns;
 mod conditions;
 mod encode;
+mod forward;
 mod fusion;
 mod heap;
 mod inline;
@@ -311,7 +312,7 @@ impl Encoding {
                 }
             }
         }
-        let ids = selected.clone().collect::<Vec<_>>();
+        let mut ids = selected.clone().collect::<Vec<_>>();
         let assumes_inputs = |i: usize| {
             let g = &module.graphs[i];
             options.assume_inputs
@@ -394,8 +395,20 @@ impl Encoding {
         }
         let shared = range.len() != module.graphs.len();
         let root = self.entry.map(|id| module.graphs[id].symbol());
+        let project = search && !shared && options.entry == Some("main");
+        let keep = |name: &str| {
+            retained.contains(name)
+                || filters.contains_key(name)
+                || options.keep_calls.iter().any(|v| v == name)
+        };
+        if project && !options.assume_inputs {
+            forward::run(module, &mut ids, &mut bodies, keep, &mut inlined);
+        }
         let specialize = |caller: usize, at, callee: usize| {
             let id = ids[callee];
+            if forward::source_target(&module.graphs[ids[caller]], at) != Some(id) {
+                return Ok(None);
+            }
             if search && !shared && !options.assume_inputs {
                 if let Some(body) = literals.specialize(module, &module.graphs[ids[caller]], at, id)
                 {
@@ -437,7 +450,6 @@ impl Encoding {
         } else {
             Pipeline::Ordinary
         };
-        let project = search && !shared && options.entry == Some("main");
         let mut trials = trials::Trials::new(&image, history.filter(|_| project));
         let shapes = if project && !options.assume_inputs {
             slices::collect(module, &self.params, options.hooks, |i| choices.body(i))
@@ -449,11 +461,7 @@ impl Encoding {
             shared,
             root,
             project.then_some((&mut image, &mut trials)),
-            |name| {
-                retained.contains(name)
-                    || filters.contains_key(name)
-                    || options.keep_calls.iter().any(|v| v == name)
-            },
+            keep,
             &mut inlined,
             specialize,
         )? {

@@ -19,7 +19,9 @@ Call the function with `using name = acquire(...)?;`. If the finalizer needs a c
 
 At fallthrough, break, continue, return or propagated failure, close the affected scopes in reverse registration order, interleaving finalizers with ordinary owner destruction. Each finalizer sees the current state of the named places. A loan still live across a conflicting finalizer is an error. Evaluate a return before cleanup and publish after it. If a finalizer fails after success, clear the result and propagate that failure. A prior nonzero status wins, including an explicit returned pair. Attempt all outer finalizers in either case. Traps, termination and process failure have no recovery guarantee. Cleanup does not undo arbitrary writes.
 
-The compiler emits ordinary calls and control flow before checking ownership and loans. Failure edges can share a suffix while earlier ownership stays unchanged. A transfer of a preexisting owner disables sharing across that change. An owned result has temporary storage until every required finalizer succeeds.
+The caller can return a numeric status or a visible two-case enum with `error(usize)` and either `ok` or `ok(T)`. In the enum case an acquisition or finalizer failure produces the error variant. A prior error wins even if the payload is zero. Use `using _` to retain a resource until scope exit without naming it.
+
+The compiler emits ordinary calls and control flow before checking ownership and loans. Failure edges can share a suffix when the live owners and the destination agree. A path ending in a trap must stay separate from a path returning a typed failure. A transfer of a preexisting owner disables sharing across that change. An owned result has temporary storage until every required finalizer succeeds.
 
 ## A fresh identity for a scoped owner
 

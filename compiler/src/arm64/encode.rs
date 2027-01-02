@@ -754,14 +754,14 @@ pub(super) fn observe(
     mut body: Body,
     mut block: impl FnMut(Label, &Exit, Option<Label>, usize),
 ) -> Result<(), String> {
-    prepare(&mut body);
+    prepare(&mut body, false);
     encode(image, body, None, |i, b, next, n, _| {
         block(i, &b.end, next, n)
     })
 }
 
-pub(super) fn prepare(body: &mut Body) {
-    super::simplify::run(body);
+pub(super) fn prepare(body: &mut Body, search: bool) {
+    super::simplify::optimize(body, search);
     super::thread::run(body);
     super::select::run(body);
 }
@@ -839,8 +839,8 @@ impl Cost {
 
 fn trial_layout(image: &mut Object, body: &Body) -> Option<(usize, usize)> {
     let mut candidate = body.clone();
-    super::ssa::run(&mut candidate, true);
-    let checked = prepare_search(&mut candidate);
+    prepare_search(&mut candidate);
+    let checked = finish_search(&mut candidate);
     let mut trial = Object {
         constants: std::mem::take(&mut image.constants),
         ..Default::default()
@@ -870,8 +870,12 @@ pub(super) fn cheaper_projection(image: &mut Object, original: &Body, projected:
         (Some((bytes, frame)), Some((size, stack))) if size < bytes && stack <= frame)
 }
 
-fn prepare_search(body: &mut Body) -> checked::Branches {
-    prepare(body);
+fn prepare_search(body: &mut Body) {
+    super::ssa::run(body, true);
+    prepare(body, true);
+}
+
+fn finish_search(body: &mut Body) -> checked::Branches {
     stream::run(body);
     checked::sink(body)
 }
@@ -890,14 +894,22 @@ fn replace_function(image: &mut Object, at: usize, refs: usize, trial: Object) {
 }
 
 pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
-    let alternative = if body.frame > 0 && body.registers <= 2048 && body.blocks.len() <= 384 {
+    let eligible = |b: &Body| b.frame > 0 && b.registers <= 2048 && b.blocks.len() <= 384;
+    let mut alternative = if eligible(&body) {
         super::promote::partial(body.clone())
     } else {
         None
     };
+    let retry =
+        alternative.is_none() && eligible(&body) && super::promote::private_words(&mut body);
     let at = image.text.len();
     let refs = image.relocations.len();
-    super::ssa::run(&mut body, true);
+    prepare_search(&mut body);
+    if retry && eligible(&body) {
+        let mut clean = body.clone();
+        super::inline::compact(&mut clean);
+        alternative = super::promote::fields(clean);
+    }
     let stack = select(image, body)?;
     let Some(mut candidate) = alternative else {
         return Ok(());
@@ -906,7 +918,7 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
         constants: std::mem::take(&mut image.constants),
         ..Default::default()
     };
-    super::ssa::run(&mut candidate, true);
+    prepare_search(&mut candidate);
     let proposed = select(&mut trial, candidate);
     image.constants = std::mem::take(&mut trial.constants);
     let current = &image.text[at..];
@@ -920,7 +932,7 @@ pub(super) fn search(image: &mut Object, mut body: Body) -> Result<(), String> {
 }
 
 fn select(image: &mut Object, mut body: Body) -> Result<usize, String> {
-    let checked = prepare_search(&mut body);
+    let checked = finish_search(&mut body);
     let linear = super::region::rewrite(&body);
     let branches = super::partition::rewrite(linear.as_ref().unwrap_or(&body));
     let same_blocks = branches.is_none();
@@ -931,9 +943,21 @@ fn select(image: &mut Object, mut body: Body) -> Result<usize, String> {
         .or(branches.as_ref())
         .or(linear.as_ref())
         .unwrap_or(&body);
-    let (forwarded, removed) = super::region::forward(latest).unzip();
+    let (mut forwarded, removed) = super::region::forward(latest).unzip();
+    if let Some(b) = forwarded.as_mut().filter(|b| b.frame > 0) {
+        super::simplify::run(b);
+    }
     let local = forwarded.as_ref().unwrap_or(latest);
     let bounded = super::bounds::rewrite(local);
+    let (projected, mut replaced) = bounded
+        .as_ref()
+        .filter(|b| b.frame > 0)
+        .and_then(super::region::forward)
+        .unzip();
+    if let (Some(replaced), Some(removed)) = (&mut replaced, &removed) {
+        replaced.extend(removed);
+    }
+    let projected = projected.map(|b| super::bounds::rewrite(&b).unwrap_or(b));
     let (joined, mut omitted) = super::region::joined(local).unzip();
     if let (Some(omitted), Some(removed)) = (&mut omitted, &removed) {
         omitted.extend(removed);
@@ -964,6 +988,7 @@ fn select(image: &mut Object, mut body: Body) -> Result<usize, String> {
         (addresses, same_blocks, None, false, false),
         (forwarded, same_blocks, removed.as_ref(), false, false),
         (bounded, false, removed.as_ref(), true, false),
+        (projected, false, replaced.as_ref(), true, true),
         (joined, same_blocks, omitted.as_ref(), false, true),
         (reduced, false, omitted.as_ref(), true, true),
     ] {

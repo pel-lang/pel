@@ -23,10 +23,10 @@ fn at_head[B](cursor: &Cursor[B], k: &Key[B]) -> bool {
     return same(cursor.head, k);
 }
 
-fn add[B](stats: &mut Stats, k: Key[B], nodes: &[Node[B]]) -> error {
-    if same(k, missing[B]()) || nodes.len() != 1 { return 22; }
+fn add[B](stats: &mut Stats, k: Key[B], node: &Node[B]) -> error {
+    if same(k, missing[B]()) || node.bytes.len() != 1 { return 22; }
     stats.count = stats.count + 1;
-    stats.sum = stats.sum + nodes[0].bytes[0];
+    stats.sum = stats.sum + node.bytes[0];
     if stats.stop == stats.count { return 5; }
     return 0;
 }
@@ -44,19 +44,19 @@ fn main() -> error with io {
     let mut k = cursor.head;
     if !at_head(cursor, k) { return 1; }
     let mut remaining = length(nodes);
-    while contains(nodes, k) {
-        let hit = get(nodes, k);
-        if hit[0].bytes[0] != remaining { return 2; }
-        k = hit[0].next;
+    while true {
+        let some(hit) = get(nodes, k) else { break; };
+        if !contains(nodes, k) || hit.bytes[0] != remaining { return 2; }
+        k = hit.next;
         remaining = remaining - 1;
     }
     if remaining != 0 || !same(k, keys[0]) { return 3; }
     let mut pair = get_pair_mut(nodes, keys[120], keys[4])?;
-    pair.first[0].bytes[0] = pair.second[0].bytes[0] + 9;
-    pair.second[0].next = keys[12];
+    pair.first.bytes[0] = pair.second.bytes[0] + 9;
+    pair.second.next = keys[12];
     let mut reverse = get_pair_mut(nodes, keys[4], keys[120])?;
-    if reverse.second[0].bytes[0] != 13 || !same(reverse.first[0].next, keys[12]) { return 4; }
-    reverse.second[0].bytes[0] = 120;
+    if reverse.second.bytes[0] != 13 || !same(reverse.first.next, keys[12]) { return 4; }
+    reverse.second.bytes[0] = 120;
     match try get_pair_mut(nodes, keys[2], keys[2]) {
         ok(both) { return 5; }
         error(code) { if code != 22 { return 6; } }
@@ -67,7 +67,8 @@ fn main() -> error with io {
     if item.bytes[0] != 64 || !same(item.next, keys[63]) { return 7; }
     let replacement = insert(nodes, move(item))?;
     if same(prior, replacement) || capacity(nodes) != limit || contains(nodes, prior) { return 8; }
-    if get(nodes, prior).len() != 0 || get_mut(nodes, prior).len() != 0 { return 9; }
+    match get(nodes, prior) { some(_) { return 9; } none {} }
+    match get_mut(nodes, prior) { some(_) { return 9; } none {} }
     match try get_pair_mut(nodes, prior, replacement) {
         ok(both) { return 10; }
         error(code) { if code != 2 { return 11; } }
@@ -81,17 +82,19 @@ fn main() -> error with io {
         error(code) { if code != 75 || capacity(nodes) != limit { return 19; } }
     }
     reserve(nodes, limit + 1)?;
-    if capacity(nodes) <= limit || get(nodes, replacement)[0].bytes[0] != 64 { return 14; }
+    if capacity(nodes) <= limit { return 14; }
+    let some(current) = get(nodes, replacement) else { return 14; };
+    if current.bytes[0] != 64 { return 14; }
     release(nodes, keys[8])?;
     let mut stats = Stats { count: 0, sum: 0, stop: 4 };
-    match try visit[G, Node[G], Stats, fn add[G]](nodes, stats) {
+    match try visit[fn add[G]](nodes, stats) {
         ok { return 15; }
         error(code) { if code != 5 || stats.count != 4 { return 16; } }
     }
     stats.count = 0;
     stats.sum = 0;
     stats.stop = 0;
-    visit[G, Node[G], Stats, fn add[G]](nodes, stats)?;
+    visit[fn add[G]](nodes, stats)?;
     if length(nodes) != 127 || stats.count != 127 || stats.sum != 8248 { return 17; }
     return 0;
 }
@@ -104,9 +107,12 @@ fn main() -> error with io {
     let mut a = brand A in pool[Buffer[u8]]()?;
     let mut b = brand B in pool[Buffer[u8]]()?;
     let key = insert(a, allocate[u8](9)?)?;
-    get_mut(a, key)[0][5] = 23;
+    let some(mut source) = get_mut(a, key) else { return 1; };
+    source[5] = 23;
     let changed = transfer(a, b, key)?;
-    if length(a) != 0 || contains(a, key) || get(b, changed)[0][5] != 23 { return 1; }
+    if length(a) != 0 || contains(a, key) { return 1; }
+    let some(target) = get(b, changed) else { return 1; };
+    if target[5] != 23 { return 1; }
     let n = capacity(b);
     match try transfer(a, b, key) {
         ok(wrong) { return 2; }
@@ -116,12 +122,15 @@ fn main() -> error with io {
     if contains(a, key) || contains(b, changed) { return 4; }
     let data = remove(a, next)?;
     if data.len() != 9 || data[5] != 23 { return 5; }
+    let empty = insert(a, allocate[u8](0)?)?;
+    let some(bytes) = get(a, empty) else { return 6; };
+    if bytes.len() != 0 { return 7; }
     return 0;
 }
 """
 
 RETIREMENT = """
-use aged: pool, length, capacity, insert, release, same, contains;
+use aged: pool, length, capacity, insert, release, same, contains, get, get_mut;
 
 fn main() -> error with alloc {
     let mut p = brand A in pool[usize]()?;
@@ -137,6 +146,8 @@ fn main() -> error with alloc {
         if !contains(p, k) || contains(p, a) || contains(p, b) { return 3; }
     }
     if capacity(p) < limit || length(p) != limit { return 4; }
+    match get(p, a) { some(_) { return 5; } none {} }
+    match get_mut(p, b) { some(_) { return 6; } none {} }
     return 0;
 }
 """
@@ -186,6 +197,19 @@ class TypedPool(unittest.TestCase):
             ("status c", "job\tc\t4\twaiting\t1\t0\t0"),
             ("x" * 513, "error\tlong"),
             ("stats", "stats\t4\t1\t3"),
+            ("ticket 2", "work\t2\taa\t1\tdone"),
+            ("claim a", "ticket\t4"),
+            ("put a 1", "ok"),
+            ("ticket 4", "work\t4\ta\t1\trunning"),
+            ("put a 2", "ok"),
+            ("ticket 4", "work\t4\ta\t1\tcancelled"),
+            ("finish 4", "error\tstale"),
+            ("drop a", "ok"),
+            ("ticket 4", "work\t4\t-\t1\tretired"),
+            ("status a", "error\tmissing"),
+            ("put a 3", "ok"),
+            ("finish 4", "error\tstale"),
+            ("stats", "stats\t4\t0\t4"),
         ]
         commands = "\n".join(q for q, _ in requests).encode()
         replies = "".join(r + "\n" for _, r in requests).encode()
@@ -236,8 +260,8 @@ fn main() -> error {
 
     def test_owner_identity_and_seal(self):
         for body, message in [
-            ("return get(p, foreign)[0];", b"conflicting types"),
-            ("return get[A, usize](p, foreign)[0];", b"mismatch"),
+            ("let some(v) = get(p, foreign) else { return 1; }; return v;", b"conflicting types"),
+            ("let some(v) = get[A, usize](p, foreign) else { return 1; }; return v;", b"mismatch"),
             ("let v = get_pair_mut(p, a, foreign)?; return 0;", b"conflicting types"),
             ("let k = transfer(p, q, foreign)?; return 0;", b"conflicting types"),
             ("let k = transfer(p, p, a)?; return 0;", b"conflicting arguments"),
@@ -251,14 +275,17 @@ fn main() -> error {
 
     def test_live_views(self):
         for body in [
-            "let v = get(p, a); release(p, a)?; return v[0];",
-            "let v = get(p, a); let k = insert(p, 3)?; return v[0];",
-            "let mut v = get_mut(p, a); reserve(p, 64)?; return v[0];",
-            "let mut v = get_mut(p, a); let mut w = get_mut(p, b); v[0] = w[0]; return 0;",
-            "let mut v = get_pair_mut(p, a, b)?; release(p, a)?; return v.second[0];",
-            "let v = get(q, foreign); let k = transfer(p, q, a)?; return v[0];",
+            "let some(v) = get(p, a) else { return 1; }; release(p, a)?; return v;",
+            "let some(v) = get(p, a) else { return 1; }; let k = insert(p, 3)?; return v;",
+            "let some(mut v) = get_mut(p, a) else { return 1; }; reserve(p, 64)?; return v;",
+            "let some(mut v) = get_mut(p, a) else { return 1; }; "
+            "let some(mut w) = get_mut(p, b) else { return 1; }; v = w; return 0;",
+            "let mut v = get_pair_mut(p, a, b)?; release(p, a)?; return v.second;",
+            "let some(v) = get(q, foreign) else { return 1; }; let k = transfer(p, q, a)?; return v;",
+            "let loan = get(p, a); release(p, a)?; let some(v) = loan else { return 1; }; return v;",
         ]:
             self.reject(body, b"live view")
+        self.reject("let some(mut v) = get(p, a) else { return 1; }; v = 3; return v;", b"immutable binding")
 
     def reject(self, body, message):
         with self.subTest(body=body):

@@ -50,7 +50,7 @@ EXAMPLES = {
 GROUPS = {
     "lib/*.pel": """bufio byte_map clock_id.linux clock_id.macos digits directories
         directory_entries.linux directory_entries.macos file file_flags.linux file_flags.macos
-        hash_map io ordering pool priority process ring slice tcp tcp_flags.linux tcp_flags.macos
+        hash_map io option ordering pool priority process result ring sequence slice tcp tcp_flags.linux tcp_flags.macos
         time vector""",
     "core/lib/*.pel": """arena args byte_map byte_pool byte_set bytes delimited files named
         numbers ordered packed packed_batch sequence slab streams tcp_service""",
@@ -60,8 +60,8 @@ GROUPS = {
     "core/*.py": """activity application call_plan cli component composition contract definitions
         edits fastest goals lines objects obligations offer page_plan pel program proved
         stack_plan switches unneeded verify workplace""",
-    "core/author/*.py": """arithmetic bookends call_window capacity classifier classifier_run compose compute counts decision_sites discover dispatch entered events evidence expression_sites
-        execution handoff hol invoke joined linked lookup lookup_run lookup_sites loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection prologue retained retained_code returning
+    "core/author/*.py": """arithmetic bookends call_window capacity classifier classifier_run compose compute counts coverage decision_sites discover dispatch entered events evidence expression_sites
+        execution handoff hol invoke joined lineage linked lookup lookup_run lookup_sites loop_sites packed_read page_call page_memory pages pipeline prefix_map process projection prologue retained retained_code returning
         scopes single source_chain span splice stack_moves statement table_cells table_law transfer unmap watch window window_piece""",
     "core/check/*.py": "linked native replay still submission",
     "prover/theories/*.thy": "bool num tree arith pel borrow arm machine decoding packed",

@@ -22,7 +22,7 @@ seal {
     }
 
     fn ring[T](size: usize) -> (Ring[T], error) with alloc {
-        return (Ring[T] { storage: allocate[T](size)?, head: 0, length: 0 }, 0);
+        return (Ring { storage: allocate[T](size)?, head: 0, length: 0 }, 0);
     }
 
     fn capacity[T](r: &Ring[T]) -> usize {

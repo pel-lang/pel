@@ -13,10 +13,12 @@ pub(super) fn share(id: usize, records: &mut [Record], template: &types::Product
         let ty = r.fields[index].1;
         let key = &template.fields[index].1;
         let next = fields.len();
-        if !matches!(
-            key,
-            Ty::Layer(Shell::View(_) | Shell::Edit | Shell::Borrow(_), _)
-        ) {
+        if !ty.requires_place()
+            && !matches!(
+                key,
+                Ty::Layer(Shell::View(_) | Shell::Edit | Shell::Borrow(_), _)
+            )
+        {
             let lane = match lanes.entry(key) {
                 std::collections::btree_map::Entry::Occupied(e) => *e.get(),
                 std::collections::btree_map::Entry::Vacant(e) => {

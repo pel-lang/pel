@@ -4,12 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_TRIALS: usize = 4;
 
-fn eligible(body: &Body) -> bool {
-    !body.public
-        && body.frame == 0
-        && !body.local_arrays
-        && body.registers <= 384
-        && body.blocks.len() <= 96
+fn small(body: &Body) -> bool {
+    !body.public && !body.local_arrays && body.registers <= 384 && body.blocks.len() <= 96
 }
 
 fn calls(body: &Body) -> impl Iterator<Item = (&str, &[Arg], bool)> {
@@ -24,6 +20,49 @@ fn calls(body: &Body) -> impl Iterator<Item = (&str, &[Arg], bool)> {
         })
 }
 
+pub(super) fn call_counts(bodies: &[Body], ids: &BTreeMap<String, usize>) -> Vec<usize> {
+    let mut uses = vec![0; bodies.len()];
+    for (name, _, _) in bodies.iter().flat_map(calls) {
+        if let Some(&id) = ids.get(name) {
+            uses[id] += 1;
+        }
+    }
+    uses
+}
+
+pub(super) fn fields(mut candidate: Body) -> Option<Body> {
+    simplify::run(&mut candidate);
+    if small(&candidate) && candidate.blocks.len() >= 3 {
+        crate::arm64::thread::run(&mut candidate);
+    } else {
+        allocate::discard_unused(&mut candidate);
+    }
+    compact(&mut candidate);
+    promote::fields(candidate)
+}
+
+pub(super) fn promote_leaves(
+    image: &mut Object,
+    trials: &mut Trials<'_>,
+    bodies: &mut [Body],
+    uses: &mut [usize],
+) {
+    for (body, count) in bodies.iter_mut().zip(uses) {
+        if *count == 0 || body.frame == 0 || !small(body) || calls(body).next().is_some() {
+            continue;
+        }
+        let copies = std::mem::take(count) - 1;
+        let Some(candidate) = fields(body.clone()) else {
+            continue;
+        };
+        if super::cost(&candidate).is_some_and(|size| size.saturating_mul(copies) <= super::BUDGET)
+            && trials.accepts(image, Comparison::Projection, body, &candidate)
+        {
+            *body = candidate;
+        }
+    }
+}
+
 pub(super) fn run(
     image: &mut Object,
     trials: &mut Trials<'_>,
@@ -33,15 +72,10 @@ pub(super) fn run(
     expanded: &mut BTreeSet<String>,
     inlined: &mut [bool],
 ) {
-    let mut uses = vec![0; bodies.len()];
-    for (name, _, _) in bodies.iter().flat_map(calls) {
-        if let Some(&id) = ids.get(name) {
-            uses[id] += 1;
-        }
-    }
+    let uses = call_counts(bodies, ids);
     let helper = |name: &str| -> Option<usize> {
         let id = *ids.get(name)?;
-        (uses[id] == 1 && eligible(&bodies[id])).then_some(id)
+        (uses[id] == 1 && small(&bodies[id]) && bodies[id].frame == 0).then_some(id)
     };
     let mut pairs = Vec::new();
     for &id in ids.values() {

@@ -7,7 +7,8 @@ pub struct Token<'a> {
 pub(crate) fn keyword(id: &str) -> bool {
     matches!(
         id,
-        "fn" | "impl"
+        "_" | "fn"
+            | "impl"
             | "extern"
             | "unsafe"
             | "ptr"
@@ -119,7 +120,19 @@ pub fn tokens(file: &str) -> Result<Vec<Token<'_>>, String> {
                 at += 2;
             } else if matches!(
                 bytes.get(from..at + 1),
-                Some(b"->" | b".." | b"==" | b"!=" | b"<=" | b">=" | b"&&" | b"||" | b"<<" | b">>")
+                Some(
+                    b"->"
+                        | b"::"
+                        | b".."
+                        | b"=="
+                        | b"!="
+                        | b"<="
+                        | b">="
+                        | b"&&"
+                        | b"||"
+                        | b"<<"
+                        | b">>"
+                )
             ) {
                 at += 1;
             }

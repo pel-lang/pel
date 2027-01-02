@@ -9,6 +9,7 @@ pub(crate) struct Capture {
 
 #[derive(Debug)]
 enum Event {
+    Live(Slot),
     Begin(Capture),
     Read(Capture),
 }
@@ -20,6 +21,12 @@ pub(crate) struct Captures {
 }
 
 impl Captures {
+    pub(crate) fn keep_live(&mut self, point: (Label, usize), slot: Slot) {
+        self.points
+            .entry(point)
+            .or_default()
+            .push(Event::Live(slot));
+    }
     pub(crate) fn begin(&mut self, point: (Label, usize), slots: Vec<Slot>) -> Capture {
         let first = self.slots.len();
         self.slots.extend(slots);
@@ -49,6 +56,9 @@ impl Captures {
         if let Some(events) = self.points.get(&(label, index)) {
             for event in events.iter().rev() {
                 match event {
+                    Event::Live(p) => {
+                        live.insert(Live::Name(*p));
+                    }
                     Event::Read(c) => live.extend((c.first..c.end).map(Live::Saved)),
                     Event::Begin(c) => {
                         for i in c.first..c.end {
